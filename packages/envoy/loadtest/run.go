@@ -1249,8 +1249,8 @@ func (d *dashboard) wait() {
 // whether it is in the window [winStart, winEnd). fn draws what the arrival does from the same
 // stream, so the draws alternate, an arrival then its plan, and one seed gives one schedule; it
 // returns false to end the walk. A plan whose rates are all 0 or less plans nothing. The schedule
-// is a pure function of the seed, the stream, the rate plan and the two window times, so loadgen
-// plan-docs walks the very schedule a run sends (plandocs.go).
+// is a pure function of the seed, the stream, the rate plan and the two window times. With the
+// same inputs, loadgen plan-docs walks the same event arrivals as loadgen run (plandocs.go).
 func openLoopPlan(rngSeed, stream uint64, plan []rateSegment, winStart, winEnd time.Time, fn func(r *rand.Rand, next time.Time, in bool) bool) {
 	if !slices.ContainsFunc(plan, func(s rateSegment) bool { return s.rate > 0 }) {
 		return
@@ -1982,11 +1982,11 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 
 // readDispatchGOMAXPROCS is the GOMAXPROCS the running Dispatch of pid runs with, read back from
 // its /proc/<pid>/environ: the first GOMAXPROCS entry, the one Go's runtime reads, or "unset" when
-// its environment holds none. Dispatch serves no GOMAXPROCS on its /metrics (dispatch_go_* holds
-// the heap, the goroutines and the GC pauses) nor on its pprof listener's /debug/vars, and never
-// sets GOMAXPROCS itself, so the value its runtime read from its environment at start is the one
-// it runs with. why says why it could not be read: no pid (a foreign Dispatch, -allow-foreign), or
-// the read failed.
+// its environment holds none. #2402's server change serves heap, goroutine and GC pause metrics
+// as dispatch_go_*, not GOMAXPROCS. This tree's Dispatch does not serve those series or expose
+// GOMAXPROCS on its pprof listener's /debug/vars. Dispatch never sets GOMAXPROCS itself, so its
+// runtime uses the value it read at start. why says why the environment could not be read: no
+// pid (a foreign Dispatch, -allow-foreign), or the read failed.
 func readDispatchGOMAXPROCS(pid int) (value, why string) {
 	if pid <= 0 {
 		return "", "no Dispatch pid (a foreign Dispatch, -allow-foreign), so its environment cannot be read"
@@ -2015,8 +2015,9 @@ func (m metaFile) gomaxprocsText() string {
 // gomaxprocsRefusal refuses a step whose Dispatch, pinned to the server CPU list, does not run
 // with as many processors as the list holds CPUs (meta.json gomaxprocs against server_cpu_count),
 // or whose GOMAXPROCS could not be read back, since nothing then shows it does: a Dispatch pinned
-// to N CPUs with M processors is not the bed any reading names (admission sizes its lanes by
-// runtime.GOMAXPROCS). execute calls it before the window opens; nil without a server list.
+// to N CPUs with M processors is not the bed any reading names. #2402's server change sizes
+// admission lanes by runtime.GOMAXPROCS; this tree's Dispatch has no such lanes. execute calls
+// this check before the window opens; nil without a server list.
 func gomaxprocsRefusal(m metaFile) error {
 	if m.ServerCPUCount == nil || m.GOMAXPROCS == strconv.Itoa(*m.ServerCPUCount) {
 		return nil

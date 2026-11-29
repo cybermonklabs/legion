@@ -1125,6 +1125,8 @@ func recoveryTable(md *markdown, steps []stepData) {
 		switch {
 		case s.sum.Events.commitsUnread():
 			label, recovered, unread = s.commitsLabel(), "-", true
+		case len(r.Windows) == 0:
+			recovered = "-"
 		case r.RecoverySeconds != nil:
 			recovered = num(*r.RecoverySeconds, 0)
 		}

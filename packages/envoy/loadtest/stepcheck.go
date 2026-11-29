@@ -352,16 +352,17 @@ func (sc *stepCheck) clauses() []stepClause {
 // generator fell behind has R5's target and misses it, which only the second half sees.
 func (sc *stepCheck) rateClauses() []stepClause {
 	s := sc.step.sum
+	mean := s.Config.Schedule.meanFactor()
 	out := []stepClause{sc.baselineTargetClause(), sc.loopTargetClause(),
-		rateClause("R5 writes offered", "/s", s.Config.EventsPerS, s.Events.OfferedPerS,
+		rateClause("R5 writes offered", "/s", s.Config.EventsPerS*mean, s.Events.OfferedPerS,
 			fmt.Sprintf("%s writes over the %s s window", num(float64(s.Events.Offered), 0), num(s.Config.DurationS, 0))),
 		rateClause("R5 reads sent", "/s", s.Requests.TargetPerS, s.Requests.SentPerS,
 			fmt.Sprintf("%s reads sent, %s dropped at the in-flight cap", num(float64(s.Requests.Sent), 0), num(float64(s.Requests.DroppedInflightCap), 0))),
 	}
 	for _, p := range s.Populations {
 		out = append(out,
-			rateClause("R5 writes offered ("+p.Name+")", "/s", p.EventsPerS, p.Events.OfferedPerS, ""),
-			rateClause("R5 reads sent ("+p.Name+")", "/s", p.RequestsPerS, p.Requests.SentPerS, ""))
+			rateClause("R5 writes offered ("+p.Name+")", "/s", p.EventsPerS*mean, p.Events.OfferedPerS, ""),
+			rateClause("R5 reads sent ("+p.Name+")", "/s", p.RequestsPerS*mean, p.Requests.SentPerS, ""))
 	}
 	return append(out, sc.unitStartClause(), sc.concurrentClause())
 }

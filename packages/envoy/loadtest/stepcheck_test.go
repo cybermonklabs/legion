@@ -263,6 +263,34 @@ func TestStepCheckPassesAConformingStep(t *testing.T) {
 	}
 }
 
+func TestStepCheckRatesMatchSchedule(t *testing.T) {
+	f := newStepFixture()
+	s := &f.sum
+	// The 2x segment runs three times as long as the 1x segment. The run sends 1.75 times the
+	// base rates across the window, and records the scaled target for reads only.
+	s.Config.Schedule = schedule{{Factor: 1, DurationS: 900}, {Factor: 2, DurationS: 2700}}
+	const mean = 1.75
+	s.Events.OfferedPerS *= mean
+	s.Events.Offered = int(s.Events.OfferedPerS * s.Config.DurationS)
+	s.Requests.TargetPerS *= mean
+	s.Requests.SentPerS *= mean
+	s.Requests.Sent = int(s.Requests.SentPerS * s.Config.DurationS)
+	for i := range s.Populations {
+		p := &s.Populations[i]
+		p.Events.OfferedPerS *= mean
+		p.Requests.TargetPerS *= mean
+		p.Requests.SentPerS *= mean
+	}
+
+	out, _ := f.check(t, "2x-scheduled")
+	wantClause(t, out, "R5 writes offered", "ok")
+	wantClause(t, out, "R5 reads sent", "ok")
+	for _, p := range s.Populations {
+		wantClause(t, out, "R5 writes offered ("+p.Name+")", "ok")
+		wantClause(t, out, "R5 reads sent ("+p.Name+")", "ok")
+	}
+}
+
 // TestStepCheckFlagsAHalfReadRate is A3's own negative control: a step run with the read rate set
 // to half its target. Its generator met the target it was given, so only the target itself says
 // what the step was: the loop's reads read as factor 1 where its writes and its unit starts read

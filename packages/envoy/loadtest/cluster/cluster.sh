@@ -961,9 +961,9 @@ loadgen_local() { LOADTEST_ROOT=$RUN_DIR "$LOADGEN" "$@"; }
 # JOB.<random>, so two starts of one job name, of this command or of another one of the run, never
 # share one. The three credentials are their -…-file forms, naming the files runner_start -c and
 # replay_checksum write there (RUNNER_CREDENTIALS), so no credential is an argument of kubectl here
-# or of anything in the runner pod. -metrics is Dispatch's DISPATCH_METRICS_ADDR
-# (manifests/dispatch.yaml), whose series each step's samples.json reads; a build that serves none
-# leaves those samples' metrics empty.
+# or of anything in the runner pod. -metrics points to the listener from #2402's server change
+# (manifests/dispatch.yaml). This tree's Dispatch does not serve it, so the sampler marks each
+# scrape as failed and leaves the samples' metrics and the table's metric columns empty.
 endpoints() {
   JOB_SECRETS=$RUNNER_SECRETS/$1.$(random_hex 8)
   [[ $JOB_SECRETS =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "the runner job name '$1' is not letters, digits, '.', '_' and '-' alone"
@@ -2655,16 +2655,16 @@ typing_parse() {
 # least 100 updates and at least 10 versions checked); typing_plan_step warns under it.
 TYPING_MIN_VERSIONS=10
 
-# typing_plan_step NAME SEED_JSON SESSIONS K EVENTS WARMUP DURATION RNG_SEED: a load step's typing
-# documents, into TYPING_LIST, and their planned versions, into TYPING_PLANNED (an object of
-# artifact id to count, which browsertype.json records as planned_versions): the K documents that
-# `loadgen plan-docs` names, those the step's own in-window edits and uploads plan the most
-# versions for, most first, from the step's own flags (the ones run_step gives loadgen run), so
+# typing_plan_step NAME SEED_JSON SESSIONS K EVENTS WARMUP DURATION RNG_SEED [-schedule SCHEDULE]:
+# a load step's typing documents, into TYPING_LIST, and their planned versions, into TYPING_PLANNED
+# (an object from artifact id to count, which browsertype.json records as planned_versions). These
+# are the K documents that the step's own in-window edits and uploads plan the most versions
+# for, most first, from the step's own flags (the ones run_step gives loadgen run), so
 # browser typing types where the agent writes land. When the K-th document has fewer than
 # TYPING_MIN_VERSIONS planned versions, one warning line names the count and the step goes on.
 typing_plan_step() {
   local name=$1 k=$4 plan count
-  plan=$(loadgen_local plan-docs -json -seed "$2" -sessions "$3" -top "$k" -events "$5" -warmup "$6" -duration "$7" -rng-seed "$8") ||
+  plan=$(loadgen_local plan-docs -json -seed "$2" -sessions "$3" -top "$k" -events "$5" -warmup "$6" -duration "$7" -rng-seed "$8" "${@:9}") ||
     die "step $name: loadgen plan-docs failed; it names the documents browser typing types into"
   mapfile -t TYPING_LIST < <(jq -r '.[].artifact | strings' <<<"$plan")
   TYPING_PLANNED=$(jq -c 'map({key: .artifact, value: .versions}) | from_entries' <<<"$plan") ||
@@ -2958,7 +2958,7 @@ run_step() {
   if [ -n "$TYPING" ]; then
     [ "$events" != 0 ] ||
       die "step $name: --typing with --reads-only has no agent write to choose the typed documents by; run it without --reads-only"
-    typing_plan_step "$name" "$RUN_DIR/seed.json" "$sessions" "$TYPING_DOCS" "$events" "$warmup" "$duration" "$rng_seed"
+    typing_plan_step "$name" "$RUN_DIR/seed.json" "$sessions" "$TYPING_DOCS" "$events" "$warmup" "$duration" "$rng_seed" "${scheduled[@]}"
     typing_chosen "$name"
   fi
   mkdir -p -- "$dir" "$RUN_DIR/phases"

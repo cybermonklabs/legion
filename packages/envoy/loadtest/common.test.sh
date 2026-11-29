@@ -560,9 +560,9 @@ check_ports_for() {
   local root=$1
   shift
   rc=0
-  out=$(env -u LOADTEST_PG_PORT -u LOADTEST_PROXY_PORT -u LOADTEST_NATS_PORT \
+  out=$(env -u LOADTEST_PG_PORT -u LOADTEST_PROXY_PORT -u LOADTEST_PROXY_STATS_PORT -u LOADTEST_NATS_PORT \
     -u LOADTEST_NATS_MONITOR_PORT -u LOADTEST_LISTENER_PORT -u LOADTEST_DISPATCH_PORT \
-    -u LOADTEST_PPROF_PORT -u LOADTEST_METRICS_PORT "$@" \
+    -u LOADTEST_PPROF_PORT -u LOADTEST_METRICS_PORT -u LOADTEST_ENVOY_PROXY_PORT "$@" \
     bash -c 'source "$1"; check_ephemeral_ports "$(stack_ports "$2")"' ports "$helper" "$root" 2>&1) || rc=$?
 }
 
@@ -802,7 +802,7 @@ affinity_with() {
 # three times, and a verdict that the pin binds is kept in the root for the rest of the boot.
 case_affinity_kept_verdict() {
   out=""
-  local root="${temporary_dir}/root-o" refused_root="${temporary_dir}/root-o-refused" kept
+  local root="${temporary_dir}/root-p" refused_root="${temporary_dir}/root-p-refused" kept
   local boot_a=0f1e2d3c-0000-4000-8000-00000000000a boot_b=0f1e2d3c-0000-4000-8000-00000000000b
   mkdir -p "$root" "$refused_root"
   kept="${root}/affinity.json"

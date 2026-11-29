@@ -478,7 +478,7 @@ port_holder() {
 # check_port NAME PORT_KEY: refuse a port another process holds, naming it when this PID namespace
 # can see it, and saying that it cannot when it cannot. A port this namespace cannot see is most
 # often another Legion role of the pod whose LOADTEST_ROOT hashed into this root's block of ports
-# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 9 ports
+# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 10 ports
 # are the same, so the refusal names the block and both remedies. It says that only of a port this
 # root's block still sets: a port stack.json recorded under another block, or one a LOADTEST_*_PORT
 # overrides, is held by whoever holds it, which this root's block says nothing about. It refuses
@@ -661,9 +661,9 @@ launch_dispatch() {
   mkdir -p -- "$webdist" "$STACK_HOME"
   # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
   # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
-  # same across steps. No AWS_*: no Bedrock calls. DISPATCH_METRICS_ADDR serves the /metrics that the
-  # 5 s sampler scrapes; a build older than that endpoint ignores it. Of the settings below, the only
-  # one 35efd326 (the replay seed's build) lacks is DISPATCH_PPROF_PORT: it has no pprof.go, so the
+  # same across steps. No AWS_*: no Bedrock calls. DISPATCH_METRICS_ADDR is for #2402's server
+  # endpoint. This tree's Dispatch ignores it, so every 5 s metrics scrape fails. The replay
+  # seed's build (35efd326) also lacks DISPATCH_PPROF_PORT: it has no pprof.go, so the
   # overlay's LOADTEST_DISPATCH_PPROF_PORT stands in for it.
   # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"

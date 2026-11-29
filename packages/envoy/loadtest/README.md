@@ -165,7 +165,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_LISTENER_PORT` | `B + 4 + 10k` | The Envoy listener port. |
 | `LOADTEST_DISPATCH_PORT` | `B + 5 + 10k` | The Dispatch HTTP port. |
 | `LOADTEST_PPROF_PORT` | `B + 6 + 10k` | The Dispatch pprof port (`DISPATCH_PPROF_PORT`). |
-| `LOADTEST_METRICS_PORT` | `B + 7 + 10k` | The Dispatch metrics port. Dispatch gets `DISPATCH_METRICS_ADDR=127.0.0.1:<port>`, and the 5 s sampler scrapes its `/metrics` (Pools and admission, below). |
+| `LOADTEST_METRICS_PORT` | `B + 7 + 10k` | The port the harness uses for #2402's `/metrics` listener. `stack.sh` sets `DISPATCH_METRICS_ADDR=127.0.0.1:<port>` and the 5 s sampler tries to scrape it. This tree's Dispatch does not listen there (Pools and admission, below). |
 | `LOADTEST_ENVOY_PROXY_PORT` | `B + 9 + 10k` | The port of `envoy_proxy`, the latency proxy in front of the listener (`--envoy-rtt`). |
 | `LOADTEST_PORT_RANGE_FILE` | `/proc/sys/net/ipv4/ip_local_port_range` | The file the ephemeral range is read from, which decides `B` and the ports `stack.sh` refuses (below). Another file is for a test of a range this machine does not have. |
 | `LOADTEST_PROXY_RTT` | `1ms` | The round trip that the proxy adds, as a Go duration. Read when the proxy starts. |
@@ -173,7 +173,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_ENVOY_RTT` | unset | A Go duration: Dispatch's `ENVOY_URL` goes through `envoy_proxy` with that round trip. Read when `stack.sh reset` starts Dispatch. `run-step.sh` sets it from `--envoy-rtt` and clears it otherwise. `stack.json` and `meta.json` record it as `envoy_rtt`. |
 | `LOADTEST_DISPATCH_COMMIT` | unset | `stack.sh setup` builds `envoy-dispatch` alone from that commit of `LOADTEST_SRC`, ahead of `LOADTEST_DISPATCH_SRC` (`run-step.sh --replay --dispatch-commit`). |
 | `LOADTEST_DISPATCH_ENV` | unset | A file of `NAME=value` lines appended to Dispatch's environment when `stack.sh` starts it, which is how the spec loop's stack points Dispatch at `loadgen stub-embed` (The embedding gate and the stub embedder, below). A line that is not `NAME=value`, and a file that cannot be read, are refused naming the file. It is a file rather than a variable so a key never reaches another process's argv or environment listing. |
-| `LOADTEST_GOMAXPROCS` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | Dispatch's `GOMAXPROCS` (`run-step.sh --replay --gomaxprocs`), which `stack.sh` sets in Dispatch's environment. An explicit `GOMAXPROCS` overrides Go's own default, which since Go 1.25 follows the CPU affinity mask and the cgroup quota, and nproc is the unpinned shell's count: before this default a Dispatch pinned to two CPUs ran with `GOMAXPROCS` 32 and 48, so admission, which sizes its lanes by `runtime.GOMAXPROCS`, ran seven heavy-read lanes where a two-CPU Dispatch runs two. So with the server list set, `GOMAXPROCS` is the list's CPU count, each CPU counted once (`common.sh` `gomaxprocs`), and a value that differs from that count is refused, naming both numbers, before anything starts (`run-step.sh`, `run-series.sh`, and every `stack.sh` command that starts Dispatch). `meta.json` records the `GOMAXPROCS` Dispatch runs with, read back from its process, beside `server_cpus` and `server_cpu_count`, and a step where it is not that count is refused before its window opens (The step directory, below). |
+| `LOADTEST_GOMAXPROCS` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | Dispatch's `GOMAXPROCS` (`run-step.sh --replay --gomaxprocs`), which `stack.sh` sets in Dispatch's environment. An explicit `GOMAXPROCS` overrides Go's own default, which since Go 1.25 follows the CPU affinity mask and the cgroup quota. The unpinned shell's nproc gave Dispatch `GOMAXPROCS` values of 32 and 48 when it was pinned to two CPUs. #2402's server change sizes admission lanes by `runtime.GOMAXPROCS`; this tree's Dispatch has no such lanes. With the server list set, `GOMAXPROCS` is the list's CPU count, each CPU counted once (`common.sh` `gomaxprocs`), and a value that differs from that count is refused, naming both numbers, before anything starts (`run-step.sh`, `run-series.sh`, and every `stack.sh` command that starts Dispatch). `meta.json` records the `GOMAXPROCS` Dispatch runs with, read back from its process, beside `server_cpus` and `server_cpu_count`, and a step where it is not that count is refused before its window opens (The step directory, below). |
 | `LOADTEST_REPLAY_ISSUE` | unset | The issue the replay's bundle and seed parts are file artifacts of. `stack.sh replay-get` and a `run-step.sh --replay` step require it and refuse before they start without it; the manifest names no issue. To find it, search Dispatch for the bundle parts' name before `.tar.zst` (the manifest's `bundle.parts[].file`; for this manifest, `dispatch search --query 'linux-replay-2026-10-26'`): among the hits is that issue's comment naming the parts. A search for the manifest's file name does not find it. |
 | `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | unset | Read by `stack.sh replay-get` alone, in its own shell, to download the replay's parts. |
 | `LOADTEST_NO_RESUME` | unset | `1`, under consumer delivery, leaves the resume point out of every registration's `delivery`, as a plugin sends that never wrote a frame. `stack.sh loadgen` passes it to `loadgen run`. |
@@ -288,9 +288,10 @@ reset restarts Dispatch, NATS and the listener but leaves Postgres and the proxy
 stop`, then a start on the new list, moves it.
 
 Each step's `meta.json` records the `GOMAXPROCS` Dispatch runs with, read back from the running
-process's `/proc/<pid>/environ` and not from the variable the script set (Dispatch's `/metrics`
-serves no such series and its pprof listener no such variable; Dispatch never sets `GOMAXPROCS`
-itself, so the value its runtime read from its environment at start is the one it runs with),
+process's `/proc/<pid>/environ` and not from the variable the script set. This tree's Dispatch
+does not expose `GOMAXPROCS` on its API port's `/metrics` or its pprof listener. The Go metrics
+in #2402's server change do not expose it either. Dispatch never sets `GOMAXPROCS` itself, so
+the value its runtime read from its environment at start is the one it runs with. This appears
 beside the server list (`server_cpus`) and its CPU count (`server_cpu_count`, which `stack.sh
 loadgen` passes to `loadgen` as `LOADTEST_SERVER_CPU_COUNT`). With the list set, `loadgen run`
 refuses a step whose recorded `GOMAXPROCS` is not that count, or could not be read, right after it
@@ -854,9 +855,9 @@ The processes:
   (`DISPATCH_IDENTITY=header:X-Dispatch-User`, `DISPATCH_IDENTITY_HEADER_TRUSTED=1`). It reaches
   the stack's listener (`ENVOY_URL`) and NATS. It gets no `AWS_*` variables, so it calls no
   embedding model. `DISPATCH_WEB_DIST` is an empty directory. `DISPATCH_PPROF_PORT` is the pprof
-  port, and `DISPATCH_METRICS_ADDR=127.0.0.1:<metrics port>` serves the Prometheus `/metrics` that
-  the 5 s sampler scrapes. A build older than that endpoint ignores the variable, and its steps have
-  every metrics sample skipped (Pools and admission, below).
+  port. The harness sets `DISPATCH_METRICS_ADDR=127.0.0.1:<metrics port>` for #2402's server-side
+  Prometheus listener. This tree's Dispatch ignores the variable, so the 5 s sampler records each
+  scrape as a failed read and the metric columns stay empty (Pools and admission, below).
 - **The listener's latency proxy** (`envoy_proxy`), only under `LOADTEST_ENVOY_RTT` (run-step.sh
   `--envoy-rtt`): `loadgen proxy -rtt <d>` from `LOADTEST_ENVOY_PROXY_PORT` to the listener.
   Dispatch's `ENVOY_URL` names it; `loadgen` reaches the listener directly. `reset` starts it
@@ -1470,18 +1471,19 @@ packages/envoy/loadtest/stack.sh loadgen plan-docs -seed "$LOADTEST_ROOT/seed.js
   -warmup 30s -duration 10m -rng-seed 1 -top 20 [-event-mix <mix>] [-json]
 ```
 
-It walks the very schedule `loadgen run` sends (the same open-loop draw of each arrival, then
-`planEvent`'s draw of the session, the issue and the kind) and counts the in-window `edit` and
-`upload` writes on each issue's spec document (`seed.json` `artifact_id`). It prints the `-top` K
+With the same inputs, it walks the event arrivals `loadgen run` sends. It draws each arrival,
+then uses `planEvent` to draw the session, the issue and the kind. It counts the in-window `edit`
+and `upload` writes on each issue's spec document (`seed.json` `artifact_id`). It prints the `-top` K
 documents, most versions first, ties by artifact id: one artifact id per line, or with `-json` an
 array of `{"artifact", "edits", "uploads", "versions"}`, `versions` being `edits + uploads`.
 
 The plan is a pure function of `seed.json`, `-sessions`, `-events`, `-warmup`, `-duration`,
-`-event-mix` and `-rng-seed`; it does not depend on `-requests`, `-route-mix`, `-human`,
-`-grace`, `-live` or the clock, which draw from other streams or none. So `plan-docs` with a
-step's flags gives exactly what that step plans. It plans: a write the run then loses to an error
-(an upload whose read of the spec failed, a request the step's end cut short) is counted here all
-the same. `cluster.sh step --typing` chooses its typed documents with it (Browser typing, below).
+`-schedule`, `-event-mix` and `-rng-seed`. With `-schedule`, pass the same schedule as the step.
+The window is its total duration, so omit `-duration` or give that total. The plan does not depend
+on `-requests`, `-route-mix`, `-human`, `-grace`, `-live` or the clock, which draw from other
+streams or none. With a step's flags, `plan-docs` counts the writes that the step plans, even
+if the run later loses a write to an error. `cluster.sh step --typing` chooses its typed
+documents with it (Browser typing, below).
 
 ### Route mix
 
@@ -2552,10 +2554,11 @@ Each write also records the connection it rode, from the same trace (`GotConnInf
 transport dialled it or took it from its idle pool, and how long it had been idle. `run.log` names
 it on every failed write, after the error: `a new connection`, `a reused connection idle for
 412ms`, or `no connection`. An `EOF` with no answer is a connection the server closed without
-telling the client, and the server's own count of those closes is
-`dispatch_http_conns_closed_unanswered_total` (INFRA-592): the two together say whether a failed
-write took a pooled connection and how long that connection had sat there. The round-22 run threw
-the trace's connection away, so its four `EOF`s named no connection at all.
+telling the client. #2402's server change counts those closes in
+`dispatch_http_conns_closed_unanswered_total`. This tree's Dispatch does not serve that series.
+The trace still says whether a failed write took a pooled connection and how long that connection
+had sat there. The round-22 run threw the trace's connection away, so its four `EOF`s named no
+connection at all.
 
 **The below-target mark.** `(below 95%)` in `req/s target / sent` means that the step sent fewer
 than 95% of its target requests per second. Its request columns then describe a lighter load than
@@ -2702,16 +2705,17 @@ leave it off where Dispatch's CPU is (a replay that compares one build against a
 
 ### Pools and admission
 
-The 5 s sampler scrapes Dispatch's Prometheus endpoint (`GET <metrics>/metrics`, the port that
-`DISPATCH_METRICS_ADDR` names) with each sample, and keeps every `dispatch_*` series in the sample
-(`samples.json` `metrics`). The table uses the in-window samples (as Resources, above). A maximum is
-over the samples whose scrape worked; a delta is the last such sample minus the first, and needs
+The 5 s sampler tries to scrape #2402's Prometheus endpoint (`GET <metrics>/metrics`, the port
+that `DISPATCH_METRICS_ADDR` names). It keeps every `dispatch_*` series it reads in `samples.json`
+`metrics`. The table uses the in-window samples (as Resources, above). A maximum is over the
+samples whose scrape worked; a delta is the last such sample minus the first, and needs
 two. A series that the first sample lacks counts from 0 there: a pool that opens on first use has
 no series until it opens. A scrape that fails (the GET fails or answers other than 200, the text
-does not parse, or it holds no `dispatch_*` series) counts as skipped: a Dispatch build without the
-endpoint skips every sample, and its row reads `-` past the first column. A skipped scrape is not one
-of the failed reads of the Resources mark. `run.log` shows the first three failed scrapes and their
-total. Under `-allow-foreign` without `-metrics`, every sample is skipped.
+does not parse, or it holds no `dispatch_*` series) counts as a failed read and a skipped metrics
+sample. This tree's Dispatch does not serve the endpoint, so the table shows zero scraped samples
+and `-` in the columns for the metrics themselves. A skipped scrape is not one of the failed
+reads of the Resources mark. `run.log` shows the first three failed scrapes and their total.
+Under `-allow-foreign` without `-metrics`, every sample is skipped.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
@@ -3056,7 +3060,7 @@ prepares the insert is not timed.
 | `round trips room / all` | count | The room-work round trips, then all round trips, in the window. | `rooms.round_trips.room`, `.all` |
 | `room round trips per update` | round trips | Room-work round trips divided by the editor updates sent in the window. The numerator includes room work that is not the editors' (a REST edit's write to a room, a settlement, a room's load). `-` without editors. | `rooms.round_trips.room_per_update` |
 | `connections held by rooms p50 / p99 / max` | count | The backends counted per sample. | `rooms.connections.held` |
-| `shared-pool share` | percent | Over every sample, the counted backends whose pool (the `application_name` after its last `/`, since a `DATABASE_URL` naming an `application_name` of its own puts it before the pool's, `<name>/dispatch-rooms`) is not `dispatch-room-appends` or `dispatch-rooms` (Dispatch's room pools) or `dispatch-compaction` (its compaction pool), divided by all counted backends. A build whose room appends use the shared pool reads 100%. | `rooms.connections.shared_pool_share` |
+| `shared-pool share` | percent | Over every sample, the counted backends whose pool is not `dispatch-room-appends`, `dispatch-rooms` or `dispatch-compaction`, divided by all counted backends. This tree's Dispatch sets `application_name` to the bare pool name for these pools. The sampler uses the part after the last `/` to also accept the `DATABASE_URL` name prefix from #2402's server change (for example, `<name>/dispatch-rooms`). A build whose room appends use the shared pool reads 100%. | `rooms.connections.shared_pool_share` |
 | `append batches / updates / round trips` | count | `dispatch_rooms`' `append_batches`, `appended_updates` and `append_round_trips` in the window. | `rooms.batches` |
 | `batch sizes (updates: batches)` | count | `dispatch_rooms`' `batch_sizes` in the window: for each bucket of updates per batch that holds a batch, its batches. | `rooms.batches.batch_sizes` |
 | `artifact_versions KiB/s` | KiB per second | The growth of `artifact_versions` divided by the seconds between the two reads. Postgres grows a relation by 8 KiB pages, so the growth is exact to a few pages per relation. | `rooms.versions.bytes_per_s` |
@@ -3082,7 +3086,7 @@ The recovery after the `--schedule`'s last drop (Load schedule and recovery, abo
 | `schedule` | text | The schedule, each duration in seconds. `-` without one. | `recovery.schedule`, `config.schedule` |
 | `drop s into the window (factor before -> after)` | s, then factors | The start of the last segment, in seconds after the window start, then the factors of the last two segments. `-` without a schedule of two segments or more. | `recovery.drop_s`, `.factor_before`, `.factor_after` |
 | `reference p99 ms (source)` | ms, then text | The reference request p99, then where it came from: `-recovery-ref-p99`, or `last 3 windows`. `-` before the source when those windows hold no request. | `recovery.ref_p99_ms`, `.ref_source` |
-| `recovery s` | s | The time from the drop to the start of the first window from which every window is recovered. `not recovered` when the last window is not. `-` when the commit rows were not read: a window's verdict needs its committed events. | `recovery.recovery_seconds` |
+| `recovery s` | s | The time from the drop to the start of the first window from which every window is recovered. `not recovered` when the last window is not. `-` when there were no whole recovery windows or the commit rows were not read. | `recovery.recovery_seconds` |
 
 ### Recovery windows
 
@@ -3129,9 +3133,8 @@ is given. The guard stops a mistaken target before the first write:
    `-pg` that does not start with `postgres://` or `postgresql://` (case-sensitive, as pgx checks
    it) or that pgx's own parser (`pgconn.ParseConfig`) refuses. Each is refused by its name and
    the reason alone, never the value or pgx's error, since an error that printed the value would
-   print its credentials. `-metrics` is Dispatch's metrics base URL, the one that serves
-   `/metrics`; under `-allow-foreign` without it, the sampler scrapes no metrics, never the local
-   stack's.
+   print its credentials. `-metrics` is the base URL the sampler uses to request #2402's `/metrics`.
+   Under `-allow-foreign` without it, the sampler scrapes no metrics, never the local stack's.
 2. No credential is taken on the command line, where every user of the machine reads every
    argument of every process (`/proc/<pid>/cmdline`, `ps -eo args`) for as long as it runs, here
    and on any machine an `ssh` carries the command to. Each comes from a file of mode 600 that the
@@ -3240,8 +3243,8 @@ Compare the right rows:
 - Postgres CPU counts only the stack's postmaster, its children and its exited children. The
   report summed every process named `postgres` on the box.
 - The request generator caps at 25,000 requests in flight. The report capped at 4,000.
-- Dispatch is built from this checkout. The report built a branch with a patched pool size; this
-  tree sizes the request pool in code (`store.SharedPoolSize`, 48 of a process's 116 connections).
+- Dispatch is built from this checkout. The report built a branch with a patched pool size, which
+  main now has (`sharedPoolSize = 64`).
 
 ## Running on a cluster copy
 
@@ -3266,11 +3269,12 @@ a letter or digit), naming the variable. With none of the three set (a person ru
 `cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
 carries the label.
 
-Dispatch serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service `dispatch-metrics`),
-and every `loadgen` command of the copy is given it as `-metrics`, so each step's `samples.json`
-and tables carry the per-pool and admission series (admitted units in flight, the queues, the
-request pool's in-use and waiting). A Dispatch build without that setting serves nothing there,
-and those columns stay empty for its steps.
+#2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
+`dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
+build with that change, each step's `samples.json` and tables carry the per-pool and admission
+series (admitted units in flight, queues, and the request pool's in-use and waiting connections).
+This tree's Dispatch does not serve that endpoint. The harness records each scrape as a failed
+read, so those metric columns stay empty.
 
 ### Prerequisites
 
@@ -3783,7 +3787,9 @@ The documents are the ones the step writes most:
   that the step's own in-window edits and uploads plan the most versions for, most first, ties by
   artifact id. `cluster.sh` runs it with the step's own flags, the ones it then gives `loadgen
   run`: `-seed <run>/seed.json -sessions <series-sessions> -top <K> -events <4 × factor> -warmup
-  30s -duration <--duration> -rng-seed 1`. When the Kth document has fewer than 10 planned
+  30s -duration <window> -rng-seed 1`. With `--schedule`, the window is the schedule's total and
+  `cluster.sh` passes the same `-schedule` to `plan-docs` and `run`.
+  When the Kth document has fewer than 10 planned
   versions, the versions INFRA-707's acceptance 2 needs of every typed document, one warning line
   names the count and the step runs on; `--reads-only` with `--typing` is refused, since a step
   with no agent write has nothing to rank its documents by.
@@ -4537,7 +4543,7 @@ leaves half:
 - A run of `loadgen run -allow-foreign` against another stack, with every endpoint and token flag
   and its own seed, gets:
   - no `/proc` CPU or RSS columns, because it has no pids,
-  - no Pools and admission columns, unless `-metrics` names the cluster Dispatch's metrics endpoint,
+  - no Pools and admission metric readings unless `-metrics` points to an endpoint that serves #2402's metrics,
   - no committed counts, issue-topic receipts, delivery latencies or recovery verdicts at all when
     its database lacks `public.loadtest_event_commits`. The read of the commit rows fails, every
     cell that depends on them shows `-` with the mark `(commit rows not read)` (The tables,

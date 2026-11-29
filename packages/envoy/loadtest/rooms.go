@@ -19,10 +19,10 @@ import (
 // connections: those that hold or wait for a single-key advisory lock other than the events
 // commit-order lock ($1, $2: its classid and objid), and those not idle whose statement names
 // doc_updates; then how many of them are not on Dispatch's room pools (dispatch-room-appends,
-// dispatch-rooms) or its compaction pool (dispatch-compaction), the shared pool's share. A pool's
-// name is its connections' application_name after the last slash: a DATABASE_URL that names an
-// application_name of its own puts that name and a slash before it (<name>/dispatch-rooms,
-// store's applicationName). loadgen's own backends (application_name loadgen-*) are left out.
+// dispatch-rooms) or its compaction pool (dispatch-compaction), the shared pool's share.
+// This tree's Dispatch uses bare pool names as application_name, without the DATABASE_URL name
+// prefix from #2402's store change. The query takes the name after the last slash to accept
+// either form. loadgen's own backends (application_name loadgen-*) are left out.
 const roomConnectionsQuery = `
 with held as (
   select l.pid from pg_locks l

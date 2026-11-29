@@ -546,6 +546,17 @@ func TestRecoveryTablesDoNotShowUnreadCommitsAsAVerdict(t *testing.T) {
 	checkRowWidths(t, md)
 }
 
+func TestRecoveryTableLeavesRecoveryUnmeasuredWithoutWindows(t *testing.T) {
+	r := &recoverySummary{
+		Schedule: "5x:60s,1x:5s", DropS: 60, FactorBefore: 5, FactorAfter: 1,
+		WindowS: 10, RefSource: recoveryRefLast,
+	}
+	md := renderTables([]stepData{{name: "short", sum: summary{Recovery: r}}})
+	if got := cellOf(t, section(md, "Recovery"), "short", "recovery s"); got != "-" {
+		t.Errorf("recovery with no windows = %q, want \"-\"", got)
+	}
+}
+
 func TestTablesRenderTheRestartScenario(t *testing.T) {
 	dispatchCPU, pgCPU := 41.5, 30.25
 	cur := summary{

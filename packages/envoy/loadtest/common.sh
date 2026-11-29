@@ -1025,7 +1025,7 @@ wait_for_window() {
   # Read while PID runs: /proc forgets a process that has ended.
   started=$(pid_started_at "$pid") || started=""
   while lock_pid_alive "$pid"; do
-    if ((tick++ % 5 == 0)) && start=$(window_start "$dir" "$started"); then
+    if ((tick++ % 5 == 0)) && [ -s "$dir/meta.json" ] && start=$(window_start "$dir" "$started"); then
       printf '%s\n' "$start"
       return 0
     fi
