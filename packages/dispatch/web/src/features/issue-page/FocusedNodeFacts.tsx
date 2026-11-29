@@ -11,8 +11,11 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import {
   pageHeaderControl,
   pageInkText,
@@ -58,6 +61,7 @@ import {
   DELIVERY_STATE_WORDS,
   isReader,
   NODE_TYPE_NAMES,
+  STATE_LINES,
   sentenceCase,
 } from "./page-words";
 import { useThreadsOpen } from "./threads-open";
@@ -292,10 +296,12 @@ function AskThreadFacts({
 
 /** One attempt to deliver a comment's mention, or a message, to an agent: who it went to, as
  *  the history names them (`recipient`), how it stands, how a Retry sends it again in its own
- *  mode, and whose guidance a failure reads (`failureGuidance`): a mention's, or a message's
- *  own card's. */
+ *  mode, whose guidance a failure reads (`failureGuidance`): a mention's, or a message's own
+ *  card's, and the comment or the message it delivers (`item`), the row of the list the read
+ *  after its Retry is held for (`useListReadBound`). */
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
+  readonly item: string;
   readonly key: string;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
@@ -313,7 +319,9 @@ interface Delivery extends DeliveryOutcome {
  *  reader's own deleted comment; Accept and Reject on an orphaned anchor; and Accept on a
  *  suggestion tied to no text. Edit is hidden on a closed issue too, though Dispatch takes it,
  *  since today's thread card (`ThreadCard.tsx`) draws none there. The comments below name each
- *  refusal. */
+ *  refusal. A control whose write landed is held through the read that draws what it changed for
+ *  `REQUEST_DEADLINE_MS` at the most; past it the facts say why that read has not settled, with a
+ *  Retry that reads it again. */
 function ItemControls({
   isClosed,
   issueKey,
@@ -350,16 +358,39 @@ function ItemControls({
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  // The items whose action Dispatch has taken while the read of the comments that action set off
-  // is still out, once for each such read. A press is answered once the page shows what it did
-  // (`watchPresses`), so the item's controls stay busy until that read has landed.
+  // Each write here reads again the list that draws what it changed, and holds its control
+  // through that read, bounded (`useListReadBound`): Resolve, Reopen, Accept and Reject read the
+  // comments, and a delivery's Retry the list its delivery is drawn from - the comments for a
+  // mention's, the messages for a message's - as the conversation's own Retry reads them
+  // (`ConversationTab.tsx`). One read is one hold, whichever control here took it: Dispatch's
+  // client sends one request for a query at a time, so a later read of the comments follows the
+  // earlier one and answers for both (`DispatchQueryClient`), and a Retry of the line that says
+  // why the read has not settled reads that one query again. A thread's action and a mention's
+  // Retry therefore share the comments' hold, and its reason is said once, on the row whose press
+  // made the latest read; the messages are a read of their own, under a hold of their own.
+  const [commentsUnsettledOf, holdThroughComments, readCommentsAgain, readingComments] =
+    useListReadBound(["comments", issueKey]);
+  const [messagesUnsettledOf, holdThroughMessages, readMessagesAgain, readingMessages] =
+    useListReadBound(["issue-messages", issueKey]);
+  // The items whose action Dispatch has taken while the hold through the read of the comments
+  // that action set off is on, once for each such hold. A press is answered once the page shows
+  // what it did (`watchPresses`), so the item's controls stay busy until that read has landed or
+  // failed. A read that has not settled by the request deadline (`REQUEST_DEADLINE_MS`) - one
+  // paused while the browser is offline - lets them go then, and the facts say why (`unsettled`).
+  // The hold is the press's the action began under (`pressOfWrite`).
   const [reading, setReading] = useState<readonly string[]>([]);
-  const actions = useCommentActionQueue({
-    onSuccess: ({ id }) => {
+  const actions = useCommentActionQueue<WritePress>({
+    onMutate: pressOfWrite,
+    onSuccess: ({ id }, press) => {
       // Drawn before the queue draws the action as no longer out, so that the controls never
       // read idle between the two.
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      // The read waits on a fetch the network had already paused, which the deadline ends too.
+      void holdThroughComments(
+        id,
+        invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
+        press ?? null
+      ).then(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -367,18 +398,49 @@ function ItemControls({
       );
     },
   });
-  const retry = useKeyedWrite({
+  const retry = useKeyedWrite<unknown, Delivery, WritePress>({
     label: () => CONTROL_LABELS.retry_delivery,
     method: "POST",
-    // The write stays out until the reads it set off have landed, failed or not, so that its
-    // Retry reads busy until the page shows what it did.
-    onSuccess: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-      ]),
-    write: (delivery: Delivery, bounds) => delivery.retry(bounds),
+    // The write stays out through the read of the list its delivery is drawn from, so that its
+    // Retry reads busy until the page shows what it did: until that read has landed or failed,
+    // or the request deadline has passed and the facts say why it has not (`unsettled`). The
+    // read waits on a fetch the network had already paused, which the deadline ends too. The
+    // hold is the press's the write began under (`pressOfWrite`).
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, delivery, press) =>
+      delivery.surface === "card"
+        ? holdThroughMessages(
+            delivery.item,
+            invalidateWaitingForPaused(queryClient, ["issue-messages", issueKey]),
+            press
+          )
+        : holdThroughComments(
+            delivery.item,
+            invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
+            press
+          ),
+    write: (delivery, bounds) => delivery.retry(bounds),
   });
+  // Why the read of this item's list has not settled, once the bound ended the hold through it,
+  // on the row whose press made that read (`useListReadBound`): the page's words for that read
+  // failing, the reason, the line's Retry, which reads the list again under the same bound and
+  // never makes the write again, and whether that read is out.
+  const unsettled =
+    item.kind === "comment"
+      ? {
+          read: STATE_LINES.comments_unreadable,
+          readAgain: readCommentsAgain,
+          reason: commentsUnsettledOf(item.id),
+          retrying: readingComments,
+        }
+      : item.kind === "message"
+        ? {
+            read: STATE_LINES.messages_unreadable,
+            readAgain: readMessagesAgain,
+            reason: messagesUnsettledOf(item.id),
+            retrying: readingMessages,
+          }
+        : undefined;
   const pinId = conversationItemId(item.kind, item.id);
   const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
   const comment =
@@ -408,12 +470,14 @@ function ItemControls({
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  // A control whose write is out, or the read that write set off, stays enabled, marked busy, as
-  // the margin's thread cards keep theirs (`ThreadCard.tsx`): Chromium drops the focus of a
-  // focused button that turns disabled to the page, and enabling it again does not bring it
-  // back. A repeat press while the write is out does nothing: the queue ignores a repeat of the
-  // action it is sending (`useCommentActionQueue`), and a delivery's Retry returns while its
-  // write, or the reads that write set off, are out.
+  // A control whose write is out, or held through the read that write set off, stays enabled,
+  // marked busy, as the margin's thread cards keep theirs (`ThreadCard.tsx`): Chromium drops the
+  // focus of a focused button that turns disabled to the page, and enabling it again does not
+  // bring it back. The focus keeper reads the end of the busy state as the press answered
+  // (`watchPresses`), at the bound as at the read. A repeat press while the write is out does
+  // nothing: the queue ignores a repeat of the action it is sending (`useCommentActionQueue`),
+  // and a delivery's Retry returns while its write, or the hold through the read that write set
+  // off, is out.
   const control = `${pageHeaderControl} aria-busy:opacity-50`;
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
@@ -423,6 +487,7 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
+        item: row.comment_id,
         key: `${row.target}:${row.attempt}`,
         recipient: recipient(row.session_id, undefined, row.target),
         retry: (bounds: WriteBounds) =>
@@ -438,6 +503,7 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
+        item: row.message_id,
         key: `${row.message_id}:${index}`,
         recipient: recipient(row.session_id, undefined, message?.target ?? undefined),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
@@ -450,14 +516,16 @@ function ItemControls({
   const threadControl = useRef<HTMLButtonElement>(null);
   // The watch of the reader's presses (`watchPresses`, the rule of which loss is theirs) on the
   // control of these the focus is on (`onFocus` below). Accept and Reject go once the
-  // suggestion is decided, a delivery's Retry once a Retry could deliver it twice, and a failure's
-  // Retry once what it sent again is out. Where the reader's own press of one takes it away, the
-  // focus would fall to the page with it: it goes to the thread's Resolve or Reopen instead, else
-  // to Pin, as Unpin in Pinned hands it on (`IssuePins.tsx`). Pin, Resolve and Reopen, and the
-  // hand-on, stay drawn when pressed, and none of them is disabled. A control that goes while no
-  // press of the reader's on it stands - the suggestion decided in another session, a delivery's
-  // Retry whose time ran out, the question answered elsewhere - leaves the focus on the page's
-  // body, as on every page of Dispatch, and nothing here takes it.
+  // suggestion is decided, a delivery's Retry once a Retry could deliver it twice, a failure's
+  // Retry once what it sent again is out, and the Retry of a read the bound let go once that read
+  // settles. Where the reader's own press of one takes it away, the focus would fall to the page
+  // with it: it goes to the thread's Resolve or Reopen instead, else to Pin, as Unpin in Pinned
+  // hands it on (`IssuePins.tsx`). Pin, Resolve and Reopen, and the hand-on, stay drawn when
+  // pressed, and none of them is disabled. A control that goes while no press of the reader's on
+  // it stands - the suggestion decided in another session, a delivery's Retry whose time ran out,
+  // the question answered elsewhere, the Retry of a read whose bound ran out again before that
+  // read settled - leaves the focus on the page's body, as on every page of Dispatch, and nothing
+  // here takes it.
   const held = useRef<PressWatch | null>(null);
   const hear = (event: SyntheticEvent) => held.current?.hear(event.nativeEvent);
   useEffect(() => () => held.current?.stop(), []);
@@ -605,6 +673,16 @@ function ItemControls({
             );
           })}
         </ul>
+      )}
+      {unsettled?.reason === undefined ? null : (
+        // A write here landed, and the read that draws what it changed has not settled: Retry
+        // reads the list again (`readAgain`), busy while that read is out, and never makes the
+        // write again - a delivery's Retry made twice would deliver twice.
+        <DetailsErrorLine
+          message={`${unsettled.read} ${unsettled.reason}.`}
+          onRetry={unsettled.readAgain}
+          retrying={unsettled.retrying}
+        />
       )}
       {actions.actionFailure?.id === item.id ? (
         <div {...authorText}>
