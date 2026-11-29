@@ -315,6 +315,28 @@ not_run_envoy="not run at this head: envoy-client (selected by paths, held back 
 check "whose data is the two not-run lines joined by %0A, in NEEDS order" \
   "$(is "$(grep '^::notice' <<<"$out")" "::notice title=ci-ok did not run every job this head's paths selected::$not_run_envoy%0A$not_run_docs")"
 
+echo "case: a held-back suite whose own term turns it off on a merge group says no merge group runs it"
+# ci.yaml's download_retry output carries a term that turns it off on a merge group, which
+# `lane-verdicts.py --queue-off` reads out of this tree's ci.yaml, so its not-run line must not send
+# the author to the merge queue. pi_legion, held back by its label term alone, is run there, so its
+# line keeps the queue's wording: the reading is the term's, not the job's name.
+held_by_term=$(with_verdicts '{"typecheck": "true", "pi_legion": "false", "download_retry": "false"}' \
+  '{"typecheck": "true", "pi_legion": "true", "download_retry": "true"}')
+saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only
+selected_by='{"typecheck": "typecheck", "pi-legion": "pi_legion", "download-retry": "download_retry"}'
+pull_request_only='[]'
+run_ci_ok "$(needs success "$held_by_term" success typecheck=success pi-legion=skipped download-retry=skipped)"
+selected_by=$saved_selected_by pull_request_only=$saved_pull_request_only
+check "passes" "$(is "$status" 0)"
+check "says the pull request held download-retry back, and that no merge group runs it" \
+  "$(contains "$out" "^download-retry: skipped (not selected: selected by paths, held back on a pull request: no merge group runs it, since output download_retry's own term turns it off there)\$")"
+not_run_retry="not run at this head: download-retry (selected by paths, held back on a pull request; no merge group runs it, since output download_retry's own term turns it off there, and lane:download_retry runs it here only for a need the pull request names)"
+check "names download-retry as not run at this head, with no merge queue to run it" "$(contains "$out" "^$not_run_retry\$")"
+check "and so does the job summary" "$(contains "$step_summary" "^- $not_run_retry\$")"
+check "while pi-legion's line still says the merge queue runs it" \
+  "$(contains "$out" "^not run at this head: pi-legion (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:pi_legion runs it here only for a need the pull request names)\$")"
+check "so exactly one line sends a job to the merge queue" "$(is "$(grep -c '^not run at this head: .*the merge queue runs' <<<"$out")" 1)"
+
 echo "case: docs' paths did not match on a pull request, where the label would have changed nothing"
 run_ci_ok "$(needs success "$unmatched_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"

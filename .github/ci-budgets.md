@@ -60,7 +60,7 @@ Both filters also name ci.yaml, because the lanes' own steps, bounds and budgets
 a change that touches ci.yaml at all selects both of them by paths.
 Since main's #5175 a pull request runs no slow suite without a label, and the lanes are one, 118.6 minutes at the 90th percentile of this pull request's own successful runs (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue):
 download_retry, the output the job's `if:` tests, is false on a pull request without the label `full-ci` or `lane:download_retry`, so a change to a bound or a budget is proved against the fault by the run that makes it only when that run carries one of those labels, about two hours of it, however small the edit.
-Neither lane runs in a merge group, whatever the change touches or the labels say
+Neither lane runs in a merge group, whatever the change touches or the labels say, nor on a large pull request's approval-time run (`pull_request_review`), which selects what a merge group selects
 — the `changes` job's three outputs for them are 'false' there.
 download-retry took 116.5 minutes at this branch's head, and a queue that waited for download-retry's two hours would hold every group behind it that long;
 a labelled pull request's run, or since main's #5231 a dispatch that selects every job (`-f every-job=true`, or a dispatch of main or a tag), proves the machinery, on the same files the group merges, and it is the one held-back job whose result never comes from the queue.

@@ -10,6 +10,11 @@ GATE = harness("check_legion_release_paths_test", "Test the legion release path 
                               "symlink into each fixture"),
     (f"{SCRIPTS}/release-bump.sh", "release-push.sh runs it for `version`, which the check's version-paths mode "
                                    "shares its parse with"),
+    *ci_retry("release-push.sh sources it for its leak guard's engine fetch and for `version`'s --first-npm read, "
+              "so both harnesses reach it through the copy they symlink into each fixture"),
+    (f"{SCRIPTS}/npm-published-version.sh",
+     "release-push.sh runs it from beside itself for `version`'s --first-npm read, so both harnesses reach it "
+     "through the copy they symlink into each fixture"),
     (f"{SCRIPTS}/release-build-legion.sh",
      "symlinked into every fixture beside it: the check runs its modes"),
     (f"{SCRIPTS}/release-build-legion.test.sh",

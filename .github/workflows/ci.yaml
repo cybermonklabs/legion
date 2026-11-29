@@ -196,9 +196,9 @@ jobs:
       ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_filters }}
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_images }}
       # why: .github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group
-      download_retry: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:download_retry')) && steps.filter.outputs.download_retry || 'false' }}
-      download_retry_sites: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') && 'false' || steps.filter.outputs.download_retry_sites }}
-      download_retry_images: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') && 'false' || steps.filter.outputs.download_retry_images }}
+      download_retry: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request_review') && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:download_retry')) && steps.filter.outputs.download_retry || 'false' }}
+      download_retry_sites: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request_review') && 'false' || steps.filter.outputs.download_retry_sites }}
+      download_retry_images: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request_review') && 'false' || steps.filter.outputs.download_retry_images }}
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-full-ci-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.proof_sdk_offline }}

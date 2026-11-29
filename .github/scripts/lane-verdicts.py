@@ -8,9 +8,17 @@ each output of `.github/workflows/ci.yaml#changes` that reads the pull request's
 (ci_router_outputs.label_readers). Whether the line says the suite runs is the output's own
 expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
 beside it is a fact the step is handed too: that the run selects every job, that the filter dorny
-read was widened to every path, that the suite's paths matched, or the label the pull request
-carries. A line that would contradict the output (paths matched and the label carried, and the
-output false) is written as an `::error::` naming both, as is an output the evaluator cannot read.
+read was widened to every path, that the suite's paths matched, the label the pull request
+carries, or the output's own term for this event. That term is one of the expression's `||`
+terms, `<condition> && 'false'` with a condition that reads the event's name and no other context,
+and it decides the output where it is the first of those terms to hold (held_by_event):
+download_retry's holds it off on a merge group, a dispatch of a branch and an approval's run. The
+line of a suite an unlabelled pull request holds back says the merge queue runs what it selects,
+unless the same reading over a merge group's context finds the output's own term turning it off
+there: then it says no merge group runs it. A line that would contradict the output (paths
+matched and the label carried, or an event that reads no label, and the output false with no such
+term to decide it) is written as an `::error::` naming both, as is an output the evaluator cannot
+read.
 Apart from those it writes no annotation: ci-ok's notice names the suites a run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
 
@@ -39,7 +47,11 @@ every_job; FILTERS_FILE, the filters file the paths-filter step read; LABELS,
 `toJSON(github.event.pull_request.labels.*.name)`; FILTER, `toJSON(steps.filter.outputs)`. The job
 each output selects is read from ci.yaml's own CI_OK_SELECTED_BY.
 
-Run from anywhere: .github/scripts/lane-verdicts.py"""
+Given `--queue-off`, it prints instead, as one JSON array, the outputs that read the labels whose
+own term turns them off on a merge group with the paths verdicts FILTER gives (queue_off), and
+reads no other input: ci-ok.sh asks it which held-back suites no merge group runs.
+
+Run from anywhere: .github/scripts/lane-verdicts.py [--queue-off]"""
 import json
 import os
 import re
@@ -52,7 +64,7 @@ import yaml
 # their .py, in engine_inputs (`.github/scripts/check-ci-filters.sh#PYTHONDONTWRITEBYTECODE`).
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_router_outputs import Evaluator, Refused, expression_of, label_readers, text_of  # noqa: E402
+from ci_router_outputs import Evaluator, Refused, expression_of, label_readers, text_of, tokens, truthy  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
 
@@ -107,6 +119,35 @@ def widened(path):
                   f"({first[:160]!r}), so which filters were widened to every path is unknown")
 
 
+def split(items, op):
+    """The operands of `op` among the tokens `items`, outside every parenthesis, a call's among them."""
+    parts, depth = [[]], 0
+    for kind, value in items:
+        if kind == "op" and value == op and depth == 0:
+            parts.append([])
+            continue
+        if kind == "op" and value == "(":
+            depth += 1
+        elif kind == "op" and value == ")":
+            depth -= 1
+        parts[-1].append((kind, value))
+    return parts
+
+
+def held_by_event(expression, context):
+    """Whether the output's own term turns it off on this event: whether the first of the
+    expression's `||` terms to hold, the one whose value GitHub's `||` yields, is
+    `<condition> && 'false'` with a condition that reads the event's name and no other context, as
+    download_retry's `(github.event_name == 'merge_group' || ...) && 'false'` does."""
+    for term in split(tokens(expression), "||"):
+        if not truthy(Evaluator(context).evaluate(" ".join(value for _, value in term))):
+            continue
+        *condition, last = split(term, "&&")
+        read = {value.lower() for part in condition for kind, value in part if kind == "name"} - {"true", "false", "null"}
+        return bool(condition) and last == [("string", "'false'")] and read == {"github.event_name"}
+    return False
+
+
 MATCHED = {
     True: "its filter was widened to every path, since the filters could not be computed or the change may alter them",
     False: "its paths matched",
@@ -114,9 +155,10 @@ MATCHED = {
 }
 
 
-def line(job, name, runs, event, every_job, wide, paths, carried):
+def line(job, name, runs, event, every_job, wide, paths, carried, by_event, queue_off):
     """The line for one suite, and whether it is an error: what the output decided, with the fact
-    that decided it."""
+    that decided it. `by_event` is held_by_event's answer for an output that is false, and
+    `queue_off` its answer for the output under a merge group's context."""
     matched = MATCHED[wide]
     if runs:
         if every_job:
@@ -132,40 +174,78 @@ def line(job, name, runs, event, every_job, wide, paths, carried):
         return f"::error::{job}: this run selects every job and output {name} is false", True
     if not paths:
         return f"{job}: not selected: its paths did not match", False
+    if by_event:
+        return (f"{job}: does not run on this {event} run: {matched}, and output {name}'s own term turns it off for "
+                f"this event"), False
     if event != "pull_request" or carried:
         held = f" and the pull request carries {' and '.join(carried)}" if carried else ""
         return f"::error::{job}: {matched}{held}, and output {name} is false on this {event} run", True
-    return (f"{job}: does not run on this head: {matched} and the pull request does not carry lane:{name}, so "
-            f"changes holds it back; the merge queue runs the suites its own generator selects against its own "
-            f"base, which may be fewer than this head's selection"), False
+    kept = (f"{job}: does not run on this head: {matched} and the pull request does not carry lane:{name}, so "
+            f"changes holds it back")
+    if queue_off:
+        return f"{kept}, and no merge group runs it: output {name}'s own term turns it off there", False
+    return (f"{kept}; the merge queue runs the suites its own generator selects against its own base, which may "
+            f"be fewer than this head's selection"), False
 
 
-def main():
-    event = os.environ.get("GITHUB_EVENT_NAME", "")
-    labels = [str(label) for label in read_json("LABELS", [])]
-    filter_outputs = read_json("FILTER", {})
-    every_job = os.environ.get("EVERY_JOB", "") == "true"
-    widened_names, unknown = widened(os.environ.get("FILTERS_FILE", ""))
-    if unknown:
-        print(f"::error::lane-verdicts.py: {unknown}")
-    document = yaml.safe_load(WORKFLOW.read_text())
-    jobs_of = {}
-    for job, output in json.loads(document["env"]["CI_OK_SELECTED_BY"]).items():
-        jobs_of.setdefault(output, []).append(job)
-    outputs = document["jobs"]["changes"]["outputs"]
-    context = {
+def context_of(event, labels, every_job, filter_outputs):
+    """The context the changes job's outputs are evaluated in: the event, the pull request's labels,
+    the scope step's every_job and the paths filter's outputs."""
+    return {
         "github": {"event_name": event,
                    "event": {"pull_request": {"labels": [{"name": label} for label in labels]}}},
         "steps": {"scope": {"outputs": {"every_job": "true" if every_job else ""}},
                   "filter": {"outputs": filter_outputs}},
     }
-    decided = {}
+
+
+def queue_off(outputs, filter_outputs):
+    """The outputs that read the labels whose own term turns them off on a merge group with these
+    paths verdicts (held_by_event), a merge group carrying no pull request and so no label: the
+    suites no merge group runs. The line of each that a pull request held back says so, here and in
+    ci-ok.sh, rather than that the merge queue runs it."""
+    queued = context_of("merge_group", [], False, filter_outputs)
+    return [name for name in label_readers(outputs) if held_by_event(expression_of(outputs[name]), queued)]
+
+
+def main():
+    document = yaml.safe_load(WORKFLOW.read_text())
+    outputs = document["jobs"]["changes"]["outputs"]
+    filter_outputs = read_json("FILTER", {})
+    if sys.argv[1:] == ["--queue-off"]:
+        try:
+            print(json.dumps(queue_off(outputs, filter_outputs)))
+        except Refused as refusal:
+            print(f"lane-verdicts.py --queue-off cannot read the outputs: {refusal}", file=sys.stderr)
+            return 2
+        return 0
+    if sys.argv[1:]:
+        print(f"usage: lane-verdicts.py [--queue-off], not {' '.join(sys.argv[1:])}", file=sys.stderr)
+        return 2
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    labels = [str(label) for label in read_json("LABELS", [])]
+    every_job = os.environ.get("EVERY_JOB", "") == "true"
+    widened_names, unknown = widened(os.environ.get("FILTERS_FILE", ""))
+    if unknown:
+        print(f"::error::lane-verdicts.py: {unknown}")
+    jobs_of = {}
+    for job, output in json.loads(document["env"]["CI_OK_SELECTED_BY"]).items():
+        jobs_of.setdefault(output, []).append(job)
+    context = context_of(event, labels, every_job, filter_outputs)
+    decided, by_event = {}, {}
     for name in label_readers(outputs):
         try:
-            decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
+            expression = expression_of(outputs[name])
+            decided[name] = text_of(Evaluator(context).evaluate(expression)) == "true"
+            by_event[name] = not decided[name] and held_by_event(expression, context)
         except Refused as refusal:
             print(f"::error::lane-verdicts.py cannot read the output {name}: {refusal}")
             return 1
+    try:
+        no_queue = set(queue_off(outputs, filter_outputs))
+    except Refused as refusal:
+        print(f"::error::lane-verdicts.py cannot read the outputs over a merge group: {refusal}")
+        return 1
     lowered = {label.lower() for label in labels}
     print("What decided each slow suite on this run (the paths filter's log above says only whether its paths "
           "matched):")
@@ -174,7 +254,7 @@ def main():
         carried = [x for x in ("full-ci", f"lane:{name}") if x in lowered]
         text, error = line(", ".join(jobs_of.get(name, [name])), name, runs, event, every_job,
                            None if widened_names is None else ("*" in widened_names or name in widened_names),
-                           filter_outputs.get(name) == "true", carried)
+                           filter_outputs.get(name) == "true", carried, by_event[name], name in no_queue)
         print(text)
         errors += error
     return 1 if errors else 0

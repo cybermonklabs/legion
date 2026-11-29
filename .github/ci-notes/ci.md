@@ -2097,7 +2097,8 @@ decided each slow suite on this run" (`.github/scripts/lane-verdicts.py`) prints
 that reads the pull request's labels, what decided it: whether its paths matched, the label the
 pull request carries, whether the suite runs on this run, and, for one held back, that the merge
 queue runs the suites its own generator selects against its own base, which may be fewer than
-this head's selection. Whether a line says its suite runs is the output's own expression,
+this head's selection, or, for an output whose own term turns it off on a merge group
+(download_retry), that no merge group runs it. Whether a line says its suite runs is the output's own expression,
 evaluated by ci_router_outputs.py's evaluator over what the step is handed, and the reason beside
 it is a fact the step is handed too: that the run selects every job, that the filters file dorny
 read was widened to every path, that the paths matched, or the label carried. Whether a filter was
@@ -2109,9 +2110,15 @@ header only when the first line is none of the other three, since the fail-open 
 generator writes when the engine fails, and on that run the engine may not import. A file that
 cannot be read, a first line in no such form, or a computed header that cannot be checked
 because ci_filter_coverage does not import, is an `::error::`, and each line that would say its
-paths matched says instead that whether its filter was widened is UNKNOWN.
+paths matched says instead that whether its filter was widened is UNKNOWN. An output that is false
+where its paths matched, on an event that reads no label or with its label carried, contradicts
+its line unless its own term for the event decided it: one of its `||` terms,
+`<condition> && 'false'` with a condition that reads the event's name and no other context, the
+first of those terms to hold, as download_retry's does in a merge group, on a dispatch of a branch
+and on an approval's run. Its line then says that term turns it off for this event.
 ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to on pull requests
-with and without a label, a merge group, and dispatches of main and of a branch. It checks that
+with and without a label, a merge group, an approval's run, and dispatches of main and of a branch,
+and on copies of ci.yaml whose output is false with no such term. It checks that
 the step's FILTERS_FILE is the file the paths-filter step reads, feeds the script files the real
 ci-filters-generate.sh wrote (this run's computed filters, its fail-open file, and what it writes
 for a base it cannot read and for a base whose filters differ), and holds each suite's line to
@@ -2331,9 +2338,11 @@ Two workflows make it:
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the `full-ci` term
     of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
-    paths filter's verdict, as on a merge group. ci-router-outputs.test.sh holds a review run's
-    outputs equal to a merge group's for the same paths verdicts. This file's own ci-ok judges
-    that run as `approval / ci-ok`, a name no ruleset reads.
+    paths filter's verdict, as on a merge group; download_retry's own event term holds it off on
+    both (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
+    ci-router-outputs.test.sh holds a review run's outputs equal to a merge group's for the same
+    paths verdicts. This file's own ci-ok judges that run as `approval / ci-ok`, a name no ruleset
+    reads.
   - `ci-ok` is the check main's ruleset reads. GitHub creates the check run of a job with no
     needs when it creates the run, and that of a job with needs only once they have ended: on
     run 45314504563, read at 2026-11-24T02:45:31Z, the `changes` and `pr-title` check runs were
@@ -2482,7 +2491,11 @@ ci-ok.sh names it once more after its verdict, pass or fail, on a line of its ow
 `not run at this head: <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:<output> runs it here only for a need the pull request names)`,
 where `<output>` is the job's own `changes` output, so the line names the one label that runs it
 on a pull request and never `full-ci`
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). The same lines
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). For an output
+whose own term turns it off on a merge group (download_retry), the clause on the merge queue reads
+instead `no merge group runs it, since output <output>'s own term turns it off there`: ci-ok.sh
+asks `.github/scripts/lane-verdicts.py --queue-off` which outputs those are, the reading of
+ci.yaml the changes job's statement step words its own lines by. The same lines
 go to the ci-ok job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside ci-ok, so a green ci-ok
 on a pull request without the label is not read as those jobs passing, whether its reader opens
@@ -4341,14 +4354,17 @@ ci.yaml already calls close to as many unique reusable workflows as
 The `changes` job's three outputs for the download-retry job and its two lanes, download_retry,
 download_retry_sites and download_retry_images, are the only outputs here that read the event
 before the filter: each is 'true' on a run that selects every job (a dispatch of main, a tag or
-`every-job`), and 'false' in a merge group and on a dispatch of a branch, which selects what a
-merge group selects, so neither lane runs there. Why, and why in the outputs rather than in the job's `if:`: the Retries note of
+`every-job`), and 'false' in a merge group, on a dispatch of a branch and on a large pull
+request's approval-time run (`pull_request_review`), the two runs that select what a merge group
+selects, so neither lane runs there. Why, and why in the outputs rather than in the job's `if:`: the Retries note of
 .github/ci-budgets.md. download_retry, the output the job's `if:` tests, is also a slow suite's
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), held
 back on a pull request without the label `full-ci` or `lane:download_retry` as the others are.
-Since no merge group runs it either, a pull request runs it only under one of those two labels,
-and a dispatch only where it selects every job: it is the one held-back job the queue never
-runs, so its result comes only from a labelled pull request or such a dispatch. download_retry_sites and
+Since no merge group runs it either, nor an approval's run, a pull request runs it only under one
+of those two labels, and a dispatch only where it selects every job: it is the one held-back job
+the queue never runs, so its result comes only from a labelled pull request or such a dispatch.
+lane-verdicts.py reads that event term as the output's own verdict, never as a contradiction
+(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). download_retry_sites and
 download_retry_images read no label: they pick which lane of the one job runs, and the job runs
 only where download_retry let it.
 

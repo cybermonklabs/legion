@@ -95,7 +95,10 @@
 # <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
 # generator selects against its own base, which may be fewer than this head's selection, and
 # lane:<output> runs it here only for a need the pull request names)`, naming the job's
-# own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
+# own `changes` output; for an output whose own term turns it off on a merge group (download_retry),
+# which `lane-verdicts.py --queue-off` reads out of ci.yaml, the clause on the merge queue reads
+# instead `no merge group runs it, since output <output>'s own term turns it off there`. The job
+# summary lists those lines apart from the jobs that ran and passed,
 # and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
 # the pull request's page says what a green ci-ok did not run. No job runs in part: each runs all
 # its steps wherever it runs, or its own output skips it, so a success is the whole job's. A run
@@ -153,6 +156,21 @@ if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]
   shutdown=$(jq -R -s 'split("\n") | map(select(. != ""))' <<<"$killed_jobs")
 fi
 
+# The held-back suites no merge group runs: the outputs whose own term turns them off on a merge
+# group, over this run's paths verdicts (`lane-verdicts.py --queue-off`, the reading the changes
+# job's statement step words its own lines by). A not-run line says so of each rather than that
+# the merge queue runs it (ci-ok.jq's queue_runs). Only a pull request holds a job back, so only a
+# pull request's run asks, and a reading that fails is an error, as an input this script cannot
+# read is: the line would otherwise say where a suite runs without knowing.
+queue_off='[]'
+if [ "$EVENT" = pull_request ]; then
+  verdicts=$(jq -c '(.changes.outputs.filter_verdicts | try (fromjson | objects) catch empty) // {}' <<<"$NEEDS")
+  if ! queue_off=$(FILTER=$verdicts "$script_dir/lane-verdicts.py" --queue-off); then
+    echo "::error::lane-verdicts.py --queue-off could not read which held-back suites no merge group runs from .github/workflows/ci.yaml; its error is above"
+    exit 1
+  fi
+fi
+
 # One row per line, tab-separated: `info` and the line to print, `error` and the ::error:: text,
 # `passed` and a job that ended `success`, or `not_run` and the line naming a job a pull request
 # held back. Every job is printed in NEEDS order, after each ALWAYS_RUN job NEEDS lacks and before
@@ -163,7 +181,7 @@ fi
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
-| def selection($job): selection($job; $map; $out; $pr; $event);
+| def selection($job): selection($job; $map; $out; $pr; $event; $queue_off);
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
     if $result == "failure" and killed($job) then "cancelled" else $result end;
@@ -196,7 +214,7 @@ include "ci-ok";
       selection($job) as $s
       | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
         (select($s.gated and $result == "skipped")
-         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
+         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs($map[$job]; $queue_off)), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
         if $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
@@ -215,7 +233,7 @@ include "ci-ok";
 | @tsv
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
-  --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
+  --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" --argjson queue_off "$queue_off" "$program" <<<"$NEEDS")
 
 errors=()
 passed=()

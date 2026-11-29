@@ -345,7 +345,9 @@ check "a pull request with no label: the script exits 0" "$(is "$said_status" 0)
 check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
 check "  and all ${#held[@]} say their paths matched and that they do not run on this head" \
   "$(is "$(lines_with ": does not run on this head: its paths matched and the pull request does not carry lane:")" "${#held[@]}")"
-check "  in the queue's own words" "$(is "$(lines_with "$queue_text")" "${#held[@]}")"
+check "  all but download_retry in the queue's own words" "$(is "$(lines_with "$queue_text")" "$((${#held[@]} - 1))")"
+check "  and download_retry's says no merge group runs it, since its own term turns it off there" \
+  "$(contains "$said" "^download-retry: does not run on this head: its paths matched and the pull request does not carry lane:download_retry, so changes holds it back, and no merge group runs it: output download_retry's own term turns it off there\$")"
 check "  naming no full-ci, which runs nothing a need names" "$(is "$(lines_with 'full-ci')" 0)"
 check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" pull_request --label lane:envoy_go_race
@@ -358,8 +360,18 @@ check "a pull request with full-ci: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --label full-ci)")" "")"
 check "  and all ${#held[@]} run on this head" "$(is "$(lines_with ': runs on this head: ')" "${#held[@]}")"
 statement_of "$ci_yaml" merge_group
-check "a merge group: every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "  and all ${#held[@]} run there" "$(is "$(lines_with ': runs on this merge_group run: its paths matched')" "${#held[@]}")"
+check "a merge group: the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
+check "  and all ${#held[@]} but download_retry run there" \
+  "$(is "$(lines_with ': runs on this merge_group run: its paths matched')" "$((${#held[@]} - 1))")"
+check "  download_retry's line says its own term turns it off, which is no ::error::" \
+  "$(contains "$said" "^download-retry: does not run on this merge_group run: its paths matched, and output download_retry's own term turns it off for this event\$")"
+check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
+statement_of "$ci_yaml" pull_request_review
+check "an approval's run: the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" "$(is "$(lines_hold "$(outputs --event pull_request_review)")" "")"
+check "  and download_retry's line says its own term turns it off there too" \
+  "$(contains "$said" "^download-retry: does not run on this pull_request_review run: its paths matched, and output download_retry's own term turns it off for this event\$")"
 statement_of "$ci_yaml" pull_request --verdicts false
 check "a pull request whose filters say no: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --verdicts false)")" "")"
@@ -435,6 +447,22 @@ broken=$(copy_with "$work/statement-misspelt-label" ci.yaml "'lane:envoy_smoke'"
 statement_of "$broken" pull_request --label lane:envoy_smoke
 check "an output whose label term is misspelt: the line its label then cannot turn on is an ::error::" \
   "$(contains "$said" '^::error::envoy-smoke: its paths matched and the pull request carries lane:envoy_smoke, and output envoy_smoke is false')"
+check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
+# An output false on a merge group whose paths matched is no error only where its own event term
+# decided it: one whose filter read is misspelt has no such term, and one whose deciding term also
+# reads the filter is no term of the event's alone.
+broken=$(copy_with "$work/statement-misspelt-filter" ci.yaml \
+  "steps.filter.outputs.pi_legion || 'false'" "steps.filter.outputs.pi_legio || 'false'")
+statement_of "$broken" merge_group
+check "an output false on a merge group with no term to hold it off: its line is an ::error::" \
+  "$(contains "$said" '^::error::pi-legion: its paths matched, and output pi_legion is false on this merge_group run$')"
+check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
+broken=$(copy_with "$work/statement-term-reads-filter" ci.yaml \
+  "github.event_name == 'pull_request_review') && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:download_retry'))" \
+  "github.event_name == 'pull_request_review') && steps.filter.outputs.download_retry && 'false' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:download_retry'))")
+statement_of "$broken" merge_group
+check "an output held off on a merge group by a term that reads more than the event: its line is an ::error::" \
+  "$(contains "$said" '^::error::download-retry: its paths matched, and output download_retry is false on this merge_group run$')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
 printf 'not json' > "$work/bad-labels"
 said_by=script
@@ -609,8 +637,10 @@ check "a scope step that selects every job beside it: a release's tag then selec
 broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
   "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}" "if: \${{ !steps.scope.outputs.every_job }}")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --verdicts true)
-check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
-  "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
+# A dispatch of a branch leaves the three download-retry outputs off whatever the filters say, as a
+# merge group does, so the copy selects every other output.
+check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting but the three download-retry ones" \
+  "$(is "$(off_of "$got")" "download_retry download_retry_images download_retry_sites ")"
 
 # generate_step_of <workflow> <argument>...: the CI_FILTERS_BASE the filter generation is handed,
 # its env as the runner evaluates it when that step starts.
@@ -1000,7 +1030,9 @@ review_differs() {
 echo "case: an approval's run selects, value for value, what a merge group selects"
 # .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head: the
 # approval-time run of a large pull request is ci.yaml called on pull_request_review, and it
-# must run exactly the slow suites the change's paths select, beside every fast job.
+# must run exactly the slow suites the change's paths select, beside every fast job. Their own
+# event term holds the three download-retry outputs off there, as it does on a merge group
+# (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
 check "every filter yes" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts true)" "")"
 check "every filter no" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts false)" "")"
 mapfile -t half0 < <(verdicts_half 0)
@@ -1022,7 +1054,8 @@ broken=$(copy_with "$work/merge-group-only" ci.yaml \
   "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))" \
   "(github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:pi_legion'))")
 check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
-check "a merge group still turns it on" "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "")"
+check "a merge group still turns it on, and leaves download_retry off, which no merge group runs" \
+  "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "download_retry ")"
 check "an approval's run differs from the merge group's on exactly pi_legion" \
   "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
 
@@ -1035,7 +1068,9 @@ statement_of "$ci_yaml" merge_group --filters-file "$work/fallback.yaml"
 check "filters that fell open (the generator's fail-open file): the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
 check "  and all ${#held[@]} say their filter was widened" \
-  "$(is "$(lines_with ': runs on this merge_group run: its filter was widened to every path')" "${#held[@]}")"
+  "$(is "$(lines_with 'merge_group run: its filter was widened to every path')" "${#held[@]}")"
+check "  and all but download_retry, which its own term turns off, run there" \
+  "$(is "$(lines_with ': runs on this merge_group run: its filter was widened to every path')" "$((${#held[@]} - 1))")"
 
 echo "case: an engine that does not import still has its fail-open file read, and its header is refused"
 # The fail-open file is what the generator writes when the filter engine fails, and then the
@@ -1066,7 +1101,9 @@ statement_of "$engine/.github/workflows/ci.yaml" merge_group --filters-file "$wo
 check "  on its fail-open file the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
 check "  and all ${#held[@]} say their filter was widened" \
-  "$(is "$(lines_with ': runs on this merge_group run: its filter was widened to every path')" "${#held[@]}")"
+  "$(is "$(lines_with 'merge_group run: its filter was widened to every path')" "${#held[@]}")"
+check "  and all but download_retry, which its own term turns off, run there" \
+  "$(is "$(lines_with ': runs on this merge_group run: its filter was widened to every path')" "$((${#held[@]} - 1))")"
 statement_of "$engine/.github/workflows/ci.yaml" pull_request
 check "  on the computed header, which it cannot check, the script exits 1" "$(is "$said_status" 1)"
 check "  with one ::error:: naming the import" \

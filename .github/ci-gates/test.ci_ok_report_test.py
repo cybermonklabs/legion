@@ -22,4 +22,7 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
     (f"{SCRIPTS}/ci-ok.sh", "`.github/scripts/ci-ok-report.sh#verdict` reaches its verdict with it, and ci-ok-report.test.sh's "
                             "verdict helper runs it for the group behind the front of the queue"),
     (f"{SCRIPTS}/ci-ok.jq", "ci-ok.sh's program includes it"),
+    (f"{SCRIPTS}/lane-verdicts.py", "ci-ok.sh runs it from its own directory with --queue-off on a pull request's run, "
+                                    "for the held-back suites no merge group runs"),
+    (f"{SCRIPTS}/ci_router_outputs.py", "lane-verdicts.py imports it for the evaluator its --queue-off reading runs through"),
 ])
