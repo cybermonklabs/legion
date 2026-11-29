@@ -484,11 +484,13 @@ async function seedDecision(): Promise<{
 }
 
 // R8: a decision's row takes a caret, and its words are its heading and the paragraph under it,
-// so a press on a word of that paragraph opens its editor with the caret in that word, where the
-// press landed, and a letter typed goes in there and is stored there; it is then taken out again.
+// but its editor edits the heading's block alone, as Enter does (the editor's one-block hold,
+// `node-caret.ts`'s `keepsToBlock`). So a press on a word of that paragraph opens the heading's
+// editor with the caret at the end of the heading, the place in that block nearest the press, and
+// a letter typed goes in there and is stored there; it is then taken out again.
 // SLOW(>=2s): an issue seeded with a spec and a decisions document, one load of the page read
 // once it has gone quiet, and one press followed by a letter typed, stored and taken out again.
-test("a press on the words under a decision's heading puts the caret where it lands @phone", async ({
+test("a press on the words under a decision's heading puts the caret at the end of the heading @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -514,7 +516,8 @@ test("a press on the words under a decision's heading puts the caret where it la
       "the decision's row does not draw the paragraph under its heading"
     ).toContainText(DECISION.pressed.words);
 
-    const { at, word, words } = DECISION.pressed;
+    const { at, word } = DECISION.pressed;
+    const last = DECISION.heading.slice(DECISION.heading.lastIndexOf(" ") + 1);
     const before = await storedMarkdown(seeded.decisionsArtifactId);
     await pressAt(page, await wordPoint(page, decision, DECISION.pressed, "decision"), phone);
     await expect
@@ -522,15 +525,16 @@ test("a press on the words under a decision's heading puts the caret where it la
       .toBe(true);
     await expect
       .poll(() => caretWord(page, "selection"), {
-        message: `a press ${at} characters into "${word}" under the decision's heading put the caret elsewhere`,
+        message: `a press ${at} characters into "${word}" under the decision's heading did not put the caret at the end of the heading`,
       })
-      .toEqual({ offset: at, word });
+      .toEqual({ offset: last.length, word: last });
     await page.keyboard.type(TYPED);
     await expect
       .poll(() => storedMarkdown(seeded.decisionsArtifactId), {
-        message: "the letter typed in the decision was not stored where the press landed",
+        message:
+          "the letter typed after the press was not stored at the end of the decision's heading",
       })
-      .toContain(words.replace(word, `${word.slice(0, at)}${TYPED}${word.slice(at)}`));
+      .toContain(`## ${DECISION.heading}${TYPED}\n`);
     await page.keyboard.press("Backspace");
     await expect
       .poll(() => storedMarkdown(seeded.decisionsArtifactId), {
