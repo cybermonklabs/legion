@@ -208,6 +208,12 @@ export interface ProofDocumentProps {
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
   onAskAnswered?(askId: string): void;
+  /** Called each time the document's landing on the block a `#b-` address names
+   *  (`followBlockHash`) has scrolled to that block and pulsed it, with the editor and the
+   *  block's whole id. The landing moves no focus, which is what a link into a document wants on a
+   *  document's own page; a host that wants the focus on the block as well - the new issue page's
+   *  opened document (part N's R6) - moves it here. */
+  onBlockLanded?(handle: EditorHandle, blockId: string): void;
   /** Called with this document's live editor as the document makes it, and with `undefined` as
    *  it tears that editor down: a host that acts on the editor's view itself - a row of an
    *  issue's outline holds every edit of it to the row's own block (`issue-page/node-caret.ts`) -
@@ -274,6 +280,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onBlockLanded,
   onEditorHandle,
   onToolbarChange,
   onUnavailable,
@@ -310,6 +317,9 @@ export function ProofDocument({
   // re-renders reopens nothing.
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  // The host's focus on the block a landing reached, read through a ref for the same reason.
+  const onBlockLandedRef = useRef(onBlockLanded);
+  onBlockLandedRef.current = onBlockLanded;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   // Whoever waits for this browser's edits of this document to reach the server
@@ -613,6 +623,7 @@ export function ProofDocument({
           window.history.replaceState(null, "", linkHash);
         }
         handle.focusBlock(whole);
+        onBlockLandedRef.current?.(handle, whole);
       };
       // The re-run lands only while the hash still names this block.
       focusInEditor(focusLinked, () => {

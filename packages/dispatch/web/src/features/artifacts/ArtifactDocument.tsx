@@ -6,6 +6,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, IDCandidate } from "../../api/types";
 import type { EventFreshness } from "../../hooks/useIsHuman";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
+import type { EditorHandle } from "../doc/editor";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
@@ -106,6 +107,7 @@ export function ArtifactDocument({
   highlightTerm,
   isClosed,
   owner,
+  onBlockLanded,
   onToolbarChange,
   onVersionChange,
   showDiff,
@@ -121,6 +123,9 @@ export function ArtifactDocument({
   highlightTerm?: string;
   isClosed: boolean;
   owner: MarginOwner;
+  /** Called as the document's landing on the block a `#b-` address names reaches that block
+   *  (`ProofDocument`'s `onBlockLanded`): where the host puts the focus on it. */
+  onBlockLanded?(handle: EditorHandle, blockId: string): void;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
@@ -204,6 +209,7 @@ export function ArtifactDocument({
         highlight={highlight}
         highlightTerm={highlightTerm}
         isClosed={isClosed}
+        onBlockLanded={onBlockLanded}
         onToolbarChange={onToolbarChange}
         owner={owner}
         showDiff={showDiff}

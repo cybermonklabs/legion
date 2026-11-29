@@ -73,6 +73,29 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
 }
 
 /**
+ * Puts the focus on `blockId`'s block of the editor whose editable is `editable`, where an
+ * address's landing has just scrolled that block into view (part N's R6): the editable takes the
+ * focus with no scroll, so the block stays where the landing put it, and its selection goes to
+ * the block's first place (`firstPlace`), which the editor takes as its own at once
+ * (`selectInEditor`). The block's own element takes no focus: the editor draws a block again when
+ * an attribute of its element changes, and a tab index is one. An editor that takes no typing - a
+ * closed issue's document, or one its room admitted read-only - draws its editable with
+ * `contenteditable="false"`, which takes no focus of its own, so it is given a tab index for this
+ * focus, out of the Tab order, and drops it as the focus leaves it: an editable that takes typing
+ * again is a Tab stop again. An editor that draws no such block is left as it is.
+ */
+export function focusInBlock(editable: HTMLElement, blockId: string): void {
+  const block = blockIn(editable, blockId);
+  if (block === null) return;
+  if (!editable.isContentEditable && !editable.hasAttribute("tabindex")) {
+    editable.tabIndex = -1;
+    editable.addEventListener("blur", () => editable.removeAttribute("tabindex"), { once: true });
+  }
+  editable.focus({ preventScroll: true });
+  selectInEditor(firstPlace(block));
+}
+
+/**
  * Puts the selection from `anchor` to `focus` in the editor holding the focus, and has the
  * editor take it as its own at once. The editor reads a selection put in it only once the
  * browser reports the change - its observer listens for the document's `selectionchange`

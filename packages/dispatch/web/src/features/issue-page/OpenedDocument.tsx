@@ -11,6 +11,7 @@ import { ArtifactRoutePanel } from "./ArtifactRoutePanel";
 import { backToDocuments, useFollowWayBack } from "./document-address";
 import { DocumentStage, useDocumentStage } from "./document-stage";
 import { type FocusFallback, type FocusLoss, useFocusKeeper } from "./focus-keeper";
+import { focusInBlock } from "./node-caret";
 import { pageChrome } from "./page-structure";
 import { blockAttributeLabel, CONTROL_LABELS, nodeTypeName } from "./page-words";
 import { EditorBox } from "./StagedDocument";
@@ -181,7 +182,10 @@ export function OpenedDocument({
  * in this box. `StagedDocument` is a row's editor, with no landing, version or search term of
  * its own, so the document an address opens is drawn as `ArtifactDocument` draws one: on the
  * item the address names, marked, at the version it pins, with the words it searches for
- * marked, in the box a row's editor scrolls in (`EditorBox`).
+ * marked, in the box a row's editor scrolls in (`EditorBox`). Where the address names a block,
+ * the document's landing scrolls to it and pulses it, and the focus goes to it then (part N's R6,
+ * decision 449): the editor takes the focus with its caret at the start of the block, with no
+ * scroll (`focusInBlock`).
  */
 function OpenedEditor({
   artifact,
@@ -222,6 +226,7 @@ function OpenedEditor({
             freshness={EVENT_FRESH}
             highlightTerm={highlightTerm}
             isClosed={isClosed}
+            onBlockLanded={(handle, blockId) => focusInBlock(handle.view.dom, blockId)}
             onToolbarChange={onToolbarChange}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
