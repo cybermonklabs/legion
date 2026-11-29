@@ -1,8 +1,7 @@
 // results_ci_at_named_head_test.go holds GET /api/v1/issues/{key}/results?at= to the --at clause of
 // R8 of dispatch://INFRA-4303/spec (approved v3): "Where `--at` names the head of an open or merged
-// pull request of the issue, that head is the one whose CI run the check reads" (ciHeadsOf). The
-// first cases are red at main ac9e87136e, where the read takes the open pull request of the
-// highest number whatever commit the reader named. It also holds the heads both kinds of read
+// pull request of the issue, that head is the one whose CI run the check reads" (ciHeadsOf), which
+// is also the only head GitHub is asked about. It also holds the heads both kinds of read
 // take from one walk (headsOf), and the check's own read at a named commit that heads a pull
 // request in each of two repositories (ownCI).
 package api
@@ -19,8 +18,10 @@ import (
 // TestCIResultAtANamedHeadIsReadAtThatHead: #70 is at H1, where go-checks passed, and #71 is open
 // at H2, where it failed. A read with ?at=H1 names #70's head, so the check's own CI read is H1's
 // and names the result H1's run derived, no result derived at H2 is the check's, and a pass
-// stands. R8 names the head of a merged pull request as it names an open one's, so the case runs
-// with #70 open and with #70 merged at its final head H1 beside the open #71.
+// stands. GitHub is asked once about H1 and nothing about #71's head, the head the read did not
+// name, whose failed run would take the pass away. R8 names the head of a merged pull request as
+// it names an open one's, so the case runs with #70 open and with #70 merged at its final head H1
+// beside the open #71.
 func TestCIResultAtANamedHeadIsReadAtThatHead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -49,35 +50,13 @@ func TestCIResultAtANamedHeadIsReadAtThatHead(t *testing.T) {
 			if read.PassStands.Answer != "yes" {
 				t.Errorf("%s: c1 read at ?at=H1: pass_stands %q (%q), want yes", row.name, read.PassStands.Answer, read.PassStands.Reason)
 			}
+			if asked := rig.github.requests("acme/widgets", ciEachHeadH2); asked != 0 {
+				t.Errorf("%s: the read at ?at=H1 asked GitHub %d times about #71's head at H2, want nothing", row.name, asked)
+			}
+			if asked := rig.github.requests("acme/widgets", ciEachHeadH1); asked != 1 {
+				t.Errorf("%s: the read at ?at=H1 asked GitHub %d times about #70's head at H1, want once", row.name, asked)
+			}
 		})
-	}
-}
-
-// TestANamedHeadIsReadWhileAnotherOpenHeadIsAskedNothingOf: the clause of R8 that the named head
-// is the only head read, over the route. #5 is open at H1, where go-checks passed, and #9, the
-// open pull request of the higher number, is open at H2, where the run was cancelled. A read with
-// ?at=H1 takes #5's head alone: c1 reads yes from #5's run, and GitHub is asked nothing about #9's
-// head, whose cancelled run derives no result and would take the pass away.
-func TestANamedHeadIsReadWhileAnotherOpenHeadIsAskedNothingOf(t *testing.T) {
-	t.Parallel()
-	rig := newCIRepositoryRig(t)
-	rig.write("acme/widgets", 5, ciEachHeadH1)
-	rig.write("acme/widgets", 9, ciEachHeadH2)
-	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(63, "go-checks", "success"))
-	rig.github.set("acme/widgets", ciEachHeadH2, completedRun(64, "go-checks", "cancelled"))
-	read := rig.readAt(t, ciEachHeadH1)
-
-	ciReadWants(t, "c1's own read at ?at=H1, #5's head, beside #9's cancelled run at H2", read.CI,
-		map[string]any{"state": "pass", "case": "success", "commit": ciEachHeadH1, "repo": "acme/widgets", "result": "ci-run:63"})
-	if read.PassStands.Answer != "yes" {
-		t.Errorf("?at=H1, #5's head whose run passed, beside #9 at H2 whose run was cancelled: pass_stands %q (%q), want yes",
-			read.PassStands.Answer, read.PassStands.Reason)
-	}
-	if asked := rig.github.requests("acme/widgets", ciEachHeadH2); asked != 0 {
-		t.Errorf("the read at ?at=H1 asked GitHub %d times about #9's head at H2, want nothing", asked)
-	}
-	if asked := rig.github.requests("acme/widgets", ciEachHeadH1); asked != 1 {
-		t.Errorf("the read at ?at=H1 asked GitHub %d times about #5's head at H1, want once", asked)
 	}
 }
 

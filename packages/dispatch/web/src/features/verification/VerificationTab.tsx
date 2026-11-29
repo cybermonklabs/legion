@@ -1,6 +1,7 @@
 import {
   derivedResult,
   mergedPullRequestsWords,
+  passFromWords,
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
@@ -360,16 +361,14 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
 }
 
 /** One check of the Verification document. Its head line's groups, in this order: its standing
- *  (whether its pass stands, and from which roles, and from a session with no role of the issue
- *  where the server says the pass of one stands), then its words; when the line is too narrow
+ *  (whether its pass stands, and from whom, which is the list the head rows and `dispatch
+ *  results` name them from: each role, then a session with no role of the issue where the server
+ *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
-  const from = [
-    ...(check.pass_stands.roles ?? []),
-    ...(check.pass_stands.no_role === true ? ["a session with no role"] : []),
-  ];
+  const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
   return (
     <li
@@ -385,12 +384,12 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           >
             {PASS_STANDS_LABELS[stands]}
           </span>
-          {from.length === 0 ? null : (
+          {from === "" ? null : (
             <span
               className={`text-sm ${textMutedOnSurface}`}
               data-testid="verification-check-roles"
             >
-              from {from.join(", ")}
+              {from}
             </span>
           )}
         </span>
