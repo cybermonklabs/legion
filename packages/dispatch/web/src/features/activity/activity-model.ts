@@ -151,15 +151,15 @@ function describe(
             ];
       }
       if (event.payload.reply_to !== null) return "replied to a comment";
-      // A comment on the issue itself names no document (its `artifact_name` is ""). One on a
-      // document names it, and quotes the document's own words where the comment was left, shown
-      // as the characters they are: the reading list's `anchor-quote`
-      // (`DISPATCH_READING_SURFACES`). A comment that chose none of its document's words quotes
-      // nothing.
+      // A comment on the issue itself names no document (its `artifact_name` is ""), and one on a
+      // document that chose none of its words quotes nothing.
       const artifact = event.payload.artifact_name;
       const quote = event.payload.anchor?.quote ?? "";
       if (artifact === "") return "commented";
-      return quote === "" ? `commented on ${artifact}` : `commented on ${artifact}: “${quote}”`;
+      if (quote === "") return `commented on ${artifact}`;
+      // The quote is the document's own words where the comment was left, shown as the
+      // characters they are: the reading list's `anchor-quote` (`DISPATCH_READING_SURFACES`).
+      return `commented on ${artifact}: “${quote}”`;
     }
     case "comment.answered":
       return "answered a comment";
