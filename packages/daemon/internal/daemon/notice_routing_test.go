@@ -17,11 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
@@ -596,6 +598,81 @@ func TestTheOrderOfNoticesHoldsForEachRecipient(t *testing.T) {
 	if got, want := topics(), []string{architectTopic(t, "LEGION-2"), architectTopic(t, "LEGION-1")}; !slices.Equal(got, want) || outboxRows(t, pool) != 0 {
 		t.Fatalf("after the named claim's ready: delivered to %v with %d rows left, want %v and none left", got, outboxRows(t, pool), want)
 	}
+}
+
+// A claim's ready releases the notices waiting for it, whichever claim a notice goes to
+// (record.NoticeGoesTo): the ready route's hook (workflowRuntime.claimReady) records the claim of
+// a task's sub-owner as it records an architect's, and the release loop (releaseReadied) makes the
+// notice that names that claim (record.Notice.To) due. A notice of LEGION-3 to the sub-owner of
+// its task f waits for a later attempt, and so does a notice of the root's for its architect. The
+// sub-owner's ready releases its own notice and leaves the architect's waiting; the architect's
+// ready then releases the architect's.
+//
+// The control is a claimReady that records an architect's claim alone, by its role: the hook then
+// records nothing for the sub-owner, and its notice is never released.
+func TestAReadySubOwnerReleasesTheNoticesWaitingForIt(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architect := architectClaim(t, sup, "LEGION-1", supervise.StateRegistered)
+	subOwner, err := claim.AgentToken("legion", "LEGION-3", stepplan.SubOwnerAgent("f"))
+	if err != nil {
+		t.Fatalf("the claim token of the sub-owner of task f of LEGION-3: %v", err)
+	}
+	later := time.Now().Add(noticeReholdDelays[1])
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap", Resends: 1, To: subOwner}, later))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Resends: 1}, later))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
+	w := &workflowRuntime{outbox: runner, log: quietLogger(), readied: newWakeSet[claim.Token]()}
+	// due is whether the notice of each issue is due now.
+	due := func() map[string]bool {
+		t.Helper()
+		rows, err := pool.Query(context.Background(), "select issue, next_at <= $1 from outbox where "+notStateRows, time.Now())
+		if err != nil {
+			t.Fatalf("read the waiting notices: %v", err)
+		}
+		defer rows.Close()
+		got := map[string]bool{}
+		for rows.Next() {
+			var issue string
+			var dueNow bool
+			if err := rows.Scan(&issue, &dueNow); err != nil {
+				t.Fatalf("scan a waiting notice: %v", err)
+			}
+			got[issue] = dueNow
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the waiting notices: %v", err)
+		}
+		return got
+	}
+	if got := due(); len(got) != 2 || got["LEGION-3"] || got["LEGION-1"] {
+		t.Fatalf("before any ready, notices due %v; want the sub-owner's and the architect's both waiting", got)
+	}
+
+	w.claimReady(supervise.Claim{Token: subOwner, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RoleSubOwner})
+	if waiting := w.readied.waiting(); waiting != 1 {
+		t.Fatalf("the ready hook recorded %d claims for the sub-owner's ready, want its claim", waiting)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		w.releaseReadied(ctx)
+		close(stopped)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	testwait.Eventually(t, "the sub-owner's ready released the notice that names its claim", func() bool { return due()["LEGION-3"] })
+	if due()["LEGION-1"] {
+		t.Fatalf("the sub-owner's ready released the architect's notice too, want it still waiting for the architect")
+	}
+
+	w.claimReady(supervise.Claim{Token: architect, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect})
+	testwait.Eventually(t, "the architect's ready released the architect's notice", func() bool { return due()["LEGION-1"] })
 }
 
 // A sub-architect the workflow suspended (a person moved its child out of the workflow) is not

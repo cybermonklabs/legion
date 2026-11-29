@@ -349,8 +349,8 @@ type workflowRuntime struct {
 	// opens the runtime on its own context (openWorkflow), which the stop ends; a runtime a test
 	// builds by hand holds none.
 	stopped context.Context
-	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
-	// released yet.
+	// readied is the claims a notice goes to (record.NoticeGoesTo) that claimReady recorded ready,
+	// whose waiting notices releaseReadied has not released yet.
 	readied *wakeSet[claim.Token]
 	// handedOff is each issue whose agent's handoff the API recorded (handoffCompleted) that
 	// readHandedOff has not read the pull request of yet, which is what makes a second completion
@@ -420,7 +420,7 @@ type workflowRuntime struct {
 	ownsTransport bool
 }
 
-// readyReleaseTimeout bounds one release of ready architects' waiting notices
+// readyReleaseTimeout bounds one release of ready claims' waiting notices
 // (outbox.releaseWaiting): a read of a project's waiting notices and their trees, then one update,
 // each well under a second. A release that runs this long holds a database that stopped answering;
 // it is logged, and the notices it would have released still go on their schedule.
@@ -3366,12 +3366,14 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 	return err
 }
 
-// claimReady records an architect whose claim is ready, for releaseReadied to release the notices
-// waiting for a later attempt that it owns (outbox.releaseWaiting): a relaunched architect is told
-// what it missed at once, ahead of what follows. The ready route calls it before it answers the
-// agent, so it only records the claim and wakes the release.
+// claimReady records a claim that a notice goes to (record.NoticeGoesTo: an architect's, or a
+// task's sub-owner's) whose ready the claim took, for releaseReadied to release the notices
+// waiting for a later attempt that go to it (outbox.releaseWaiting): a relaunched architect or
+// sub-owner is told what it missed at once, ahead of what follows. A claim no notice goes to has
+// none waiting. The ready route calls it before it answers the agent, so it only records the claim
+// and wakes the release.
 func (w *workflowRuntime) claimReady(c supervise.Claim) {
-	if c.Role != claim.RoleArchitect {
+	if !record.NoticeGoesTo(c.Token) {
 		return
 	}
 	w.readied.add(c.Token)
@@ -3601,22 +3603,22 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-// releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady
-// recorded: each wake takes every architect recorded since the last one, in one release.
+// releaseReadied releases, until ctx ends, the waiting notices of the claims claimReady recorded:
+// each wake takes every claim recorded since the last one, in one release.
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 	for {
-		architects, ok := w.readied.take(ctx)
+		claims, ok := w.readied.take(ctx)
 		if !ok {
 			return
 		}
-		if len(architects) == 0 {
+		if len(claims) == 0 {
 			continue
 		}
 		release, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
-		err := w.outbox.releaseWaiting(release, architects...)
+		err := w.outbox.releaseWaiting(release, claims...)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			w.log.Error("release the notices waiting for ready architects", "architects", architects, "error", err)
+			w.log.Error("release the notices waiting for ready claims", "claims", claims, "error", err)
 		}
 	}
 }

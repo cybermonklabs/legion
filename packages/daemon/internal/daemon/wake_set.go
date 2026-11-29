@@ -15,7 +15,7 @@ import (
 // key recorded twice before the taker reaches it is one piece of work rather than two, which is
 // what makes a second handoff of the same issue one read and a second fact one ladder.
 //
-// Three readers have one each: the architects whose waiting notices are released
+// Three readers have one each: the claims whose waiting notices are released
 // (workflowRuntime.readied), the issues whose pull request is read after a handoff (handedOff),
 // and the issues GitHub's merge state is read for (mergeStates).
 type wakeSet[K cmp.Ordered] struct {
