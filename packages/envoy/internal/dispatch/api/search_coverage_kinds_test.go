@@ -40,8 +40,8 @@ func windowsUnder(t *testing.T, database *store.Store, kind, owner string) int64
 
 // A write of each kind the index holds - an issue, and a document, a comment, an ask and a
 // message - is returned by a search of its own words as soon as the write and the block-index
-// tick have returned, which is inside the sixty seconds a search allows, and the blocks of the
-// document, the comment, the ask and the message are indexed as windows under them by then
+// tick have returned, which is inside the sixty seconds the index is held to, and the blocks of
+// the document, the comment, the ask and the message are indexed as windows under them by then
 // (requireIndexed, one read each).
 func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 	t.Parallel()
