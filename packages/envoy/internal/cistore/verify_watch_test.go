@@ -99,8 +99,9 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 
 // A watcher that ended is made again by a listing on the writer's connection: the first attempt at
 // once, each later one after the backoff (5 s, then 10 s, then 20 s), a listing between attempts
-// refused with when the next is due. Once a listing has found the copy following again, the next
-// end is made again at once, not at the backoff's next wait.
+// refused with when the next is due. Once a listing has found the copy following again, the backoff
+// starts again: the next end is made again at once, and the attempt after it 5 s later, not at the
+// backoff's next wait.
 func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 	url := testnats.URL(t)
 	conn, cleanup := connectNATS(t)
@@ -171,4 +172,6 @@ func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 	})
 	ended(second)
 	expect(secondKV, 36*time.Second, attempted)
+	expect(secondKV, 40*time.Second, heldBack)
+	expect(secondKV, 41*time.Second, attempted)
 }

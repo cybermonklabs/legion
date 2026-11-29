@@ -67,18 +67,12 @@ type VerifyWatch struct {
 	// read swept every request it did not deliver.
 	requests kvwatch.Copy[contracts.CIVerifyRequest]
 	stream   time.Time
-	// repairs counts the attempts to make the watcher again since a listing last found the copy
-	// following, and repairAt is when the next may be made (repair); a listing that finds the copy
-	// following zeroes both.
 	repairs  int
 	repairAt time.Time
 	// now is the clock repair times its attempts by, time.Now when nil: a test moves its own.
 	now func() time.Time
 }
 
-// verifyRereads is how long the watch waits before each walk of the bucket it makes again while it
-// does not follow it: the watcher's re-reads (kvwatch.WithRereadBackoff) and a listing's repairs
-// (repair) alike.
 var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
 
 // verifyStaleBound is how long reads of the bucket's stream may fail without a break before the
@@ -86,23 +80,20 @@ var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute
 // minutes. A walk after the outage would cost more than the resume nats.go makes of its ordered
 // consumer, which starts later in the stream, so an outage shorter than this bound costs no walk
 // from the stale bound. The cost: while those reads fail, for up to this bound, listings are served
-// from a copy nothing can confirm. It can miss a request written since its last delivery, which
-// waits for the delivery or for the listener's next request, and list one already answered, which
-// costs a GitHub read whose MarkVerified changes nothing. A bucket created again in that time is
-// found only once a read answers; meanwhile a request the copy lists carries the identity of the
-// stream its last complete read read, and MarkVerified refuses an answer of any other stream, so no
-// answer reaches the wrong stream.
+// from a copy nothing can confirm. It can list a request already answered, which costs a GitHub
+// read whose MarkVerified changes nothing, and miss one written since its last delivery: that
+// request, and every later one the listener writes, is listed only once a delivery brings it. A
+// bucket created again in that time is found only once a read answers; meanwhile a request the copy
+// lists carries the identity of the stream its last complete read read, and MarkVerified refuses an
+// answer of any other stream. An answer whose write lands in a bucket created again after
+// MarkVerified read its stream carries the old stream's identity there, which the listener's
+// ClaimStillHeld refuses, so no answer authorizes a settlement in a stream it was not read in.
 const verifyStaleBound = 30 * time.Minute
 
-// errVerifyWatchEnded is a listing's refusal once the process has ended its watch (End).
 var errVerifyWatchEnded = errors.New("cistore: the watch of the verify requests has ended")
 
-// errVerifyWatchBehind is a listing's refusal while the watch does not follow its bucket: a read of
-// the bucket whole is under way or armed, after one of the events VerifyWatch names.
 var errVerifyWatchBehind = errors.New("cistore: the watch of the verify requests is reading them again, and does not follow the bucket yet")
 
-// errVerifyWatchDown is a listing's refusal while the watcher has ended, or its copy needs a read
-// nothing has begun, and the backoff holds back the next attempt to make it again (repair).
 var errVerifyWatchDown = errors.New("cistore: the watch of the verify requests does not follow the bucket")
 
 // NewVerifyWatch returns the watch of the verify requests a process keeps, which watches nothing
@@ -188,8 +179,6 @@ func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv b
 	return nil
 }
 
-// watcherOn is the watch's watcher, which it makes on kv and starts when no listing has made one
-// yet.
 func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -237,7 +226,6 @@ func (v *VerifyWatch) End(ctx context.Context) {
 // type's, so nothing but the watcher calls them.
 type verifyCache struct{ v *VerifyWatch }
 
-// BeginRead starts a read of the verify keys (kvwatch.Copy.BeginRead). Every request stays.
 func (c verifyCache) BeginRead(read kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
@@ -258,8 +246,6 @@ func (c verifyCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every request the read found no evidence of, and takes the read's stream as
-// the one every request the copy now holds was read in.
 func (c verifyCache) CompleteRead(read kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()

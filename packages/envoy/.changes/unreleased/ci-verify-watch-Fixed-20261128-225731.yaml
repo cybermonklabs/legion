@@ -15,8 +15,9 @@ body: |-
   reads of the stream failing without a break for 30 minutes; and a read of the stream answered
   "stream not found" for the stream the watch reads. The watcher's own re-reads wait a backoff of
   5 seconds, doubled up to 2 minutes and started again once a read completes
-  (`kvwatch.WithRereadBackoff`, which the listener's caches do not set); a listing makes an ended
-  watcher again at once, then after the same backoff. So a hub that stalls or flaps costs each
+  (`kvwatch.WithRereadBackoff`, which the listener's caches do not set); a listing makes the
+  watcher again when it ended, or when a read of the stream was answered "stream not found", by a
+  backoff of its own: at once, then after the same waits. So a hub that stalls or flaps costs each
   process at most one walk every 2 minutes once the backoff has reached its cap, starting from
   5 seconds again after each read that completes. After a NATS reconnect, nats.go makes the
   watch's consumer again from the record after the last verify record it delivered, and the server
