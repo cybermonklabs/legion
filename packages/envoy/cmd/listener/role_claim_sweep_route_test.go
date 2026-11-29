@@ -78,7 +78,7 @@ const (
 	// not: a sweep that calls the bucket once per key cannot answer 5,004 keys inside the route's
 	// 3.5 s budget, and one that calls it twice per role held answers in four of these delays.
 	// The degraded case below reads the same delay the other way round: its scan sends no call
-	// per key, so it pays two of these delays over its 2,002 claims, where a read per key would
+	// per key, so it pays three of these delays over its 2,002 claims, where a read per key would
 	// pay one for each claim the scan delivered, which it counts.
 	sweepRouteCallDelay = 10 * time.Millisecond
 )
@@ -325,7 +325,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(testCase.method, testCase.path, strings.NewReader(testCase.body))
 			// The elapsed time is the verdict below on the route's production budget
-			// (sendRequestBudget), kept as it is.
+			// (sendRequestBudget).
 			started := time.Now()
 			mux.ServeHTTP(recorder, request)
 			elapsed := time.Since(started)

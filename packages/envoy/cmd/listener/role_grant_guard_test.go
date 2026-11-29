@@ -210,6 +210,35 @@ func (r *grantGuardRig) storedClaim(t *testing.T, role string) store.RoleClaim {
 // (roleClaimLiveWindow).
 func (r *grantGuardRig) liveWindow() time.Duration { return roleClaimLiveWindow(r.deps) }
 
+// ageClaim stamps role's claim as claimed and renewed age before the rig's own clock (r.clock),
+// the clock the registry judges the claim's age on, as ageRoleClaim does on the wall clock. A stamp
+// read off the wall clock would look younger to the rig's clock the longer the row ran before it,
+// so a verdict on the claim's age would turn on how long a loaded machine took to get there.
+func (r *grantGuardRig) ageClaim(t *testing.T, role string, age time.Duration) {
+	t.Helper()
+	roles, err := r.deps.client.JS().KeyValue(bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatalf("open the role bucket: %v", err)
+	}
+	entry, err := roles.Get(role)
+	if err != nil {
+		t.Fatalf("read %s's claim: %v", role, err)
+	}
+	claim, err := store.DecodeRoleClaim(entry.Value())
+	if err != nil {
+		t.Fatalf("decode %s's claim: %v", role, err)
+	}
+	aged := r.clock.Now().Add(-age).UnixMilli()
+	claim.ClaimedAt, claim.RenewedAt = aged, aged
+	record, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatalf("encode %s's aged claim: %v", role, err)
+	}
+	if _, err := roles.Update(role, record, entry.Revision()); err != nil {
+		t.Fatalf("store %s's aged claim: %v", role, err)
+	}
+}
+
 // failRenewal has holder's process register while every read of the role bucket's records fails,
 // so the registration's renewal of role's claim fails and is recorded, then lets the reads answer
 // again, so the route's own read of the claim answers. It returns the failure recorded.
@@ -340,7 +369,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
 		rig.failRenewal(t, holder, role)
-		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		rig.ageClaim(t, role, 2*rig.liveWindow())
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, true)
 
 		recorder := rig.claim(t, holder, role, secondProcess)
@@ -357,7 +386,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		const role = "guard-repair-late"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
-		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		rig.ageClaim(t, role, 2*rig.liveWindow())
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
 		rig.clock.Advance(completed.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, false, false)
@@ -373,7 +402,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		const role = "guard-never-read"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
-		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		rig.ageClaim(t, role, 2*rig.liveWindow())
 		restarted := unreadRegistry(t, rig.client, rig.clock)
 		restartedDeps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions}))
 		holdDeliveryBounds(restartedDeps.delivery)
@@ -414,7 +443,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		}
 		// The holder stops again after the renewal that landed, which is all that stands between
 		// the second process and the role once the record no longer refuses it.
-		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		rig.ageClaim(t, role, 2*rig.liveWindow())
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, false)
 
 		recorder := rig.claim(t, holder, role, secondProcess)
@@ -430,7 +459,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		const role = "guard-view-refusing"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
-		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		rig.ageClaim(t, role, 2*rig.liveWindow())
 		refuseRoleClaimView(t, rig.deps.registry)
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), false, true, false)
 
@@ -448,7 +477,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		const role = "guard-control"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
-		ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+		rig.ageClaim(t, role, 2*rig.liveWindow())
 		// The clock stands where case two's does, past the bound from the start's read, and a
 		// scheduled read completes there: the read's age is all that told the two apart.
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
@@ -527,7 +556,7 @@ func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *
 
 	// The process before it stopped: nobody renews the claim, and this listener's own renewal of
 	// it failed inside the live window, so the guard cannot vouch that it stopped.
-	ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+	rig.ageClaim(t, role, 2*rig.liveWindow())
 	requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, true)
 
 	guarded := rig.claim(t, holder, role, secondProcess)
@@ -579,7 +608,7 @@ func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailu
 	rig.seed(t, holder, role)
 	failed := rig.failRenewal(t, holder, role).At
 	// The process that holds the claim stops: nothing renews the claim from here on.
-	ageRoleClaim(t, rig.deps, role, 2*rig.liveWindow())
+	rig.ageClaim(t, role, 2*rig.liveWindow())
 	window := rig.liveWindow()
 	ends := failed.Add(window)
 	arm := fmt.Sprintf("role %s's renewal for %s failed on this listener at %s", role, holder, failed.UTC().Format(time.RFC3339))

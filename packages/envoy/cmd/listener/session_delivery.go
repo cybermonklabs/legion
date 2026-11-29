@@ -207,8 +207,8 @@ type sessionDelivery struct {
 	// (registrationCallBudgetOr in consumerFor), a session's delete (deleteConsumer) and a fenced
 	// filter write (storedFilterWrite), each sessionConsumerCallTimeout unless a test set a
 	// registration's. It is nil in production and clk reads it as clock.Real then; a test hands a
-	// clocktest.Fake here (holdRigDeliveryBounds, or a row's own), so how long a loaded machine
-	// takes over those calls is not what answers them.
+	// clocktest.Fake here (holdRouteBounds, or a rig's own), so how long a loaded machine takes over
+	// those calls is not what answers them.
 	clock clock.Clock
 	// beforeRegister runs at the top of each register call, before the session's lock is taken and
 	// the consumer's filter set; nil unless a test sets it. The window between a registration's

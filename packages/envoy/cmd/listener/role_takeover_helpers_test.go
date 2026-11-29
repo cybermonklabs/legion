@@ -631,14 +631,14 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 }
 
 // holdRouteBounds puts d's /v1 routes on a clocktest.Held fake that nothing moves
-// (listenerDeps.clock), and a registration's consumer calls with them (sessionDelivery.clock), as
-// knownSessionRig.stillClock does, so no budget or read bound those routes arm on it ends by
-// itself: a row's request is answered by the bus and the code under test, never by a bound a
-// loaded machine outlasted. None of the routes waits on that clock for anything but a bound - no
-// pause, retry or liveness reads it - and Held reads the wall clock, so the moments the routes
-// stamp from it (a warning's minute) are the machine's, as on the real clock. A row that asserts
-// one of the bounds puts a fake of its own there and moves it. It is called before the rig's first
-// request, and returns d.
+// (listenerDeps.clock), and the session delivery's consumer calls with them
+// (sessionDelivery.clock), as knownSessionRig.stillClock does, so no budget or read bound those
+// routes arm on it ends by itself: a row's request is answered by the bus and the code under test,
+// never by a bound a loaded machine outlasted. None of the routes waits on that clock for anything
+// but a bound - no pause, retry or liveness reads it - and Held reads the wall clock, so the
+// moments the routes stamp from it (a warning's minute) are the machine's, as on the real clock. A
+// row that asserts one of the bounds puts a fake of its own there and moves it. It is called
+// before the rig's first request, and returns d.
 func holdRouteBounds(d *listenerDeps) *listenerDeps {
 	held := clocktest.Held()
 	d.clock = held
