@@ -2832,9 +2832,14 @@ func (m *Machine) turnNews() []byte {
 // wait for the prompts' results is over before that write, which is safe here, where interrupted
 // ends the wait after its own write: this clears ConfirmedAt in memory first, so the claim a
 // failed owed write leaves is one settle reads as a task still waiting rather than as a turn that
-// is over (turnOver, resultPending). A telling that moved goes in the same write as the delivery,
-// the claim and the delivery together, so a restart never reads a record told by a confirmation
-// the delivery no longer holds.
+// is over (turnOver, resultPending). For the same reason every claim write until a write of both
+// lands carries the delivery too (carryPending), as after a let-go's take-back of a confirmation:
+// settle's write can fail again, and a claim write that landed alone would store the claim moved
+// on, its turn over, beside the delivery still confirmed, which a restart reads as a turn that
+// served the task and retires (settle, retirePending). A refused write's rebuild drops that
+// obligation with the rest of memory (build). A telling that moved goes in the same write as the
+// delivery, the claim and the delivery together, so a restart never reads a record told by a
+// confirmation the delivery no longer holds.
 //
 // A confirmation taken back was never the worker's, so the claim's handshake gives back its own
 // too (takeBackConfirmation); a confirmation kept for an outstanding prompt keeps the handshake's
@@ -2873,7 +2878,11 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 		err = m.putDelivery(ctx, next)
 	}
 	if m.saved(m.writeFailed(method, err)) != nil {
-		if kept && moved {
+		if !kept {
+			// The confirmation and the read mark went back in memory alone, so no claim write
+			// lands without them until a write of both does (carriesPending).
+			m.carryPending = true
+		} else if moved {
 			// The confirmation stays under the id the write could not move it from.
 			m.moveTelling(id, p.ID)
 		}
