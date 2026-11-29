@@ -206,6 +206,18 @@ export const CAUSES: Readonly<Record<string, CauseEntry>> = {
       `session does not run again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, since the ` +
       `stream drops a message ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours old.`,
   },
+  // The hour is how long the listener keeps a role's message for the role's first holder
+  // (`roleKeepWindow` in packages/envoy/cmd/listener/role_keep.go). No contract carries it.
+  "mention-kept": {
+    meaning:
+      "The mention is of a role that no live session held. The Envoy listener took it and kept " +
+      "it on the role's kept lane for the first session that holds the role live, within one " +
+      "hour of keeping it. That session reads it when it takes the role.",
+    fix:
+      "Nothing to fix: the mention is kept for the role, not thrown away. When no session takes " +
+      "it within that hour, the listener drops it, and Dispatch records the attempt failed with " +
+      "no envelope, so a person can retry it.",
+  },
   "not-running": {
     meaning:
       "Dispatch sent the comment to the session, and the transcript store's recorded start and " +
@@ -278,8 +290,10 @@ export function describeCause(cause: string): CauseEntry {
 /** One pair, judged alone from its receipts.tsv status. A not_received pair gets the first cause
  *  that applies: never-published; not-addressed, when it was owed, the outbox did not send it,
  *  and no mention attempt was sent, queued or failed; mention-failed; mention-queued, when the
- *  listener stored the newest attempt for a session that was not running; not-running, when
- *  published_at is outside the checked session's times; else running-no-row. */
+ *  listener stored the newest attempt for a session that was not running; mention-kept, when the
+ *  newest attempt is queued, the pair is a role and the mention resolved to no session, so the
+ *  listener kept it for the role's first holder; not-running, when published_at is outside the
+ *  checked session's times; else running-no-row. */
 function judgePair(comment: Comment, pair: Pair): Verdict {
   const { receipt } = pair;
   if (receipt.status === "received") return { ...DELIVERED, evidence: receipt.evidence };
@@ -287,9 +301,9 @@ function judgePair(comment: Comment, pair: Pair): Verdict {
     return { class: "unknown", cause: "", why: receipt.unknownReason };
   if (comment.publishedAt === "") return notDelivered("never-published");
   // A mention attempt that settled - sent, queued (stored for a session the listener knows that
-  // was not running) or failed - is a delivery Dispatch tried, so the pair is not-addressed only
-  // when no attempt settled. A queued pair has not reached the session yet, so it is not
-  // delivered either.
+  // was not running, or kept for a role's first holder) or failed - is a delivery Dispatch tried,
+  // so the pair is not-addressed only when no attempt settled. A queued pair has not reached a
+  // session yet, so it is not delivered either.
   const settled = (SETTLED_DELIVERY_STATES as readonly string[]).includes(pair.mentionState);
   if (pair.reasons.length > 0 && !pair.addressed && !settled) {
     return notDelivered(`not-addressed:${pair.reasons.join("+")}`);
@@ -297,7 +311,14 @@ function judgePair(comment: Comment, pair: Pair): Verdict {
   if (pair.mentionState === "failed") {
     return notDelivered(`mention-failed:${mentionErrorClass(pair.mentionError)}`);
   }
-  if (pair.mentionState === "queued") return notDelivered("mention-queued");
+  // A queued attempt of a role mention that resolved to no session (an empty mention_session_id,
+  // as comments.sql writes one) names no session: Dispatch published it on the role's topic, and
+  // the listener kept it for the role's first holder. Any other queued attempt was stored for its
+  // session.
+  if (pair.mentionState === "queued") {
+    const kept = pair.target.startsWith("role:") && pair.mentionSessionId === "";
+    return notDelivered(kept ? "mention-kept" : "mention-queued");
+  }
   const at = comment.publishedUs ?? 0;
   const running =
     receipt.startedUs !== undefined &&
