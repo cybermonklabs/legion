@@ -47,9 +47,13 @@ type Fake struct {
 	requests int
 	lose     map[string]bool
 	// lost reports, for each armed loss, whether its call came (LoseNextAnswer).
-	lost        map[string]*atomic.Bool
-	deny        map[string]string
-	dropSection bool
+	lost map[string]*atomic.Bool
+	// CreateTwiceOnLostAnswer makes a create whose answer is lost hold a second item of the same
+	// title, as a vault with no unique titles can end up holding. It is the control of the
+	// contract's lost-answer create cases: with it armed those cases must fail.
+	CreateTwiceOnLostAnswer bool
+	deny                    map[string]string
+	dropSection             bool
 }
 
 // Hold makes item an item of the vault, or replaces the one of its ID, as another writer, such
@@ -189,7 +193,17 @@ func (f *Fake) Create(ctx context.Context, item onepassword.Item) (onepassword.I
 		return onepassword.Item{}, err
 	}
 	item.ID, item.State, item.Version = "", onepassword.StateActive, 0
-	return f.hold(item), f.end(CallCreate)
+	held := f.hold(item)
+	err := f.end(CallCreate)
+	if f.CreateTwiceOnLostAnswer && errors.Is(err, ErrAnswerLost) {
+		// The fault a writer must not have: a vault takes a second item of the same title, so a
+		// create whose answer was lost and is tried again leaves two secrets of one name. Only a
+		// test that counts the secrets a listing names, not the listings, can see it.
+		second := item
+		second.ID = ""
+		f.hold(second)
+	}
+	return held, err
 }
 
 // Put writes item's title, credential and cipher fields onto the item of its ID, which keeps its

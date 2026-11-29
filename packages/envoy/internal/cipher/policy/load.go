@@ -553,6 +553,10 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 	return lk, nil
 }
 
+// refuseDuplicates is whether a name more than one secret holds is refused; always true outside a
+// test, which turns it off to show what the refusal prevents (RefuseDuplicatesForTest).
+var refuseDuplicates = true
+
 // secret reads one secret under the prefix at now, answering the reason it is refused when it is,
 // and that refusal's detail where it has one (a proxy tag's, proxyTags). It asks the store whether
 // the secret is on the agent-secrets key only after every tag check, so a secret refused for its
@@ -560,7 +564,7 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 // holds is refused before any of that (ReasonNameDuplicated), since the store cannot say which
 // secret the name means.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
-	if len(ls.Duplicates) > 1 {
+	if refuseDuplicates && len(ls.Duplicates) > 1 {
 		return Secret{}, ReasonNameDuplicated, "", nil
 	}
 	s, reason, err := l.storedSecret(ctx, slug, ls)

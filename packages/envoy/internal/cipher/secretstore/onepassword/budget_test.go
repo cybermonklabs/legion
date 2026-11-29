@@ -207,6 +207,155 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 	}
 }
 
+// TestTheOldestPartlyOverlappingHourStaysInTheWindow: the count is by the hour, so the oldest
+// hourly row is partly outside the day. It stays in the sum, because dropping it at the top of
+// the hour would drop the requests spent late in it before they are a day old: at a budget of
+// 900, 720 spent late in one hour and 720 spent at the start of that hour the next day are
+// 1,440 in a rolling day, which 1Password's hard account limit does not forgive. The clock here
+// starts mid-hour, which the day-long cases do not do, so the partly overlapping row is real.
+//
+// Control: the same case against the window that counts only the 24 newer rows admits the second
+// 720 and fails, which is what TestTheWindowDropsTheOldestHourAnHourEarly below shows.
+func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
+	r := newBudgetRig(t, 900)
+	// Mid-hour, so the oldest row of the window is the one the day's edge falls inside.
+	r.clock.now = time.Date(2026, 11, 23, 9, 50, 0, 0, time.UTC)
+	store := r.replica()
+	ctx := context.Background()
+
+	// The replica reads the vault once while there is room, so it holds an earlier result and the
+	// calls below take the ordinary metadata path rather than the cold start's reserve.
+	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
+		t.Fatalf("the first List: %v", err)
+	}
+
+	// 720 requests late in this hour, the budget's four fifths of metadata.
+	r.setCount(t, 720)
+
+	// A day later, at the start of the hour 24 hours on, those 720 are 23 hours 50 minutes old:
+	// not yet a day, so they must still count, and a metadata call must hold.
+	r.clock.now = time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
+		t.Fatalf("the List an hour-boundary later: %v", err)
+	}
+	if spent := r.count(t); spent != 720 {
+		t.Fatalf("the shared count is %d, want the 720 still inside the day: the List spent %d more, so the window dropped them", spent, spent-720)
+	}
+	if held := r.log.Lines(heldLine); held == "" {
+		t.Fatalf("no %q line: with 720 of a 900 budget spent 23h50m ago, a metadata call is past four fifths and must hold:\n%s", heldLine, r.log.String())
+	}
+
+	// Once they are a full day old, the window lets them go and the call runs.
+	r.clock.now = time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	before := r.fake.Calls()[onepasswordtest.CallList]
+	if _, err := store.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
+		t.Fatalf("the List once the hour had passed: %v", err)
+	}
+	if after := r.fake.Calls()[onepasswordtest.CallList]; after == before {
+		t.Fatalf("the List a full day after the 720 were spent made no call of 1Password; the window must let a day-old hour go")
+	}
+}
+
+// TestAnArchiveUnderAHeldBudgetIsStillServed pins what revocation costs on this store, which
+// store.go's ReadLag and operate.md's revocation text both now say: an archived item stops being
+// served at the first reload outside a hold, and keeps being served while the budget holds,
+// because the held reload answers the replica's last list and a value read answers its last
+// value. An operator revoking a leaked secret reads that text, so the behaviour it describes is
+// tested rather than assumed.
+func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
+	r := newBudgetRig(t, 900)
+	store := r.replica()
+	ctx := context.Background()
+	id := r.titles[0]
+
+	// The replica has read the vault, so it holds a list and the item's value.
+	first, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
+	if err != nil || len(first) != len(r.titles) {
+		t.Fatalf("the first List = %d secrets, %v; want %d", len(first), err, len(r.titles))
+	}
+	source := ""
+	for _, ls := range first {
+		if ls.ID == id {
+			source = ls.Source
+		}
+	}
+	value, err := store.Read(ctx, source, secretstore.ReadOptions{})
+	if err != nil || value != "a-key-value" {
+		t.Fatalf("the first Read = %q, %v; want a-key-value", value, err)
+	}
+
+	// Outside a hold, the first reload after an archive stops serving it: that is the one an
+	// operator counts on, and the control for the held case below.
+	r.fake.Remove(r.ids[0])
+	r.clock.Add(onepassword.ReadLag + time.Minute)
+	after, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
+	if err != nil {
+		t.Fatalf("the reload after the archive: %v", err)
+	}
+	for _, ls := range after {
+		if ls.ID == id {
+			t.Fatalf("outside a hold the reload still serves the archived %s; revocation must take one reload", id)
+		}
+	}
+
+	// Under a held budget it does not. The item is back, read once so the replica holds it, then
+	// archived with the hour's count at the budget, so every list and reread is held.
+	held := r.fake.Hold(onepassword.Item{Title: id, Credential: "a-key-value", Cipher: owned()})
+	r.clock.Add(onepassword.ReadLag + time.Minute)
+	heldList, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
+	if err != nil {
+		t.Fatalf("the List that holds the item again: %v", err)
+	}
+	for _, ls := range heldList {
+		if ls.ID == id {
+			source = ls.Source
+		}
+	}
+	r.fake.Remove(held.ID)
+	r.setCount(t, r.limit)
+
+	// Inside the read lag, with the budget held, the value read answers what the store kept: the
+	// archived secret is still released.
+	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "a-key-value" {
+		t.Fatalf("inside the read lag the Read = %q, %v; want the kept a-key-value", got, err)
+	}
+	r.clock.Add(onepassword.ReadLag + time.Minute)
+
+	stillServed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
+	if err != nil {
+		t.Fatalf("the held reload: %v", err)
+	}
+	served := false
+	for _, ls := range stillServed {
+		if ls.ID == id {
+			served = true
+		}
+	}
+	if !served {
+		t.Fatalf("under a held budget the reload dropped the archived %s; the store must answer its last list, which the revocation text says", id)
+	}
+	// Past the read lag, though, a value read is never held: it asks the vault, which no longer
+	// holds the item, so the value stops flowing even while the listing persists. That is the
+	// split the revocation text must state, and the reason the hold delays the grant rather than
+	// the secret.
+	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatalf("past the read lag under a held budget the Read = %q, %v; want ErrNotFound, since a value read is never held", got, err)
+	}
+
+	// Once the window has room the archive takes effect, so the hold delays revocation and does
+	// not prevent it.
+	r.clock.Add(time.Hour)
+	resumed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
+	if err != nil {
+		t.Fatalf("the List once the window had room: %v", err)
+	}
+	for _, ls := range resumed {
+		if ls.ID == id {
+			t.Fatalf("once the hold lifted the reload still serves the archived %s", id)
+		}
+	}
+}
+
 // TestAHeldListWithNoEarlierResultSpendsFromTheReserve: a replica that starts during a hold, and
 // so holds no earlier result, spends its first List and its read of the items from the reserve and
 // answers the vault's secrets; with the whole budget spent, a new replica's List and Describe

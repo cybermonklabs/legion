@@ -98,9 +98,18 @@ type pgBudget struct {
 
 // NewBudget is the budget of limit requests a moving 24 hours, counted in onepassword_requests of
 // db by the hour of now (time.Now where nil), logging to log (slog.Default where nil). Each spend
-// is one transaction: it takes budgetLock, reads the sum of the last 24 hourly rows, the current
-// one included, and, where it spends, adds n to the current hour's row and deletes the rows past
-// budgetKeep.
+// is one transaction: it takes budgetLock, reads the sum of the window below, and, where it
+// spends, adds n to the current hour's row and deletes the rows past budgetKeep.
+//
+// The window is counted by the hour, so it cannot be exactly 24 hours: a row holds an hour's
+// requests without saying when in that hour they were spent. It is counted the conservative way,
+// as the 25 hourly rows from the hour 24 hours back through the current one, the oldest of them
+// partly outside the day. So the count can hold requests up to an hour older than the day, and
+// never drops a request before it is a day old. Counting 24 rows instead would drop the oldest
+// row whole at the top of each hour, and the requests late in it with it, which at a budget of
+// 900 lets 1,440 through in a rolling day (TestTheOldestPartlyOverlappingHourStaysInTheWindow).
+// 1Password's own daily limit is a hard one, so over-counting by part of an hour is the safe
+// direction.
 func NewBudget(db secretstore.Database, limit int, now func() time.Time, log *slog.Logger) Budget {
 	if now == nil {
 		now = time.Now
@@ -122,7 +131,7 @@ func (b *pgBudget) Spend(ctx context.Context, call string, n int) (bool, error) 
 		if err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, budgetLock); err != nil {
 			return fmt.Errorf("lock the 1Password request count: %w", err)
 		}
-		if err := tx.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint from onepassword_requests where hour > $1`, hour.Add(-24*time.Hour)).Scan(&spent); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint from onepassword_requests where hour >= $1`, hour.Add(-24*time.Hour)).Scan(&spent); err != nil {
 			return fmt.Errorf("read the 1Password request count: %w", err)
 		}
 		switch call {

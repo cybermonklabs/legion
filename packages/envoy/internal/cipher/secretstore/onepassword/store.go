@@ -34,7 +34,23 @@ const maxNameLength = 255
 // vault again, and reads the item in full only when its UpdatedAt moved. A broker reloads within
 // it, so its value reads make no call of the daily budget; and an item that changes, or is
 // archived or deleted for good, is released as it was until that reload, which also drops or
-// refreshes the grant: revocation is bounded by one reload, as on a store that reads each value.
+// refreshes the grant.
+//
+// What that means for revocation, in both cases, since the first is the one an operator counts
+// on and the second is the one that surprises:
+//
+//   - While the budget is not held, an archive stops being served at the first reload after it,
+//     as on a store that reads each value: revocation is bounded by one reload.
+//   - While the budget holds (Budget, at four fifths for lists and rereads), the reload's list is
+//     held and answers the store's last one, so the archived secret keeps being listed and its
+//     grant keeps being released, until the hold lifts at the next hourly window. Its value stops
+//     flowing sooner: a value read is never held, so within this lag it answers what the store
+//     kept, and after it the read asks the vault and answers ErrNotFound. So a hold delays the
+//     grant, not the secret, and a session holding the grant gets a read failure rather than the
+//     revoked value. An operator who wants the grant gone too must raise
+//     BROKER_ONEPASSWORD_DAILY_REQUESTS, or wait for the window, or delete the 1Password service
+//     account, which stops every read at once. TestAnArchiveUnderAHeldBudgetIsStillServed pins
+//     each of these.
 const ReadLag = 5*time.Minute + time.Minute
 
 // Store is the 1Password store: the agent secrets are the items of one vault. Each List of the

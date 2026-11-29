@@ -80,7 +80,12 @@ func readValue(t *testing.T, w secretstore.Writer, id string) string {
 	return value
 }
 
-// held is how many secrets of id the store holds, those scheduled for deletion included.
+// held is how many secrets of id the store holds, those scheduled for deletion included. A store
+// whose names are not unique lists every secret of one name as a single listing marked with the
+// source of each (secretstore.Listing.Duplicates), so counting listings would read two secrets of
+// one name as one: each such listing counts the secrets it names, not itself. That is what makes
+// the create cases a real test of "at most one secret, however the answer was lost" on a store
+// where a second secret of the same name is possible, 1Password among them.
 func held(t *testing.T, w secretstore.Writer, prefix, id string) int {
 	t.Helper()
 	listings, err := w.List(context.Background(), prefix, secretstore.ReadOptions{IncludeDeleted: true})
@@ -89,9 +94,14 @@ func held(t *testing.T, w secretstore.Writer, prefix, id string) int {
 	}
 	n := 0
 	for _, ls := range listings {
-		if ls.ID == id {
-			n++
+		if ls.ID != id {
+			continue
 		}
+		if len(ls.Duplicates) > 1 {
+			n += len(ls.Duplicates)
+			continue
+		}
+		n++
 	}
 	return n
 }

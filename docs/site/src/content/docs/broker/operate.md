@@ -270,11 +270,16 @@ A 1Password account limits the requests its service accounts make in a day, all 
 (an Individual or Families account: 1,000), so `BROKER_ONEPASSWORD_DAILY_REQUESTS` is the
 deployment's own budget of them, every replica together, counted by the hour in the broker's
 Postgres; it has no default, since the account's type and its other service accounts decide it.
+The count holds the current hour and the 24 before it, so a request is counted for up to an hour longer than a day and never dropped before a day: set the budget for that, not for exactly 24 hours of requests.
 The broker counts each call of 1Password as one request. A reload lists the vault and reads in
 full only the items that changed since the replica last read them, and a value read answers the
 item the replica keeps for up to six minutes after its last list, one reload and a minute: an item
 changed or archived in that time is released as it was until the next reload, which drops or
-refreshes its grants. Lists and rereads hold at four fifths of the budget, and a held call answers
+refreshes its grants.
+Revoking a secret on this store takes one reload while the budget is not held.
+While it is held, revocation is split: the held reload answers the replica's last list, so the archived secret keeps being listed and its grants keep being released until the hold lifts at the next hourly window, but its value stops flowing within six minutes, because a value read is never held and the vault no longer holds the item, so the read fails instead.
+To end the grants as well, raise `BROKER_ONEPASSWORD_DAILY_REQUESTS`, or wait for the window, or delete the 1Password service account, which stops every read at once.
+Lists and rereads hold at four fifths of the budget, and a held call answers
 its last result; a replica that holds no earlier result, such as one starting during a hold,
 spends from the last fifth, and past the whole budget its start fails as on any store failure.
 Value reads are never held. Two replicas that reload every five minutes list the vault 576 times

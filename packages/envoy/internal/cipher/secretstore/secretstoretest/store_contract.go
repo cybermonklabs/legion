@@ -50,11 +50,14 @@ type StoreRig struct {
 	OffKey bool
 	// Unfilled is whether Put can hold an Unfilled secret; false: no listing may be Unfilled.
 	Unfilled bool
-	// ReadLag is how long the store documents its Read may answer another writer's earlier state
-	// of a secret (secretstore.Store, beside ListLag): zero for a store whose Read asks its
-	// service each time, and so for the AWS, GCP and memory stores. The cases that read a secret
-	// another writer changed or removed wait it out with Pass before they wait for the read to
-	// show the change.
+	// ReadLag is how long the store documents its Read may answer the value, or the not-found,
+	// that was current at its last metadata read rather than now (secretstore.Reader.Read, which
+	// says what "current" means, beside Store.ListLag for metadata): zero for a store whose Read
+	// asks its service each time, and so for the AWS, GCP and memory stores. The cases that read
+	// a secret another writer changed or removed wait it out with Pass before they wait for the
+	// read to show the change, so a declared lag relaxes those cases by exactly what the store
+	// documents and no more: TestTheContractRefusesAReadTrustLongerThanReadLag, in the 1Password
+	// store, fails the contract for a store that answers a read older than the lag it declares.
 	ReadLag time.Duration
 	// Pass lets d go by on the store's clock: a fake's clock moves, and a live rig sleeps. A rig
 	// with a ReadLag must set it.

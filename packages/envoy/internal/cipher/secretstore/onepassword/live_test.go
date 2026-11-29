@@ -7,8 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two contracts against a real 1Password vault, which R4 of dispatch://INFRA-3928 asks for
-// beside the fake: the store contract over the SDK signed in with a service account token, and the
+// The two contracts against a real 1Password vault, which this store's approved requirements ask
+// for beside the fake: the store contract over the SDK signed in with a service account token, and the
 // writer contract over the same. Every item they make is titled under a random prefix of their
 // own and archived at the end, so the vault's other items are untouched. They run only under the
 // tag:
@@ -133,48 +136,36 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
 		vault := liveVault(t)
 		prefix := livePrefix(t)
+		arms := &liveArms{arms: map[string]liveArm{}}
+		live := onepassword.Options{
+			SDKClient: func(ctx context.Context, token, vault string) (onepassword.Client, error) {
+				client, err := onepassword.NewSDKClient(ctx, token, vault)
+				if err != nil {
+					return nil, err
+				}
+				return armed{Client: client, arms: arms}, nil
+			},
+		}
 		w, err := onepassword.Backend{}.OpenWriter(testwait.Context(t), secretstore.Settings{
 			Store: onepassword.Name, Prefix: prefix,
 			Fields: map[string]string{"onepassword_vault": vault},
 			Words:  func(s string) string { return s },
-		}, secretstore.WriterOptions{})
+		}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{live}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = w.Close() })
-		other, keep := liveClient(t, vault)
+		other, _ := liveClient(t, vault)
 		return secretstoretest.WriterRig{
 			Writer: w, Prefix: prefix,
-			// A live vault loses no answer and denies no call on request: the cases that arm one
-			// read fired and skip themselves where it never fires.
-			LoseNextAnswer: func(string) func() bool { return func() bool { return false } },
-			DenyNext:       func(string, string) {},
+			// A loss is the real call, made against the vault, with its answer thrown away, as a
+			// connection that drops after 1Password acted: arms.lose does it between the writer
+			// and the client (liveArms).
+			LoseNextAnswer: liveLoseNextAnswer(arms),
+			DenyNext:       liveDenyNext(t),
 			Retag: func(t *testing.T, id string, tags map[string]string) {
 				t.Helper()
-				items, err := other.List(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, o := range items {
-					if o.Title != id || o.State != onepassword.StateActive {
-						continue
-					}
-					full, err := other.Get(context.Background(), o.ID)
-					if err != nil || len(full) != 1 {
-						t.Fatalf("read %s: %v", id, err)
-					}
-					item := full[0]
-					if item.Cipher == nil {
-						item.Cipher = map[string]string{}
-					}
-					maps.Copy(item.Cipher, tags)
-					if _, err := other.Put(context.Background(), item); err != nil {
-						t.Fatalf("another writer's retag of %s: %v", id, err)
-					}
-					keep(item.ID)
-					return
-				}
-				t.Fatalf("another writer's retag: the vault holds no active item titled %s", id)
+				liveRetag(t, other, id, tags)
 			},
 		}
 	})
@@ -187,4 +178,127 @@ func put(t *testing.T, client onepassword.Client, item onepassword.Item) (onepas
 		return client.Create(context.Background(), item)
 	}
 	return client.Put(context.Background(), item)
+}
+
+// liveCalls names the client call each contract call makes, so a loss is armed on the one the
+// writer is about to make.
+var liveCalls = map[string]string{
+	"create": "Create", "set": "Put", "tags": "Put", "delete": "Archive", "restore": "Archive",
+}
+
+// liveArm is one armed fault: lose throws the call's answer away once it has been made, and fired
+// records that it happened, which the contract's cases read.
+type liveArm struct {
+	lose  bool
+	fired *atomic.Bool
+}
+
+// liveArms are the faults armed on the live client, one per call name.
+type liveArms struct {
+	mu   sync.Mutex
+	arms map[string]liveArm
+}
+
+func (a *liveArms) set(call string, arm liveArm) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.arms[call] = arm
+}
+
+// take answers the fault armed for call, and disarms it, so each arming fires once.
+func (a *liveArms) take(call string) (liveArm, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	arm, armed := a.arms[call]
+	delete(a.arms, call)
+	return arm, armed
+}
+
+// armed is the live client with the rig's faults between it and the writer: a call reaches
+// 1Password as it would, and only its answer is thrown away.
+type armed struct {
+	onepassword.Client
+	arms *liveArms
+}
+
+// after makes the call's answer the loss the rig armed, once the call itself has been made.
+func (a armed) after(call string, err error) error {
+	arm, armed := a.arms.take(call)
+	if !armed || !arm.lose || err != nil {
+		return err
+	}
+	arm.fired.Store(true)
+	return errAnswerLost
+}
+
+func (a armed) Create(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
+	made, err := a.Client.Create(ctx, item)
+	return made, a.after("Create", err)
+}
+
+func (a armed) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
+	put, err := a.Client.Put(ctx, item)
+	return put, a.after("Put", err)
+}
+
+func (a armed) Archive(ctx context.Context, id string) error {
+	return a.after("Archive", a.Client.Archive(ctx, id))
+}
+
+// errAnswerLost is the answer a lost call gives the writer: the connection closed after
+// 1Password acted, so the writer cannot tell whether it did. It matches what the fake's loss
+// gives (onepasswordtest.ErrAnswerLost), which is the same situation off the wire.
+var errAnswerLost = errors.New("the connection to 1Password closed before its answer came")
+
+// liveLoseNextAnswer is the rig's loss: the next call of its kind reaches 1Password and its
+// answer is thrown away (armed), and fired reports that it happened.
+func liveLoseNextAnswer(arms *liveArms) func(call string) func() bool {
+	return func(call string) func() bool {
+		fired := &atomic.Bool{}
+		arms.set(liveCalls[call], liveArm{lose: true, fired: fired})
+		return fired.Load
+	}
+}
+
+// liveDenyNext is the one hook a real vault cannot be asked for: the token this rig signs in with
+// may write, and 1Password offers no way to make one call refuse. The read-only token's denial is
+// its own live case, so the contract's denial case is skipped by name, with its reason, rather
+// than passed.
+func liveDenyNext(t interface{ Skipf(string, ...any) }) func(call, message string) {
+	return func(call, message string) {
+		t.Skipf("a live 1Password vault cannot be made to deny one %s call: the rig's token may write, and the service offers no per-call refusal. The read-only token's denial is checked by the live permission case instead.", call)
+	}
+}
+
+// sprintf is fmt.Sprintf, named here so the adapter test can record a skip's words.
+func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }
+
+// liveRetag is another writer's tag write against the vault: it reads the active item of that
+// title through client, merges tags into its cipher section and writes it back, keeping the
+// fields the writer under test did not set.
+func liveRetag(t *testing.T, client onepassword.Client, id string, tags map[string]string) {
+	t.Helper()
+	items, err := client.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range items {
+		if o.Title != id || o.State != onepassword.StateActive {
+			continue
+		}
+		full, err := client.Get(context.Background(), o.ID)
+		if err != nil || len(full) != 1 {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		item := full[0]
+		if item.Cipher == nil {
+			item.Cipher = map[string]string{}
+		}
+		maps.Copy(item.Cipher, tags)
+		if _, err := client.Put(context.Background(), item); err != nil {
+			t.Fatalf("another writer's retag of %s: %v", id, err)
+		}
+		return
+	}
+	t.Fatalf("another writer's retag: the vault holds no active item titled %s", id)
 }
