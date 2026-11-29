@@ -38,7 +38,9 @@ func (c Config) Backends() []runtime.Backend {
 
 // readWorkerBackends is `worker_backends`: a mapping of an issue role to the backend it runs on
 // (runtime.Backends). A role named twice, a name that is not an issue role, a backend there is no
-// entry for, and a backend that does not run the role are each refused naming the entry.
+// entry for, and a backend that does not run the role are each refused naming the entry; a
+// backend of no key's shape, which no backend's name lacks, is refused by its line
+// (shapelessWord).
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -67,6 +69,8 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 		backend := runtime.Backend(name)
 		info, ok := runtime.Backends[backend]
 		switch {
+		case !ok && !keyShape(name):
+			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
 		case !info.Runs(role):

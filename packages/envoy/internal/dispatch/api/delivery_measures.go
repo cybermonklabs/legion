@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
@@ -18,12 +19,13 @@ type deliveryFlagsSource string
 // once the dora role holder confirms it (LEGION-294).
 const deliveryFlagsSourceNone deliveryFlagsSource = "none"
 
-// deliveryMeasuresResponse is GET /api/v1/delivery/measures, and the timeline's `measures`: the
-// measures for the window over the pull requests the timeline's search and facets select, Sami's
-// targets, whether each is met, the open P0 issues with no owner, and the timeline's freshness.
-// Mirrors packages/contracts/src/dispatch-api.ts's DeliveryMeasuresResponse exactly. It lives
-// here rather than beside the timeline's views in delivery/model.go because the measures package
-// imports delivery.
+// deliveryMeasuresResponse is GET /api/v1/delivery/measures and GET /api/v2/delivery/measures,
+// one row served in both versions (OfINFRA979), and the timeline's `measures`: the measures
+// for the window over the pull requests the timeline's search and facets select, Sami's targets,
+// whether each is met, the open P0 issues with no owner, and the timeline's freshness. Mirrors
+// packages/contracts/src/dispatch-api.ts's DeliveryMeasuresResponse exactly. It lives here rather
+// than beside the timeline's views in delivery/model.go because the measures package imports
+// delivery.
 type deliveryMeasuresResponse struct {
 	Window      delivery.DeliveryWindowView    `json:"window"`
 	ComputedAt  time.Time                      `json:"computed_at"`
@@ -35,9 +37,10 @@ type deliveryMeasuresResponse struct {
 	Freshness   delivery.DeliveryFreshnessView `json:"freshness"`
 }
 
-// getDeliveryMeasures answers GET /api/v1/delivery/measures, computed from stored facts on
-// request: the window's population read once (readDeliveryPopulation) and measured by
-// deliveryMeasuresCompute, the two halves the live hub calls too.
+// getDeliveryMeasures answers GET /api/v1/delivery/measures and GET /api/v2/delivery/measures,
+// computed from stored facts on request: the window's population read once
+// (readDeliveryPopulation) and measured by deliveryMeasuresCompute, the two halves the live hub
+// calls too.
 func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -45,7 +48,7 @@ func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, err.Error())
+		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
 	}
 	settings, ok := s.deliverySettings(w, r)
@@ -54,7 +57,7 @@ func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 	}
 	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, false)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, deliveryMeasuresCompute(settings, population, from, to, time.Now().UTC()))
@@ -78,8 +81,9 @@ func (d deliveryDerived) measuresPRs() []measures.PR {
 	return prs
 }
 
-// deliveryMeasuresCompute is GET /api/v1/delivery/measures' body for [from, to) from a population
-// read for that window or narrowed to it. It reads nothing; now is only computed_at.
+// deliveryMeasuresCompute is the body of GET /api/v1/delivery/measures and GET
+// /api/v2/delivery/measures for [from, to) from a population read for that window or narrowed to
+// it. It reads nothing; now is only computed_at.
 func deliveryMeasuresCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryMeasuresResponse {
 	return deliveryMeasuresOver(settings, pop, pop.derive(settings), from, to, now)
 }
@@ -88,9 +92,14 @@ func deliveryMeasuresCompute(settings delivery.DeliverySettings, pop deliveryPop
 // Facets narrow the pull-request measures (lead time, rework share, the per-PR failure rate)
 // exactly as they narrow the timeline's prs[]; deploys and runs follow the window alone: every
 // deploy-workflow run on main started in [from, to), each a deploy when its production job
-// succeeded. A deploy's shipped-PR count is every window pull request whose first shipping apply is
-// that run, before the facets (derived.shipped), so deploys_with_prs belongs to the deploy, not the
-// filter. The measures route and the timeline both answer through it, so the two never disagree.
+// succeeded. A deploy is one with pull requests (deploys_with_prs, with_prs_per_day) when it ships
+// any population pull request first, whenever that pull request merged and whatever the facets
+// (pop.windowShipped, delivery.Deploys.ShippedBy), so deploys_with_prs belongs to the deploy, not
+// to the window or the filter, and a window is the sum of its days (measures.DeployFrequencyDay).
+// Counting only the pull requests merged inside the window would leave out a deploy that shipped
+// only pull requests merged before the window. The measures route and the timeline both answer
+// through it, so the two never disagree. measures.Compute builds the window's rows into day parts
+// with the day builders and folds them, one fold per measure.
 func deliveryMeasuresOver(settings delivery.DeliverySettings, pop deliveryPopulation, derived deliveryDerived, from, to, now time.Time) deliveryMeasuresResponse {
 	applies := delivery.ProductionApplies(pop.windowRuns, pop.windowJobs, settings.Production()).Applies
 	reached := map[int64]bool{}
@@ -101,7 +110,7 @@ func deliveryMeasuresOver(settings delivery.DeliverySettings, pop deliveryPopula
 	for i, run := range pop.windowRuns {
 		runs[i] = measures.Run{
 			ID: run.RunID, StartedAt: run.StartedAt, Conclusion: run.Conclusion,
-			ReachedProduction: reached[run.RunID], ShippedPRs: len(derived.shipped[run.RunID]),
+			ReachedProduction: reached[run.RunID], ShippedPRs: pop.windowShipped[run.RunID],
 		}
 	}
 	unowned := pop.unownedP0

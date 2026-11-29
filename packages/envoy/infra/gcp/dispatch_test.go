@@ -505,6 +505,10 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a pprof port past 65535", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(65536) }, err: []string{"pprofPort 65536", "1-65535"}},
 		{name: "a pprof port on envoy-dispatch's own port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(8766) }, err: []string{"pprofPort 8766", "envoy-dispatch"}},
 		{name: "a pprof port on cloud-sql-proxy's port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(5432) }, err: []string{"pprofPort 5432", "cloud-sql-proxy"}},
+		// Dispatch parses DISPATCH_API_V1_END with time.RFC3339 and refuses at boot what that
+		// refuses: a date with no time, and a time with no offset, which names no instant.
+		{name: "an apiV1End that is a date alone", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01" }, err: []string{`apiV1End "2027-01-01"`, "is not an RFC 3339 time", "leave it unset for no end of /api/v1"}},
+		{name: "an apiV1End with no offset", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00" }, err: []string{`apiV1End "2027-01-01T00:00:00"`, "is not an RFC 3339 time"}},
 		{name: "an empty priority class", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("") }, err: []string{"priorityClassName is empty", "leave it unset for no priority class"}},
 		{name: "a priority class that is no DNS subdomain", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("Example_Priority") }, err: []string{`priorityClassName "Example_Priority"`, "DNS subdomain"}},
 		{name: "a priority class with trailing whitespace", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority ") }, err: []string{`priorityClassName "example-priority "`, "DNS subdomain"}},
@@ -811,6 +815,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the Tailscale image", "tailscaleImage", func(a *gcp.DispatchArgs) { a.TailscaleImage = "example.invalid/" + seed + digest }},
 		{"a seed in the Cloud SQL proxy image", "cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/" + seed + digest }},
 		{"a seed in the front-door tools image", "frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/" + seed + digest }},
+		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
 		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
 		{"a seed inside the sign-in domain", "signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = lower + ".example.com" }},
 		{"a seed inside a Workspace domain", "signInWorkspaceDomains[1]", func(a *gcp.DispatchArgs) {
@@ -818,6 +823,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		}},
 		{"a seed inside the outside origin", "outsideOrigin", func(a *gcp.DispatchArgs) { a.OutsideOrigin = "https://" + lower + ".example.com" }},
 		{"a seed inside the public origin", "publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = "https://" + lower + ".example.com" }},
+		{"a seed inside a served address", "servedOrigins[1]", func(a *gcp.DispatchArgs) {
+			a.ServedOrigins = []string{"https://b.example.com", "https://" + lower + ".example.com"}
+		}},
+		{"a seed inside a former address", "formerOrigins[0]", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{"https://" + lower + ".example.test"} }},
 		{"a seed in the database version", "databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef(seed) }},
 		{"a seed in the database tier", "databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef(seed) }},
 		{"a seed as the database availability type", "databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef(seed) }},
@@ -841,6 +850,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},
 		{"a seed as the app private key secret name", "appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = lower }},
 		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
+		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
@@ -2038,18 +2048,20 @@ func TestDispatchListenerKeepsServingUntilItsRemovalFromRoutingPropagates(t *tes
 // would already have stopped answering them. The app's container therefore waits before it is
 // signalled, and since the kubelet runs that wait inside the pod's one grace period, the pod asks
 // for the wait on top of the server's own drain budget, so the wait costs the server nothing.
-// This pins the pair the deployment renders; the inequality between the pod's budget and the
-// server's shutdown is held in packages/envoy/cmd/dispatch/pod_grace_period_test.go, which reads
-// stopGrace itself.
+// This pins the pair the deployment renders with preStopSeconds and terminationGracePeriodSeconds
+// unset; TestDispatchDrainInputsRenderAndRefuse holds the two inputs and the component's refusal
+// of a grace period under the wait plus its copy of stopGrace, and
+// packages/envoy/cmd/dispatch/pod_grace_period_test.go, which reads stopGrace itself, holds this
+// pod and that copy to stopGrace.
 func TestDispatchAppPodKeepsServingUntilItsRemovalFromRoutingPropagates(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 
 	// The 35 s is this 5 s wait plus the 30 s cmd/dispatch/shutdown.go's stopGrace builds the
-	// server's shutdown for. Both numbers are spelled out here, since this test pins what the
-	// component renders; packages/envoy/cmd/dispatch/pod_grace_period_test.go is where the
-	// inequality between the pod's budget and that shutdown lives, held from the side that can
-	// read stopGrace.
+	// server's shutdown for, the two inputs' defaults. Both numbers are spelled out here, since
+	// this test pins what the component renders; packages/envoy/cmd/dispatch/pod_grace_period_test.go
+	// is where the inequality between the pod's budget and that shutdown lives, held from the side
+	// that can read stopGrace.
 	const wait = 5
 	template := deploymentPodTemplate(t, m, "example-dispatch")
 	require.EqualValues(t, 35, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])

@@ -32,6 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The one grant of this file: a Google login whose access token the proxy holds and whose
@@ -76,10 +78,24 @@ func (gcpAirlockGrant) AirlockAccessPlaceholder(context.Context, string, string,
 	return "", fmt.Errorf("this grant has no Azure exchange")
 }
 
+// ProxyGrantsOfEnrollment answers no grant beside the one above, which is its enrollment's only
+// one and the one every connection of the test opens.
+func (gcpAirlockGrant) ProxyGrantsOfEnrollment(context.Context, string, string, []string) ([]requests.AirlockConnection, error) {
+	return nil, nil
+}
+
+// ProxyPlaceholderGrant names the one grant above for its placeholder, and none for any other.
+func (gcpAirlockGrant) ProxyPlaceholderGrant(_ context.Context, placeholder string) (string, error) {
+	if placeholder == gcpAirlockPlaceholder {
+		return gcpAirlockGrantID, nil
+	}
+	return "", nil
+}
+
 // AirlockRules is the airlock's rules for the one grant: a kind on Secret Manager's host whose
-// credential travels in the default Authorization header on every method and path, and the
-// grant's one name bound to it as a Google login's token, which the broker mints and the proxy
-// swaps in, with no allow of a profile's own.
+// credential travels in the default Authorization header on every method and path, and the grant's
+// one name bound to it as a Google login's token, which the broker mints and the proxy swaps in,
+// with no allow of a profile's own.
 func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{{Name: gcpAirlockKind, Hosts: []string{gcpAirlockHost}, Ways: []string{proxyrules.WayMint}}},
@@ -97,11 +113,11 @@ func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
 // before the proxy carried HTTP/2. The process is the command's own so the SDK's proxy and root
 // certificate caches, each read once per process, read this row's environment.
 func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:293); it signals the test process or changes its signal handling (proxy.New, (*Server).serveBound, (*Server).valuesFor, (*Machine).AirlockValues, (*Machine).channelLimit, (*Machine).channelsOf, (*Client).Access, (*Client).get, (Reader).Get, (*GoogleAccount).Read, (*GoogleAccount).read, (*GoogleAccount).mint, (*GoogleAccount).generateIDToken, (*GoogleAccount).accessToken, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (proxy.New, (*Server).serveBound, (*Server).valuesFor, (*Machine).AirlockValues, (*Machine).channelLimit, (*Machine).channelsOf, (*Client).Access, (*Client).get, (Reader).Get, (*GoogleAccount).Read, (*GoogleAccount).read, (*GoogleAccount).mint, (*GoogleAccount).generateIDToken, (*GoogleAccount).accessToken, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
+	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:315).
 	binary := buildAgentSecrets(t)
 
 	// Secret Manager: the fake, behind TLS with a certificate for its real name.
-	fake := newFakeSecretManager()
+	fake := gcptest.NewFakeSecretManager()
 	held, err := fake.CreateSecret(context.Background(), &secretmanagerpb.CreateSecretRequest{
 		Parent: "projects/" + testGCPProject, SecretId: "agent-secrets-demo-deploy-token",
 		Secret: &secretmanagerpb.Secret{Annotations: map[string]string{policy.TagOwner: "shared", policy.TagTier: "agent"}},
@@ -124,7 +140,7 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(serviceCertificate)), grpc.UnaryInterceptor(fake.recordAuthorization))
+	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(serviceCertificate)), grpc.UnaryInterceptor(fake.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(service, fake)
 	go func() { _ = service.Serve(serviceListener) }()
 	t.Cleanup(service.Stop)
@@ -173,7 +189,7 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	proxyURL := (&url.URL{Scheme: "http", Host: proxyListener.Addr().String(), User: url.UserPassword("agent-secrets", gcpAirlockPlaceholder)}).String()
 
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	ctx, cancel := context.WithTimeout(context.Background(), untilGiveUp(t))
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.UntilGiveUp(t))
 	defer cancel()
 	command := exec.CommandContext(ctx, binary, "secret", "list")
 	command.Env = append(os.Environ(),
@@ -196,9 +212,9 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 			t.Fatalf("secret list printed a credential:\n%s", out)
 		}
 	}
-	authorization, calls := fake.calledUnder()
+	authorization, calls := fake.CalledUnder()
 	if calls == 0 || authorization != "Bearer "+gcpAirlockToken {
 		t.Fatalf("Secret Manager was called %d times under %q; want every call under the grant's real token, which the proxy swapped in", calls, authorization)
 	}
-	t.Logf("secret list made %d Secret Manager calls (%v) through the airlock, each under the grant's real token", calls, fake.called())
+	t.Logf("secret list made %d Secret Manager calls (%v) through the airlock, each under the grant's real token", calls, fake.Called())
 }

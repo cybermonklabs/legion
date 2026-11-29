@@ -48,11 +48,13 @@ type Supervisor interface {
 // names the launch; the registration is that launch's machine's to accept or refuse, and an
 // accepted one is issued a secret whose hash the machine has persisted before this answers — a
 // store that refuses the write is a 500 with no secret, so no agent holds a secret the daemon
-// forgot. A launch of the daemon's own controller registers as the project's controller too
-// (registerLaunchedController), and only under `controller: daemon`. A token no launch minted may
-// be the controller capability `legion controller start` fetched, which registers the project's
-// controller (registerController), and only under `controller: operator`: a daemon that launches
-// its own controller registers no other, so such a token is the unknown one it is.
+// forgot. The answer names the session the registering session replaces, if any
+// (replacedSession). A launch of the daemon's own controller registers as the project's
+// controller too (registerLaunchedController), and only under `controller: daemon`. A token no
+// launch minted may be the controller capability `legion controller start` fetched, which
+// registers the project's controller (registerController), and only under `controller:
+// operator`: a daemon that launches its own controller registers no other, so such a token is the
+// unknown one it is.
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
@@ -119,7 +121,24 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		Generation:   launch.Generation,
 		Secret:       secret,
 		PromptAgents: s.promptAgentsList(),
+		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+// replacedSession is the session a registration of session on claim c replaces, which the answer
+// names as `replaces` (claim.RegisterResponse.Replaces): the session c abandoned when it last
+// forgot one (supervise.Claim.Abandoned), and "" where c abandoned none, where the abandoned
+// session is the one registering now (a relaunch that found no file abandoned it and its agent
+// registered it again), or where an operator's release freed its names
+// (supervise.AbandonedSession.Released), after which another claim may register that session
+// and the messages sent to it are that claim's. c is the claim as the machine left it once it
+// accepted the registration. The record stays until the claim's next forget, so each later
+// registration of the claim names the same session again.
+func replacedSession(c supervise.Claim, session string) string {
+	if a := c.Abandoned; a.Session != session && a.Released.IsZero() {
+		return a.Session
+	}
+	return ""
 }
 
 // promptAgentsList is Options.PromptAgents as the registration answers it: never nil, so a role
@@ -453,8 +472,8 @@ type ReleaseRecord struct {
 }
 
 // ResumeRecord is one wake of a released pod and what it cost: the release it ended (0 when no
-// release row is recorded for it), the role the wake was for and what woke it, when the wake
-// reached the daemon, when the replacement pod was Ready and when the woken role took its first
+// release row is recorded for it), the role the wake was for and what woke it, when the daemon
+// took the wake, when the replacement pod was Ready and when the woken role took its first
 // turn — each absent until it is observed — and whether the wake went ten minutes with no turn.
 // Pause is the project pause that held the wake (store.PodResume.Pause), absent for a wake no
 // pause held: a held wake pairs with no release, and its wait to the first turn measures the
@@ -734,10 +753,10 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
 // supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the update
-// round over its pod is what brings one — a round that opens on pod-shape drift alone, so a
-// release that changes no image opens none, and a refusal here would hold the worker's grants,
-// its handoff_complete and its ready for the rest of the deployment's life. The round term is
+// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
+// issue gets after its idle release is what brings one: a pod on an older image opens no update
+// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
+// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous

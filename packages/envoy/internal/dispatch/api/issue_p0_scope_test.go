@@ -3,8 +3,10 @@
 // priority of 0 on a new issue, or on an issue whose own priority is another or none, from any
 // other credential is refused 403 OAUTH_SCOPE_REQUIRED with the challenge naming p0, before every
 // refusal that reads the issue, and the write writes nothing of its request. A write that keeps P0,
-// lowers it, clears it or sets 1 to 3 needs no scope. The issue's own priority decides, never the
-// one it inherits.
+// lowers it or sets 1 to 3 needs no scope. For a priority of 0 the issue's own priority decides,
+// never the one it inherits. A clear, a move and a new issue with no priority can make work P0 by
+// the priority it takes from an issue above it, and then need p0 too: J2 of dispatch://INFRA-5793,
+// which issue_resolved_priority_test.go holds.
 //
 // The tests send their writes from the credentials of one inventory (p0Inventory): those of
 // newLegionStatusRigOn with R26's setting off, and three personal tokens. They need
@@ -28,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -181,7 +184,7 @@ func requireP0IssueKept(t *testing.T, database *store.Store, key string, before 
 // lacks the p0 scope, and a message that names p0. The message's words are the server's.
 func requireP0Refusal(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
-	requireRefused(t, response, http.StatusForbidden, codeScopeRequired)
+	requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 	if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="`+model.ScopeP0+`"`; got != want {
 		t.Errorf("the refusal's challenge = %q, want %q", got, want)
 	}
@@ -192,12 +195,17 @@ func requireP0Refusal(t *testing.T, response *httptest.ResponseRecorder) {
 	}
 }
 
-// requireNoIssueTitled fails unless brokerTestProject holds no issue titled title: a refused
-// create made none.
-func requireNoIssueTitled(t *testing.T, database *store.Store, title string) {
+// requireNoIssueTitled fails unless a refused create left no issue titled title, in any project,
+// and no near_copy_checks row of that title. A create's near_copy_checks row may be written after
+// its answer (recordNearCopyCheck), so it waits out the server's detached writes first.
+func requireNoIssueTitled(t *testing.T, rig *brokerTokenRig, title string) {
 	t.Helper()
-	if made := countRows(t, database, `select count(*) from issues where project_key = $1 and title = $2`, brokerTestProject, title); made != 0 {
-		t.Errorf("the refused create left %d issues titled %q in %s, want none: a credential without p0 made an issue at priority 0", made, title, brokerTestProject)
+	awaitBackgroundWrites(t, rig.served)
+	if made := countRows(t, rig.database, `select count(*) from issues where title = $1`, title); made != 0 {
+		t.Errorf("the refused create left %d issues titled %q, want none", made, title)
+	}
+	if checks := countRows(t, rig.database, `select count(*) from near_copy_checks where title = $1`, title); checks != 0 {
+		t.Errorf("the refused create left %d near_copy_checks rows titled %q, want none", checks, title)
 	}
 }
 
@@ -231,24 +239,22 @@ type p0IssueWrite struct {
 	send func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int)
 }
 
-// p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
-// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
-// document whose request body takes a priority has its requests here, or its reason in
-// p0PriorityFilters.
-var p0IssueWrites = map[string]p0IssueWrite{
-	"POST /api/v1/issues": {from: []*int{nil}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, _ *int) {
+// p0Create is the create of an issue at priority 0 under the path prefix of one version
+// (/api/v1 or /api/v2), which both answer with the issue alike.
+func p0Create(prefix string) p0IssueWrite {
+	return p0IssueWrite{from: []*int{nil}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, _ *int) {
 		t.Helper()
 		title := rig.title()
-		response := credential.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		response := credential.send(t, http.MethodPost, prefix+"/issues", map[string]any{
 			"project": brokerTestProject, "title": title, "priority": 0, "force": true,
 		})
 		switch credential.p0 {
 		case p0RefusedFirst:
 			requireRefused(t, response, http.StatusForbidden, credential.code)
-			requireNoIssueTitled(t, rig.database, title)
+			requireNoIssueTitled(t, rig.brokerTokenRig, title)
 		case p0Refused:
 			requireP0Refusal(t, response)
-			requireNoIssueTitled(t, rig.database, title)
+			requireNoIssueTitled(t, rig.brokerTokenRig, title)
 		case p0Written:
 			if response.Code != http.StatusCreated {
 				t.Fatalf("status=%d body=%s, want 201: the credential holds p0", response.Code, response.Body.String())
@@ -258,8 +264,12 @@ var p0IssueWrites = map[string]p0IssueWrite{
 				t.Errorf("%s as the create made it: %s, want priority 0", key, made)
 			}
 		}
-	}},
-	"PATCH /api/v1/issues/{key}": {from: []*int{nil, new(2)}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int) {
+	}}
+}
+
+// p0Patch is the change of an issue's priority to 0 under the path prefix of one version.
+func p0Patch(prefix string) p0IssueWrite {
+	return p0IssueWrite{from: []*int{nil, new(2)}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int) {
 		t.Helper()
 		fields := map[string]any{}
 		if from != nil {
@@ -267,9 +277,20 @@ var p0IssueWrites = map[string]p0IssueWrite{
 		}
 		key := rig.personIssue(t, fields).Key
 		before := readP0Issue(t, rig.database, key)
-		response := credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": 0})
+		response := credential.send(t, http.MethodPatch, prefix+"/issues/"+key, map[string]any{"priority": 0})
 		rig.requireP0Answer(t, credential, key, before, response)
-	}},
+	}}
+}
+
+// p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
+// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
+// document whose request body takes a priority has its requests here, or its reason in
+// p0PriorityFilters.
+var p0IssueWrites = map[string]p0IssueWrite{
+	"POST /api/v1/issues":        p0Create("/api/v1"),
+	"PATCH /api/v1/issues/{key}": p0Patch("/api/v1"),
+	"POST /api/v2/issues":        p0Create("/api/v2"),
+	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
 }
 
 // p0PriorityFilters are the operations whose request body takes a priority that is no issue's,
@@ -278,6 +299,7 @@ var p0IssueWrites = map[string]p0IssueWrite{
 var p0PriorityFilters = map[string]string{
 	"POST /api/v1/me/inbox/dismiss": "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
 	"POST /api/v1/me/inbox/read":    "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
+	"PATCH /api/v2/me/marks":        "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
 }
 
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
@@ -316,9 +338,9 @@ func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	return documents
 }
 
-// priorityOperations answers each operation of document, as "METHOD path", whose request body,
-// under any of its media types, has a property named priority.
-func priorityOperations(t *testing.T, name string, document map[string]any) []string {
+// operationsTaking answers each operation of document, as "METHOD path", whose request body, under
+// any of its media types, has a property named one of names.
+func operationsTaking(t *testing.T, name string, document map[string]any, names ...string) []string {
 	t.Helper()
 	components, _ := document["components"].(map[string]any)
 	schemas, _ := components["schemas"].(map[string]any)
@@ -335,7 +357,7 @@ func priorityOperations(t *testing.T, name string, document map[string]any) []st
 			content, _ := body["content"].(map[string]any)
 			for _, media := range content {
 				schema, _ := media.(map[string]any)
-				if takesPriority(t, name, schema["schema"], schemas, map[string]bool{}) {
+				if takesAnyProperty(t, name, schema["schema"], schemas, map[string]bool{}, names...) {
 					found = append(found, strings.ToUpper(method)+" "+path)
 					break
 				}
@@ -345,10 +367,12 @@ func priorityOperations(t *testing.T, name string, document map[string]any) []st
 	return found
 }
 
-// takesPriority reports whether node, a schema of document name, has a property named priority:
-// its own, a nested object's, an array's items', or one a $ref, allOf, anyOf or oneOf reaches.
-// seen holds the component schemas already walked, so a schema that refers to itself ends.
-func takesPriority(t *testing.T, name string, node any, schemas map[string]any, seen map[string]bool) bool {
+// takesAnyProperty reports whether node, a schema of document name, has a property named one of
+// names: its own, a nested object's, an array's items', or one a $ref, allOf, anyOf or oneOf
+// reaches. seen holds the component schemas already walked, so a schema that refers to itself
+// ends. It is the one walk of both inventories (operationsTaking): G1's for priority, and
+// INFRA-5793's for priority or parent.
+func takesAnyProperty(t *testing.T, name string, node any, schemas map[string]any, seen map[string]bool, names ...string) bool {
 	t.Helper()
 	schema, ok := node.(map[string]any)
 	if !ok {
@@ -367,28 +391,30 @@ func takesPriority(t *testing.T, name string, node any, schemas map[string]any, 
 		if !declared {
 			t.Fatalf("%s holds the reference %s, which names no schema it declares", name, reference)
 		}
-		if takesPriority(t, name, target, schemas, seen) {
+		if takesAnyProperty(t, name, target, schemas, seen, names...) {
 			return true
 		}
 	}
 	for _, combinator := range []string{"allOf", "anyOf", "oneOf"} {
 		branches, _ := schema[combinator].([]any)
 		for _, branch := range branches {
-			if takesPriority(t, name, branch, schemas, seen) {
+			if takesAnyProperty(t, name, branch, schemas, seen, names...) {
 				return true
 			}
 		}
 	}
 	properties, _ := schema["properties"].(map[string]any)
-	if _, named := properties["priority"]; named {
-		return true
-	}
-	for _, property := range properties {
-		if takesPriority(t, name, property, schemas, seen) {
+	for _, property := range names {
+		if _, named := properties[property]; named {
 			return true
 		}
 	}
-	return takesPriority(t, name, schema["items"], schemas, seen)
+	for _, property := range properties {
+		if takesAnyProperty(t, name, property, schemas, seen, names...) {
+			return true
+		}
+	}
+	return takesAnyProperty(t, name, schema["items"], schemas, seen, names...)
 }
 
 // TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero is the inventory of G1. It reads every
@@ -409,7 +435,7 @@ func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 	t.Parallel()
 	found := map[string][]string{}
 	for name, document := range committedOpenAPIDocuments(t) {
-		for _, operation := range priorityOperations(t, name, document) {
+		for _, operation := range operationsTaking(t, name, document, "priority") {
 			found[operation] = append(found[operation], name)
 		}
 	}
@@ -479,12 +505,7 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 			"project": brokerTestProject, "title": title, "labels": []string{"area", "ops"}, "priority": 0, "force": true,
 		})
 		requireP0Refusal(t, refused)
-		// A create's near_copy_checks row may be written after its answer (recordNearCopyCheck).
-		awaitBackgroundWrites(t, rig.served)
-		requireNoIssueTitled(t, rig.database, title)
-		if checks := countRows(t, rig.database, `select count(*) from near_copy_checks where title = $1`, title); checks != 0 {
-			t.Errorf("the refused create left %d near_copy_checks rows titled %q, want none", checks, title)
-		}
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
 	})
 
 	t.Run("a close with priority 0 of an issue whose document holds an unsettled edit", func(t *testing.T) {
@@ -540,7 +561,8 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 // TestTheIssuesOwnPriorityDecidesTheP0Check: under a root that a browser made P0, the shared
 // token's write of priority 0 on a child with no own priority is refused 403 naming p0, and so is
 // a create of a child at priority 0: the priority the child inherits is not its own. A create of a
-// child that names no priority is written, with no own priority.
+// child that names no priority is refused too, since the new child would read P0 from the root and
+// the shared token's session is no architect of it (J2 of dispatch://INFRA-5793).
 func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t, false)
@@ -564,23 +586,16 @@ func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 			"project": brokerTestProject, "title": title, "parent": root, "priority": 0, "force": true,
 		})
 		requireP0Refusal(t, refused)
-		requireNoIssueTitled(t, rig.database, title)
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
 	})
 
 	t.Run("a create of a child with no priority", func(t *testing.T) {
-		made := shared.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": brokerTestProject, "title": rig.title(), "parent": root, "force": true,
+		title := rig.title()
+		refused := shared.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": brokerTestProject, "title": title, "parent": root, "force": true,
 		})
-		if made.Code != http.StatusCreated {
-			t.Fatalf("status=%d body=%s, want 201: the create names no priority", made.Code, made.Body.String())
-		}
-		child := decodeBody[model.Issue](t, made)
-		if child.Parent == nil || *child.Parent != root {
-			t.Errorf("the child's parent = %v, want %s", child.Parent, root)
-		}
-		if stored := readP0Issue(t, rig.database, child.Key); stored.priority != nil {
-			t.Errorf("%s as the create made it: %s, want no own priority", child.Key, stored)
-		}
+		requireP0Refusal(t, refused)
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
 	})
 }
 

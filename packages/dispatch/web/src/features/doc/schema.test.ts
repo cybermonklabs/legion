@@ -34,11 +34,10 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest stages the check block's `subject` and `program`: it reads them from
-// its version and creates them only from the next. So they leave R where the same manifest
-// without them has it, below V, and they count toward R in the manifest at the next version. The
-// numbers come from the manifest, never from a literal here.
-test("the compiled manifest is the page's own, and it reads check.subject and check.program without creating them", () => {
+// computes it. The manifest creates `parent` and `owner` and stages `merges` for the next version.
+// `merges` leaves R where the same manifest without it has it, below V. It counts toward R in
+// the manifest at the next version.
+test("the page's compiled manifest creates parent and owner but only reads merges", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -48,26 +47,27 @@ test("the compiled manifest is the page's own, and it reads check.subject and ch
     "check",
   ]);
   const version = compiledBlockSchema.version;
-  const check = compiledBlockSchema.types.find(({ name }) => name === "check");
-  const subject = check?.attributes.subject;
-  const program = check?.attributes.program;
-  if (check === undefined || subject === undefined || program === undefined) {
-    throw new Error("the compiled manifest declares the check block's subject and program");
+  expect(version).toBe(11);
+  const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
+  if (task === undefined) {
+    throw new Error("the compiled manifest declares plan_task");
   }
-  for (const attribute of [subject, program]) {
-    expect(attribute.since).toBe(version);
-    expect(attribute.creatable_since).toBe(version + 1);
-  }
-  const withoutThem = (schema: BlockSchema): BlockSchema => ({
+  expect(task.attributes.parent).toMatchObject({ creatable_since: 8, kind: "block[]", since: 7 });
+  expect(task.attributes.owner).toMatchObject({ creatable_since: 9, kind: "string", since: 8 });
+  expect(task.attributes.merges).toMatchObject({
+    choices: ["true", "false"],
+    creatable_since: version + 1,
+    kind: "enum",
+    since: version,
+  });
+  const withoutIt = (schema: BlockSchema): BlockSchema => ({
     ...schema,
     types: schema.types.map((type) =>
-      type.name === "check"
+      type.name === "plan_task"
         ? {
             ...type,
             attributes: Object.fromEntries(
-              Object.entries(type.attributes).filter(
-                ([name]) => name !== "subject" && name !== "program"
-              )
+              Object.entries(type.attributes).filter(([name]) => name !== "merges")
             ),
           }
         : type
@@ -75,11 +75,11 @@ test("the compiled manifest is the page's own, and it reads check.subject and ch
   });
 
   expect(schemaCreatable(compiledBlockSchema)).toBe(
-    schemaCreatable(withoutThem(compiledBlockSchema))
+    schemaCreatable(withoutIt(compiledBlockSchema))
   );
   expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
-  expect(schemaCreatable(withoutThem(raisedByOne(compiledBlockSchema)))).toBeLessThan(version);
+  expect(schemaCreatable(withoutIt(raisedByOne(compiledBlockSchema)))).toBeLessThan(version);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {

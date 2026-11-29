@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -50,12 +51,13 @@ func (s *server) mayQueueForUnknownSession(
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
 //
-// The listener's delivery of that copy finds no record of the session and gives it up after its
-// retry window with the agent wake, which brings a released Legion pod back. The session reads the
-// copy from its consumer when it registers again under its id, since that consumer starts at the
-// first message stored on the subject that the session has not acknowledged. A repeat under the
-// same key - the delivery sweep resuming an attempt whose sender died between this publish and its
-// settle, or a Retry in the same mode - is the duplicate the stream reports, not a second copy.
+// The listener's delivery of that copy finds no record of the session, waits once for its agent
+// wait and then reports the agent wake, which brings a released Legion pod back. The session
+// reads the copy from its consumer when it registers again under its id, since that consumer
+// starts at the first message stored on the subject that the session has not acknowledged. A
+// repeat under the same key - the delivery sweep resuming an attempt whose sender died between
+// this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
+// not a second copy.
 //
 // A publish that fails queues nothing: the attempt then settles failed with failure and the
 // publish's own error, so the person can retry it.
@@ -140,7 +142,8 @@ func (r *AgentPublishRecorder) Published() []contracts.Envelope {
 	return slices.Clone(r.envelopes)
 }
 
-// queuedMessages is the body GET /api/v1/messages/_test/queued answers.
+// queuedMessages is the body GET /api/v1/messages/_test/queued and GET
+// /api/v2/_test/messages/queued answer.
 type queuedMessages struct {
 	Queued []queuedMessage `json:"queued"`
 }
@@ -167,7 +170,7 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
-		writeError(w, "QUEUED_ON_BUS", http.StatusNotFound,
+		writeError(w, r, apicode.QueuedOnBus,
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}

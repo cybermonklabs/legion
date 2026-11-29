@@ -57,6 +57,7 @@ var markedItems = []markedItem{{
 // own transaction and cleared the marker in the same statement, and the two steps below that
 // read an indexed item as owed and unwindowed read it as windowed and owing nothing.
 func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -147,6 +148,7 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 // lock is the only one it takes: the test holds it and requires the arm to wait for it having
 // written nothing, and to write the windows once it is given back.
 func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	fixture, err := database.Pool.Begin(ctx)
@@ -219,6 +221,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 // text: a message's body and an ask's question are required of the writer (api's messages.go,
 // validateAskQuestion).
 func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -331,7 +334,7 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 // blocks stand in to the window arm (queueRecordIndexed).
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
-	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool, OwedItemBlock{Kind: kind, ID: id}, askPartServer)
+	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}

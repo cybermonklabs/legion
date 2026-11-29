@@ -230,9 +230,9 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}, wire: wire}
 	rig.s = &supervision{
 		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
-		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval},
+		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
+			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox},
 		runtime: rt, supervisor: sup,
-		enqueue:     (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
@@ -246,8 +246,15 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 }
 
 // drifts scripts the runtime to answer reasons for every claim of issue, which is what one
-// template change leaves on every pod built before it.
-func (r *fleetRig) drifts(issue string, reasons ...string) {
+// template change leaves on every pod built before it. Each text is a reason of a kind that breaks
+// (breaking), so the round opens; driftsBy scripts reasons of any kind.
+func (r *fleetRig) drifts(issue string, texts ...string) {
+	r.t.Helper()
+	r.driftsBy(issue, breaking(texts...)...)
+}
+
+// driftsBy is drifts with each reason's own kind.
+func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 	r.t.Helper()
 	for key, token := range r.tokens {
 		if key.issue == issue {
@@ -379,7 +386,7 @@ func (r *fleetRig) restart() *fleetRig {
 		grants: r.grants, handoffs: r.handoffs, tokens: r.tokens, workers: workers, pods: r.pods,
 		noPod: maps.Clone(r.noPod), wire: r.wire}
 	next.s = &supervision{
-		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup, enqueue: r.s.enqueue,
+		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
@@ -703,8 +710,8 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		{fleetIssueB, claim.RoleArchitect}, {fleetIssueB, claim.RolePlanner},
 	} {
 		got := rig.awaitRound(c.issue, c.role)
-		if got.UpdateReasons != fleetDrift {
-			t.Errorf("%s's %s was asked for %q, want the one template change %q", c.issue, c.role, got.UpdateReasons, fleetDrift)
+		if want := recordedReasons(fleetDrift); got.UpdateReasons != want {
+			t.Errorf("%s's %s was asked for %q, want the one template change %q", c.issue, c.role, got.UpdateReasons, want)
 		}
 		if got.Pending != nil {
 			t.Errorf("%s's %s holds %+v, want no task: the round's ask is a message on the role's topic", c.issue, c.role, got.Pending)

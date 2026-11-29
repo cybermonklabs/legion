@@ -153,6 +153,11 @@ func (m *Machine) holdsTask() bool {
 // the gate again (relaunchUnfinished in internal/daemon); one whose process runs keeps its state,
 // since the launch held is to replace that process.
 //
+// A launch of the stale-plugin lane keeps the credit of the refresh gate it was admitted on while
+// this gate holds it, since that launch is still owed (laneLaunchOwed): the pause's stop that
+// drops the wake gives the credit back as its decision ends, and the let-out takes the wake into
+// the pacing, or runs it, with that same credit (pauseStopDue, letOutHeldLaunch, endRefreshLane).
+//
 // The decision ends in a state its own row names (Handle). A suspension made inside it would not:
 // no row that launches names suspended, and the hold that would excuse it is read before the row
 // acts. So the claim's stop is posted for its next decision (TimerPause, armed at once), as the
@@ -239,12 +244,17 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 // bindWake, waitOnMachine). A launch the pacer lets out at once runs now, and the daemon is told
 // that let-out (wakeLetOut, decision 14); one that waits is told to the daemon as waiting when
 // this decision ends (tellWakeQueue) and of its let-out at its turn (wakeNow). A daemon whose
-// pacing is off runs it now, unpaced. A
-// launch that had its turn from the pacing before the pause's gate held it (wake.paid) runs now
-// with no place of its own: a wake the pacing let out, whose turn met the pause, writes its one
-// wake line now, reporting the whole of its hold from its join (runWake), and one that passed the
-// wake gate wrote its line there (wake.ran). Its callers are the gate's own stop finding no pause
-// open (pauseStopDue) and the resume's event (resumePause).
+// pacing is off runs it now, unpaced. A launch that had its turn from the pacing before the
+// pause's gate held it (wake.paid) runs now with no place of its own: a wake the pacing let out,
+// whose turn met the pause, writes its one wake line now, reporting the whole of its hold from its
+// join (runWake), and one that passed the wake gate wrote its line there (wake.ran). Its callers
+// are the gate's own stop finding no pause open (pauseStopDue) and the resume's event
+// (resumePause).
+//
+// A launch of the stale-plugin lane goes out with the refresh credit it kept through the hold, so
+// the wake this puts in the pacing is one the refresh gate admitted, and a launch this runs now
+// gives the credit back as its decision ends unless it leaves itself still owed (laneLaunchOwed,
+// endRefreshLane).
 func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	waiting := m.wake
 	waiting.pause = 0
@@ -292,11 +302,13 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 
 // persistStop is persist for the claim write a project pause's suspension ends in (suspended,
 // decision 6): the claim goes through the pause's stop transaction (Deps.PauseStopped) with the
-// pause's records, rather than through the plain write. A failure the rule owes (writeOwed)
+// pause's records, rather than through the plain write. A failure the rule owes (claimWriteFailed)
 // leaves the stop on the owed mark (owedClaimWrite.stops), for the repair and every write that
 // settles the mark to make (putStops). Where a write is already owed, the stop joins it and the
 // write is made as an owed one, the reports and any earlier stop with it. A daemon that hands no
-// stop transaction writes the claim through the plain write.
+// stop transaction writes the claim through the plain write. It is the record of the pause's stop,
+// so what the suspension does outside the machine once its record is written follows its answer
+// (recorded).
 func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 	if m.deps.PauseStopped == nil {
 		return m.persist(ctx)
@@ -305,16 +317,18 @@ func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 		m.owedWrite.stops = oweStop(m.owedWrite.stops, stop)
 		return m.persist(ctx)
 	}
-	// Published before the write, so View shows the stopped claim while the stop's transaction
-	// runs. The pending delivery goes on the claim the stop writes, in the one transaction, where
-	// putClaim would carry it (carriesPending), and the obligation ends only once that write lands.
-	m.publish()
+	// The pending delivery goes on the claim the stop writes, in the one transaction, where putClaim
+	// would carry it (carriesPending), and the obligation ends only once that write lands. The
+	// stopped claim is published once the stop's transaction has answered (publishAnswered).
 	c, carried := m.stored(), m.carriesPending()
 	if carried {
 		pending := *m.claim.Pending
 		c.Pending = &pending
 	}
-	err := m.owes("PauseStopped", m.putStop(ctx, c, stop))
+	written := m.putStop(ctx, c, stop)
+	m.publishAnswered(written)
+	m.recorded(ctx, written)
+	err := m.claimWriteFailed("PauseStopped", written)
 	if err == nil && carried {
 		m.wroteCarried()
 	}
@@ -350,9 +364,10 @@ func (m *Machine) owedStops() []PauseStop {
 // launch that delivers it (holdsTask), which a later write of an owed stop reads afresh.
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
-	if err := m.write(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
+	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
 	}
+	m.rowState = c.State
 	m.log.Info(PauseRoleStoppedMessage, "pause", stop.Pause, "launch_owed", stop.LaunchOwed)
 	return nil
 }
@@ -369,7 +384,7 @@ func (m *Machine) putStops(ctx context.Context, c Claim) error {
 		}
 		m.owedWrite.stops = m.owedWrite.stops[1:]
 	}
-	m.settleOwedWrite("PauseStopped")
+	m.settleOwedWrite(ctx, "PauseStopped")
 	return nil
 }
 

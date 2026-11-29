@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -254,8 +255,8 @@ const (
 	// (touchedBy), its read holds the delivery settings, its freshness is the hub's one verdict,
 	// and a deployment with no delivery settings is DELIVERY_NOT_CONFIGURED.
 	viewReadsDelivery viewReads = iota + 1
-	// viewReadsLegion is one project's Legion daemon as the sampler recorded it: the view's spec
-	// holds that project, a read of its daemon or a write of its Legion setting marks it
+	// viewReadsLegion is one project's Legion daemon as the Legion intake recorded it: the view's
+	// spec holds that project, each record of its daemon or a write of its Legion setting marks it
 	// (dirtyLegionProject), and so does each connection of the hub's listener (dirtyLegionViews),
 	// since no delivery change touches it; it judges no freshness. A project that names no daemon
 	// is LEGION_NOT_CONFIGURED to the board alone, whose read answers legion.ErrNoSettings for it:
@@ -266,20 +267,22 @@ const (
 
 // refusal is the code and message a view's subscribers are refused with when its read answered
 // err, and refused false for an err that is a failed read, which the hub retries. A deployment
-// that configured nothing the view reads is told so: DELIVERY_NOT_CONFIGURED to a delivery view,
-// and LEGION_NOT_CONFIGURED only to a Legion board, the one Legion view whose read answers
-// legion.ErrNoSettings. An *apiError is refused as the matching GET route answers it: a Legion
-// board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
-// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 NOT_FOUND.
+// that configured nothing the view reads is told so, naming /api/v2's write of it, the version
+// that outlives /api/v1 (deliveryNotConfigured, legionNotConfigured): DELIVERY_NOT_CONFIGURED to a
+// delivery view, and LEGION_NOT_CONFIGURED only to a Legion board, the one Legion view whose read
+// answers legion.ErrNoSettings. An *apiError is refused as the matching GET route answers it: a
+// Legion board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
+// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 NOT_FOUND. The
+// socket is no /api route, so each code is named as /api/v1 names it (liveRefusal).
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	var answered *apiError
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
-		return deliveryNotConfiguredCode, deliveryNotConfiguredMessage, true
+		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(apiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return legionNotConfiguredCode, legionNotConfiguredMessage, true
+		return apicode.LegionNotConfigured.V1Name(), legionNotConfigured(apiV2), true
 	case errors.As(err, &answered):
-		return answered.code, answered.message, true
+		return answered.code.V1Name(), answered.message, true
 	}
 	return "", "", false
 }
@@ -363,7 +366,7 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		read:  (*deliveryHub).readPipelineView,
 	},
 	// The Legion board is one project's small, whole picture, so every field of it but its
-	// computed_at is sent whole: its twelve columns are a fixed order rather than a list a page
+	// computed_at is sent whole: its thirteen columns are a fixed order rather than a list a page
 	// merges by id (the page's applyDelta sorts each list it knows, which a column order would
 	// have to be taught), and the header and the settings the daemon reports each move as a
 	// block.

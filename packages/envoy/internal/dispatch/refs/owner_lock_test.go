@@ -50,6 +50,7 @@ func commentRows(t *testing.T, database *store.Store, what, query, comment strin
 // Both drainers run the one edit below, so each of its assertions holds for both, and each case is
 // named for the drainer a failure came from.
 func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
+	t.Parallel()
 	for _, drainer := range []struct {
 		name string
 		// storedBody is the body the comment holds when the drain lists it, and editedBody the
@@ -75,7 +76,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-2.",
 			editedBody: "First paragraph.",
 			drain: func(ctx context.Context, database *store.Store, comment string, _ time.Time) drainAnswer {
-				indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, itemBlockServer)
+				indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 		},
@@ -112,7 +113,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			drain: func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer {
 				indexed, err := ReindexOwed(ctx, database.Pool, Owed{
 					Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
-				}, itemBlockServer)
+				}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 			wantIndexed:  true,
@@ -171,8 +172,8 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the comment's block index: %v", err)
 			}
-			located := text.ExtractAt(drainer.editedBody, itemBlockServer)
-			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, itemBlockServer, editedAt, located, nil)
+			located := text.ExtractAt(drainer.editedBody, testOrigins)
+			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, testOrigins, editedAt, located, nil)
 			if err != nil {
 				t.Fatalf("plan the edited comment's blocks: %v", err)
 			}
