@@ -1013,8 +1013,8 @@ test("Cancel closes the New priority form and puts the focus back on New priorit
 
 // Add priority, the form's submit, pressed with Enter in the title box, closes the form, sends the
 // title and puts the focus back on New priority, as Cancel does. Left to the control row's
-// hand-off (`ControlRow`), the focus the title box held went to Columns from 700 px up and to New
-// priority at the compact widths in a browser, and to the page's body here.
+// hand-off (`ControlRow`), the focus the title box held fell to the page's body here, and in
+// Chromium it missed New priority at 390 and 600 px.
 test("Add priority closes the New priority form, sends its title and puts the focus back on New priority", async () => {
   const user = userEvent.setup();
   const { create } = page(FIFTEEN);

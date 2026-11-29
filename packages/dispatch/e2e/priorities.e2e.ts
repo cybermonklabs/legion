@@ -1924,13 +1924,13 @@ test("with the New priority form open the priorities control row scrolls nothing
 
 // Cancel and Add priority of the New priority form, pressed from the keyboard, put the focus back
 // on New priority, the button that opened the form, at every width (`NewPriority`). Left to the
-// control row's hand-off (`ControlRow`), the focus Cancel held went to the page's body at 600 and
-// 640 px, to New priority at 680 px and to Columns from 700 px up, and the focus the title box
-// held as Enter added a priority went to Columns from 700 px up and to New priority at the
-// compact widths. At each size the form is opened with New priority, Cancel takes the focus and
-// Enter presses it, and the focus is on New priority; then the form is opened again, a title of
-// that size's own is typed and Enter in the title box adds it, and the focus is on New priority
-// once the form goes and still there once the new priority is listed.
+// control row's hand-off (`ControlRow`), the focus went where that rule found a control at the
+// window's width: in Chromium it missed New priority at 390, 600, 640 and 720 px after Cancel, and
+// at 390 and 600 px after Enter added a priority. At each size the form is opened with New
+// priority, Cancel takes the focus and Enter presses it, and the focus is on New priority; then
+// the form is opened again, a title of that size's own is typed and Enter in the title box adds
+// it, and the focus is on New priority once the form goes and still there once the new priority
+// is listed.
 // SLOW(>=2s): two priorities written, and the page loaded and its form opened and cancelled, and
 // opened again and a priority added through it, at six sizes.
 test("Cancel and Add priority of the New priority form put the keyboard focus back on New priority at 390, 600, 640, 680, 720 and 1280 px", async ({
