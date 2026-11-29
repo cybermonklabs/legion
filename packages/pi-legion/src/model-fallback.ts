@@ -113,8 +113,9 @@ export interface ModelFallback {
    * host publishes again (`createRunEnds`) is not read when the end it repeats was read: that
    * would step the session down a second time for the same refusal. It is read when the end it
    * repeats went on, as when the host drops the retry it had scheduled for a refusal: it is then
-   * the run's first settled end. It makes no return: a return the timer found the pane too busy for
-   * is made at the timer's first firing on an idle pane (`maybeRestore`). */
+   * the run's first settled end. If the host already walked for that refusal, the plugin keeps
+   * that step and does not take another. It makes no return: a return the timer found the pane
+   * too busy for is made at the timer's first firing on an idle pane (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -333,7 +334,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   const claimed = new Set<string>();
   /** The fallback the host applied since the last settled turn: the `model_change` entry its walk
    * wrote, and whether the event said what it walked for. An event that named a reason has
-   * already answered the refusal it walked, so a filter that settles after it is another one. */
+   * already answered the refusal it walked, so a filter that settles after it is another one,
+   * unless the end is the host's republication of the original refusal. */
   let appliedThisTurn: { readonly entryId: string; readonly reasoned: boolean } | undefined;
   /** The pane's runs' ends, which tell an end the host publishes again (`./turn-end`). */
   const runEnds = createRunEnds();
@@ -599,7 +601,11 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     );
   };
 
-  const settled = async (event: AgentEndEvent, ctx: ModelFallbackContext): Promise<void> => {
+  const settled = async (
+    event: AgentEndEvent,
+    ctx: ModelFallbackContext,
+    republished: boolean
+  ): Promise<void> => {
     // The host is about to go on with this turn itself (`turnGoesOn`), so it has not settled;
     // acting on it would step the session down twice (`session/agent-session.ts:6470-6478` at the
     // pinned tag). An end that waits only on a background job's result has settled, and the job's
@@ -652,6 +658,10 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         );
         return;
       }
+      // A dropped retry republishes the original end, not a reply from the fallback model
+      // (`session/agent-session.ts:7277-7284, 7309-7324` at the pinned tag). When the host
+      // already walked for this refusal, it needs no second step.
+      if (republished && applied !== undefined) return;
       // Every other filter that ended a settling turn is one no fallback was applied **for**,
       // and the plugin steps the session down itself. A refusal of the fallback model after the
       // host walked an earlier one in the same turn is one of those: the host's own event said
@@ -834,7 +844,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         // `settled` keeps the path that re-arms such a fallback as a refusal once the turn ends
         // on the filter's own message. That is why both paths exist, and why `appliedThisTurn`
         // carries which build this is: after an event that named its reason, a filter that ends
-        // the turn is a second refusal and `settled` steps the session down for it.
+        // the turn is a second refusal and `settled` steps the session down for it, unless the
+        // host republishes the original refusal after dropping the retry.
         const refusal =
           event.reason === undefined ? undefined : classifyProviderError(event.reason);
         save(
@@ -853,10 +864,11 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     },
     runStarted: runEnds.started,
     turnSettled: async (event, ctx) => {
-      if (runEnds.ended(event) && lastEndSettled) return;
+      const republished = runEnds.ended(event);
+      if (republished && lastEndSettled) return;
       lastEndSettled = !turnGoesOn(event);
       try {
-        await settled(event, ctx);
+        await settled(event, ctx, republished);
       } catch (error) {
         contained("read how the provider ended this turn", error);
       }

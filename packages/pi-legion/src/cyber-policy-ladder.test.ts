@@ -265,6 +265,33 @@ describe("one pass of the ladder", () => {
     expect(pane.calls).toEqual(["outside false"]);
   });
 
+  test.each([
+    { willContinue: undefined, notTaken: true, nextContext: CYBER_POLICY_CONTINUE },
+    { willContinue: true, notTaken: false, nextContext: DEFAULT_CYBER_POLICY_MESSAGE },
+  ])("ends the pass only if the host takes no rung ($willContinue)", async (row) => {
+    const pane = rig();
+    const reply = refused();
+    expect(await pane.stop(reply)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+
+    const end =
+      row.willContinue === undefined
+        ? { messages: [reply] }
+        : { messages: [reply], willContinue: row.willContinue };
+    const notTaken = pane.ladder.runEnded(end);
+
+    expect({
+      notTaken,
+      next: await pane.stop(refused()),
+    }).toEqual({
+      notTaken: row.notTaken ? reply : undefined,
+      next: { continue: true, additionalContext: row.nextContext },
+    });
+    if (row.notTaken) expect(notTaken).toBe(reply);
+  });
+
   // The pinned host publishes an end that waits on a background job as yielded, its refusal in the
   // prompt's result, and runs the turn's `session_stop` pass only once the wait ends with no wake.
   test("a deferred stop after a yielded run ends the pass without climbing", async () => {

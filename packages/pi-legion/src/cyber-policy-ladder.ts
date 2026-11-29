@@ -38,9 +38,9 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
  * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261128-225428). A `session_stop`
- * handler that answers a continuation makes the host end the run with `willContinue`, which it
- * marks as not yielded (`session/agent-session.ts:7260-7268, 7211-7217`), so the prompt stays open
- * across every rung and its result is the last rung's. The host stops waiting for a
+ * handler that answers a continuation the host takes makes it end the run with `willContinue`,
+ * which it marks as not yielded (`session/agent-session.ts:7260-7268, 7211-7217`). This keeps the
+ * prompt open across every rung and makes its result the last rung's. The host stops waiting for a
  * `session_stop` handler at 30 s without aborting it (`extensibility/extensions/runner.ts:152,
  * 1992-1997, 2039`), so each wait is at most `LONGEST_RUNG_WAIT_MS`, and once `SETTLE_BUDGET_MS`
  * from the handler's start has passed a rung starts no model switch and sends nothing; a switch
@@ -82,6 +82,17 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * run's own last assistant message (`:6183-6191, 7309-7315, 7367`), the object that ends the
  * messages of the end it published yielded. A job's result that wakes the session starts a run of
  * its own, which ends on a reply of its own, so that run's pass can climb.
+ *
+ * On a route that refuses a continuation (`STOP_CONTINUATION`, `session/agent-session.ts:886-897`
+ * at the pinned tag), and where the host's cap on continuations is reached (`:7389-7392`), the
+ * host runs this handler and then takes no continuation (`:7374-7378`); the event does not say
+ * which route it is, so a rung is answered all the same. The host then publishes the run's end
+ * with no `willContinue` and the same reply object (`:7218, 7258-7268`), and that end tells the
+ * ladder that its rung was not taken: the pass ends, and the extension sends the turn's activity
+ * report there (`runEnded`). The rung acted before the host decided, so it leaves two things
+ * behind. Its hidden outside message reaches the next turn's transcript, and `request` takes it
+ * out of every request, so no model reads it. A weaker-model step on such a route stays until the
+ * model fallback returns the session to its model.
  */
 
 /** The four rungs, in the order the ladder climbs them. */
@@ -236,8 +247,9 @@ export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
   readonly turnEnded: (message: AgentEndMessage | undefined) => void;
   /** `agent_end`: an end the host published yielded while it waits on a background job keeps its
    * last assistant reply, the reply that run's deferred `session_stop` pass carries; any other end
-   * forgets it. */
-  readonly runEnded: (event: AgentEndEvent) => void;
+   * forgets it. If the host took no continuation for a rung, this closes the pass and returns
+   * the refused reply so the caller can finish settling the turn. */
+  readonly runEnded: (event: AgentEndEvent) => AgentEndMessage | undefined;
   /** The pane moved to another session: whatever pass ran was the old session's, and a compaction
    * it started answers nothing of the new one's, nor does the reply of a run that yielded there. */
   readonly reset: () => void;
@@ -269,6 +281,9 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   /** The last assistant reply of the newest end, where the host published that end yielded while it
    * waits on a background job: the deferred pass of that run carries this same object. */
   let yieldedReply: AgentEndMessage | undefined;
+  /** The reply the ladder answered with a rung. The host's end carries this object, so an end
+   * from another run cannot decide whether this rung was taken. */
+  let rungReply: unknown;
   /** The compacted rung's continuation is due: its first request starts the compaction. */
   let compactDue = false;
   /** The ladder's own compaction is running, which `widen` widens. */
@@ -300,6 +315,7 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   const closePass = (): void => {
     next = 0;
     compactDue = false;
+    rungReply = undefined;
     pass += 1;
   };
 
@@ -466,6 +482,7 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
       endHold();
       deps.log.debug("legion: the cyber_policy ladder climbs a rung", { rung });
       if (rung === "compact") compactDue = true;
+      rungReply = last;
       return {
         continue: true,
         additionalContext: rung === "message" ? deps.settings.message : CYBER_POLICY_CONTINUE,
@@ -502,10 +519,16 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
       }
     },
     runEnded: (event) => {
-      yieldedReply =
-        event.awaitingAsyncWork === true
+      const last =
+        event.awaitingAsyncWork === true || rungReply !== undefined
           ? event.messages?.findLast((message) => message.role === "assistant")
           : undefined;
+      yieldedReply = event.awaitingAsyncWork === true ? last : undefined;
+      if (last === undefined || last !== rungReply) return undefined;
+      rungReply = undefined;
+      if (event.willContinue === true) return undefined;
+      endPass("the host took no continuation for the rung");
+      return last;
     },
     reset: () => {
       spent = false;

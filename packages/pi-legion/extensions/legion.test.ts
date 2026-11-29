@@ -101,6 +101,7 @@ import {
   CAPABILITY_RETRY_TICKS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
+import { CYBER_POLICY_CONTINUE } from "../src/cyber-policy-ladder";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -210,6 +211,21 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
   ...hostAgentRegistryMock,
 }));
 
+// These host modules are unavailable in Bun tests. Use one synthetic refusal so other replies
+// in this file still take their own paths.
+const CYBER_POLICY_REFUSAL = "cyber_policy: flagged for possible cybersecurity risk";
+const isTestCyberPolicyRefusal = (message: unknown): boolean =>
+  typeof message === "object" &&
+  message !== null &&
+  "errorMessage" in message &&
+  message.errorMessage === CYBER_POLICY_REFUSAL;
+mock.module("@oh-my-pi/pi-ai/error", () => ({
+  isCyberPolicyRefusal: isTestCyberPolicyRefusal,
+}));
+mock.module("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure", () => ({
+  isRecordableCyberPolicyRefusal: isTestCyberPolicyRefusal,
+}));
+
 // Every name a test in this file sets or deletes. They are captured here, above the lines that
 // set ENVOY_CONFIG_FILE and delete OMP_PROFILE and PI_CODING_AGENT_DIR, so what the caller's own
 // process holds — a worker pane's live LEGION_* and DISPATCH_* among them — goes back after each
@@ -231,6 +247,7 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SLACK_CHANNELS",
+  "LEGION_CYBER_POLICY_RETRY_WAIT_MS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_WAITING_MS",
   "LEGION_STALL_RESUME_MS",
@@ -2260,6 +2277,37 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(wake.activity.phase.nextReminderAt).toBe(
         new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString()
       );
+    });
+
+    test.each([
+      { willContinue: undefined, reports: 1 },
+      { willContinue: true, reports: 0 },
+    ])("reports activity only if the host takes no ladder rung ($willContinue)", async (row) => {
+      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
+        continue: true,
+        additionalContext: CYBER_POLICY_CONTINUE,
+      });
+      expect(activityReports(worker)).toHaveLength(0);
+
+      // The host publishes the same reply after it decides whether to continue
+      // (`session/agent-session.ts:7218, 7260-7268, 7363-7378` at the pinned tag).
+      const messages = [stop.last_assistant_message];
+      await worker.ends(
+        row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
+      );
+      expect(activityReports(worker)).toHaveLength(row.reports);
+      if (row.reports === 1) {
+        expect(activityReports(worker)[0]).toMatchObject({
+          sessionId: "ses_stall",
+          activity: { phase: { nextReminderAt: expect.any(String) } },
+        });
+      }
     });
 
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to

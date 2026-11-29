@@ -42,7 +42,12 @@ import {
   restorePhaseStallEntry,
   turnEndOf,
 } from "@legion/pi-shared/phase-stall";
-import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type {
+  CommandContext,
+  PiApi,
+  SessionContext,
+  SessionStopEventResult,
+} from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import {
   asyncJobKinds,
@@ -396,10 +401,11 @@ export default function legionExtension(pi: PiApi): void {
    *
    * The turn-end report is sent under `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), because
    * `session_stop` awaits it: a daemon that does not answer holds the turn end here for at most
-   * 3 s, so the handler stays inside Oh My Pi's 30 s limit. It goes whether or not a report sent
-   * between turns is still open: the store keeps the newest report by its `at`
-   * (`PutClaimActivity`, `packages/daemon/internal/store/claims.go`), so a report that lands late
-   * after a newer one changes nothing.
+   * 3 s, so the handler stays inside Oh My Pi's 30 s limit. The `agent_end` path uses the same
+   * bound so a report the host does not await still cannot wait indefinitely. The turn-end report
+   * goes whether or not a report sent between turns is still open: the store keeps the newest
+   * report by its `at` (`PutClaimActivity`, `packages/daemon/internal/store/claims.go`), so a
+   * report that lands late after a newer one changes nothing.
    *
    * No handler waits for a report sent between turns, the reading's or the one after a timer
    * clears the reminder wake (`wakeChanged`), so it is sent under `ACTIVITY_BETWEEN_TURNS_BOUND_MS`
@@ -469,6 +475,23 @@ export default function legionExtension(pi: PiApi): void {
     } finally {
       if (!options.turnEnd) betweenTurnsOpen = false;
     }
+  };
+
+  const settleTurn = async (
+    reply: unknown,
+    context: SessionContext
+  ): Promise<SessionStopEventResult | undefined> => {
+    if (!phaseWorkerSession(context)) {
+      // An architect has no phase of its own to settle, and its pod is released on the same rule
+      // as a worker's, so its turn ends with a report of its own.
+      await reportActivity(context, { turnEnd: true });
+      return undefined;
+    }
+    const reminder = await phaseReminder.settle(turnEndOf(reply));
+    // After the settle, so the report carries the wake that settle armed: the daemon releases no
+    // claim whose last report is older than its last turn, so this one goes whatever it says.
+    await reportActivity(context, { turnEnd: true });
+    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
   };
 
   let daemonClient: LegionDaemonClient | undefined;
@@ -940,8 +963,14 @@ export default function legionExtension(pi: PiApi): void {
   // idle pane (`ModelFallback.maybeRestore`).
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
-    cyberPolicyLadder.runEnded(event);
-    await modelFallback.turnSettled(event, context);
+    const refused = cyberPolicyLadder.runEnded(event);
+    if (refused === undefined) {
+      await modelFallback.turnSettled(event, context);
+      return;
+    }
+    // The host took no rung, so settle the turn that `session_stop` left open. Run the model
+    // fallback independently so it does not wait on the daemon's answer to the activity report.
+    await Promise.all([modelFallback.turnSettled(event, context), settleTurn(refused, context)]);
   });
 
   // Mirrors envoy.ts: only a switch reports why the session changed; a branch or a tree
@@ -1036,23 +1065,14 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_stop", async (event, context) => {
     if (event.signal.aborted) return undefined;
     // A cyber_policy refusal climbs the ladder's next rung inside this same turn
-    // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn, which
-    // the reminder below then leaves alone, as it leaves every refused turn.
+    // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn here,
+    // which the reminder then leaves alone, as it leaves every refused turn. Where the host takes
+    // no continuation for the rung, the run's terminal `agent_end` settles the turn (above).
     if (await modelFallbackSession(context)) {
       const rung = await cyberPolicyLadder.settle(event, context);
       if (rung !== undefined) return rung;
     }
-    if (!phaseWorkerSession(context)) {
-      // An architect has no phase of its own to settle, and its pod is released on the same rule
-      // as a worker's, so its turn ends with a report of its own.
-      await reportActivity(context, { turnEnd: true });
-      return undefined;
-    }
-    const reminder = await phaseReminder.settle(turnEndOf(event.last_assistant_message));
-    // After the settle, so the report carries the wake that settle armed: the daemon releases no
-    // claim whose last report is older than its last turn, so this one goes whatever it says.
-    await reportActivity(context, { turnEnd: true });
-    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
+    return settleTurn(event.last_assistant_message, context);
   });
 
   // A successful `ready_for_update`: the worker has pushed what it wants kept and waits for the

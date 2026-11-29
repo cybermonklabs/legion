@@ -309,6 +309,22 @@ describe("a fallback the host applied", () => {
     expect(pane.setModelCalls).toEqual([OPUS]);
   });
 
+  // The host republishes the original refusal if the retry it scheduled after a fallback drops
+  // (`session/agent-session.ts:6650-6667, 7277-7284, 7309-7324` at the pinned tag).
+  test("does not step down again when the host walked for a refusal and dropped its retry", async () => {
+    const pane = fixture();
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+    pane.hostFallback(SONNET);
+    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
+
+    await pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+  });
+
   // The reviewer's own case (dispatch://INFRA-956 R1, round 1): `opus-5-5` refused before any
   // text, which the host walked itself, and then `opus-5` refused after text, which the host
   // leaves where it is. Both refusals land in one turn, and the session must end up one step
