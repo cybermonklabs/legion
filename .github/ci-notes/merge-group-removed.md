@@ -17,7 +17,7 @@ That act, `cancel-started`, cancels the older groups of a pull request when a ne
 starts (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top),
 and a pull request that left the queue builds no new group.
 
-The workflow this one replaces, dequeued.yaml, ran on `pull_request_target` with the activity
+The workflow this one replaces ran on `pull_request_target` with the activity
 type `dequeued`. GitHub stops starting `pull_request_target` runs under its default Actions
 policy from 2026-12-02
 ([changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)),
@@ -34,7 +34,7 @@ The alternatives, and why each was not taken:
 
 | Alternative | Why not |
 | --- | --- |
-| An Actions policy that allows `pull_request_target` for dequeued.yaml alone | Sound, since that workflow ran no pull-request code, but only an administrator can set it; it is the fallback if the `delete` trigger turns out silent. |
+| An Actions policy that allows `pull_request_target` for the workflow this one replaced alone | Sound, since that workflow ran no pull-request code, but only an administrator can set it; it is the fallback if the `delete` trigger turns out silent. |
 | `pull_request` with `types: [dequeued]` | GitHub runs no `pull_request` workflow for a pull request that has a merge conflict, which is the case to cover, and it runs the pull request's own copy of the workflow. |
 | `merge_group` with `types: [destroyed]` | Actions supports only `checks_requested` for `merge_group`. |
 | `workflow_run` of `CI` | No run starts at a removal, so it becomes a sweep on every CI run, with a delay bounded only by the next run. |
@@ -73,8 +73,8 @@ no read scope at all.
 It has no concurrency group: each deletion names another group, and a removal that waited behind
 another would cancel nothing while its run went on holding runners.
 
-How fast it acts. Over the 20 newest completed runs of dequeued.yaml, which had the job shape
-this one has (one `ubuntu-24.04-arm` job, a sparse checkout, gh-read.sh), read at
+How fast it acts. Over the 20 newest completed runs of the workflow this one replaced, which had
+the job shape this one has (one `ubuntu-24.04-arm` job, a sparse checkout, gh-read.sh), read at
 2026-11-29T08:15Z: from the run's creation to the job's start, minimum 5 s, median 10.5 s,
 maximum 650 s, and 6 of the 20 above 60 s; the job itself, minimum 5 s, median 7 s, maximum 9 s.
 Runner acquisition has a long tail, so the report below gives it apart from the job's own work.
