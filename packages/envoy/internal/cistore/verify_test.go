@@ -262,11 +262,11 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	st, _ := recordRunsStored(t, s)
-	answered, err := s.requestVerify(context.Background(), st, st.Generation)
+	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation)
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
-	newer, err := s.requestVerify(context.Background(), st, st.Generation)
+	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
@@ -439,39 +439,48 @@ func TestAnUnansweredEpisodeIsGivenUpAndANewObservationAsksAgainAtOnce(t *testin
 	}
 }
 
-// A wait whose authorization read failed, with its claim still held, is kept and looked at again
-// after authorizationRetry rather than at its request's timeout: here the listener's own
-// connection closes after the answer reached its cache, so the fresh read at the authorization
-// point fails. Nothing is published, and the claim is kept, so no replica's claim is lost to it.
+// A wait whose read failed before it published, with its claim still held, is kept and looked at
+// again after authorizationRetry rather than at its request's timeout. Nothing is published, and
+// the claim is kept, so no replica's claim is lost to it. The read is the one from the stream leader
+// the settlement is built from (ClaimStillHeld), which the listener's own connection closing after
+// the answer reached its cache fails.
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
+	s, storeConn, z, pub, _ := answeredVerifyWait(t)
+	storeConn.Close()
+	now := time.Now().UnixMilli()
+	z.pass(pub, logging.New("test"), now)
+	if pub.count() != 0 {
+		t.Fatalf("published %d settlements on a read that failed", pub.count())
+	}
+	wait, ok := waiting(z)
+	if !ok {
+		t.Fatal("the summary loop dropped its wait on a read that failed")
+	}
+	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt(z.verifyTimeout) != want {
+		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(z.verifyTimeout), wait.retryAt, want)
+	}
+	if st, cached := s.cached(verifyRecordKey); !cached || st.Claim == nil {
+		t.Fatalf("the claim is gone after a read that failed: %+v", st)
+	}
+}
+
+// answeredVerifyWait opens a verifying store on a connection of its own, readies the head, claims
+// it with a summary pass and answers its verify request, and returns the store, its connection,
+// the summarizer, its publisher, and the store that wrote the answer, on a connection of its own.
+func answeredVerifyWait(t *testing.T) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
+	t.Helper()
 	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
-	defer writerConn.Close()
+	t.Cleanup(writerConn.Close)
 	storeConn := testnats.Connect(t, url)
-	defer storeConn.Close()
+	t.Cleanup(storeConn.Close)
 	s := openVerifyingStore(t, storeConn)
 	writer := dispatchWriter(t, writerConn)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
 	answer(t, writer, asked(t, z), s)
-	storeConn.Close()
-
-	now := time.Now().UnixMilli()
-	z.pass(pub, logging.New("test"), now)
-	if pub.count() != 0 {
-		t.Fatalf("published %d settlements on an authorization read that failed", pub.count())
-	}
-	wait, ok := waiting(z)
-	if !ok {
-		t.Fatal("the summary loop dropped its wait on an authorization read that failed")
-	}
-	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt(z.verifyTimeout) != want {
-		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(z.verifyTimeout), wait.retryAt, want)
-	}
-	if st, cached := s.cachedState(verifyRecordKey); !cached || st.Claim == nil {
-		t.Fatalf("the claim is gone after an authorization read that failed: %+v", st)
-	}
+	return s, storeConn, z, pub, writer.store
 }
 
 // A record's VerifiedRev compares only with revisions of the stream of the bucket it was read in.
@@ -556,7 +565,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		}
 		waitHeadCached(t, func(st State) bool { return st.VerifiedRev == stamp.revision && st.VerifiedStream == stamp.stream }, s)
 		stamped, _ := recordRunsStored(t, s)
-		if held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), fresh, time.Now().UnixMilli(), 0); err != nil || held {
+		if _, held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), fresh, time.Now().UnixMilli(), 0); err != nil || held {
 			t.Fatalf("%s: the authorization point accepted request %d on stamp %d of stream %d: %v, %v", stamp.name, fresh, stamp.revision, stamp.stream, held, err)
 		}
 	}
@@ -633,10 +642,10 @@ func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	claimed, _ := recordRunsStored(t, s)
 	resumed := time.Now().Add(verifyClaimWindow + time.Minute)
 
-	if held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, time.Now().UnixMilli(), 0); err != nil || !held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, time.Now().UnixMilli(), 0); err != nil || !held {
 		t.Fatalf("the authorization point refused a live claim with its answer: %v, %v", held, err)
 	}
-	if held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, resumed.UnixMilli(), 0); err != nil || held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, resumed.UnixMilli(), 0); err != nil || held {
 		t.Fatalf("the authorization point accepted a claim past its window: %v, %v", held, err)
 	}
 
