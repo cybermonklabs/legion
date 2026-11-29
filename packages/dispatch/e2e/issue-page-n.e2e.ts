@@ -147,6 +147,7 @@ import {
   expectRowToolOffered,
   filterBox,
   firstDocumentLink,
+  moreControl,
   openedArtifact,
   openedEditor,
   openPageState,
@@ -177,7 +178,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
-import { settledValue } from "./settled";
+import { settledState, settledValue } from "./settled";
 import {
   type Browser,
   type BrowserContext,
@@ -618,8 +619,38 @@ test("an uploaded document is linked from the history and the presets fit every 
     ).toBeLessThanOrEqual(48);
   };
   // Every control is reachable from the keyboard, each is inside the row as it takes focus, and
-  // each is drawn at the height the row gives it.
-  const [head, ...rest] = PRESET_ORDER;
+  // each is drawn at the height the row gives it. From 1280 px the row keeps the controls that
+  // fit and moves the rest, from its end, into More (part N's R4, root R2); Details, opened here
+  // by the history's address, is drawn over the row's end, so the toggles under it stand in More.
+  // So the arrow keys walk the toggles drawn on the row, and every other toggle is an item of
+  // More's menu, in the row's order. Toggles leave the row from its end, so Documents, its last,
+  // drawn on the row means none is in More.
+  const shape = await settledState("whether More holds toggles", [
+    ["every toggle on the row", presetToggle(page, PRESET_ORDER[PRESET_ORDER.length - 1])],
+    ["some toggles in More", moreControl(page)],
+  ]);
+  let inMore: string[] = [];
+  if (shape === "some toggles in More") {
+    await moreControl(page).click();
+    const items = openMenu(page).locator('[role="menuitemradio"]');
+    await expect(items.first(), "More's menu draws no toggle").toBeVisible();
+    // The menu was opened above and draws its items at once, so this list is the menu's.
+    inMore = (await items.allTextContents()).map((words) => words.replace(/[●\s]+/gu, " ").trim());
+    await page.keyboard.press("Escape");
+    await expect(openMenu(page), "Escape leaves More's menu open").toHaveCount(0);
+  }
+  const onRow = PRESET_ORDER.filter(
+    (preset) => !inMore.some((item) => item.split(" ")[0] === PRESET_NAMES[preset])
+  );
+  expect(
+    [...onRow, ...PRESET_ORDER.filter((preset) => !onRow.includes(preset))],
+    "the toggles on the row and then in More's menu are not the row's toggles in their order"
+  ).toEqual([...PRESET_ORDER]);
+  expect(
+    inMore.map((item) => item.split(" ")[0]),
+    "More's menu does not hold every toggle the row leaves out"
+  ).toEqual(PRESET_ORDER.filter((preset) => !onRow.includes(preset)).map((p) => PRESET_NAMES[p]));
+  const [head, ...rest] = onRow;
   const first = presetToggle(page, head);
   await first.focus();
   for (const preset of rest) {
