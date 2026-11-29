@@ -822,6 +822,11 @@ const busUnansweredRemoval = (what: string): string =>
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
 
+/** The whole of what a stop (`stopSession`) gives its role release, its deregistration and its
+ *  drain (`../src/session-shutdown` says how it is spent), named here too for a row that reads it
+ *  off the entry it loaded. */
+export { SHUTDOWN_DEADLINE_MS };
+
 /**
  * Records `pending` as the latest promise of `key` in `latest`, settled either way, so whoever
  * waits for it waits for it to end without taking on its rejection. It leaves `latest` once it

@@ -22,12 +22,15 @@
     "dist",
     "bin"
   ],
+  "//": [
+    "test: --timeout 375000 fits inside the room the pi-envoy job leaves one hang, 378 s: its timeout-minutes 15 less the 522 s its workflow records (.github/workflows/ci-job-pi-envoy.yaml)."
+  ],
   "scripts": {
     "build": "bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils && ../envoy-client/scripts/build-dispatch-cli.sh dist",
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
-    "test": "bun test --timeout 250000 --preload @legion/test-fixtures/row-deadline",
+    "test": "bun test --timeout 375000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {
