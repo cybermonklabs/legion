@@ -8,9 +8,11 @@
 # daemon_go_tests, the list that already stood for exactly this closure while it was aliased
 # into the test filter and gated nothing of its own. The tests
 # the race step does not run are the plugin-pack job's (PLUGIN_PACK_TESTS), whose gate is
-# plugin-pack.py: with them goes the Bun install, which no other test of this module needs, and with
-# that the lockfile and the workspace manifests, and with them skills/ and the prepack script
-# that stages each plugin's partition of it, which no other test of this module reads.
+# plugin-pack.py: with them goes the Bun install, which no other test of this module needs but
+# daemon-live's, and with that the lockfile and the workspace manifests, and with them skills/ and
+# the prepack script that stages each plugin's partition of it, which no other test of this module
+# reads; and the daemon-live job's (DAEMON_LIVE_TESTS), whose gate is daemon-live.py: with them go
+# the dispatch CLI they run under bun and the modules it loads, and the scripts they run.
 # The plain step leaves three tests out as well. Two are internal/supervise's table pins
 # (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
 # source and the source of everything it imports, which their type-checker reads from source
@@ -63,7 +65,7 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests skipped by name",
+         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack and daemon-live tests skipped by name",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [

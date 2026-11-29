@@ -352,6 +352,7 @@
   - TestEachReadingKindWritesItsBlockers  # 1.2 s
   - TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn  # 0.1 s
   - TestEveryArchitectIsToldTheProjectsProductionCheck  # 1.1 s
+  - TestEveryChildThatStartsRunsUnderItsOwnArchitectLive
   - TestEveryClaimShapeIsInBothRoundSetsOrNeither  # 4.2 s
   - TestEveryDoorStartsTheChildsArchitect  # 2.6 s
   - TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait  # 3.3 s
@@ -362,6 +363,7 @@
   - TestForgetSessionLetsTheControllerKeeperSpawnFresh  # 5.0 s
   - TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule  # 0.5 s
   - TestGatePublicationExecutorSendsTheSetAndRetriesARefusal  # 0.2 s
+  - TestHandoffRecordsLive
   - TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace  # 0.1 s
   - TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout  # 0.2 s
   - TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTaskOfItsRun  # 10.6 s
@@ -372,6 +374,7 @@
   - TestIntakeHandlerLimitLineNamesBothNumbersAndClausesOnlyAboveTheCeiling  # 0.6 s
   - TestIssueCloseDeletesTheSandboxAfterARestart  # 0.5 s
   - TestKeptDecisionsRegressionSeeds  # 6.6 s
+  - TestLeftSessionClaimsLive
   - TestLookHoldsAnswersFromTheCheckRecord  # 1.6 s
   - TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic  # 0.2 s
   - TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic  # 0.1 s
@@ -453,6 +456,7 @@
   - TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt  # 0.1 s
   - TestProbeImageLoadsThePluginTheWayAPodDoes  # 0.0 s
   - TestProbeImageRunsTheThreeProbesUnderTheImagesEnvironment  # 0.0 s
+  - TestProductionCheckLookIDLive
   - TestProjectRecordsExpediteWakesOnlyWhenItMovedARow  # 0.1 s
   - TestPublishingTheHeardSetAgainHoldsNoTransactionAcrossItsStreamCall  # 0.1 s
   - TestRateReadingMarksASpanningReadingInALastMinuteAsBeforeReset  # 0.1 s
@@ -505,7 +509,9 @@
   - TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses  # 0.6 s
   - TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession  # 0.7 s
   - TestStateEventsGolden  # 1.0 s
+  - TestStepRecordsLive
   - TestSuspendingAClaimThatRunsNothingIsDone  # 0.1 s
+  - TestTestDSNWithoutAServerFailsOnGitHubActionsAndSkipsElsewhere
   - TestTheAgentModelCheckOnTheRealOhMyPi
   - TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands  # 1.0 s
   - TestTheArchitectThatOwnsANotice  # 1.3 s
@@ -672,6 +678,7 @@
   - TestACompletionNamesTheModelItsStreamReadAheadOfIt  # 8.4 s
   - TestAConditionalReadAnswered304LeavesTheRecordAsItWas  # 0.4 s
   - TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBack  # 0.7 s
+  - TestAConflictKeepsThePhaseAndTakesNoTurnOverLive
   - TestAConflictSecondReadCarriesTheBaseRules  # 1.1 s
   - TestAConflictSecondReadDecidesOnTheAnswerItApplied  # 0.1 s
   - TestAControllerRegistrationIsInTheStateAndSurvivesARestart  # 4.7 s
@@ -788,6 +795,7 @@
   - TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode  # 0.4 s
   - TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun  # 0.3 s
   - TestAPullRequestThatFailedAloneIsAskedForAloneUntilGitHubAnswersIt  # 0.4 s
+  - TestAQueuedRootUnderALiveTreeJoinsItLive
   - TestAReadmittedTreeKeepsItsOpenPullRequest  # 0.7 s
   - TestAReadyLeavesAPacedCatchUpAtItsOwnMoment  # 0.1 s
   - TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed  # 0.1 s
@@ -1703,6 +1711,7 @@
   - TestParentWaitsHoldsEveryPhaseStart  # 2.0 s
   - TestPauseHoldsAcrossRestart  # 3.8 s
   - TestPauseHoldsEveryStart  # 5.1 s
+  - TestPlanRatingsLive
   - TestPluginManifestPathRefusesAProfileOhMyPiRefuses  # 0.0 s
   - TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms  # 0.4 s
   - TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld  # 0.3 s
@@ -1796,6 +1805,7 @@
   - TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool  # 0.0 s
   - TestResolveToolsRefusesAScriptAsTheRealGh  # 0.0 s
   - TestReviewBodyWithRateLimitHeldMakesNoRequest  # 0.1 s
+  - TestReviewRangeLive
   - TestRoleHoldersExecutorRetriesARefusal  # 0.2 s
   - TestRunBuildsTheRuntimeOverTheWorkerStream  # 0.6 s
   - TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut  # 1.7 s
@@ -1937,6 +1947,7 @@
   - TestTheRepositoryCacheReachesTheSandboxRuntime  # 0.1 s
   - TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsReady  # 3.3 s
   - TestTheResumesPassIsAFactOfItsOwnAppliedOnce  # 0.1 s
+  - TestTheRetroRunsAfterTheCloseLive
   - TestTheReviewsReadDecodesGitHubsOwnAnswer  # 0.1 s
   - TestTheRootArchitectsStartIsQueuedOncePerTree  # 0.2 s
   - TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold  # 0.1 s

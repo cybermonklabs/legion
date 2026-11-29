@@ -50,6 +50,7 @@ env:
       "test": "test",
       "tooling-checks": "tooling_checks",
       "daemon-go": "daemon_go_tests",
+      "daemon-live": "daemon_live",
       "plugin-pack": "plugin_pack",
       "step-models-chain": "step_models_chain",
       "private-names-port": "private_names_port",
@@ -136,6 +137,7 @@ jobs:
       tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.tooling_checks }}
       # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-has-an-output-of-its-own
       daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:daemon_go_tests')) && steps.filter.outputs.daemon_go_tests || 'false' }}
+      daemon_live: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:daemon_live')) && steps.filter.outputs.daemon_live || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-plugin-pack-has-an-output-of-its-own
       plugin_pack: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.plugin_pack }}
       # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
@@ -494,6 +496,36 @@ jobs:
     uses: ./.github/workflows/ci-job-daemon-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-daemon-live-job
+  daemon-live:
+    needs: changes
+    if: needs.changes.outputs.daemon_live == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      JOB_TIMEOUT_MINUTES: 40
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        options: --shm-size=1g --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - uses: ./.github/actions/daemon-live
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
 
   # why: .github/ci-notes/ci.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
   plugin-pack:
@@ -1129,6 +1161,7 @@ jobs:
       - test
       - tooling-checks
       - daemon-go
+      - daemon-live
       - plugin-pack
       - step-models-chain
       - private-names-port

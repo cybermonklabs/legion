@@ -1051,8 +1051,13 @@ under the race detector, once per run, split by test name over the three race le
 `.github/go-legs/packages/daemon/internal/daemon.yaml` each, whose step
 is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`,
 job `daemon-go-race-legs`), beside the plain legs; the plain step ("Test the Go daemon") leaves it
-out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector. A
-test you add, rename or delete needs no edit of that file to keep CI green: a test no group names
+out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector.
+The race step skips by name the tests `.github/scripts/ci_job_reads.py`'s `PLUGIN_PACK_TESTS` and
+`DAEMON_LIVE_TESTS` name, which ci.yaml's `plugin-pack` and `daemon-live` jobs run by name on
+inputs of their own: a whole-daemon live test that needs the Bun install, as one that runs the
+`dispatch` CLI does, goes in a `*_live_test.go` file of its own and in `DAEMON_LIVE_TESTS`, and
+what it reads beyond the package's build goes on `.github/ci-gates/daemon-live.py`. A
+test you add, rename or delete needs no edit of the groups file to keep CI green: a test no group names
 runs in the group `.github/scripts/go_legs.py` places it in, the same in every leg, and a name the
 package no longer declares matches nothing, each with a warning on the legs' logs for the next
 rebalance. The

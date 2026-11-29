@@ -48,12 +48,14 @@ glob or the path instead, which a grep resolves. at()'s third argument, and a ga
 is the workflow file
 that holds the job's steps, and it is the job's own called file (job_file): ci.yaml's job of
 each gated id keeps the gate and calls .github/workflows/ci-job-<id>.yaml, which holds the
-steps, or, for a job SHARED_FILE names, the file of the job it maps to. The one
-gate whose steps are elsewhere names its file itself: ci.yaml's docs job calls
+steps, or, for a job SHARED_FILE names, the file of the job it maps to. Two
+gates whose steps are elsewhere name their file themselves: ci.yaml's docs job calls
 docs-site.yaml, whose job carries an id of its own, so that gate stays on ci.yaml, the file its
-own job id is in, and cites docs-site.yaml's build job (at_docs). The Read lists of the jobs
-without Go steps (the Bun packages) are as hand-kept as RULES: the check proves the filter
-covers them, not that they are complete.
+own job id is in, and cites docs-site.yaml's build job (at_docs); and ci.yaml's daemon-live job
+holds its own steps, most of them in its composite action, so its gate names ci.yaml and cites
+each step of the action with the action's action.yml as at()'s third argument (action_step). The
+Read lists of the jobs without Go steps (the Bun packages) are as hand-kept as RULES: the check
+proves the filter covers them, not that they are complete.
 
 Until the change that moved them, GATES, RULES and EXCLUDED were literal lists in this module and
 the filters a committed file, .github/ci-filters.yaml. A branch made before it keeps them in its
@@ -71,7 +73,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, repo_files, run
+from ci_filter_coverage import CACHE_WORKFLOW, REPO, TEST_SUFFIX, Read, TagRun, composite_steps, exact, repo_files, run, step_matches
 from ci_filter_coverage import at as at_in, gate as gate_in
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
@@ -121,10 +123,36 @@ def job_file(job: str) -> str:
     return f".github/workflows/ci-job-{SHARED_FILE.get(job, job)}.yaml"
 
 
+# The file of a composite action of this repository: `.github/actions/<name>/action.yml`.
+ACTION_FILE = "action.yml"
+# A backtick, written so that no line of this file is a code span .github/scripts/ci_citations.py
+# would read as a citation of a file named by a variable.
+BACKTICK = "\x60"
+
+
 def at(job, step, workflow=""):
     """A citation of a step, in the file that holds it: the job's own called file, unless the
-    caller names another (at_docs, for the build job ci.yaml's docs job calls)."""
+    caller names another (at_docs, for the build job ci.yaml's docs job calls), or a composite
+    action's action.yml where the step is one of that action's (action_step)."""
+    if Path(workflow).name == ACTION_FILE:
+        return action_step(workflow, step)
     return at_in(job, step, workflow or job_file(job))
+
+
+def action_step(action, step):
+    """A citation of a step of the composite action whose action.yml is `action`, matched as at()
+    matches a workflow's step (by its name, its id, its `uses:` without the @ref, or its whole run:
+    text), written as a token of ci_citations.py's form: in backticks, the action's path, a hash and
+    the step. check-ci-filters.sh holds each workflow citation to its file and holds no action file,
+    so this holds the step here, when the gate that cites it loads: an action that no longer has
+    exactly one such step is refused, naming both. The daemon-live job's steps are its composite
+    action's (.github/actions/daemon-live), so its gate cites them through this."""
+    found = [s for s in composite_steps((REPO / action).parent) if step_matches(s, step)]
+    if len(found) != 1:
+        raise ValueError(f"a why cites step \"{step}\" of the composite action {action}, which has "
+                         f"{len(found)} steps of that name, id, uses: or run: text, not one: follow the step "
+                         f"where it went, or cite it by a text one step of the action holds alone")
+    return f"{BACKTICK}{action}#{step}{BACKTICK}"
 
 
 def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
@@ -137,8 +165,8 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
     its own. The gates that name a file - docs, dispatch_browser and dispatch_browser_pr, whose
-    called workflows carry job ids of their own - declare what they read themselves, CI_SELF among
-    it."""
+    called workflows carry job ids of their own, and daemon_live, whose job's steps are ci.yaml's
+    own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -1000,11 +1028,12 @@ def two_builds_go_reads():
 
 # ---------------------------------------------------------------- reading a Go file as text
 # The lanes below read Go source as text rather than with a toolchain's listing of each step's
-# build: the holds of PLUGIN_PACK_TESTS, SESSION_CLIENT_LEFT_TESTS, SUPERVISE_TABLE_TESTS,
-# WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the tests a package declares (declared_tests), and
-# the envoy lane finds the tests only a plain run covers (race_impossible_tests_of). Each looks for
-# an identifier the compiler reads, so each blanks what it does not read first. Which files the
-# five holds read is no reading of theirs: `go list -find` says which test files a runner's build
+# build: the holds of PLUGIN_PACK_TESTS, DAEMON_LIVE_TESTS, SESSION_CLIENT_LEFT_TESTS,
+# SUPERVISE_TABLE_TESTS, WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the tests a package declares
+# (declared_tests), and the envoy lane finds the tests only a plain run covers
+# (race_impossible_tests_of). Each looks for an identifier the compiler reads, so each blanks what
+# it does not read first. Which files the six holds read is no reading of theirs: `go list -find`
+# says which test files a runner's build
 # compiles (declared_tests, through go_build_tags.compiled), so Go's own constraint grammar,
 # `// +build` lines, file-name suffixes and cgo decide it.
 def go_code_only(text: str) -> str:
@@ -1427,6 +1456,87 @@ def hold_plugin_pack_tests():
 hold_plugin_pack_tests()
 
 
+# ---------------------------------------------------------------- the daemon-live job
+# The ten whole-daemon live tests of internal/daemon, one to a *_live_test.go file of their own,
+# which ci.yaml's daemon-live job runs by name and the daemon-go race step skips by name, so each
+# runs once per run of the router. Each boots the whole daemon (run, the function `legion start`
+# calls) over the job's PostgreSQL and the package's test NATS server, with git and jj 0.38 or
+# later, which the daemon resolves at boot, and drives it with no agent. Five of them start more
+# than the package's build does:
+#   * `packages/daemon/internal/daemon/handoff_records_live_test.go#TestHandoffRecordsLive`, its rig's
+#     `packages/daemon/internal/daemon/review_range_live_test.go#TestReviewRangeLive`,
+#     `packages/daemon/internal/daemon/step_records_live_test.go#TestStepRecordsLive`,
+#     `packages/daemon/internal/daemon/plan_ratings_live_test.go#TestPlanRatingsLive` and
+#     `packages/daemon/internal/daemon/left_session_claims_live_test.go#TestLeftSessionClaimsLive`
+#     run the real dispatch CLI under bun out of the checkout's frozen install
+#     (`packages/daemon/internal/daemon/handoff_records_live_test.go#dispatchCLI`);
+#   * the first also runs scripts/e2e/completion-head.ts under bun
+#     (`packages/daemon/internal/daemon/handoff_records_live_test.go#completionReport`), and
+#     the plan ratings test scripts/e2e/plan-ratings-read.sh, which sources
+#     scripts/e2e/lib/dispatch-read.sh (`packages/daemon/internal/daemon/plan_ratings_live_test.go#readScript`).
+# Those reads - the Bun install, the CLI and the modules it loads, and the scripts - are declared
+# on the daemon-live gate (.github/ci-gates/daemon-live.py), keyed on these names, rather than as
+# //ci:reads lines of the test files: a test file's lines apply to every job that compiles it, and
+# the daemon-go race step compiles these files too, so a change to the lockfile or to the CLI
+# would run the daemon's whole Go suite. Both step texts are built from this one list: the
+# daemon-live step is pinned through the composite action that holds it (DAEMON_LIVE_ACTION), the
+# race step whole, so the -skip and the -run cannot come to name different tests.
+DAEMON_LIVE_TESTS = ["TestAQueuedRootUnderALiveTreeJoinsItLive", "TestAConflictKeepsThePhaseAndTakesNoTurnOverLive",
+                     "TestHandoffRecordsLive", "TestReviewRangeLive", "TestPlanRatingsLive", "TestStepRecordsLive",
+                     "TestEveryChildThatStartsRunsUnderItsOwnArchitectLive", "TestLeftSessionClaimsLive",
+                     "TestTheRetroRunsAfterTheCloseLive", "TestProductionCheckLookIDLive"]
+DAEMON_LIVE_PACKAGE = "internal/daemon"
+DAEMON_LIVE_JOB = "daemon-live"
+DAEMON_LIVE_ACTION = ".github/actions/daemon-live/action.yml"
+DAEMON_LIVE_STEP = "Run the whole-daemon live tests"
+DAEMON_LIVE_PATTERN = names_pattern(DAEMON_LIVE_TESTS)
+# The 25-minute -timeout is under the job's timeout-minutes of 40 with the job's longest green run
+# (10.0 minutes) beside it, so a hung test prints the goroutine dump that names it before the
+# runner cancels the job (.github/ci-notes/ci.md#the-daemon-live-job).
+DAEMON_LIVE_SCRIPT = under_runner(DAEMON, f"go test -count=1 -timeout 25m -run {DAEMON_LIVE_PATTERN} ./{DAEMON_LIVE_PACKAGE}/")
+# The skip belongs to the step that would otherwise run these tests, as the plugin-pack tests' does.
+if DAEMON_LIVE_PACKAGE not in DAEMON_RACE_PACKAGES:
+    raise ValueError(f"the daemon-live tests are in {DAEMON_LIVE_PACKAGE}, which no race step runs, so "
+                     f"nothing skips them there; name that package's step here, or move the -skip to the step that "
+                     f"runs them")
+DAEMON_LIVE_SOURCE = f"{DAEMON}/{DAEMON_LIVE_PACKAGE}"
+
+
+def hold_daemon_live_tests():
+    """Refuse a DAEMON_LIVE_TESTS that is no longer the truth about internal/daemon's tests: a
+    name this list holds that no compiled file of the package declares, and a test this list
+    does not hold in a file that declares one it holds. Held to nothing, a rename passes every
+    other check green: the daemon-live step's -run matches the names that are left, the race
+    step's -skip stops naming the renamed test, so the daemon-go race step runs it, whose filter
+    names none of the reads the daemon-live gate declares for these names. The second rule keeps
+    each of these files the daemon-live job's whole: a second test in one of them would run in the
+    race step beside the rig and the reads its file shares with the test this list names. A test
+    is what hold_plugin_pack_tests() reads one as (declared_tests), and only in a file the two
+    steps' runner (ubuntu-24.04, amd64) compiles with no -tags, since neither step passes -tags;
+    a file of the package that writes none of these names is not read."""
+    files = declared_tests(DAEMON, [DAEMON_LIVE_SOURCE], DAEMON_LIVE_TESTS, (AMD64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(DAEMON_LIVE_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"DAEMON_LIVE_TESTS names {gone}, which no file of {DAEMON_LIVE_SOURCE} that the runner's "
+                         f"linux/amd64 build compiles declares as a test `go test` runs (a top-level `func Test…`, "
+                         f"`func Fuzz…` or `func Example…`, TestMain apart): the daemon-live step's -run matches "
+                         f"nothing of that name, and the race step's -skip skips nothing, so a test renamed out of "
+                         f"this list runs in the daemon-go race step with none of the daemon-live gate's reads on that "
+                         f"job's filter. Follow the rename, or take the name out of this list and the test out of "
+                         f"the daemon-live job")
+    for path, names in sorted(files.items()):
+        unnamed = ", ".join(name for name in sorted(names) if name not in DAEMON_LIVE_TESTS)
+        if unnamed and any(name in DAEMON_LIVE_TESTS for name in names):
+            raise ValueError(f"{path} declares {unnamed} beside a test DAEMON_LIVE_TESTS names: the daemon-live "
+                             f"job takes each of its files whole, and a test of one this list leaves out runs in the "
+                             f"daemon-go race step instead, with none of the daemon-live gate's reads on that job's "
+                             f"filter. Add the name to this list, or move the test to a file of its own")
+
+
+hold_daemon_live_tests()
+
+
 # ---------------------------------------------------------------- the step-models chain
 # Two tests of internal/daemon carry the e2e build tag. They drive both real harnesses behind the
 # real shim and the real daemon. TestStepModelsLive runs the pinned Oh My Pi and the pinned Claude
@@ -1562,8 +1672,11 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
 DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
                                   under_runner(DAEMON, f"go test -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}"))
+# The race legs' step skips the plugin-pack job's tests and the daemon-live job's, as one anchored
+# pattern of their names, sorted as each list's own pattern is.
+DAEMON_RACE_SKIP = names_pattern(PLUGIN_PACK_TESTS + DAEMON_LIVE_TESTS)
 DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
-                                 under_runner(DAEMON, f"go test -count=1 -race -timeout 30m -skip {PLUGIN_PACK_PATTERN}"))
+                                 under_runner(DAEMON, f"go test -count=1 -race -timeout 30m -skip {DAEMON_RACE_SKIP}"))
 
 
 def hold_supervise_table_tests():

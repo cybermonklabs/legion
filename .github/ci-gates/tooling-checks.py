@@ -17,6 +17,12 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("scripts/e2e/lib/**", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path, and "
                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
+    ("packages/pi-shared/test/omp-harness.ts", f"`scripts/e2e/lib/messages-standin.ts#messageStream` imports it by path, and "
+                                               f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that file"),
+    ("packages/pi-shared/test/omp-natives.ts", f"`packages/pi-shared/test/omp-harness.ts#linkOmpNatives` imports it, and "
+                                               f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles omp-harness.ts"),
+    ("packages/envoy-client/test/subscribe-answer.ts", f"`packages/pi-shared/test/omp-harness.ts#consumerDelivery` imports it, and "
+                                                       f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles omp-harness.ts"),
     ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` "
                                                   f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
                                                   "compiles that test"),

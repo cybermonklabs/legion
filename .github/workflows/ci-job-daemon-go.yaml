@@ -57,11 +57,12 @@ name: CI job daemon-go
 # repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
 # `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
 # partition of skills/ with scripts/pi-plugin-prepack.sh — which are
-# .github/workflows/ci-job-plugin-pack.yaml's now, and the race step below skips all three by
-# name. What is left here that names bun runs no pack: handoff_records_live_test.go's is behind
-# `//go:build e2e`, which no step here compiles. So this job's filter names no lockfile, no
-# workspace manifest and no skill, and a change to bun.lock or to one skill runs the plugin-pack
-# tests and no test of this job (dispatch://INFRA-1413, A4).
+# .github/workflows/ci-job-plugin-pack.yaml's now, and internal/daemon's ten whole-daemon live
+# tests, five of which run the dispatch CLI under bun out of the frozen install, which are
+# ci.yaml's daemon-live job's (.github/actions/daemon-live); the race step below skips all
+# thirteen by name. So this job's filter names no lockfile, no workspace manifest, no skill and
+# no source of the CLI: a change to bun.lock runs the plugin-pack and daemon-live tests, and one
+# to a skill the plugin-pack tests, and no test of this job (dispatch://INFRA-1413, A4).
 #
 # Each job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once
@@ -582,17 +583,18 @@ jobs:
       #
       # The -skip is the plugin-pack job's three tests, the ones of internal/daemon that
       # ci_job_reads.py's PLUGIN_PACK_TESTS names, a fourth test of that package loading a plugin
-      # on the real Oh My Pi and staying in this step (TestThePromptReferenceProbeOnTheRealOhMyPi):
-      # they run in .github/workflows/ci-job-plugin-pack.yaml, so that their reads — bun.lock and
-      # skills/ among them — are that job's inputs and not this suite's, and a test run twice is a
-      # test whose second run tells nobody anything. The names are written in
-      # .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which builds this step's text and the
-      # other job's from the one list and holds each step to it, so the skip and the run cannot
-      # come to name different tests.
+      # on the real Oh My Pi and staying in this step (TestThePromptReferenceProbeOnTheRealOhMyPi),
+      # and ci.yaml's daemon-live job's ten whole-daemon live tests, the ones DAEMON_LIVE_TESTS
+      # names: they run in .github/workflows/ci-job-plugin-pack.yaml and in .github/actions/daemon-live,
+      # so that their reads — bun.lock and skills/, and the dispatch CLI, among them — are those
+      # jobs' inputs and not this suite's, and a test run twice is a test whose second run tells
+      # nobody anything. The names are written in .github/scripts/ci_job_reads.py, which builds
+      # this step's text and each other job's from the one list and holds each step to it, so the
+      # skip and the runs cannot come to name different tests.
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -race -timeout 30m -skip '^(TestAConflictKeepsThePhaseAndTakesNoTurnOverLive|TestAQueuedRootUnderALiveTreeJoinsItLive|TestEveryChildThatStartsRunsUnderItsOwnArchitectLive|TestHandoffRecordsLive|TestLeftSessionClaimsLive|TestPlanRatingsLive|TestProductionCheckLookIDLive|TestReviewRangeLive|TestStepRecordsLive|TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi|TestTheRetroRunsAfterTheCloseLive)$'
         working-directory: packages/daemon
 
       - name: Report the service's peak connections
