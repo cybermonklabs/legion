@@ -351,6 +351,13 @@ func TestARecordedResultIsANodeWithItsTuples(t *testing.T) {
 			result.CheckArtifactID, result.Session, len(row.Screenshots), row.CheckArtifactID)
 	}
 
+	// The row the route writes names the event that caused its node: requireTheRowIsTheNode compares
+	// the row's event_seq and its two issues with that event only where the row holds one, as a row
+	// an earlier release wrote may not.
+	if row.EventSeq == nil {
+		t.Errorf("the check_results row of %s holds no event_seq, want the event that caused its node", result.ID)
+	}
+
 	// A result is a node, with its values and one tuple each to its check, its recorder, its run's
 	// session and each screenshot.
 	node := readResultNode(t, database, result.ID)

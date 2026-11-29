@@ -22,12 +22,14 @@
 #            INVALID_POINTER by the store's rule.
 #   constraint A constraint moves only under an issue node: under R1 400 INVALID_POINTER, under the
 #            child issue's node 200, and the child's constraints list it then.
-#   ask      The route moves no ask: 400 NODE_NOT_MOVABLE, its part_of still the spec's, and the store
-#            census, run whatever the move answered, reads no ask_parent difference and no tree
-#            mismatch.
+#   ask      The route moves no ask: 400 NODE_NOT_MOVABLE, its part_of still the node of the issue's
+#            room, which holds the spec's text and the ask's block, and the store census, run
+#            whatever the move answered, reads no ask_parent difference and no tree mismatch.
 #   child    A block under the child issue's node is 400 INVALID_POINTER, a comment is 400
 #            NODE_NOT_MOVABLE and stays listed under the issue, both trees read whatever the move
-#            answered, and L3 moves under the child.
+#            answered, and L3 moves under the child. The tree is what refs.IssueAncestors reads: L3
+#            is refused 400 INVALID_POINTER under a sibling of the child, an issue neither above nor
+#            below it, and a lens of a grandchild of the issue moves under the issue, two levels up.
 #   removable No move puts a node where a removal of a document would leave it live behind no row:
 #            U (one empty version) and W (text), the constraint under U 400 INVALID_POINTER, L4 onto
 #            U 200 with U's row as its artifact_id, a finding onto U 409 PARENT_DOCUMENT_REMOVABLE,
@@ -35,8 +37,9 @@
 #            409 after a comment cites U.
 #   depth    The rule holds two levels down, and reads the moved node's whole subtree (L5).
 #   rowless  A document node whose row has gone counts as removable: V's row is deleted by SQL as
-#            main's removal deletes it, under the block-index lease and the forms drain's, and the
-#            move under V's node is 409 PARENT_DOCUMENT_REMOVABLE, not 404.
+#            main's removal deletes it, from the tables artifactRemovalClears and refs.ForgetDocument
+#            delete from as the source reads, under the block-index lease and the forms drain's, and
+#            the move under V's node is 409 PARENT_DOCUMENT_REMOVABLE, not 404.
 #   state    A requirement with a plan node set overtaken leaves the coverage gaps and the plan view.
 #   outline  The outline's moves through PATCH alone, chaining each answer's placement_seq; the text
 #            passes keep every stored place; the input refusals; the route rows.
@@ -628,6 +631,16 @@ readonly ask="ask/$answer"
 rp_parents "$section" "$ask"
 ask_parent="$rp_parent"
 [[ -n "$ask_parent" ]] || fail "$section" "the ask stands under the spec" "it holds no part_of"
+# The spec's text, and so the ask's block, stands in the issue's room, `<key>/tree`: the ask's row
+# names that room as the document holding its block (asks.block_artifact_id), and the ask's node's
+# part_of names the room's node (graphstore.AskPlaces).
+with_vars "$section" "read the document the row of $ask names as holding its block" \
+  "select coalesce((select d.ref_key from asks k join artifacts d on d.id = k.block_artifact_id where k.id = :'ask'::uuid), '')" \
+  ask="${ask#ask/}"
+[[ "$answer" == "$key/tree" && "$ask_parent" == "artifact/$key/tree" ]] ||
+  fail "$section" "the ask stands under the node of the room that holds the spec's text" \
+    "the row of $ask names '$answer' as the document holding its block and its part_of names $ask_parent, want $key/tree and artifact/$key/tree"
+pass "$section" "the row of $ask names $key/tree as the document holding its block, and its part_of names artifact/$key/tree"
 rp_refusal "$section" person "$key" "$ask" "$k2" 400 NODE_NOT_MOVABLE "${ask#ask/}"
 problems="$rp_problem"
 rp_parents "$section" "$ask"
@@ -673,6 +686,43 @@ rp_tree "$section" "$child"
 jq -e --arg l "${l3#lens/}" '[.nodes[] | select(.kind == "lens" and .id == $l)] | length == 1' "$work/tree.json" >/dev/null ||
   fail "$section" "L3 is listed by the tree of $child" "the lens $l3 is not listed by the tree of $child"
 pass "$section" "L3 is listed by the tree of $child"
+# The tree a move stays in is the issue and the issues above and below it at any depth, as
+# refs.IssueAncestors reads them (refuseMoveParent in api/node_move.go): a sibling of the child stands
+# neither above nor below it, and the issue stands two levels above a grandchild of it. The driver
+# first reads those chains as IssueAncestors does, up issues.parent_key, nearest first.
+rp_issue "$section" "Sibling of the child" "The memo of the sibling issue." "$key"
+readonly sibling="$rp_key"
+rp_issue "$section" "Grandchild of the reparent check" "The memo of the grandchild issue.
+
+:::criterion{#z1}
+A criterion of the grandchild.
+:::
+" "$child"
+readonly grandchild="$rp_key"
+rp_lens "$section" "$grandchild" "dispatch://$grandchild/spec#b-z1" trade-off
+readonly lg="$rp_lens"
+# rp_ancestors SECTION KEY: the issues above KEY, nearest first, joined by commas, read as
+# refs.IssueAncestors reads them, in answer.
+rp_ancestors() {
+  with_vars "$1" "read the issues above $2" \
+    "with recursive up as (
+       select p.key, p.parent_key, 1 as depth from issues i join issues p on p.key = i.parent_key where i.key = :'key'
+       union
+       select i.key, i.parent_key, u.depth + 1 from issues i join up u on i.key = u.parent_key where u.depth < 64)
+     select coalesce(string_agg(key, ',' order by depth), '') from up" key="$2"
+}
+chains=""
+for tree_issue in "$key" "$other_key" "$child" "$sibling" "$grandchild"; do
+  rp_ancestors "$section" "$tree_issue"
+  chains+="${chains:+ }$tree_issue:$answer"
+done
+[[ "$chains" == "$key: $other_key: $child:$key $sibling:$key $grandchild:$child,$key" ]] ||
+  fail "$section" "the issues stand as the tree cases need" \
+    "the issues above each read '$chains', want '$key: $other_key: $child:$key $sibling:$key $grandchild:$child,$key'"
+rp_refused "$section" person "$child" "$l3" "issue/$sibling" 400 INVALID_POINTER "outside the tree of $child" \
+  "which is neither $child nor an issue above or below it"
+rp_move "$section" person "$grandchild" "$lg" "issue/$key"
+pass "$section" "refs.IssueAncestors decides the tree: L3 is refused under $sibling, beside $child, and LG of $grandchild moves under $key, two levels above it"
 
 # --- removable: no move puts a node where a removal would leave it live behind no row ----------------
 
@@ -730,7 +780,14 @@ readonly v_doc="$rp_doc" v_ref="$rp_ref" v_node="artifact/$rp_ref"
 # indexes a document through the block index's own index, states V's node gone while the move
 # reads it.
 hold_index_leases "$section"
-psql_run "$section" "delete V's rows as main's removal deletes them" -v doc="$v_doc" <<'SQL'
+# The removal deletes, in one transaction, the rows of the document that artifactRemovalClears lists
+# (with documentSearchClear, the one statement of it that function builds), then the rows
+# refs.ForgetDocument deletes, in its order, then the artifacts row (removeArtifact in
+# api/artifact_removal.go), and the delete below runs each of those deletes, under the same
+# conditions, in the same order. The driver reads, from this head's source of those functions, the
+# tables they delete from, and finds them the tables its delete takes rows from before the artifacts
+# row.
+v_delete="$(cat <<'SQL'
 begin;
 delete from artifact_versions where artifact_id = :'doc'::uuid;
 delete from doc_updates where artifact_id = :'doc'::uuid;
@@ -741,15 +798,44 @@ delete from doc_compaction_owed where artifact_id = :'doc'::uuid;
 delete from search_term_queue where artifact_id = :'doc'::uuid;
 delete from user_threads where artifact_id = :'doc'::uuid;
 delete from refs where from_kind = 'artifact' and from_id = :'doc';
-delete from refs_grammar_owed where id = :'doc'::uuid;
+with grammar as (delete from refs_grammar_owed where id = :'doc'::uuid)
+delete from refs_forms_owed where kind = 'artifact' and id = :'doc'::uuid;
+with seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = :'doc'::uuid),
+     decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = :'doc'::uuid)
 delete from reference_excerpt_backoff where artifact_id = :'doc'::uuid;
 delete from artifacts where id = :'doc'::uuid;
 commit;
 SQL
+)"
+# rp_removal_tables API_FILE REFS_FILE: the tables of each `delete from <table>` in the bodies of
+# artifactRemovalClears and documentSearchClear in API_FILE and of ForgetDocument in REFS_FILE,
+# sorted, unique and joined by commas, in answer.
+rp_removal_tables() {
+  answer="$({
+    awk '/^func (artifactRemovalClears|documentSearchClear)\(/ { body = 1 } body { print } body && /^}/ { body = 0 }' "$1"
+    awk '/^func ForgetDocument\(/ { body = 1 } body { print } body && /^}/ { body = 0 }' "$2"
+  } | grep -oE 'delete from [a-z_]+' | awk '{ print $3 }' | sort -u | paste -sd, -)" || answer=""
+}
+rp_removal_tables "$api_dir/artifact_removal.go" "$api_dir/../refs/documents.go"
+v_tables="$(grep -oE 'delete from [a-z_]+' <<<"$v_delete" | awk '{ print $3 }')"
+v_last="$(tail -n 1 <<<"$v_tables")"
+v_before="$(sed '$d' <<<"$v_tables" | sort -u | paste -sd, -)"
+[[ -n "$answer" && "$v_before" == "$answer" && "$v_last" == artifacts ]] ||
+  fail "$section" "the delete of V's rows deletes what the removal deletes" \
+    "the delete of V takes rows from $v_before and last from $v_last, want $answer, the tables artifactRemovalClears and refs.ForgetDocument delete from, and last from artifacts"
+pass "$section" "the delete of V takes rows from $answer, the tables artifactRemovalClears and refs.ForgetDocument delete from, and last from artifacts, in one transaction"
+psql_run "$section" "delete V's rows as main's removal deletes them" -v doc="$v_doc" <<<"$v_delete"
 want_value "$section" "V's node is live and no artifacts row stands at its address" "live|0" \
   "select (select state from graph_nodes where kind = 'artifact' and id = '$v_ref') || '|' || (select count(*) from artifacts where ref_key = '$v_ref')"
 # With no row, the loader names V's node by the address the move gave, and V by its ref_key.
 rp_refused "$section" person "$key" "$r9" "$v_node" 409 PARENT_DOCUMENT_REMOVABLE "$r9" requirement "$v_ref"
+# The refusal names V's node by the address the move gave, since with no row the loader has no other
+# name for it, and V by its ref_key apart from that address.
+jq -e --arg n "$v_node" --arg d "$(rp_named "$v_node")" --arg r "$v_ref" \
+  '.error | (contains($n) or contains($d)) and (split($n) | join(" ") | split($d) | join(" ") | contains($r))' "$work/body" >/dev/null ||
+  fail "$section" "the refusal of the move of $r9 under $v_node names V's node and V" \
+    "the refusal of the move of $r9 under $v_node names no $v_node, V's node, or no $v_ref, V, apart from it: $(body)"
+pass "$section" "the refusal of the move of $r9 under $v_node names V's node $v_node and V $v_ref"
 give_index_lease "$section"
 
 # --- state: a dead branch stops counting as open ------------------------------------------------------
@@ -1018,6 +1104,19 @@ p3_parent="$(jq -r --arg n "$p3" '.nodes[] | select(.id == $n) | .parent.id // "
 [[ -n "$p3_parent" ]] || fail "$section" "P3 stands in the tree read after P2's removal" "P3 is missing from the tree read after P2's deletion"
 tree_node_value "$section" "$p3" placement
 [[ "$answer" == text ]] || fail "$section" "P3 takes the placement text" "it holds '$answer' under $p3_parent"
+# P3 stands where the room's text places it: under the block whose text holds it, the block its
+# document_blocks row names as its parent_block_id, else under the issue.
+with_vars "$section" "read where the room's text places P3" \
+  "select coalesce((select case when d.parent_block_id is null then 'issue/' || :'key' else 'block/' || coalesce(p.node_id, d.parent_block_id) end
+     from document_blocks d left join document_blocks p on p.artifact_id = d.artifact_id and p.block_id = d.parent_block_id
+     where d.artifact_id = coalesce((select room from document_rooms where artifact_id = :'doc'::uuid), :'doc'::uuid)
+       and d.node_id = :'node'), '')" \
+  key="$key" doc="$tree_doc" node="$p3"
+p3_want="$answer"
+p3_got="$(jq -r --arg n "$p3" '.nodes[] | select(.id == $n) | "\(.parent.kind)/\(.parent.id)"' "$work/tree.json")"
+[[ -n "$p3_want" && "$p3_got" == "$p3_want" ]] ||
+  fail "$section" "P3 stands under the block whose text holds it, or under the issue" \
+    "P3 stands under $p3_got after P2's deletion, want ${p3_want:-the node of a document_blocks row of the room, which holds none of it}"
 pass "$section" "P3 stands under $p3_parent with the placement text"
 
 # --- own-text: a typed block's own text is no node of the read and no node a delete counts ----------

@@ -70,8 +70,8 @@ const (
 	documentRemovedChannel = "dispatch_doc_removed"
 	// documentRoomsChannel carries, as JSON, the room documents were moved into and those documents
 	// (documentRooms), sent inside the transaction that wrote their document_rooms rows
-	// (AnnounceDocumentRooms), so every process closes its rooms of those documents and its room of
-	// the issue's tree, whose layout the move changed (Service.documentRoomsMoved).
+	// (AnnounceDocumentRooms), so every process closes its rooms of those documents and, where it
+	// loaded the layout the move changed, its room of the issue's tree (Service.documentRoomsMoved).
 	documentRoomsChannel = "dispatch_doc_rooms"
 	// documentQueryChannel carries one process's question about a room to every other member,
 	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.
@@ -574,12 +574,12 @@ const announceDocumentRoomsStatement = `select pg_notify('` + documentRoomsChann
 // document_rooms rows naming room, which tx has just written: the conversion of an issue into its
 // issue room (R6 of the issue-tree spec), or a document joining an issue room. Every process then
 // closes its room of each of those documents, whose sockets reconnect and are admitted to room
-// (ServeHTTP), and its room of room itself, whose layout the move changed and whose next load reads
-// the new one (documentRoomsMoved). The process whose transaction seeded a joining document's
-// first text closes its own room of room at that commit, before its writer answers
-// (Ledger.closeJoinedRooms), so the writer's next write is not left to this notice. It is the seam
-// the conversion's transaction sends through, as AnnounceDocumentRemoved is a removal's: a package
-// function taking that transaction, needing no room and no state of this process.
+// (ServeHTTP), and its room of room itself where that room loaded the layout from before the move,
+// so its next load reads the new one (documentRoomsMoved). The process whose transaction seeded a
+// joining document's first text closes its own room of room at that commit, before its writer
+// answers (Ledger.closeJoinedRooms), so the writer's next write is not left to this notice. It is
+// the seam the conversion's transaction sends through, as AnnounceDocumentRemoved is a removal's: a
+// package function taking that transaction, needing no room and no state of this process.
 //
 // Inside that transaction, for the reason AnnounceDocumentRemoved gives: Postgres delivers a
 // notification only if the transaction that sent it commits, so a conversion that rolled back
@@ -607,19 +607,44 @@ func AnnounceDocumentRooms(ctx context.Context, tx pgx.Tx, room string, document
 }
 
 // documentRoomsMoved is documentRoomsChannel's handler, on its room-sync lane (roomSync.handlers):
-// the documents the payload names were moved into its room, in a transaction of any process whose
-// commit announced it (AnnounceDocumentRooms). Each room this process holds of one of them is
-// closed (closeMovedRoom), and so is its room of the issue room itself, which loaded the layout the
-// move changed. A process holding none of them closes nothing.
+// the documents the payload names were moved into its room, or retired out of it, in a transaction
+// of any process whose commit announced it (AnnounceDocumentRooms). Each room this process holds of
+// one of them is closed (closeMovedRoom), and so is its room of the issue room itself where that
+// room loaded the layout the move changed (closeStaleIssueRoom). A process holding none of them
+// closes nothing.
 func (s *Service) documentRoomsMoved(ctx context.Context, payload string) {
 	var moved documentRooms
 	if err := json.Unmarshal([]byte(payload), &moved); err != nil {
 		slog.Error("dispatch: read a moved documents notification", "payload", payload, "error", err)
 		return
 	}
-	for _, room := range append(moved.Documents, moved.Room) {
-		s.closeMovedRoom(ctx, room)
+	for _, document := range moved.Documents {
+		s.closeMovedRoom(ctx, document)
 	}
+	s.closeStaleIssueRoom(ctx, moved.Room)
+}
+
+// closeStaleIssueRoom closes this process's room of room, the issue room a move named
+// (documentRoomsMoved), where the layout its instance loaded (layoutOf) is not the room's layout in
+// the store (readRoomLayout), which holds the move: Postgres delivers the notice only once the move
+// has committed. A room loaded before the commit holds the layout from before it and is closed, so
+// its next load reads the new one. A room loaded since holds the new layout already - the sockets
+// the move ended on its documents' own rooms reconnect to it (ServeHTTP) - and stays open, as the
+// recheck after a LISTEN leaves such a room (recheckMovedRooms): a close would end those sockets
+// again for nothing. A room whose layout cannot be read is closed, as a stale one is.
+func (s *Service) closeStaleIssueRoom(ctx context.Context, room string) {
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return
+	}
+	layout, err := readRoomLayout(ctx, s.store.Pool, room)
+	if err == nil && slices.Equal(layout, s.layoutOf(live)) {
+		return
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch: read the documents of an issue room a move named; closing the room", "room", room, "error", err)
+	}
+	s.closeMovedRoom(ctx, room)
 }
 
 // closeMovedRoom closes this process's room of room, if it holds one, through the eviction a

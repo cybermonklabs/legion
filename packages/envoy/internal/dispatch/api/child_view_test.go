@@ -229,6 +229,11 @@ func TestAChildWhoseCreateDeferredItsIndexKeepsItsSpecItsOwn(t *testing.T) {
 	}
 	requireMarkedByItsCreate(t, database, child.Key, "the typed pass of its own write, which writes its requirement's node while its index is deferred (planTypedPasses)")
 	giveRequirement(t, handler, database, parent, "r1")
+	// The parent now holds a requirement node while the child's index is still deferred, so the
+	// read of view_of below runs inside the window the test proves.
+	if indexed := blockIndexVersion(t, database, child.PrimaryArtifactID); indexed != nil {
+		t.Fatalf("the spec of %s stood indexed at version %d once %s took a requirement, so its view_of is not read while its index is deferred", child.Key, *indexed, parent.Key)
+	}
 
 	if read := treeRead(t, handler, child.Key, "", "alice", false); read.ViewOf != nil {
 		t.Errorf("the tree read of %s, whose create deferred its index, answers view_of %s before the reconciliation, want null", child.Key, *read.ViewOf)

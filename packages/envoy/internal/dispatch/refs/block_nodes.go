@@ -2162,12 +2162,14 @@ type heldBlockValue struct {
 // compared with what that indexing stated of it, which the store holds only once the write phase
 // has run.
 //
-// stale is the BlockIndex's stale stand: another release indexed the document after the store
-// last stated its blocks, and rewrote the rows and the document_block_texts of each block whose
-// text its version moved while stating no text value. The sums the pass compared the render with
-// are that release's, so a block whose text that release moved is in no changed set, and its text
-// value still says what the store last stated. Such a pass states the text of every block it
-// places, as the first index of a document does.
+// Where the stand reads its texts as stale (blockStand.textsStale), another release indexed the
+// document after a pass of this build last stated its blocks - a release that states nothing of
+// them in the store (stale), or a build of marking rule 1, which writes store_version as this
+// build does but no stated_version - and rewrote the rows and the document_block_texts of each
+// block whose text its version moved while stating no text value. The sums the pass compared the
+// render with are that release's, so a block whose text that release moved is in no changed set,
+// and its text value still says what a pass of this build last stated. There the pass states the
+// text of every block it places, as the first index of a document does.
 func planBlockValues(
 	ctx context.Context,
 	q Queryer,
@@ -2177,7 +2179,6 @@ func planBlockValues(
 	nodes []model.ArtifactBlock,
 	placement blockPlacement,
 	changed map[string]struct{},
-	stale bool,
 	fragments map[string]fragmentDocument,
 ) (*blockValueRun, map[string]heldBlockValue, error) {
 	standing := maps.Clone(indexed.values)
@@ -2226,6 +2227,7 @@ func planBlockValues(
 		document: document, ids: placement.ids, standing: standing,
 		states: make([]uint8, len(placement.ids)), texts: make([]string, len(placement.ids)), batch: -1,
 	}
+	textsStale := indexed.stand.textsStale()
 	for index, id := range placement.ids {
 		block := nodes[placement.placed[index]]
 		var states uint8
@@ -2233,7 +2235,7 @@ func planBlockValues(
 		if ranks[index] != held[index].rank {
 			states |= statesRank
 		}
-		if _, wrote := changed[id]; wrote || stale || !held[index].text {
+		if _, wrote := changed[id]; wrote || textsStale || !held[index].text {
 			states |= statesText
 			run.texts[index] = markdown[block.From:block.To]
 		}
@@ -3226,11 +3228,12 @@ func standsInBand(held string, band byte) bool {
 // inserted after this build's mark was set or after the store last stated the document - takes
 // its node, its pair's own or else its block's, in a statement of its own wherever such a row may
 // be another release's (BlockIndexing.namesSurvivingRows): on the drain of this build's mark, and
-// where the pass reads the store's statement of the document as stale. It takes the one tuple that
-// row projects, dated, written and caused as the tuple of a pair the insert inserts. That
-// statement names only rows that name no node, so a surviving pair whose row names its node still
-// earns no tuple. Any other pass leaves such a row its nulls, which the old block_refs arm
-// answers, until the backfill names it and marks the document.
+// where the pass reads the store's statement of the document as stale or no pass of marking rule
+// 2 or a later one stated the latest version any release indexed (blockStand.textsStale). It takes
+// the one tuple that row projects, dated, written and caused as the tuple of a pair the insert
+// inserts. That statement names only rows that name no node, so a surviving pair whose row names
+// its node still earns no tuple. Any other pass leaves such a row its nulls, which the old
+// block_refs arm answers, until the backfill names it and marks the document.
 //
 // A surviving pair whose row names a node other than the one the pair hangs on now moves to that
 // node (rehome): a block retyped between an ask and a decision keeps its id and its tie, and an
@@ -3449,11 +3452,12 @@ func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstor
 // it adds, which names a row's node - its pair's own, or else its block's - only where it inserts
 // the row, the move of each surviving row whose pair hangs on another node now (queueRehomed),
 // and, where the rows may be another release's (namesSurvivingRows: on the drain of this build's
-// mark and where the store's statement is stale), the naming of each surviving row that names
-// none. A pair inserted takes the version its block records as its created_version and that
-// version's time as its created_at (BlockIndexing.versionOf): the one version a pass over a
-// document indexes, and for an issue room the version of the block's own document, so a reader
-// keying a pair's version by the block's document (BlockDocumentSQL) finds that document's.
+// mark and where no pass of marking rule 2 or a later one stated the latest version any release
+// indexed, blockStand.textsStale), the naming of each surviving row that names none. A pair
+// inserted takes the version its block records as its created_version and that version's time as
+// its created_at (BlockIndexing.versionOf): the one version a pass over a document indexes, and
+// for an issue room the version of the block's own document, so a reader keying a pair's version
+// by the block's document (BlockDocumentSQL) finds that document's.
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	pairs := b.pairs
 	blockIDs := make([]string, len(pairs))

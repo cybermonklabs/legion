@@ -25,8 +25,8 @@ const conversionCommit = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 // convertIssues runs `envoy-dispatch convert-issues --project <project>` over database, the
 // conversion of R6 of the issue-tree spec by hand, which the checks take as its entry point: with
 // dryRun, `--dry-run`, which writes as a real run does and rolls each issue's transaction back. It
-// fails t unless the command exits 0.
-func convertIssues(t *testing.T, database *store.Store, project string, dryRun bool) {
+// fails t unless the command exits 0, and answers what the command printed.
+func convertIssues(t *testing.T, database *store.Store, project string, dryRun bool) string {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "envoy-dispatch", Dir: "../../../cmd/dispatch",
@@ -48,6 +48,20 @@ func convertIssues(t *testing.T, database *store.Store, project string, dryRun b
 		t.Fatalf("envoy-dispatch %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	t.Logf("envoy-dispatch %s printed:\n%s", strings.Join(args, " "), out)
+	return string(out)
+}
+
+// pointersRolledBack reports whether out, what `envoy-dispatch convert-issues --dry-run` printed,
+// holds the line writeConvertedIssue prints for issue when its conversion ran every write and was
+// rolled back: `<issue> would be converted in <took>, rolled back:<items>`. A run that passed the
+// issue over or deferred it prints another line and exits 0 all the same, and moved nothing.
+func pointersRolledBack(out, issue string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, issue+" would be converted in ") && strings.Contains(line, ", rolled back:") {
+			return true
+		}
+	}
+	return false
 }
 
 // pointersRow is one SQL statement reading one row as text, and its arguments: what the test
@@ -215,8 +229,12 @@ func TestEveryPointerAtAMovedNodeIsATupleAndItsProjection(t *testing.T) {
 
 	openTheConversionFleet(t, database)
 
-	// The moving transaction rolled back: every pointer stands as it was.
-	convertIssues(t, database, project, true)
+	// The moving transaction rolled back: the dry run converted the issue, every write made and the
+	// transaction rolled back, and every pointer stands as it was.
+	if out := convertIssues(t, database, project, true); !pointersRolledBack(out, issue.Key) {
+		t.Fatalf("the dry run printed no line %q: the moving transaction did not run before its rollback, so the pointers read as they were prove nothing; it printed:\n%s",
+			issue.Key+" would be converted in <took>, rolled back:", out)
+	}
 	for index, now := range read(slices.Concat(pointers, bodies, untouched)) {
 		if now != before[index] {
 			t.Errorf("the conversion rolled back left %s as %s, want it as it was: %s", slices.Concat(pointers, bodies, untouched)[index].what, now, before[index])

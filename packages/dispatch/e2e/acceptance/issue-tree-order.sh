@@ -9,9 +9,11 @@
 # requirements, a Verification document of two checks that serve them and a plan of one task that
 # serves the first, each holding the shapes seed-corpus.sh writes. Before the upgrade it captures
 # O's three documents as their text reads answer them, the markdown of the spec's newest version as
-# its version read answers it, and O's issue read. It stops that server and boots this head's
-# (the stamped `envoy-dispatch` on PATH) over the same rows, with the hold settings lib-tree.sh
-# gives every upgrade boot, and waits for the backfill as the Verification preamble states it.
+# its version read answers it, O's issue read, and O's answer on each GET route BASELINE_SHA
+# declares on an issue with {key} its one parameter, GET /api/v1/issues/{key}/decisions answering
+# 200 among them. It stops that server and boots this head's (the stamped `envoy-dispatch` on
+# PATH) over the same rows, with the hold settings lib-tree.sh gives every upgrade boot, and waits
+# for the backfill as the Verification preamble states it.
 #
 # Before the first node moves it reads what the fifth step of R21 lands: an issue H this head
 # creates, with its three documents, holds the four query nodes (spec, verification, plan and
@@ -24,11 +26,12 @@
 # It then waits for this head's build announcement and runs `envoy-dispatch convert-issues
 # --project PROJECT`. It reads O converted (`converted: true` on GET /api/v1/issues/{key}/tree),
 # its three document_rooms rows naming O's tree and written by one transaction (one xmin), and in
-# that transaction the seq of the first part_of tuple written for the nodes of each document,
-# which must rise in the order verification-md, plan-md, spec; otherwise it exits non-zero printing
-# the three seqs in the order it read them. It reads the store census (`envoy-dispatch census
-# --store`) at zero differences after that transaction, and finds no issue of the database with
-# some of its three documents converted and some not.
+# that transaction the seq of the first part_of tuple written for the nodes of each document: each
+# of the three first part_of tuples must carry that xmin, so no later transaction supplies one, and
+# their seqs must rise in the order verification-md, plan-md, spec; otherwise it exits non-zero
+# printing the three seqs in the order it read them. It reads the store census (`envoy-dispatch
+# census --store`) at zero differences after that transaction, and finds no issue of the database
+# with some of its three documents converted and some not.
 #
 # It reads the block schema this head serves (GET /api/v1/schema/blocks) one version past the one
 # BASELINE_SHA's pmdoc/schema/blocks.json gives, carrying the criterion type, the requirement's
@@ -54,8 +57,9 @@
 # H in both lists answers both, appends the needs tuple at H, whose issue_links row the same
 # transaction writes (one xmin), and the tuples and the rows then name W and H; one naming W alone
 # in both lists leaves them naming W again. One whose two lists differ is refused 400 naming both
-# and writes neither; and every field O's issue read answered before the upgrade still answers,
-# not null, once O has converted.
+# and writes neither; every field O's issue read answered before the upgrade still answers, not
+# null, once O has converted; and each route captured before the upgrade that answered 200 still
+# answers 200, with a body that is not null and, for an object, every member it answered before.
 #
 # Inputs: DATABASE_URL, PROJECT, BASELINE_SHA (or BASELINE_BINARY, with BASELINE_SHA still naming
 # its commit, which the schema and route reads take), DISPATCH_TOKEN (the agent bearer every server
@@ -278,6 +282,31 @@ jq -j '.markdown' "$work/body" >"$work/capture/spec-version.md" ||
 tree_send GET "/api/v1/issues/$ordered"
 tree_want 200 "$section" "read $ordered before the upgrade"
 cp "$work/body" "$work/capture/issue.json"
+# The kept routes: each GET route BASELINE_SHA declares on an issue whose one parameter is {key},
+# requested for O through the earlier release. The dependency section requests each one that
+# answered 200 here again once O converted.
+issue_tree_order_route_lines "$base_commit" | issue_tree_order_routes >"$work/capture/routes.base" ||
+  fail "$section" "read the routes declared at BASELINE_SHA" "git grep at $base_commit over $api_path failed"
+grep -E '^GET /api/v1/issues/\{key\}(/[^{}]*)?$' "$work/capture/routes.base" >"$work/capture/key-routes" ||
+  fail "$section" "read the GET routes BASELINE_SHA declares on one issue" "none of its $(wc -l <"$work/capture/routes.base") routes is GET /api/v1/issues/{key}[/…] with {key} its one parameter"
+: >"$work/capture/key-routes.answered"
+route_index=0
+while IFS= read -r route; do
+  route_index=$((route_index + 1))
+  route_path="${route#GET }"
+  tree_send GET "${route_path//\{key\}/$ordered}"
+  if [[ "$status" != 200 ]]; then
+    printf 'route %s answers %s HTTP %s before the upgrade, so the run compares it with nothing\n' "$route" "$ordered" "$status"
+    continue
+  fi
+  jq empty "$work/body" 2>/dev/null ||
+    fail "$section" "the earlier release answers $route for $ordered with JSON" "it answered: $(body)"
+  cp "$work/body" "$work/capture/route-$route_index.json"
+  printf '%s\t%s\n' "$route" "$route_index" >>"$work/capture/key-routes.answered"
+done <"$work/capture/key-routes"
+grep -qF "$decisions_route"$'\t' "$work/capture/key-routes.answered" ||
+  fail "$section" "the earlier release answers $decisions_route for $ordered" "it is not among the routes that answered 200: $(cut -f1 "$work/capture/key-routes.answered" | paste -sd ';' -)"
+pass "$section" "the earlier release answers $ordered with 200 on $(wc -l <"$work/capture/key-routes.answered") of the $(wc -l <"$work/capture/key-routes") GET routes BASELINE_SHA declares on one issue, $decisions_route among them: $(cut -f1 "$work/capture/key-routes.answered" | paste -sd ';' -)"
 pass "$section" "the earlier release wrote $ordered, blocked by $blocker, with its spec, verification-md and plan-md, and the run captured them"
 baseline_stop_server
 sections=$((sections + 1))
@@ -376,6 +405,8 @@ query "$section" "read the transaction that wrote $ordered's document_rooms rows
 [[ "${answer%%|*}" == 1 ]] ||
   fail "$section" "one transaction converted $ordered's three documents" "their document_rooms rows were written by ${answer%%|*} transactions"
 pass "$section" "one transaction (${answer#*|}) wrote $ordered's three document_rooms rows"
+rooms_xmin="${answer#*|}"
+readonly rooms_xmin
 query "$section" "read $ordered's tree's address" "select ref_key from artifacts where id = '$ordered_tree'"
 tree_ref="$answer"
 readonly tree_ref
@@ -389,6 +420,17 @@ readonly verification_seq plan_seq spec_seq
 read_seqs="verification-md=$verification_seq plan-md=$plan_seq spec=$spec_seq"
 [[ "$verification_seq" =~ ^[0-9]+$ && "$plan_seq" =~ ^[0-9]+$ && "$spec_seq" =~ ^[0-9]+$ ]] ||
   fail "$section" "the conversion wrote a part_of for the nodes of each of $ordered's three documents" "the seqs read: $read_seqs"
+# Within that transaction: the first part_of read for each document is one the transaction that
+# wrote the document_rooms rows wrote (its xmin), not one a later transaction, a room pass for
+# example, wrote after the conversion.
+for first in "verification-md $verification_seq" "plan-md $plan_seq" "spec $spec_seq"; do
+  query "$section" "read the transaction that wrote the first part_of of the nodes of ${first% *}" \
+    "select coalesce((select xmin::text from graph_tuples where seq = ${first#* }), 'none')"
+  [[ "$answer" == "$rooms_xmin" ]] ||
+    fail "$section" "the first part_of of each document's nodes was written within the transaction that wrote $ordered's document_rooms rows" \
+      "the first part_of of the nodes of ${first% *} (seq ${first#* }) was written by transaction $answer, the document_rooms rows by $rooms_xmin; the seqs read: $read_seqs"
+done
+pass "$section" "transaction $rooms_xmin, which wrote $ordered's document_rooms rows, wrote the first part_of of each document's nodes: $read_seqs"
 ((verification_seq < plan_seq && plan_seq < spec_seq)) ||
   fail "$section" "the first part_of of each document's nodes rises in the order verification-md, plan-md, spec" \
     "the seqs read, in that order: $read_seqs"
@@ -578,6 +620,28 @@ lost="$(jq -r --slurpfile after "$work/issue.after.json" \
 [[ -z "$lost" ]] ||
   fail "$section" "no field of the issue read answers null for ever after the conversion" "these answered before the upgrade and answer null or nothing now: $lost"
 pass "$section" "every field $ordered's issue read answered before the upgrade still answers after its conversion"
+# Each kept route of BASELINE_SHA that answered O before the upgrade still answers once O
+# converted: 200, a body that is not null, and, for an object, every member that answered before.
+compared=0
+while IFS=$'\t' read -r route route_index; do
+  route_path="${route#GET }"
+  tree_send GET "${route_path//\{key\}/$ordered}"
+  tree_want 200 "$section" "the route $route of BASELINE_SHA still answers $ordered after its conversion"
+  lost="$(jq -r --slurpfile after "$work/body" '
+    if . == null then ""
+    elif $after[0] == null then "the answer itself"
+    elif type == "object" then
+      [to_entries[] | select(.value != null) | .key as $k
+        | select(($after[0] | type) != "object" or ($after[0] | has($k) | not) or $after[0][$k] == null) | $k]
+      | join(", ")
+    else "" end' "$work/capture/route-$route_index.json" 2>"$work/jq")" ||
+    fail "$section" "compare the answers of $route for $ordered before and after" "jq: $(<"$work/jq"); now: $(body)"
+  [[ -z "$lost" ]] ||
+    fail "$section" "no route of BASELINE_SHA answers null for ever after the conversion" \
+      "$route answered these for $ordered before the upgrade and answers null or nothing now: $lost; now: $(body)"
+  compared=$((compared + 1))
+done <"$work/capture/key-routes.answered"
+pass "$section" "each of the $compared GET routes of BASELINE_SHA on $ordered that answered 200 before the upgrade, $decisions_route among them, answers 200 after its conversion with every member it answered before"
 sections=$((sections + 1))
 
 printf 'PASS: %s complete %d sections\n' "$driver" "$sections"

@@ -493,15 +493,18 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 //
 // Documents D (written), E (raced) and F (untouched) of issue CORE-1 hold no version, and each
 // one's document_block_versions row is as the backfill of rule 2 leaves it: store_owed_at set,
-// store_owed_rule 2, and stated_version and stated_rule null. A tick lists the three at version 0
-// and is held there (afterOwedDocumentsListed). While it is held, D's first version is written
-// through the real version write (writeFirstVersion, as the upload route writes a version), with
-// more blocks than deferBlockIndexBlocks, so the write leaves D's index to the reconciliation and
-// marks D owed; then the tick is released. The tick is held again at beforeNoVersionClear once its
-// re-read under the owner lock has found no markdown version of E, and E's first markdown version
-// is inserted by SQL on a connection that takes no owner lock, whose trigger
-// (document_block_versions_owe) sets E's version null; then the tick is released. F stays without
-// a markdown version, and no hook holds the tick at it. Each wait for the tick to reach a hook is
+// store_owed_rule 2, and stated_version and stated_rule null. D's and F's rows hold a null version;
+// E's stands at version 0, the version a tick lists a document with no markdown version at, rather
+// than null, so that the trigger's write of E's version null shows in E's row. A tick lists the
+// three at version 0 and is held there (afterOwedDocumentsListed).
+// While it is held, D's first version is written through the real version write
+// (writeFirstVersion, as the upload route writes a version), with more blocks than
+// deferBlockIndexBlocks, so the write leaves D's index to the reconciliation and marks D owed; then
+// the tick is released. The tick is held again at beforeNoVersionClear once its re-read under the
+// owner lock has found no markdown version of E, and E's first markdown version is inserted by SQL
+// on a connection that takes no owner lock, whose trigger (document_block_versions_owe) sets E's
+// version null, which E's row reads at once; then the tick is released. F stays without a
+// markdown version, and no hook holds the tick at it. Each wait for the tick to reach a hook is
 // bounded by fenceWait, past which the test fails and releases every tick it holds.
 //
 // After that tick D and E each keep their null version and their own mark, of the time it held,
@@ -515,6 +518,8 @@ func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
 	database, service := blockIndexService(t)
 	awaitedBlockIndexTick(t, service)
 	documents := map[string]string{}
+	// The version each document's row stands at as the test writes it, null where none is named.
+	seeded := map[string]*int{"raced": new(int)}
 	for _, slug := range []string{"written", "raced", "untouched"} {
 		var document string
 		if err := database.Pool.QueryRow(ctx, `
@@ -523,10 +528,11 @@ func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
 				values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
 				returning id
 			), marked as (
-				insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule) select id, now(), $2::integer from document
+				insert into document_block_versions (artifact_id, version, store_owed_at, store_owed_rule)
+				select id, $3::integer, now(), $2::integer from document
 			)
 			select id::text from document
-		`, slug, refs.BlockIndexMarkingRule).Scan(&document); err != nil {
+		`, slug, refs.BlockIndexMarkingRule, seeded[slug]).Scan(&document); err != nil {
 			t.Fatalf("create the document %s, marked as the backfill of rule 2 marks one no pass of this build's rule stated: %v", slug, err)
 		}
 		documents[slug] = document
@@ -537,9 +543,13 @@ func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
 	marks := map[string]string{}
 	for slug, document := range documents {
 		row := artifactsInTreeReadRow(t, database, document)
-		if row.version != "null" || row.owedAt == "null" || row.owedRule != strconv.Itoa(refs.BlockIndexMarkingRule) ||
+		version := "null"
+		if seeded[slug] != nil {
+			version = strconv.Itoa(*seeded[slug])
+		}
+		if row.version != version || row.owedAt == "null" || row.owedRule != strconv.Itoa(refs.BlockIndexMarkingRule) ||
 			row.statedVersion != "null" || row.statedRule != "null" {
-			t.Fatalf("the document %s (%s) reads %s, want the backfill of rule 2's mark and no stated column: this test proves nothing", slug, document, row)
+			t.Fatalf("the document %s (%s) reads %s, want version %s, the backfill of rule 2's mark and no stated column: this test proves nothing", slug, document, row, version)
 		}
 		marks[document] = row.owedAt
 	}
@@ -598,7 +608,7 @@ func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
 		t.Fatalf("the version write left %s reading %s, want it owed its index and holding its mark of %s: this test proves nothing", written, row, marks[written])
 	}
 	listing.open()
-	racedWait := ""
+	racedWait, racedTrigger := "", ""
 	select {
 	case <-atClear:
 		inserted, cancel := context.WithTimeout(ctx, fenceWait)
@@ -610,6 +620,12 @@ func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
 		if err != nil {
 			clearing.open()
 			t.Fatalf("insert the first markdown version of %s by SQL, on a connection that takes no owner lock, while the tick is held before its clear: %v", raced, err)
+		}
+		// The trigger every version insert fires (document_block_versions_owe) sets E's version
+		// null as the insert commits, which E's row, standing at version 0 until then, reads at once.
+		if row := artifactsInTreeReadRow(t, database, raced); row.version != "null" {
+			racedTrigger = fmt.Sprintf("the insert of the first markdown version of %s fired no document_block_versions_owe that set its version null: its row reads %s, want version null",
+				raced, row)
 		}
 	case <-time.After(fenceWait):
 		racedWait = fmt.Sprintf("the tick never reached beforeNoVersionClear within %d s", artifactsInTreeHookBound)
@@ -642,6 +658,10 @@ func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
 	t.Run("a version written while the tick is held before its clear", func(t *testing.T) {
 		if racedWait != "" {
 			t.Error(racedWait)
+			return
+		}
+		if racedTrigger != "" {
+			t.Error(racedTrigger)
 			return
 		}
 		if row := artifactsInTreeReadRow(t, database, raced); !row.keeps(marks[raced]) {

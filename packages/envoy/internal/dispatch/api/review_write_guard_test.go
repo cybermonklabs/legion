@@ -21,10 +21,6 @@ import (
 // reviewWriter is the one source file allowed to write a row of artifact_reviews.
 const reviewWriter = "internal/dispatch/docs/approval_review.go"
 
-// reviewTable names artifact_reviews as a statement may write it: bare, schema-qualified, quoted,
-// or both.
-const reviewTable = `(?:"?public"?\.)?(?:"artifact_reviews"|artifact_reviews\b)`
-
 var (
 	reviewInsertStatement = regexp.MustCompile(`(?i)\b(?:insert\s+into|merge\s+into|copy)\s+` + reviewTable)
 	reviewUpdateStatement = regexp.MustCompile(`(?i)\bupdate\s+(?:only\s+)?` + reviewTable)

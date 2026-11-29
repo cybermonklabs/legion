@@ -23,27 +23,32 @@
 #            before create issue N, whose spec holds a requirement, a check and a paragraph, waits
 #            until that spec's row stands at its version, and reads it holding no mark;
 #   restart  stops the release before, restarts this head without the block index's hold, waits
-#            for the backfill, and reads: O's new spec version has its version node, each of its
-#            blocks its rank and the supertag of its type, and the row states that version at rule
-#            2 with no mark; the horizon of rule 2 in graph_backfill_horizon stands above the id of
-#            N's issue.created event; and N's spec is stated at rule 2, its requirement, check and
-#            paragraph carrying the supertags requirement, check and block, each with its rank;
+#            for the backfill, and reads: O's new spec version has its document version node, each
+#            of its blocks its rank and the supertag of its type, and the row states that version
+#            at rule 2 with no mark; the horizon of rule 2 in graph_backfill_horizon stands above
+#            the id of N's issue.created event; and N's spec is stated at rule 2, its blocks read
+#            listing one requirement, one check and three paragraphs (the spec's own and one in the
+#            body of each) and no other block, whose nodes carry the supertags requirement, check
+#            and block, each with its rank;
 #   walk-before every artifact the earlier release stored on O is a node under O, and the three
 #            artifacts' bytes and version counts equal the capture, and this head serves the
-#            image's bytes byte for byte as they were uploaded;
+#            image's bytes byte for byte as they were uploaded; the image's node holds its mime,
+#            size and sha256 as values, as walk-head reads them on H's;
 #   walk-head through this head writes issue H with the same three artifacts, and reaches each as a
 #            node under H; the image's node holds its mime, size and sha256 as values, and its bytes
 #            read back through GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number} byte
 #            for byte;
-#   document H's Verification document is a subtree of block nodes, each a node of the store and its
-#            checks in the verification query's view; a new version written by an edit has its
-#            version node, and its stored markdown (artifact_versions.markdown) is what the version
-#            read renders;
+#   document H's Verification document is a subtree of block nodes, each a node of the store whose
+#            part_of chain reaches H, and its checks in the verification query's view; a new version
+#            written by an edit has its version node, and its stored markdown
+#            (artifact_versions.markdown) is what the version read renders from the tree
+#            (Dispatch-Render-Source tree);
 #   convert  waits for this head's build announcement and converts PROJECT
 #            (`envoy-dispatch convert-issues --project <PROJECT>`); O's spec, Verification document
-#            and plan each read back as a query node stating the types it takes, with their blocks
-#            under O; the role of each in GET /api/v1/issues/{key}/artifacts and .../{slug} is the
-#            name of its query, and no column of O's artifacts rows holds a role; GET
+#            and plan each read back as a query node stating the types its query takes (graphstore's
+#            queryTakes), with their blocks under O; the role of each in
+#            GET /api/v1/issues/{key}/artifacts and .../{slug} is the name of its query, and no
+#            column of O's artifacts rows holds a role; GET
 #            /api/v1/issues/{key} answers verification_artifact_id and plan_artifact_id with the
 #            query nodes' artifacts; the role census of R16 reads 0, and a role planted on one row
 #            (in a transaction rolled back) is counted; artifacts.role still stands;
@@ -51,10 +56,12 @@
 #            notes.md, whose mark this head's pass has cleared; reads the release before's
 #            block_index_event_cursors row at marking_rule 1, and the row of notes.md at
 #            store_version equal to that version with stated_version behind it, before this head's
-#            tick; after that tick the version has its version node, each block its rank, text and
-#            supertag, the row states it at rule 2 and the census owes nothing, with no second
-#            backfill and no restart; this head's cursor row is at marking_rule 2, at or above the
-#            horizon rule 2 recorded; a version this head then writes holds no mark after its tick;
+#            tick; after that tick the version has its document version node, each block its rank,
+#            its supertag and as its current text value its own text in that version (its slice of
+#            the version's stored markdown, not the text of the version before), the row states it
+#            at rule 2 and the census owes nothing, with no second backfill and no restart; this
+#            head's cursor row is at marking_rule 2, at or above the horizon rule 2 recorded; a
+#            version this head then writes holds no mark after its tick;
 #   retired  a later backfill marks no document rule 2 has stated: a fresh issue L, born converted,
 #            whose plan.md is uploaded with one plan node, then again holding the pre-mortem of
 #            e2e/fixtures/acme-1098-premortem.json under the first version's token, and converted by
@@ -62,12 +69,15 @@
 #            room; by SQL the retired plan's row and the room's tree artifact's row are marked as the
 #            backfill of rule 2 leaves an unstated document, the owed count falls to 0, and after a
 #            restart held (DISPATCH_TEST_HOLD_BLOCK_INDEX=1) whose boot runs the backfill again the
-#            owed count still reads 0 and each row the driver marked holds stated_rule 2;
+#            owed count still reads 0 and each row the driver marked holds stated_rule 2, else it
+#            fails naming each document that holds a mark, with its version, stated_version and
+#            stated_rule;
 #   census   in that held boot, L's Verification document is uploaded twice above the bound, so its
 #            first version is deferred and replaced before any pass states it; after a restart and
 #            the wait for the backfill, the stored markdown of every version whose version_renders
 #            row holds a time equals the render the version read answers (Dispatch-Render-Source
-#            tree), and `envoy-dispatch census --store` prints its `census: versions` line with
+#            tree), those versions counting at least one and H's new Verification version among
+#            them, and `envoy-dispatch census --store` prints its `census: versions` line with
 #            tree_mismatch=0 and tree_mismatch_repaired=0 (lib-tree.sh's tree_census_versions, which
 #            otherwise fails naming the corpus and printing that line), rendered_from_tree equal to
 #            the rows that hold a time and deferred equal to the rows that hold none, at least one.
@@ -203,6 +213,18 @@ issue_artifacts_owed() {
   owed_count="$answer"
 }
 
+# issue_artifacts_tick_events: the sum of the events this head's block-index ticks logged reading
+# (each `dispatch: block index … events=<n>` line of tree_head_log, docs' blockIndexTick), in
+# tick_events.
+tick_events=""
+issue_artifacts_tick_events() {
+  local n
+  tick_events=0
+  while read -r n; do
+    tick_events=$((tick_events + n))
+  done < <(sed -nE '/msg="dispatch: block index" /s/.* events=([0-9]+)( .*)?$/\1/p' "$tree_head_log")
+}
+
 # issue_artifacts_values SECTION KIND ID ATTRIBUTE: the values the node KIND/ID holds now under
 # ATTRIBUTE, comma-separated, `(none)` for none, in node_values.
 node_values=""
@@ -226,14 +248,17 @@ issue_artifacts_node() {
   node_row="$answer"
 }
 
-# issue_artifacts_version_node SECTION REF_KEY NUMBER: version NUMBER of the document REF_KEY has
-# its live version node (graphstore.VersionID), a document version or a query version.
+# issue_artifacts_version_node SECTION REF_KEY NUMBER [SUPERTAG]: version NUMBER of the document
+# REF_KEY has its live version node (graphstore.VersionID), a document version or a query version,
+# and where SUPERTAG is given, a node of that supertag and of no other.
 issue_artifacts_version_node() {
   issue_artifacts_node "$1" version "$2@v$3"
   case "$node_row" in
     "document version|live" | "query version|live") ;;
     *) fail "$1" "version $3 of $2 has its version node" "the store holds $node_row for version $2@v$3" ;;
   esac
+  [[ -z "${4:-}" || "$node_row" == "$4|live" ]] ||
+    fail "$1" "version $3 of $2 has its $4 node" "the store holds $node_row for version $2@v$3, want $4|live"
   pass "$1" "version $3 of $2 has its version node ($node_row)"
 }
 
@@ -254,19 +279,24 @@ issue_artifacts_resolve() {
 # nodes carry their type as supertag; every other block's node carries `block`.
 typed_names=""
 
-# issue_artifacts_blocks SECTION DOCUMENT ARTIFACT [TEXT]: each block of ARTIFACT's newest version,
-# as its blocks read lists it, is a live node of the store, by the reference DOCUMENT#b-<id>, that
-# holds its rank and the supertag of its type, and where TEXT is `text` its text too; it fails
-# naming the document, the block and what differs.
+# issue_artifacts_blocks SECTION DOCUMENT ARTIFACT [TEXT [VERSION]]: each block of ARTIFACT's newest
+# version, as its blocks read lists it, is a live node of the store, by the reference
+# DOCUMENT#b-<id>, that holds its rank and the supertag of its type, and where TEXT is `text` its
+# text too. Where VERSION, the newest version, is given as well, the node's current text value
+# (the newest text tuple out of it, while it asserts, as graphstore.CurrentValue reads a value) is
+# the block's slice of that version's stored markdown (artifact_versions.markdown, from the blocks
+# read's `from` to its `to`, in bytes, as the block index takes it), so a node that still holds
+# the text of an earlier version fails. It fails naming the document, the block and what differs.
 issue_artifacts_blocks() {
-  local section="$1" document="$2" artifact="$3" with_text="${4:-}" line id type want count=0
+  local section="$1" document="$2" artifact="$3" with_text="${4:-}" version="${5:-}" line id type from to want count=0
+  local same held_text version_text
   local -a blocks
   tree_send GET "/api/v1/artifacts/$artifact/blocks"
   tree_want 200 "$section" "read the blocks of $document"
-  mapfile -t blocks < <(jq -r '.[] | "\(.id)\t\(.type)"' "$work/body")
+  mapfile -t blocks < <(jq -r '.[] | "\(.id)\t\(.type)\t\(.from)\t\(.to)"' "$work/body")
   ((${#blocks[@]} > 0)) || fail "$section" "read the blocks of $document" "the blocks read lists none"
   for line in "${blocks[@]}"; do
-    IFS=$'\t' read -r id type <<<"$line"
+    IFS=$'\t' read -r id type from to <<<"$line"
     issue_artifacts_resolve "$section" "$document#b-$id"
     want=block
     [[ ",$typed_names," != *",$type,"* ]] || want="$type"
@@ -281,10 +311,28 @@ issue_artifacts_blocks() {
       issue_artifacts_values "$section" "$resolved_kind" "$resolved_id" text
       [[ "$node_values" != "(none)" ]] ||
         fail "$section" "block $id of $document holds its text" "its node $resolved_kind $resolved_id holds no text"
+      if [[ -n "$version" ]]; then
+        with_vars "$section" "read the text block $id holds against version $version of $document" "
+          with held as (
+            select (select case when t.asserted then t.to_id end from graph_tuples t
+                    where t.from_kind = :'fk' and t.from_id = :'fi' and t.kind = 'text' and t.to_kind = 'value'
+                    order by t.seq desc limit 1) as text),
+          written as (
+            select convert_from(substring(convert_to(markdown, 'UTF8') from :'f'::int + 1 for :'t'::int - :'f'::int), 'UTF8') as text
+            from artifact_versions where artifact_id = :'a' and number = :'n'::int)
+          select (held.text is not distinct from (select text from written))::text
+                 || '|' || replace(coalesce(held.text, '(none)'), chr(10), '\\n')
+                 || '|' || replace(coalesce((select text from written), '(no version $version)'), chr(10), '\\n')
+          from held" "fk=$resolved_kind" "fi=$resolved_id" "a=$artifact" "n=$version" "f=$from" "t=$to"
+        IFS='|' read -r same held_text version_text <<<"$answer"
+        [[ "$same" == true ]] ||
+          fail "$section" "block $id of $document holds its text in version $version" \
+            "its node $resolved_kind $resolved_id holds the text '$held_text', and the block's text in version $version (bytes $from to $to) is '$version_text'"
+      fi
     fi
     count=$((count + 1))
   done
-  pass "$section" "each of the $count blocks of $document is a node holding its rank${with_text:+ and its text} and the supertag of its type"
+  pass "$section" "each of the $count blocks of $document is a node holding its rank${with_text:+ and its text}${version:+ of version $version} and the supertag of its type"
 }
 
 # issue_artifacts_hang SECTION DOCUMENT ARTIFACT ISSUE: each block of ARTIFACT's newest version, as
@@ -615,7 +663,7 @@ tree_want 200 "$section" "read the block schema this head installed"
 tree_field "$section" "read the block schema this head installed" '[.types[].name] | join(",")'
 typed_names="$tree_value"
 readonly typed_names
-issue_artifacts_version_node "$section" "$old/spec" "$spec_version"
+issue_artifacts_version_node "$section" "$old/spec" "$spec_version" "document version"
 issue_artifacts_blocks "$section" "dispatch://$old/spec" "$old_spec"
 issue_artifacts_row "$section" "$old_spec"
 [[ "$row_stated_version" == "$spec_version" ]] ||
@@ -646,13 +694,6 @@ pass "$section" "the horizon of rule 2, $horizon, stands above $new's issue.crea
 [[ "$horizon" -gt "$rule1_cursor" ]] ||
   fail "$section" "the horizon of rule 2 stands above the cursor of the build of rule 1, so the case tells the two starts apart" \
     "the horizon reads $horizon and the cursor of rule 1 $rule1_cursor"
-issue_artifacts_tick_events() {
-  local n
-  tick_events=0
-  while read -r n; do
-    tick_events=$((tick_events + n))
-  done < <(grep -F 'msg="dispatch: block index" ' "$tree_head_log" | sed -nE 's/.* events=([0-9]+)( .*)?$/\1/p')
-}
 deadline=$((SECONDS + tree_wait_seconds))
 while true; do
   issue_artifacts_tick_events
@@ -680,6 +721,27 @@ issue_artifacts_row "$section" "$new_spec"
   fail "$section" "the backfill of rule 2 marks $new's spec and the pass states it" \
     "issue $new, its spec document $new_spec: stated_version $row_stated_version, stated_rule $row_stated_rule, store_owed_at $row_owed"
 issue_artifacts_blocks "$section" "dispatch://$new/spec" "$new_spec"
+# N's spec holds a requirement, a check and a paragraph (new-spec.md), so its blocks read lists
+# exactly one block of type requirement, one of type check and three paragraphs - the spec's own
+# and the one in the body of each - and the requirement's node carries the supertag requirement,
+# the check's check and each paragraph's block, each live. The supertags are named here rather than
+# read off this head's schema (typed_names), so a blocks read that leaves a block out, or a schema
+# that types no requirement, fails here too, naming the document and every block read.
+tree_send GET "/api/v1/artifacts/$new_spec/blocks"
+tree_want 200 "$section" "read the blocks of $new's spec"
+mapfile -t new_blocks < <(jq -r '.[] | "\(.id)\t\(.type)"' "$work/body")
+new_pairs="" new_read=""
+for line in "${new_blocks[@]}"; do
+  IFS=$'\t' read -r id type <<<"$line"
+  issue_artifacts_resolve "$section" "dispatch://$new/spec#b-$id"
+  issue_artifacts_node "$section" "$resolved_kind" "$resolved_id"
+  new_pairs+="$type=$node_row"$'\n'
+  new_read+="${new_read:+; }block $id ($type) node $resolved_kind $resolved_id reads $node_row"
+done
+[[ "$(LC_ALL=C sort <<<"${new_pairs%$'\n'}" | paste -sd ' ')" == "check=check|live paragraph=block|live paragraph=block|live paragraph=block|live requirement=requirement|live" ]] ||
+  fail "$section" "the blocks read of $new's spec lists one requirement, one check and three paragraphs, whose nodes carry the supertags requirement, check and block" \
+    "document $new_spec: ${new_read:-the blocks read lists no block}"
+pass "$section" "the blocks read of $new's spec lists one requirement, one check and three paragraphs, whose nodes carry requirement, check and block: $new_read"
 pass "$section" "$new's spec stands stated at version $new_version at rule 2: $row_line"
 
 # --- walk-before: the earlier release's artifacts are nodes ------------------------------------------
@@ -694,6 +756,13 @@ issue_artifacts_download "$section" "$old" "$old_image_slug" 1 "$work/walked-ima
 cmp -s "$work/walked-image.bin" "$work/diagram.png" ||
   fail "$section" "this head serves the earlier release's diagram.png byte for byte" "the bytes differ"
 pass "$section" "$old_verification_ref, $old_image_ref and $old_file_ref hold the bytes and the versions the capture recorded"
+for value in "mime image/png" "size $image_size" "sha256 $image_sha256"; do
+  read -r attribute want <<<"$value"
+  issue_artifacts_values "$section" artifact "$old_image_ref" "$attribute"
+  [[ "$node_values" == "$want" ]] ||
+    fail "$section" "the earlier release's image's node holds its $attribute as a value" "the node $old_image_ref holds $attribute $node_values, want $want"
+done
+pass "$section" "the node $old_image_ref holds mime image/png, size $image_size and sha256 $image_sha256 as values"
 
 # --- walk-head: the same three artifacts, written through this head ----------------------------------
 
@@ -733,6 +802,7 @@ pass "$section" "GET /api/v1/issues/$head_issue/artifacts/$head_image_slug/versi
 
 section=document
 issue_artifacts_blocks "$section" "dispatch://$head_issue/artifact/$head_verification_slug" "$head_verification" text
+issue_artifacts_hang "$section" "dispatch://$head_issue/artifact/$head_verification_slug" "$head_verification" "$head_issue"
 tree_read agent "$head_issue" verification
 tree_want 200 "$section" "read $head_issue's verification view"
 expect "$section" "the verification query renders the check c-head" 1 '[.nodes[] | select(.block_id == "c-head")] | length'
@@ -746,8 +816,8 @@ query "$section" "read the markdown stored for version $head_version" "
 stored_md5="$answer"
 issue_artifacts_download "$section" "$head_issue" "$head_verification_slug" "$head_version" "$work/head-version.md"
 read_md5="$(md5sum <"$work/head-version.md" | cut -d' ' -f1)"
-[[ "$stored_md5" == "$read_md5" ]] ||
-  fail "$section" "version $head_version's stored markdown is what the version read renders" \
+[[ "$stored_md5" == "$read_md5" && "$render_source" == tree ]] ||
+  fail "$section" "version $head_version's stored markdown is what the version read renders from the tree" \
     "artifact_versions.markdown has md5 $stored_md5, the read (Dispatch-Render-Source ${render_source:-none}) $read_md5"
 pass "$section" "version $head_version of $head_verification_ref stores the markdown the version read renders (source ${render_source:-none})"
 
@@ -758,14 +828,20 @@ tree_wait_announcement "$section"
 tree_convert "$section"
 for row in "spec $old/spec spec" "verification $old_verification_ref verification-md" "plan $old/plan-md plan-md"; do
   read -r name ref slug <<<"$row"
+  # The types each query takes, as graphstore's queryTakes names them, in its order.
+  case "$name" in
+    spec) takes='["callout", "criterion", "requirement"]' ;;
+    verification) takes='["check", "result"]' ;;
+    plan) takes='["plan_task", "plan_role"]' ;;
+  esac
   issue_artifacts_node "$section" artifact "$ref"
   [[ "$node_row" == "query|live" ]] ||
     fail "$section" "$ref reads back as a query node" "its node reads $node_row"
   with_vars "$section" "read what the query node $ref states" "
     select coalesce((select (attributes->>'query') || '|' || (attributes->'takes')::text from graph_nodes
                      where kind = 'artifact' and id = :'r'), '(none)')" "r=$ref"
-  [[ "$answer" == "$name|["* ]] ||
-    fail "$section" "the query node $ref states its query and the types it takes" "it states $answer"
+  [[ "$answer" == "$name|$takes" ]] ||
+    fail "$section" "the query node $ref states its query and the types it takes" "it states $answer, want $name|$takes"
   pass "$section" "$ref is the query node $name, taking ${answer#*|}"
   # Each non-spec query node answers its query's name as `role`; the spec query node answers no
   # `role`, its part being `primary: true` (Verification v231).
@@ -894,8 +970,8 @@ while true; do
 done
 [[ "$row_stated_rule" == 2 && "$row_owed" == null ]] ||
   fail "$section" "this head's tick states version $notes_version at rule 2 and clears its mark" "its row reads $row_line"
-issue_artifacts_version_node "$section" "$old_notes_ref" "$notes_version"
-issue_artifacts_blocks "$section" "dispatch://$old/artifact/notes-md" "$old_notes" text
+issue_artifacts_version_node "$section" "$old_notes_ref" "$notes_version" "document version"
+issue_artifacts_blocks "$section" "dispatch://$old/artifact/notes-md" "$old_notes" text "$notes_version"
 issue_artifacts_owed "$section"
 [[ "$owed_count" == 0 ]] || fail "$section" "the census owes nothing after the tick" "the owed count reads $owed_count"
 pass "$section" "this head's tick stated version $notes_version at rule 2, with no second backfill and no restart: $row_line"
@@ -1012,9 +1088,17 @@ for artifact in "${marked_rows[@]}"; do
   issue_artifacts_row "$section" "$artifact"
   [[ "$row_owed" == null && "$row_stated_rule" == 2 ]] || held_marks+=" $artifact ($row_line)"
 done
-[[ "$owed_count" == 0 && -z "$held_marks" ]] ||
+if [[ "$owed_count" != 0 || -n "$held_marks" ]]; then
+  query "$section" "read every document that holds a mark" "
+    select coalesce(string_agg(coalesce(a.ref_key, '(no artifact)') || ' ' || b.artifact_id || ' (version=' || coalesce(b.version::text, 'null')
+             || ' stated_version=' || coalesce(b.stated_version::text, 'null') || ' stated_rule=' || coalesce(b.stated_rule::text, 'null')
+             || ' store_owed_at=' || coalesce(b.store_owed_at::text, 'null') || ' store_owed_rule=' || coalesce(b.store_owed_rule::text, 'null') || ')',
+             '; ' order by b.artifact_id), 'none')
+    from document_block_versions b left join artifacts a on a.id = b.artifact_id
+    where b.version is null or b.store_owed_at is not null"
   fail "$section" "the second backfill marks no document rule 2 has stated" \
-    "the owed count reads $owed_count;${held_marks:- every row the driver marked holds stated_rule 2}"
+    "the owed count reads $owed_count;${held_marks:- every row the driver marked holds stated_rule 2}; the documents that hold a mark: $answer"
+fi
 pass "$section" "after the second backfill the owed count still reads 0, and each row the driver marked holds stated_rule 2"
 
 # --- census: the versions the tree renders, and a deferred row --------------------------------------
@@ -1054,6 +1138,12 @@ while read -r issue slug number stored; do
       "artifact_versions.markdown has md5 $stored, the version read (Dispatch-Render-Source ${render_source:-none}) $rendered"
   compared=$((compared + 1))
 done <"$work/timed.txt"
+# The comparison proves nothing over no version: the version of H's Verification document the
+# document section wrote, which this head rendered from the tree there, is among the versions
+# compared, so at least that one is.
+grep -q -- "^$head_issue $head_verification_slug $head_version " "$work/timed.txt" ||
+  fail "$section" "the comparison covers version $head_version of $head_verification_ref" \
+    "its version_renders row holds no time; the versions whose row holds one ($timed with a time, $untimed with none): $(paste -sd ';' "$work/timed.txt")"
 pass "$section" "each of the $compared versions whose version_renders row holds a time stores the render of the tree as of that time"
 tree_census_versions "$section" "the census reads no version whose tree does not render as its stored markdown" \
   "the corpus of $project"

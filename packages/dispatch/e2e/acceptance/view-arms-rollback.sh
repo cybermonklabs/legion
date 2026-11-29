@@ -65,8 +65,9 @@
 #             text, so from then on the citation stands, answered once, by the store.
 #   restart   the second process restarted: its boot backfill appends the tuple that names each new
 #             value, so each standing relation is answered once, by the store, dated as its old arm
-#             dated it, and the old arms answer none; X and listener hang under their new parents
-#             alone; the four arms stay.
+#             dated it, and the old arms answer none; each stamped relation the rollback left alone
+#             is dated as the release before dated it, as the before section captured it; X and
+#             listener hang under their new parents alone; the four arms stay.
 #   later     a later build, over the same database: this head's own announcement, which it wrote
 #             once it was the only live build and which lists the four arms' kinds, is the newest.
 #             With every process of this head stopped, it builds this head again stamped with
@@ -1000,9 +1001,12 @@ rollback_store=(
   "artifact $doc_id attached_to issue $stamped"
   "artifact $doc_id mentions issue $target"
 )
+# C's parent, which the release before writes on a row naming no node: after the rollback it is
+# read by the state its row holds (view_arms_once_by_row).
+readonly child_edge="issue $child child_of issue $parent"
 rollback_old=(
   "issue $waiter blocked_by issue $target|a link the release before writes with no node"
-  "issue $child child_of issue $parent|a parent the release before writes on a row naming no node"
+  "$child_edge|a parent the release before writes on a row naming no node"
   "issue $moved child_of issue $moved_to|$moved's parent, which the release before moved in place to $moved_to"
   "component $project/relay part_of component $project/legion|a component's parent the release before writes with no node"
   "component $project/listener part_of component $project/daemon|$project/listener's parent, moved in place to $project/daemon"
@@ -1116,7 +1120,7 @@ done
 # After the commit the rows stand as that release left them, but for the issue's row, which this
 # head's object pass may have given its node since: it is read by the state its row holds.
 for entry in "${rollback_old[@]}"; do
-  if [[ "${entry%%|*}" == "issue $child child_of issue $parent" ]]; then
+  if [[ "${entry%%|*}" == "$child_edge" ]]; then
     view_arms_once_by_row "$section" "after the rollback:" "${entry%%|*}" "$child" "${entry#*|}"
   else
     view_arms_once "$section" "after the rollback:" old "${entry%%|*}" "${entry#*|}"
@@ -1156,6 +1160,21 @@ done
 # Each relation the old arms answered is dated as its old arm dated it: a row's own created_at, a
 # component's snapshot's imported_at, an issue's components' updated_at.
 view_arms_as_dated "$section" "after the restart:" "$work/dates.rollback" "${rollback_standing[@]}"
+# Each stamped relation the rollback left alone is dated as the release before dated it, as the
+# before section captured it and the upgrade and the second process read it: the rollback's own
+# capture (dates.rollback) is read after the rollback, so a date that moved since the second
+# process read it would stand in that capture as well.
+: >"$work/dates.before.store"
+for edge in "${rollback_store[@]}"; do
+  captured=""
+  while IFS= read -r line; do
+    [[ "$line" != "$edge|"* ]] || captured="$line"
+  done <"$work/dates.before"
+  [[ -n "$captured" ]] || fail "$section" "read what the before section captured of $edge" "$work/dates.before holds no line of it"
+  printf '%s\n' "$captured" >>"$work/dates.before.store"
+done
+view_arms_as_dated "$section" "after the restart, the ${#rollback_store[@]} stamped relations the rollback left alone as the release before dated them:" \
+  "$work/dates.before.store" "${rollback_store[@]}"
 view_arms_current "$section" issue "$moved" child_of
 [[ "$answer" == "$moved_to" ]] ||
   fail "$section" "after the restart $moved hangs under $moved_to alone, the parent the release before moved it to in place" \

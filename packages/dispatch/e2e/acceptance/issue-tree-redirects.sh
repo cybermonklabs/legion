@@ -13,7 +13,9 @@
 # holds the check_artifact_id and check_block_id pair). On a second issue, whose closure the
 # closure leg reads (an issue's closure leaves its own documents out), it writes a comment citing
 # c-target, a comment citing notes-md#b-q-moved, and one prose citation of a block no version
-# holds, dispatch://<main>/artifact/verification-md#b-c-nowhere.
+# holds, dispatch://<main>/artifact/verification-md#b-c-nowhere. On a third issue it writes one
+# comment, citing notes-md#b-q-moved alone, so its closure reaches the Verification document only
+# through the move appended below.
 #
 # Through that server it records what each resolver answers for the citation of c-target: the
 # reference read (GET /api/v1/references?to=, blockReferenceNode in api/references.go), the same
@@ -30,22 +32,29 @@
 # decisions step can be written through it: the driver appends, through psql, one moved_to tuple
 # of the shape that restore writes (graphstore.TupleMovedTo, from a block address to a block, with
 # the time of the move) from notes-md#q-moved to the node of a-verify, and resolves the second
-# issue's citation of it through each resolver before the first node moves.
+# issue's citation of it through each resolver before the first node moves; the third issue's
+# closure holds no link to the Verification document before that append and one after it.
 #
-# Then `envoy-dispatch census --store`: its `census: dangling_citations moved=<n> returning=<n>`
-# line, its `unresolved_citations n=<n>` line, which reads 1 or more (the planted citation of
-# c-nowhere), and its `census: versions …` line, which must read tree_mismatch=0 and
-# tree_mismatch_repaired=0, or the run fails printing that line. It waits for this head's build
-# announcement and converts with `envoy-dispatch convert-issues --project PROJECT`, which moves
-# the Verification document's blocks into the issue's tree, and reads the citation again four ways:
-# each resolver reaches the block at its new address, the far end of the one moved_to tuple that
-# records the move (no second row for it), or the closure the document holding it, and answers the
-# text captured before the upgrade; the backlink read answers the same links. Each of the five
-# pointers is a tuple of the store after the move, from its owner to the node's new home, and each
-# projection column names that home. Last
-# `census --store` again, after the wait for every document's block index: the dangling line and
-# `n` read as before the move, and the versions line reads tree_mismatch=0 and
-# tree_mismatch_repaired=0.
+# Then `envoy-dispatch census --store --verbose`: its `census: dangling_citations moved=<n>
+# returning=<n>` line, whose citation lines never list the planted citation of c-nowhere; its
+# `unresolved_citations n=<n>` line, which reads 1 or more, and whose citation lines list the
+# planted citation; and its `census: versions …` line, which must read tree_mismatch=0 and
+# tree_mismatch_repaired=0, or the run fails printing that line. Holding the block index's and the
+# forms drain's leases, so no pass clears a mark it sets, it marks the Verification document owed
+# its block index, by store_owed_at and then by a null version alone, and reads `n` one less each
+# time, without the planted citation; it restores the row and gives the leases back. It waits for
+# this head's build announcement and converts with `envoy-dispatch convert-issues --project
+# PROJECT`, which moves the Verification document's blocks into the issue's tree: each block of
+# that document holds one moved_to tuple, to its node in the tree, dated inside the conversion. It
+# reads the citation again four ways: each resolver reaches the block at its new address, the far
+# end of the one moved_to tuple that records the move (no second row for it), or the closure the
+# document holding it, and answers the text captured before the upgrade; the backlink read answers
+# the same links. Each of the five pointers is a tuple of the store after the move, of the
+# pointer's own kind (mentions, asked_on, anchored_in, result_of), from its owner to the node's new
+# home, and each projection column names that home. Last `census --store --verbose` again, after
+# the wait for every document's block index: the dangling line and `n` read as before the move,
+# the planted citation still listed under `n` and never under the dangling line, and the versions
+# line reads tree_mismatch=0 and tree_mismatch_repaired=0.
 #
 # Inputs: DATABASE_URL (infra_1253_upgrade on this machine), DISPATCH_TOKEN (e2e-token), PROJECT
 # (CORE), DEV_SIGNIN_LOGIN (optional: the person the project's create names as its default assignee,
@@ -100,6 +109,7 @@ work_dir
 cleanup() {
   local code=$?
   trap - EXIT INT TERM
+  drop_index_leases
   tree_stop_head
   baseline_stop
   rm -rf "$work"
@@ -167,44 +177,83 @@ issue_tree_redirects_pointers() {
   printf '%s\n' "$answer" >"$2"
 }
 
-# issue_tree_redirects_census SECTION: `envoy-dispatch census --store` over the database, which
-# exits 0 or 1 (a refusal, whose reasons are other classes than the lines read here); its
+# issue_tree_redirects_census SECTION [LABEL]: `envoy-dispatch census --store --verbose` over the
+# database, which exits 0 or 1 (a refusal, whose reasons are other classes than the lines read
+# here), its output in census_file, $work/census.LABEL (LABEL by default SECTION); its
 # dangling_citations line in `dangling`, its unresolved_citations count in `unresolved`; and its
 # `census: versions` line read by lib-tree.sh's tree_census_versions, which fails printing that
-# line unless it reads tree_mismatch=0 and tree_mismatch_repaired=0.
+# line unless it reads tree_mismatch=0 and tree_mismatch_repaired=0. --verbose adds, under each of
+# the two counters' lines, one line for each citation it counted, `census: dangling_citation
+# set=<set> from=<kind>:<id> to=<address>` and `census: unresolved_citation from=<kind>:<id>
+# to=<address>`, which issue_tree_redirects_lists reads.
 issue_tree_redirects_census() {
   local section="$1" line
-  tree_envoy_dispatch_status census --store
+  census_file="$work/census.${2:-$1}"
+  tree_envoy_dispatch_status census --store --verbose
   [[ "$tree_envoy_status" == 0 || "$tree_envoy_status" == 1 ]] ||
     fail "$section" "envoy-dispatch census --store is taken" "it exited $tree_envoy_status: $(tail -n 20 "$work/out")"
-  cp "$work/out" "$work/census.$section"
-  grep -E '^census: dangling_citations|unresolved_citations' "$work/census.$section" | sed 's/^/  /' || true
-  line="$(grep -m 1 '^census: dangling_citations ' "$work/census.$section")" ||
-    fail "$section" "census --store prints its dangling_citations line" "it prints none: $(tail -n 20 "$work/census.$section")"
+  cp "$work/out" "$census_file"
+  grep -E '^census: dangling_citations|unresolved_citations|^census: (dangling|unresolved)_citation ' "$census_file" | sed 's/^/  /' || true
+  line="$(grep -m 1 '^census: dangling_citations ' "$census_file")" ||
+    fail "$section" "census --store prints its dangling_citations line" "it prints none: $(tail -n 20 "$census_file")"
   [[ "$line" =~ moved=([0-9,]+)\ returning=([0-9,]+) ]] ||
     fail "$section" "census --store prints its dangling_citations line" "the line reads: $line"
   dangling="moved=${BASH_REMATCH[1]} returning=${BASH_REMATCH[2]}"
-  line="$(grep -m 1 -E 'unresolved_citations n=[0-9,]+' "$work/census.$section")" ||
-    fail "$section" "census --store prints its unresolved_citations line" "it prints none: $(tail -n 20 "$work/census.$section")"
+  line="$(grep -m 1 -E 'unresolved_citations n=[0-9,]+' "$census_file")" ||
+    fail "$section" "census --store prints its unresolved_citations line" "it prints none: $(tail -n 20 "$census_file")"
   [[ "$line" =~ unresolved_citations\ n=([0-9,]+) ]] ||
     fail "$section" "census --store prints its unresolved_citations line" "the line reads: $line"
   unresolved="${BASH_REMATCH[1]//,/}"
   tree_census_versions "$section" "each run of census --store reads tree_mismatch=0 and tree_mismatch_repaired=0" "" \
-    "$work/census.$section"
+    "$census_file"
   pass "$section" "census --store reads dangling_citations $dangling and unresolved_citations n=$unresolved"
 }
 
-# issue_tree_redirects_tuple SECTION WHAT FROM_KIND FROM_ID TO_ID: a tuple the store holds now from
-# the node FROM_KIND FROM_ID to the node TO_ID: the newest tuple of some kind between the two
-# asserts.
+# issue_tree_redirects_lists COUNTER ADDRESS [FROM]: whether the census output census_file lists,
+# under COUNTER (dangling_citation or unresolved_citation), a citation of ADDRESS, by the node FROM
+# (<kind>:<id>) where given.
+issue_tree_redirects_lists() {
+  local counter="$1" address="$2" from="${3:-}" line
+  while IFS= read -r line; do
+    [[ "$line" == "census: $counter "* && "$line" == *" to=$address" ]] || continue
+    [[ -n "$from" && "$line" != *" from=$from to=$address" ]] || return 0
+  done <"$census_file"
+  return 1
+}
+
+# issue_tree_redirects_listed COUNTER: the citation lines census_file holds under COUNTER, joined
+# by ';', for a failure message.
+issue_tree_redirects_listed() {
+  grep "^census: $1 " "$census_file" | tr '\n' ';' || true
+}
+
+# issue_tree_redirects_planted SECTION WHEN: the census output census_file counts the planted
+# citation of c-nowhere, the second issue's comment planted_comment citing planted_node, under
+# unresolved_citations, and does not count it under the dangling_citations line, which reads only
+# addresses a moved_to was stated from (dispatch://INFRA-1150's danglingRead).
+issue_tree_redirects_planted() {
+  issue_tree_redirects_lists unresolved_citation "$planted_node" "comment:$planted_comment" ||
+    fail "$1" "unresolved_citations counts the planted citation of c-nowhere $2" \
+      "it lists no citation from=comment:$planted_comment to=$planted_node: $(issue_tree_redirects_listed unresolved_citation)"
+  ! issue_tree_redirects_lists dangling_citation "$planted_node" ||
+    fail "$1" "the dangling_citations line does not count the planted citation of c-nowhere $2" \
+      "it lists $(issue_tree_redirects_listed dangling_citation)"
+  pass "$1" "unresolved_citations counts the planted citation of c-nowhere $2, and the dangling_citations line does not"
+}
+
+# issue_tree_redirects_tuple SECTION WHAT FROM_KIND FROM_ID KIND TO_ID: the pointer's own tuple, of
+# KIND, which the store holds now from the node FROM_KIND FROM_ID to the node TO_ID: the newest
+# tuple of KIND between the two asserts. A tuple of another kind between the two is not the
+# pointer: a comment that answers nothing holds a part_of beside its anchored_in to the same node
+# (graphstore.TupleAnchoredIn), and a result a part_of beside its result_of to its check.
 issue_tree_redirects_tuple() {
-  query "$1" "read the tuples from $3 $4 to $5" "
+  query "$1" "read the $5 tuples from $3 $4 to $6" "
     select count(*) from (
-      select distinct on (t.kind) t.kind, t.asserted from graph_tuples t
-      where t.from_kind = '$3' and t.from_id = '$4' and t.to_id = '$5'
-      order by t.kind, t.seq desc
+      select t.asserted from graph_tuples t
+      where t.from_kind = '$3' and t.from_id = '$4' and t.kind = '$5' and t.to_id = '$6'
+      order by t.seq desc limit 1
     ) newest where asserted"
-  ((answer > 0)) || fail "$1" "$2 is a tuple of the store" "no current tuple runs from $3 $4 to $5"
+  ((answer > 0)) || fail "$1" "$2 is a tuple of kind $5 in the store" "no current $5 tuple runs from $3 $4 to $6"
 }
 
 # --- setup and the corpus, through the earlier release ----------------------------------------------
@@ -259,14 +308,24 @@ corpus_comment agent "$section" "$other" "The check that moves is dispatch://$ma
 readonly cite_comment="$corpus_item"
 corpus_comment agent "$section" "$other" "The moved question is dispatch://$main/artifact/notes-md#b-q-moved."
 corpus_comment agent "$section" "$other" "A citation of dispatch://$main/artifact/verification-md#b-c-nowhere, which no version holds."
+readonly planted_comment="$corpus_item"
+# The third issue's one citation is of notes-md#b-q-moved, which no block holds until the moved_to
+# tuple appended below runs from it, so its closure reaches verification.md through that move alone.
+printf 'An issue whose one comment cites the moved question.\n' >"$work/third-spec.md"
+corpus_issue "$section" "The issue whose closure reads the moved question alone" "$work/third-spec.md"
+readonly third="$corpus_key"
+corpus_comment agent "$section" "$third" "The moved question is dispatch://$main/artifact/notes-md#b-q-moved."
+readonly third_comment="$corpus_item"
 corpus_wait_settled "$section"
 query "$section" "read the node ids of the cited blocks" \
   "select (select ref_key from artifacts where id = '$verification') || ' ' || (select ref_key from artifacts where id = '$notes')"
 read -r verification_ref notes_ref <<<"$answer"
 readonly target_node="$verification_ref#c-target" ask_node="$verification_ref#a-verify" moved_node="$notes_ref#q-moved"
+readonly planted_node="$verification_ref#c-nowhere"
 readonly target_address="dispatch://$main/artifact/verification-md#b-c-target"
 readonly moved_address="dispatch://$main/artifact/notes-md#b-q-moved"
 pass "$section" "wrote $main (verification.md $verification at version $pinned_version, notes.md $notes, the ask $ask, the anchored comment $anchored, the result $result) and $other (the citation $cite_comment)"
+pass "$section" "wrote $third, whose one comment $third_comment cites $moved_address, and $other's planted citation $planted_comment of $planted_node"
 # The owners of the refs and block_refs rows of the citations of c-target, as the earlier release
 # wrote them: each pointer read after this one reads these rows by their owner, wherever they
 # point.
@@ -318,6 +377,13 @@ jq -e --arg n "$target_node" --arg w "$target_words" --arg d "$verification" "$r
   fail "$section" "every resolver answers c-target at $target_node, the closure its document $verification, before the move" \
     "$(<"$work/resolved.upgraded")"
 pass "$section" "every resolver answers c-target at $target_node, the closure its document $verification, before the move"
+# The third issue cites notes-md#b-q-moved alone, so its closure reaches verification.md only once
+# a moved_to tuple runs from that address; the second issue's closure already holds that link
+# through its citation of c-target.
+tree_send GET "/api/v1/issues/$third/references"
+tree_want 200 "$section" "read the reference closure of $third before a moved_to tuple runs from $moved_node"
+expect "$section" "the closure of $third, whose one citation is $moved_address, holds no link to $verification before a moved_to tuple runs from $moved_node" 0 \
+  --arg d "$verification" '[.links[] | select(.node.kind == "artifact" and .node.id == $d)] | length'
 # One move of the restore's shape, which the release before cannot write, resolved through each
 # resolver before the first node of this child moves.
 query "$section" "append a moved_to tuple of the restore's shape from $moved_node to $ask_node" "
@@ -336,17 +402,72 @@ tree_send GET "/api/v1/issues/$other/references"
 tree_want 200 "$section" "read the reference closure of $other"
 expect "$section" "the closure of $other resolves the moved address to the document holding $ask_node, $verification" true \
   --arg d "$verification" '[.links[] | select(.node.kind == "artifact" and .node.id == $d)] | length >= 1'
+tree_send GET "/api/v1/issues/$third/references"
+tree_want 200 "$section" "read the reference closure of $third"
+expect "$section" "the closure of $third, whose one citation is $moved_address, resolves it through the moved_to tuple to the document holding $ask_node, $verification" true \
+  --arg d "$verification" '[.links[] | select(.node.kind == "artifact" and .node.id == $d)] | length >= 1'
 issue_tree_redirects_census "$section"
 readonly dangling_before="$dangling" unresolved_before="$unresolved"
 ((unresolved_before >= 1)) ||
   fail "$section" "unresolved_citations reads 1 or more before the move, the planted citation of c-nowhere among them" "it reads $unresolved_before"
+issue_tree_redirects_planted "$section" "before the move"
 pass "$section" "unresolved_citations reads $unresolved_before before the move, the planted citation of c-nowhere among them"
+# The counter leaves out a citation of a block of a document that owes its block index, by either
+# mark (R13). Holding the block index's lease and the forms drain's (lib.sh's hold_index_leases),
+# so no pass of this head clears a mark the driver sets, it marks verification.md, the document of
+# the planted citation's target, owed by store_owed_at, then by a null version alone, and reads n
+# one less each time, without the planted citation; then it restores the row as it stood, gives
+# the leases back and waits again until nothing is owed.
+hold_index_leases "$section"
+query "$section" "read the indexed version of $verification" \
+  "select coalesce((select version::text from document_block_versions
+     where artifact_id = '$verification' and version is not null and store_owed_at is null), '')"
+readonly indexed_version="$answer"
+[[ -n "$indexed_version" ]] ||
+  fail "$section" "$verification owes no block index before the driver marks it" \
+    "its document_block_versions row holds a null version or store_owed_at, or it has none"
+for mark in store_owed_at version; do
+  case "$mark" in
+    store_owed_at) owed_by="store_owed_at alone" assignments="store_owed_at = clock_timestamp()" ;;
+    version) owed_by="a null version alone" assignments="store_owed_at = null, version = null" ;;
+  esac
+  query "$section" "mark $verification owed its block index by $owed_by" \
+    "update document_block_versions set $assignments where artifact_id = '$verification' returning artifact_id"
+  [[ "$answer" == "$verification" ]] ||
+    fail "$section" "mark $verification owed its block index by $owed_by" "the update named no row: '$answer'"
+  issue_tree_redirects_census "$section" "owed-$mark"
+  ((unresolved == unresolved_before - 1)) ||
+    fail "$section" "unresolved_citations leaves out the planted citation of c-nowhere while $verification owes its block index by $owed_by" \
+      "it reads n=$unresolved, and read n=$unresolved_before with nothing owed"
+  ! issue_tree_redirects_lists unresolved_citation "$planted_node" ||
+    fail "$section" "unresolved_citations leaves out the planted citation of c-nowhere while $verification owes its block index by $owed_by" \
+      "it lists it: $(issue_tree_redirects_listed unresolved_citation)"
+  pass "$section" "unresolved_citations reads n=$unresolved, without the planted citation of c-nowhere, while $verification owes its block index by $owed_by"
+done
+query "$section" "restore the block index row of $verification" \
+  "update document_block_versions set version = $indexed_version, store_owed_at = null where artifact_id = '$verification' returning version"
+[[ "$answer" == "$indexed_version" ]] ||
+  fail "$section" "restore the block index row of $verification" "the update answered '$answer', want version $indexed_version"
+give_index_lease "$section"
+tree_wait_backfill "$section"
 
 # --- convert ------------------------------------------------------------------------------------------
 
 section=convert
 tree_wait_announcement "$section"
+# Each block of verification.md as its block index holds it before the move, and the database's
+# clock before and after the conversion, whose transaction dates the moved_to tuples it appends.
+query "$section" "read the blocks of $verification before the move" \
+  "select count(*) || ' ' || coalesce(string_agg(quote_literal(node_id), ',' order by node_id), '')
+   from document_blocks where artifact_id = '$verification'"
+read -r moving_count moving_nodes <<<"$answer"
+((moving_count > 0)) ||
+  fail "$section" "the block index of $verification holds its blocks before the move" "document_blocks holds none of it"
+query "$section" "read the database's clock before the move" "select clock_timestamp()"
+readonly move_started="$answer"
 tree_convert "$section"
+query "$section" "read the database's clock after the move" "select clock_timestamp()"
+readonly move_ended="$answer"
 sed 's/^/  /' "$work/out"
 query "$section" "read the moved_to rows from $target_node" "
   select count(*) || ' ' || coalesce((select to_kind || ' ' || to_id || ' ' || at from graph_tuples
@@ -364,6 +485,27 @@ read -r new_ask_node tree_artifact <<<"$answer"
 [[ "$new_ask_node" != none && "$tree_artifact" != none ]] ||
   fail "$section" "the move gives a-verify a new home in the tree of $main" "a-verify moved to $new_ask_node, and the issue's tree is $tree_artifact"
 readonly new_node new_ask_node tree_artifact
+query "$section" "read the moved_to rows from each block of $verification" "
+  select count(*) || ' ' || coalesce(min(m.node || ': rows=' || m.rows || ' to_its_node_in_the_tree=' || m.held
+                                          || ' dated_in_the_move=' || m.timed || ' at=' || coalesce(m.ats, 'none')), 'none')
+  from (
+    select old.node, count(t.seq) as rows,
+           count(t.seq) filter (where t.asserted and t.to_kind = 'block' and exists (
+             select 1 from document_blocks b
+             join issue_room_blocks r on r.tree_artifact_id = b.artifact_id and r.block_id = b.block_id
+             where b.artifact_id = '$tree_artifact' and b.node_id = t.to_id and r.document_id = '$verification')) as held,
+           count(t.seq) filter (where t.at between '$move_started'::timestamptz and '$move_ended'::timestamptz) as timed,
+           string_agg(t.at::text, ',' order by t.seq) as ats
+    from unnest(array[$moving_nodes]::text[]) as old (node)
+    left join graph_tuples t on t.from_kind = 'block' and t.from_id = old.node and t.kind = 'moved_to'
+    group by old.node
+  ) m
+  where m.rows <> 1 or m.held <> 1 or m.timed <> 1"
+read -r differing first_differing <<<"$answer"
+[[ "$differing" == 0 ]] ||
+  fail "$section" "one appended moved_to tuple records the move of each of the $moving_count blocks of $verification, to its node in the tree of $main, at the time of the move" \
+    "$differing of them differ, first $first_differing; the move ran between $move_started and $move_ended"
+pass "$section" "one appended moved_to tuple records the move of each of the $moving_count blocks of $verification, to its node in the tree of $main, between $move_started and $move_ended, and no second row"
 
 # --- redirects: the citation after the move -------------------------------------------------------------
 
@@ -410,20 +552,30 @@ while read -r table rest; do
         query "$section" "read the ref_key of the document $from_id" "select coalesce((select ref_key from artifacts where id::text = '$from_id'), '')"
         owner="$answer"
       fi
-      issue_tree_redirects_tuple "$section" "the citation of $from_kind $from_id" "$from_kind" "$owner" "$new_node"
+      # The pointer's tuple is of the row's own kind, mentions for a citation.
+      query "$section" "read the kind of the refs row of $from_kind $from_id" \
+        "select coalesce((select kind from refs where from_kind = '$from_kind' and from_id = '$from_id' and to_kind = 'block' and to_id = '$new_node'), '')"
+      [[ -n "$answer" ]] || fail "$section" "read the kind of the refs row of $from_kind $from_id" "refs holds no row from it to $new_node"
+      issue_tree_redirects_tuple "$section" "the citation of $from_kind $from_id" "$from_kind" "$owner" "$answer" "$new_node"
       ;;
     block_refs)
-      read -r _ _ from_node to_kind to_id <<<"$rest"
+      read -r ref_artifact ref_block from_node to_kind to_id <<<"$rest"
       [[ "$to_kind $to_id" == "block $new_node" ]] ||
         fail "$section" "block_refs.to_id of $from_node names the node's new home" "it names $to_kind $to_id, want block $new_node"
-      issue_tree_redirects_tuple "$section" "the citation of block $from_node" block "$from_node" "$new_node"
+      query "$section" "read the kind of the block_refs row of $from_node" \
+        "select coalesce((select string_agg(kind, ' ' order by kind) from block_refs
+           where artifact_id = '$ref_artifact' and block_id = '$ref_block' and to_kind = 'block' and to_id = '$new_node'), '')"
+      [[ -n "$answer" ]] || fail "$section" "read the kind of the block_refs row of $from_node" "block_refs holds no row from it to $new_node"
+      for ref_kind in $answer; do
+        issue_tree_redirects_tuple "$section" "the citation of block $from_node" block "$from_node" "$ref_kind" "$new_node"
+      done
       ;;
     asks)
       read -r id block_artifact block_id <<<"$rest"
       [[ "$block_artifact $block_id" == "$tree_artifact $new_ask_block" ]] ||
         fail "$section" "asks.block_artifact_id of $id names the new home of a-verify" \
           "it names $block_artifact $block_id, want $tree_artifact $new_ask_block"
-      issue_tree_redirects_tuple "$section" "the ask $id's block" ask "$id" "$new_ask_node"
+      issue_tree_redirects_tuple "$section" "the ask $id's block" ask "$id" asked_on "$new_ask_node"
       ;;
     comments)
       # The anchor points at the document (its artifact_id) and at the block the quote stands
@@ -436,14 +588,14 @@ while read -r table rest; do
       [[ "$(jq -r '.artifact_id' <<<"$anchor")" == "$verification" && -n "$anchor_block" && "$anchor_block" == "$captured_block" ]] ||
         fail "$section" "comments.anchor of $id points at the document $verification and the block the quote stands in" \
           "it reads $anchor, want artifact_id $verification and block_id $captured_block, as captured"
-      issue_tree_redirects_tuple "$section" "the anchor of the comment $id" comment "$id" "${new_node%#*}#$anchor_block"
+      issue_tree_redirects_tuple "$section" "the anchor of the comment $id" comment "$id" anchored_in "${new_node%#*}#$anchor_block"
       ;;
     check_results)
       read -r id check_artifact check_block <<<"$rest"
       [[ "$check_artifact $check_block" == "$tree_artifact $new_block" ]] ||
         fail "$section" "the check_results pair of $id names the new home of c-target" \
           "it reads $check_artifact $check_block, want $tree_artifact $new_block"
-      issue_tree_redirects_tuple "$section" "the result $id's check" result "$id" "$new_node"
+      issue_tree_redirects_tuple "$section" "the result $id's check" result "$id" result_of "$new_node"
       ;;
     *) fail "$section" "read the five pointer columns" "a line names no pointer: $table $rest" ;;
   esac
@@ -464,6 +616,7 @@ issue_tree_redirects_census "$section"
 [[ "$unresolved" == "$unresolved_before" ]] ||
   fail "$section" "unresolved_citations reads after the move as before it, the planted citation still in it" \
     "it reads n=$unresolved, and read n=$unresolved_before before the move"
+issue_tree_redirects_planted "$section" "after the move"
 pass "$section" "no citation the move touched dangles: dangling_citations $dangling and unresolved_citations n=$unresolved, as before the move"
 
 printf 'PASS: %s complete 7 sections\n' "$driver"

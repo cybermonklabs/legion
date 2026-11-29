@@ -416,13 +416,15 @@ func reconcileUntilNothingOwed(t *testing.T, handler http.Handler, deps Deps, is
 }
 
 // acceptedFixture is one issue whose documents a test writes, with what it expects of them, and
-// the browsers holding its room owed (holdOwedBy), one per document.
+// the browsers holding its room owed (holdOwedBy), one per document. Where atOnce is set, each
+// write is held to its blocks right after it (acceptedFixture.accept).
 type acceptedFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
 	issue     model.Issue
 	converted bool
+	atOnce    bool
 	written   []writtenBlock
 	peers     map[string]*syncedPeer
 }
@@ -432,6 +434,14 @@ type acceptedFixture struct {
 // document holds one new version whose record is unstated, both reads name it owed at that
 // version, and the store holds no block node under its key but the ones of blocks it held none
 // of before: a paragraph of the version has no node yet. The blocks join what the fixture expects.
+//
+// Where the fixture is atOnce, each block of blocks the store held no node of before the write is
+// held, right after it and before any later write of the issue, to what the write that accepts its
+// version writes of it (requireWrittenAtOnce: its node, its text value, its part_of, its row, its
+// serves tuples and rows, its issue_room_blocks document in an issue room, and no rank), and to the
+// reads (requireCoverageListsThem, requireInTheViews: the coverage read, and its view of the tree
+// read, after its ranked siblings). A later write of the same document would otherwise hide a
+// write that left any of those to it.
 func (f *acceptedFixture) accept(t *testing.T, what, artifactID string, blocks []acceptedBlock, write func() string) {
 	t.Helper()
 	key, before, versions := "", 0, 0
@@ -443,10 +453,12 @@ func (f *acceptedFixture) accept(t *testing.T, what, artifactID string, blocks [
 		before = blockNodeCount(t, f.database, key)
 	}
 	added := 0
+	fresh := map[string]bool{}
 	for _, block := range blocks {
 		for _, id := range []string{block.id, block.reading} {
 			if id != "" && (key == "" || readHeldTypedBlock(t, f.database, key+"#"+id).state == "") {
 				added++
+				fresh[id] = true
 			}
 		}
 	}
@@ -458,13 +470,33 @@ func (f *acceptedFixture) accept(t *testing.T, what, artifactID string, blocks [
 	requireUnstatedVersion(t, f.database, document, version)
 	requireOwedNamed(t, f.handler, f.issue.Key, document, version, what)
 	key = blockKeyOf(t, f.database, document)
+	var wrote []writtenBlock
 	for _, block := range blocks {
+		written := writtenBlock{acceptedBlock: block, key: key, document: document, version: version}
 		f.written = slices.DeleteFunc(f.written, func(held writtenBlock) bool { return held.key == key && held.id == block.id })
-		f.written = append(f.written, writtenBlock{acceptedBlock: block, key: key, document: document, version: version})
+		f.written = append(f.written, written)
+		if fresh[block.id] {
+			wrote = append(wrote, written)
+		}
 	}
 	if after := blockNodeCount(t, f.database, key); after != before+added {
 		t.Errorf("%s left %d block nodes under %s, want the %d before it and the %d of its typed blocks the store held none of: no other block of its version is a node yet",
 			what, after, key, before, added)
+	}
+	if !f.atOnce || len(wrote) == 0 {
+		return
+	}
+	failed := t.Failed()
+	requireWrittenAtOnce(t, f.database, f.converted, wrote)
+	requireCoverageListsThem(t, f.handler, f.issue.Key, wrote)
+	requireInTheViews(t, f.handler, f.issue.Key, blockKeyOf(t, f.database, f.issue.PrimaryArtifactID), f.converted, wrote)
+	if !failed && t.Failed() {
+		ids := make([]string, len(wrote))
+		for index, block := range wrote {
+			ids[index] = block.id
+		}
+		t.Errorf("right after %s, with no later write of %s and no reconciliation run, the blocks it added %v do not read as the write that accepted them writes them (the lines above name each)",
+			what, f.issue.Key, ids)
 	}
 }
 
@@ -672,9 +704,10 @@ func (s acceptedScenario) deferred() []writtenBlock {
 // Verification with checks serving them (headingCheck among them) and a plan with plan tasks
 // serving them, by uploads, and a check of the Verification and a requirement of the spec by edits
 // too - in a deferral by size the edit route defers its version past the bound as the upload does
-// (docs.WithDeferredBlockIndex) - each write checked right after it (acceptedFixture.accept); and,
-// in a deferral by size, a second issue whose create writes its spec's requirement r9 past the
-// bound. A create cannot leave a room owed: the room it creates holds only what it seeds.
+// (docs.WithDeferredBlockIndex) - each write checked right after it, each block it adds among them
+// before the next write runs (acceptedFixture.accept, atOnce); and, in a deferral by size, a second
+// issue whose create writes its spec's requirement r9 past the bound. A create cannot leave a room
+// owed: the room it creates holds only what it seeds.
 func writeAcceptedVersions(t *testing.T, deferral acceptedDeferral) acceptedScenario {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: deferral.leftOwed})
@@ -682,7 +715,7 @@ func writeAcceptedVersions(t *testing.T, deferral acceptedDeferral) acceptedScen
 	createReferenceAPIProject(t, handler, "OWED")
 	issue := createDigestIssue(t, handler, database, "OWED", "The accepted versions of "+deferral.name,
 		typedDocument("", false, acceptedRequirement("r1"), acceptedRequirement("r2")), !deferral.converted)
-	fixture := &acceptedFixture{handler: handler, database: database, documents: documents, issue: issue, converted: deferral.converted}
+	fixture := &acceptedFixture{handler: handler, database: database, documents: documents, issue: issue, converted: deferral.converted, atOnce: true}
 	spec := slices.Concat([]acceptedBlock{acceptedRequirement("r1"), acceptedRequirement("r2"), acceptedRequirement("r3")}, criterionChain)
 	checks := []acceptedBlock{acceptedCheck("c1", "r1"), acceptedCheck("c2", "r2"), headingCheck}
 	if deferral.leftOwed {
@@ -709,7 +742,7 @@ func writeAcceptedVersions(t *testing.T, deferral acceptedDeferral) acceptedScen
 	}
 	scenario := acceptedScenario{handler: handler, database: database, deps: deps, fixture: fixture, specKey: blockKeyOf(t, database, issue.PrimaryArtifactID)}
 	if !deferral.leftOwed {
-		created := &acceptedFixture{handler: handler, database: database, documents: documents, converted: deferral.converted}
+		created := &acceptedFixture{handler: handler, database: database, documents: documents, converted: deferral.converted, atOnce: true}
 		created.accept(t, "the issue create", "", []acceptedBlock{acceptedRequirement("r9")}, func() string {
 			created.issue = createDigestIssue(t, handler, database, "OWED", "The create of "+deferral.name,
 				typedDocument("", true, acceptedRequirement("r9")), !deferral.converted)

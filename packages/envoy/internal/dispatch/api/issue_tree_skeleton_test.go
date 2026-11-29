@@ -113,14 +113,17 @@ func seedTupleWithHead(t *testing.T, database *store.Store, tuple graphstore.Tup
 // of one requirement, one ask and 450 comments, the last a reply to the first, reads as three
 // pages of 200, 200 and 50 comments, each the comments by made_at and then id just older than the
 // page before it, which the comments_before of the page before names as `<made_at>,<id>`; the last
-// answers comments_before null. Only the first holds the requirement and the ask; each later page
-// holds its comments alone, no block of one, and read with display trees each with its text and
-// its text_tree. The three pages hold each comment the comment list reads once, and the reply on
-// the first page names the first comment, on the third, as its parent. A position past the end, a
-// position of another shape and a position the first page answered beside a cursor that read
-// alone answers 200 are each 400 INVALID_QUERY, naming comments_before and its field, and the
-// route's description names both. Beside a view comments_before is taken: the spec view of this
-// issue carries no comment, so it answers no node and comments_before null.
+// answers comments_before null. The 200th and the 201st newest comments are made at one made_at,
+// which the test gives them by SQL, so page 1 holds the one of the greater id and page 2 the other.
+// Only the first holds the requirement and the ask; each later page holds its comments alone, no
+// block of one, and read with display trees each with its text and its text_tree. The three pages
+// hold each comment the comment list reads once, and the reply on the first page names the first
+// comment, on the third, as its parent. A position past the end, a position of another shape and
+// a position the first page answered beside a cursor that read alone answers 200 are each 400
+// INVALID_QUERY, naming comments_before and its field, and the route's description names both.
+// Beside the spec view comments_before pages the comments that view carries: alice writes two
+// comments on r1's text, the first page of the spec view answers both, and the spec view read from
+// the position of the newer answers the older alone, under r1, and comments_before null.
 func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "CORE")
@@ -153,15 +156,40 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 		ID        string    `json:"id"`
 		CreatedAt time.Time `json:"created_at"`
 	}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
-	succeeded(t, "list the comments", response)
-	listed := decodeBody[[]listedComment](t, response)
-	if len(listed) != 450 {
-		t.Fatalf("the comment list of %s holds %d comments, want 450", key, len(listed))
+	// listComments is the comment list of the issue, newest first by made_at and then id.
+	listComments := func() []listedComment {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
+		succeeded(t, "list the comments", response)
+		listed := decodeBody[[]listedComment](t, response)
+		if len(listed) != 450 {
+			t.Fatalf("the comment list of %s holds %d comments, want 450", key, len(listed))
+		}
+		slices.SortFunc(listed, func(left, right listedComment) int {
+			return cmp.Or(right.CreatedAt.Compare(left.CreatedAt), strings.Compare(right.ID, left.ID))
+		})
+		return listed
 	}
-	slices.SortFunc(listed, func(left, right listedComment) int {
-		return cmp.Or(right.CreatedAt.Compare(left.CreatedAt), strings.Compare(right.ID, left.ID))
-	})
+	listed := listComments()
+	// Comments made at one made_at stand by their ids alone, the greater first. No two of the
+	// test's requests write one made_at, so the test gives the 200th newest comment the made_at of
+	// the 201st, on its row and on its node, by SQL: the two then stand across the boundary of page 1
+	// and page 2 by their ids.
+	ctx := context.Background()
+	for _, statement := range []string{
+		`update comments set created_at = (select created_at from comments where id = $2::uuid) where id = $1::uuid`,
+		`update graph_nodes set made_at = (select created_at from comments where id = $2::uuid) where kind = 'comment' and id = $1`,
+	} {
+		if written, err := database.Pool.Exec(ctx, statement, listed[199].ID, listed[200].ID); err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("give comment %s the made_at of comment %s (%s): %d rows, %v", listed[199].ID, listed[200].ID, statement, written.RowsAffected(), err)
+		}
+	}
+	listed = listComments()
+	tied := [2]string{listed[199].ID, listed[200].ID}
+	if !listed[199].CreatedAt.Equal(listed[200].CreatedAt) {
+		t.Fatalf("the comment list of %s reads the 200th and the 201st newest comments, %s and %s, made at %s and %s, want one made_at: this case proves nothing",
+			key, tied[0], tied[1], listed[199].CreatedAt.Format(time.RFC3339Nano), listed[200].CreatedAt.Format(time.RFC3339Nano))
+	}
 	madeAt := map[string]time.Time{}
 	for _, comment := range listed {
 		madeAt[comment.ID] = comment.CreatedAt
@@ -206,6 +234,10 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 			if !held[id] {
 				t.Errorf("%s leaves out comment %s of %s, one of the %d it should answer", name, id, madeAt[id].Format(time.RFC3339Nano), len(expected))
 			}
+		}
+		if page == 0 && (!held[tied[0]] || held[tied[1]]) {
+			t.Errorf("%s answers comment %s %t and comment %s %t, both made at %s, want the first, whose id is the greater, and not the second: comments of one made_at stand by id, the greater first",
+				name, tied[0], held[tied[0]], tied[1], held[tied[1]], madeAt[tied[0]].Format(time.RFC3339Nano))
 		}
 		requirement, asked := false, false
 		for _, node := range read.Nodes {
@@ -287,15 +319,55 @@ func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
 	}
 	requireCommentsBeforeRefused(t, handler, key, "comments_before="+url.QueryEscape(positionOf(listed[199].ID))+"&cursor="+url.QueryEscape(cursor), "beside cursor")
 	// R8: "Beside `view` or `kind`, it answers the next 200 older comments that answer carries, with
-	// the nodes under them, and no other node." No comment of this issue is on the text of a node
-	// the spec view returns, so that view carries none.
-	besideView := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/tree?view=spec&comments_before="+url.QueryEscape(positionOf(listed[0].ID)), nil, "alice")
+	// the nodes under them, and no other node." No comment so far is on the text of a node the spec
+	// view returns. alice writes two comments on r1's text, comments that view carries: its first
+	// page answers both, and the spec view read from the position of the newer answers the older
+	// alone, under r1, with no node but one under it, and comments_before null, since no older
+	// comment that view carries remains.
+	spec := readDecisionDocument(t, database, key, "spec")
+	commentOnText := func(body string) string {
+		return createThreadComment(t, handler, key, map[string]any{
+			"body": body, "anchor": map[string]any{"artifact": spec.id, "block_id": "r1", "quote": "pages the comments"},
+		}, "alice").ID
+	}
+	older := commentOnText("Which comments does the spec view page?")
+	newer := commentOnText("Does the spec view page them newest first?")
+	indexOwedDocuments(t, database, deps)
+	firstOfView := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/tree?view=spec", nil, "alice")
+	succeeded(t, "read the spec view of "+key, firstOfView)
+	if comments := decodeBody[commentPageRead](t, firstOfView).comments(); len(comments) != 2 || !slices.Contains(comments, older) || !slices.Contains(comments, newer) {
+		t.Fatalf("the spec view of %s answers the comments %v, want alice's two comments on r1's text, %s and %s: this case proves nothing", key, comments, older, newer)
+	}
+	var newerAt time.Time
+	if err := database.Pool.QueryRow(ctx, `select created_at from comments where id = $1::uuid`, newer).Scan(&newerAt); err != nil {
+		t.Fatalf("read when the comment %s was made: %v", newer, err)
+	}
+	fromNewer := newerAt.UTC().Format("2006-01-02T15:04:05.000000Z") + "," + newer
+	under := refs.BlockNodeKind + ":" + spec.address("r1")
+	besideView := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/tree?view=spec&comments_before="+url.QueryEscape(fromNewer), nil, "alice")
 	if besideView.Code != http.StatusOK {
 		t.Errorf("comments_before beside view=spec on %s answered status=%d body=%s, want 200: beside a view it pages the comments the view carries",
 			key, besideView.Code, besideView.Body.String())
-	} else if read := decodeBody[commentPageRead](t, besideView); len(read.Nodes) != 0 || read.position(t, "comments_before beside view=spec") != "" {
-		t.Errorf("comments_before beside view=spec on %s answers %d nodes and comments_before %s, want none and null: the spec view carries no comment of %s",
-			key, len(read.Nodes), read.CommentsBefore, key)
+	} else {
+		read := decodeBody[commentPageRead](t, besideView)
+		parent, others := "", []string{}
+		for _, node := range read.Nodes {
+			switch {
+			case node.Kind == graphstore.KindComment && node.ID == older:
+				if node.Parent != nil {
+					parent = node.Parent.Kind + ":" + node.Parent.ID
+				}
+			case node.Parent != nil && node.Parent.Kind == graphstore.KindComment && node.Parent.ID == older:
+			case node.Kind == graphstore.KindComment:
+			default:
+				others = append(others, node.Kind+":"+node.ID)
+			}
+		}
+		if comments := read.comments(); !slices.Equal(comments, []string{older}) || parent != under || len(others) > 0 ||
+			read.position(t, "comments_before beside view=spec") != "" {
+			t.Errorf("comments_before %s beside view=spec on %s answers the comments %v, alice's older comment on r1's text %s under %q, the other nodes %v and comments_before %s, want that comment alone, under %s, and null: beside a view it pages the comments the view carries older than the position, of her newer comment %s",
+				fromNewer, key, comments, older, parent, others, read.CommentsBefore, under, newer)
+		}
 	}
 
 	for _, route := range (&server{}).routes() {

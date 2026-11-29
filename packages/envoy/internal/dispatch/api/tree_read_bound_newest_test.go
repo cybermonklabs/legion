@@ -7,7 +7,8 @@ package api
 // the seeding wrote on it (requireSkeletonNewestComments), and the database time each line prints is
 // the delta of pg_stat_statements' total_exec_time over every statement of the run's database and
 // role, divided by the readings (skeletonDatabaseTimeOf, which
-// TestTheTreeReadBoundDatabaseTimeCountsEveryStatement holds to that sum).
+// requireSkeletonDatabaseTimeCountsEveryStatement holds to that sum, in that test and in
+// TestTheTreeReadBoundDatabaseTimeCountsEveryStatement).
 
 import (
 	"cmp"
@@ -151,15 +152,17 @@ func skeletonWrittenRows(t *testing.T, conn *pgx.Conn, issue *skeletonIssue) ([]
 	return comments, true
 }
 
-// TestTheTreeReadBoundDatabaseTimeCountsEveryStatement holds skeletonDatabaseTimeOf to the words of
+// requireSkeletonDatabaseTimeCountsEveryStatement holds skeletonDatabaseTimeOf to the words of
 // c-tree-read-bound: the database time is the delta of total_exec_time over every statement of the
 // run's database and role, divided by the readings, whatever the number of times each ran. Over 30
 // readings, one statement ran 60 times in 60 ms, one 7 times in 21 ms, one not at all, one was
 // evicted and written again, so its 3 calls in 6 ms count from zero, and one was first seen with 2
 // calls in 3 ms: 90 ms and 72 calls, 3 ms and 2.4 statements per reading, of which the statement
 // that ran at least once per reading holds 2 ms and the three that ran fewer times 1 ms.
-func TestTheTreeReadBoundDatabaseTimeCountsEveryStatement(t *testing.T) {
-	t.Parallel()
+// TestTheTreeReadAnswersTheSkeletonWithinItsBounds, which the check's job stage runs, calls it
+// before it measures anything, and records each sum it breaks and goes on, as it does each count.
+func requireSkeletonDatabaseTimeCountsEveryStatement(t *testing.T) {
+	t.Helper()
 	at := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
 	before := skeletonSnapshot{at: at, evicted: 2, statements: map[int64]skeletonStatementTotal{
 		1: {query: "select every reading", calls: 100, ms: 1_000},
@@ -196,4 +199,12 @@ func TestTheTreeReadBoundDatabaseTimeCountsEveryStatement(t *testing.T) {
 	if _, held := spent.byText[skeletonNormalized("select no reading")]; held {
 		t.Errorf("c-tree-read-bound: skeletonDatabaseTimeOf counts the calls per reading of a statement that did not run: %v", spent.byText)
 	}
+}
+
+// TestTheTreeReadBoundDatabaseTimeCountsEveryStatement runs
+// requireSkeletonDatabaseTimeCountsEveryStatement in every build of this package's tests with the
+// tag basebuild, alone.
+func TestTheTreeReadBoundDatabaseTimeCountsEveryStatement(t *testing.T) {
+	t.Parallel()
+	requireSkeletonDatabaseTimeCountsEveryStatement(t)
 }

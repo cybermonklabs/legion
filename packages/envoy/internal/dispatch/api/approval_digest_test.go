@@ -692,6 +692,18 @@ func digestStepTextOrder(t *testing.T, rig *digestRig) {
 		}
 		return held
 	}
+	// values is every current value of each block of the spec the walk takes - its text, its rank,
+	// its placement, its state, its visibility and its text_rank among them - by its address and
+	// the value's attribute (blockValuesOf).
+	values := func() map[string]map[string]string {
+		held := map[string]map[string]string{}
+		for _, node := range rig.walk(t, issue.Key).Nodes {
+			if node.Kind == refs.BlockNodeKind && strings.HasPrefix(node.ID, spec.nodeKey+"#") {
+				held[node.ID] = blockValuesOf(t, rig.database, node.ID)
+			}
+		}
+		return held
+	}
 	approve := func() {
 		t.Helper()
 		reviewDocument(t, rig.handler, spec.id, "alice", "approved", "")
@@ -701,7 +713,7 @@ func digestStepTextOrder(t *testing.T, rig *digestRig) {
 	}
 	move := func(change string, ops []map[string]any) {
 		t.Helper()
-		walked, ranks, before := placed(), textRanks(), rig.record(t, issue.Key, graphstore.QuerySpec)
+		walked, ranks, valued, before := placed(), textRanks(), values(), rig.record(t, issue.Key, graphstore.QuerySpec)
 		tree := rig.walk(t, issue.Key)
 		requireUnder(t, "before the move in the text", tree, blockAddress(r1), blockAddress(spec.address("k1")))
 		editThroughTheArtifactRoute(t, rig.handler, spec.id, ops)
@@ -730,6 +742,11 @@ func digestStepTextOrder(t *testing.T, rig *digestRig) {
 					t.Errorf("the move of %s in the text moves the text_rank of %s from %q to %q, want the requirement's alone moved", r1, id, ranks[id], held)
 				}
 			}
+			// Only the requirement's text_rank value moved: no other value of it, and no value of
+			// any other block of the spec.
+			if changed := valueChanges(valued, values()); len(changed) != 1 || !strings.HasPrefix(changed[0], r1+" "+refs.AttributeTextRank+" ") {
+				t.Errorf("the move of %s in the text changes the values %v, want the requirement's text_rank alone moved", r1, changed)
+			}
 		}
 		if after := rig.record(t, issue.Key, graphstore.QuerySpec); after.Digest == before.Digest {
 			t.Errorf("the spec digest held still across a change of %s of %s", change, blockAddress(r1))
@@ -756,7 +773,8 @@ func digestStepTextOrder(t *testing.T, rig *digestRig) {
 // digestStepRanks re-ranks r1 and r2, each change written as a writer that states a value writes
 // it (stateDrained) under a standing approval of the spec query, and reads the record take the two
 // in their new order, byte for byte, and the spec digest moved with the approval refused on every
-// gate.
+// gate. Two siblings of another issue given one rank the same way, whose addresses differ only in
+// case at one position, stand by their addresses compared byte for byte, the upper case first.
 func digestStepRanks(t *testing.T, rig *digestRig) {
 	r1, r2 := rig.block("r1"), rig.block("r2")
 	order := func(want ...string) {
@@ -805,18 +823,49 @@ func digestStepRanks(t *testing.T, rig *digestRig) {
 	}
 	order(r1, r2)
 	requireWalkOrder(t, rig.walk(t, rig.issue.Key))
+	// Two siblings of one rank whose addresses differ only in case at one position, the rank
+	// written through the store under a standing approval of that issue's spec query, which the
+	// write, moving the digest, leaves refused on every gate: byte for byte the upper case comes
+	// first ('A' is 0x41, 'a' 0x61), where a collation that orders a before B, as this database's
+	// does, takes the lower case first or calls the two equal. The spec writes the lower case
+	// first, so the text's order does not give the upper case its place.
+	cased := createDigestIssue(t, rig.handler, rig.database, "CORE", "Two siblings of one rank",
+		":::requirement{#ta}\nThe lower case stands first in the text.\n:::\n\n:::requirement{#tA}\nThe upper case stands second in the text.\n:::\n", false)
+	casedSpec := readDecisionDocument(t, rig.database, cased.Key, "spec")
+	lower, upper := casedSpec.address("ta"), casedSpec.address("tA")
+	publishDesignGates(t, rig.handler, cased.Key, []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: casedSpec.id}})
+	approveStanding(t, rig, cased.Key, model.GatedStepSpec, casedSpec.id, "the one rank 1m of "+lower+" and "+upper)
+	rig.stateDrained(t, cased.Key, blockValue(lower, refs.AttributeRank, "1m"), blockValue(upper, refs.AttributeRank, "1m"))
+	requireStale(t, rig, cased.Key, model.GatedStepSpec, model.AskApprovalDocument{ArtifactID: casedSpec.id}, "the one rank 1m of "+lower+" and "+upper)
+	casedRecord := rig.record(t, cased.Key, graphstore.QuerySpec)
+	var tied []string
+	for _, node := range casedRecord.Nodes {
+		if node.ID == lower || node.ID == upper {
+			tied = append(tied, node.ID)
+		}
+	}
+	if !slices.Equal(tied, []string{upper, lower}) {
+		t.Errorf("the spec record of %s takes %v, both at the one rank 1m, want %s first: addresses compare byte for byte", cased.Key, tied, upper)
+	}
+	requireRecordOrder(t, graphstore.QuerySpec, casedRecord)
 	rerank("the ranks as they stood", first, second)
 	order(r1, r2)
 }
 
 func digestStepLengths(t *testing.T, rig *digestRig) {
 	r1 := rig.block("r1")
+	gated := model.AskApprovalDocument{ArtifactID: rig.spec.id}
 	// One store holds, on r1, the value x2 ab - the record's separator and a length prefix of its
 	// own - under probe and y under probf; the other x2 abprobfy under probe and no probf. Written
-	// with no lengths the two run to one byte string, probex2 abprobfy.
-	rig.state(t, blockValue(r1, "probe", "x2 ab"), blockValue(r1, "probf", "y"))
+	// with no lengths the two run to one byte string, probex2 abprobfy. Each is written as a writer
+	// that states a value writes it (stateDrained) under a standing approval of the spec query,
+	// which each change, moving the digest, leaves refused on every gate.
+	approveStanding(t, rig, rig.issue.Key, model.GatedStepSpec, rig.spec.id, "the values x2 ab and y")
+	rig.stateDrained(t, rig.issue.Key, blockValue(r1, "probe", "x2 ab"), blockValue(r1, "probf", "y"))
 	split := rig.record(t, rig.issue.Key, graphstore.QuerySpec)
-	rig.state(t, blockValue(r1, "probe", "x2 abprobfy"), blockTuple(r1, "probf", graphstore.KindValue, "y", false))
+	requireStale(t, rig, rig.issue.Key, model.GatedStepSpec, gated, "the values x2 ab and y written on "+r1)
+	approveStanding(t, rig, rig.issue.Key, model.GatedStepSpec, rig.spec.id, "the one value x2 abprobfy")
+	rig.stateDrained(t, rig.issue.Key, blockValue(r1, "probe", "x2 abprobfy"), blockTuple(r1, "probf", graphstore.KindValue, "y", false))
 	joined := rig.record(t, rig.issue.Key, graphstore.QuerySpec)
 	if split.Digest == joined.Digest {
 		t.Errorf("the values x2 ab and y and the one value x2 abprobfy read one digest, %s", split.Digest)
@@ -824,7 +873,8 @@ func digestStepLengths(t *testing.T, rig *digestRig) {
 	if !slices.Equal(walkAddresses(split.Nodes), walkAddresses(joined.Nodes)) {
 		t.Errorf("the spec query takes %v and then %v, want the same nodes", walkAddresses(split.Nodes), walkAddresses(joined.Nodes))
 	}
-	rig.state(t, blockTuple(r1, "probe", graphstore.KindValue, "x2 abprobfy", false))
+	requireStale(t, rig, rig.issue.Key, model.GatedStepSpec, gated, "the one value x2 abprobfy written on "+r1+" in place of the values x2 ab and y")
+	rig.stateDrained(t, rig.issue.Key, blockTuple(r1, "probe", graphstore.KindValue, "x2 abprobfy", false))
 }
 
 func digestStepVersions(t *testing.T, rig *digestRig) {
@@ -1018,11 +1068,15 @@ const pinnedDigest = "3a9e0148761490e37d1e31ebd7166196392a8f1dec3f1ac79b972e400f
 // The record's layout is pinned byte for byte: a tree of one requirement whose every field is
 // written straight into the store reads back as pinnedRecord, with pinnedDigest as its digest. A
 // change to the layout - a field's order, its prefix, a value left in or out, the order of the
-// values or the relations - fails it.
+// values or the relations - fails it. Two walks that differ only in the requirement's text_parent
+// digest apart: moving its text_parent from the document to the criterion's block leaves every
+// node of the walk where it stood, and the record differs only in that relation's far end.
 func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
+	ctx := context.Background()
 	database := storetest.Open(t)
+	rig := &digestRig{database: database}
 	const requirement = "PIN-1/spec#r1"
-	(&digestRig{database: database}).state(t,
+	rig.state(t,
 		blockTuple(requirement, graphstore.TuplePartOf, graphstore.KindIssue, "PIN-1", true),
 		blockValue(requirement, refs.AttributeRank, "1V"),
 		blockValue(requirement, graphstore.AttributeText, ":::requirement{#r1}\nThe words.\n:::\n"),
@@ -1035,7 +1089,7 @@ func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
 		blockTuple(requirement, "serves", refs.BlockNodeKind, "PIN-1/spec#k1", true),
 		blockTuple(requirement, refs.TupleTextParent, graphstore.KindArtifact, "PIN-1/spec", true),
 	)
-	record, err := docs.ReadQueryRecord(context.Background(), database.Pool, "PIN-1", graphstore.QuerySpec, refs.TreeCut{})
+	record, err := docs.ReadQueryRecord(ctx, database.Pool, "PIN-1", graphstore.QuerySpec, refs.TreeCut{})
 	if err != nil {
 		t.Fatalf("read the spec record of PIN-1: %v", err)
 	}
@@ -1044,6 +1098,36 @@ func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
 	}
 	if record.Digest != pinnedDigest {
 		t.Errorf("the spec record of PIN-1 digests to %s, want %s", record.Digest, pinnedDigest)
+	}
+
+	walk := func() docs.IssueTree {
+		t.Helper()
+		tree, err := docs.WalkIssueTree(ctx, database.Pool, "PIN-1", refs.TreeCut{})
+		if err != nil {
+			t.Fatalf("walk the tree of PIN-1: %v", err)
+		}
+		return tree
+	}
+	before := walk()
+	rig.state(t,
+		blockTuple(requirement, refs.TupleTextParent, graphstore.KindArtifact, "PIN-1/spec", false),
+		blockTuple(requirement, refs.TupleTextParent, refs.BlockNodeKind, "PIN-1/spec#k1", true),
+	)
+	if after := walk(); !slices.EqualFunc(before.Nodes, after.Nodes, func(was, now docs.TreeNode) bool {
+		return was.Address() == now.Address() && was.Parent == now.Parent && was.Type == now.Type && was.Rank == now.Rank
+	}) {
+		t.Fatalf("the move of the text_parent of %s moved the walk of PIN-1 from %+v to %+v, want every node where it stood", requirement, before.Nodes, after.Nodes)
+	}
+	moved, err := docs.ReadQueryRecord(ctx, database.Pool, "PIN-1", graphstore.QuerySpec, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the spec record of PIN-1 after the move of its text_parent: %v", err)
+	}
+	if want := strings.Replace(pinnedRecord, "11 text_parent19 artifact:PIN-1/spec", "11 text_parent19 block:PIN-1/spec#k1", 1); string(moved.Record) != want {
+		t.Errorf("the spec record of PIN-1 reads\n%q\nafter the move of the text_parent of %s, want\n%q", moved.Record, requirement, want)
+	}
+	if moved.Digest == record.Digest {
+		t.Errorf("two walks of PIN-1 that differ only in the text_parent of %s, the document and then the criterion's block, digest alike to %s, want two digests: the record leaves the text_parent out of what it hashes",
+			requirement, moved.Digest)
 	}
 }
 

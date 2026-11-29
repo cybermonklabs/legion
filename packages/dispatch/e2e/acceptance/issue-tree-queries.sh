@@ -50,7 +50,8 @@
 # line of the node it answers, off the tuples it answers out of that node, each end named by the
 # block id of the node it names, and, for ?view=plan, off each plan node's plan member. A read
 # answers a tuple only where it returns both ends (R8), so ?view=plan, which returns no requirement,
-# answers a plan task's serves in its opening line alone. Every difference is printed with the
+# answers a plan task's serves in its opening line alone; the driver reads off ?view=plan's own
+# answer that it holds no requirement node and no serves tuple. Every difference is printed with the
 # query and the block or entry it is in, and any one fails the run.
 #
 # Inputs: DATABASE_URL (infra_1253_upgrade, a loopback database whose name begins infra_1253_,
@@ -440,7 +441,8 @@ readonly issue_tree_queries_relations_jq='
 # only where it returns both ends (R8), so a query's serves tuples are the earlier serves whose
 # requirement that query returns: every one in the read with no view and in ?view=verification,
 # which answers each requirement of the issue as context, and in ?view=plan those of the requirements
-# it returns, which are none, since the Plan query returns plan nodes alone. Prints every difference.
+# it returns, which are none, since the Plan query returns plan nodes alone (asserted apart from this
+# comparison, off ?view=plan's own nodes and tuples, after the plan tasks'). Prints every difference.
 issue_tree_queries_compare() {
   local view="$1" file="$2" select="$3" what="$4" found query
   query="${view:+?view=$view}"
@@ -523,6 +525,21 @@ issue_tree_queries_compare verification "$work/view-verification.json" '.type ==
   "?view=verification answers each check with its serves, surface, run, when and negative_control as the earlier verification-md read did"
 issue_tree_queries_compare plan "$work/view-plan.json" '.type == "plan_task"' \
   "?view=plan answers each plan task with its serves and needs as the earlier plan-md read did"
+# The Plan query answers no requirement, so it answers no serves tuple (R8), read off ?view=plan's
+# own answer and never off the comparison above, whose wanted serves tuples are those of the
+# requirements the read returns: no node is a requirement, whether by its supertag, by the markdown
+# it opens with, or by the block id of a requirement the earlier spec read answered, and no tuple is
+# of kind serves, whatever its two ends.
+plan_requirements="$(jq -r --slurpfile blocks "$work/blocks-before.json" '
+  [$blocks[0][] | select(.type == "requirement") | .block_id] as $requirements
+  | (.nodes[]
+     | select(.supertag == "requirement" or ((.text // "") | startswith(":::requirement{"))
+         or ((.block_id // "") as $id | $id != "" and any($requirements[]; . == $id)))
+     | "a requirement node \(.kind):\(.id) (block \(.block_id // "" | tojson), supertag \(.supertag | tojson), as \(.role)): \((.text // "") | .[0:200] | tojson)"),
+    (.tuples[]? | select(.kind == "serves")
+     | "a serves tuple from \(.from.kind):\(.from.id) to \(.to.kind):\(.to.id)")' "$work/view-plan.json")" ||
+  fail queries "read the requirements and the serves tuples ?view=plan answers" "jq could not read $work/view-plan.json"
+issue_tree_queries_report queries "?view=plan answers no requirement, so it answers no serves tuple" "$plan_requirements"
 issue_tree_queries_compare "" "$work/tree.json" \
   '.type == "requirement" or .type == "check" or .type == "plan_task" or (.type == "callout" and .block_id == "memo")' \
   "the tree read with no view answers each block of the three queries once, as the earlier reads did"

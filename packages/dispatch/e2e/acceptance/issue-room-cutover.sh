@@ -27,11 +27,13 @@
 # a tree of B stands. R's held socket, open until the run, is closed once the conversion has moved
 # R's spec into R's room: the conversion's transaction announces the move (docs.
 # AnnounceDocumentRooms), and each process closes its room of the moved document
-# (documentRoomsMoved, closeMovedRoom). A write through it reaches nothing, and its reconnection
-# with the state vector it held is admitted to R's room and reads the converted tree. The
-# reconnection then sends the room what the room lacks of the document it kept, the whole of the
-# old room's, as a browser's provider answers the room's sync step 1: the room refuses it and
-# closes the socket (4205), and no block of its old state lands there. A fresh client then reads
+# (documentRoomsMoved, closeMovedRoom). A write through it after the close is sent nowhere, and
+# the document it kept holds it, as a browser's editor keeps taking edits while its provider has
+# no socket; its reconnection with the state vector it held is admitted to R's room and reads the
+# converted tree. The reconnection then sends the room what the room lacks of the document it
+# kept, the whole of the old room's and that write, as a browser's provider answers the room's
+# sync step 1: the room refuses it and closes the socket (4205), and neither that write nor any
+# block of its old state lands in a fragment of the room. A fresh client then reads
 # R's spec again (GET /api/v1/artifacts/{id}, which names R's room and the spec's fragment of it),
 # opens a socket of a document of its own on the spec, as the page's editor does, is admitted to
 # R's room, draws the spec's fragment as the room holds it, and its socket stays open.
@@ -47,28 +49,35 @@
 # document_rooms, doc_updates or graph_tuples. Then a second build of this head, stamped with
 # another commit, boots beside it: an issue created then holds a document_rooms row from its first
 # write, and once that build stops a run passes over it. Two more issues the baseline build writes
-# beside this head are what a --dry-run then prints, each with its time, beside a total; the dry
-# run changes no row of the three tables, and the real run converts exactly the issues it named.
+# beside this head are what a --dry-run then prints, each with its time, beside a total: its line
+# of counts, with the total time, counts each issue it printed once, those it would convert as
+# converted; the dry run changes no row of the three tables, and the real run converts exactly the
+# issues it named.
 #
 # Second pass, over an emptied database: the baseline build and this head live together, as a roll
 # runs them. An issue this head creates then holds no document_rooms row and its spec socket is
 # admitted to the spec's own room; once the baseline stops, the conversion converts it.
 #
-# Third pass, over an emptied database: the deferral. The driver takes the block index's lease and
-# the reference forms drain's (issue_room_cutover_hold_leases: pg_try_advisory_lock(1280266064,
-# hashtext('block-index')) and the same of 'refs-forms', as duty.Exclusive takes each before a
-# pass, tried again while a pass holds it) on psql sessions of its own and keeps them, since the
-# drain indexes a document through the block index's own index and would index what the block
-# index left owed. Through the earlier release it writes X1, whose Verification document of more
-# than 2,000 blocks that write leaves to the reconciliation (document_block_versions.version reads
+# Third pass, over an emptied database: the deferral. The driver takes the lease of the block
+# index's reconciliation tick and the reference forms drain's, by the names this checkout's
+# docs.BlockIndexLease and docs.RefsFormsLease give them (issue_room_cutover_hold_leases:
+# pg_try_advisory_lock(1280266064, hashtext(<lease>)), as duty.Exclusive takes each before a pass,
+# tried again while a pass holds it) on psql sessions of its own and keeps them, since the drain
+# indexes a document through the block index's own index and would index what the block index
+# left owed. Through the earlier release it writes X1, whose Verification document of more than
+# 2,000 blocks that write leaves to the reconciliation (document_block_versions.version reads
 # null), and X2, of a few blocks a document.
 # It boots this head without the hold and with no wait for the backfill. While the leases are
-# held, the dry run and the real run each print X1 and X2 deferred, each naming a document of its
-# issue that owes its block index, the server's log holds the step's deferred line for each, and
-# both read converted: false, and read so again once the step has ticked again with the leases
-# still held (issue_room_cutover_step_interval), so the step probes a deferred issue's index on
-# each tick. It gives both back and runs no command: both read converted: true within 300 s, and
-# the store census reads no difference.
+# held, the dry run and the real run each print X1 and X2 deferred, each with its reason, that a
+# document of the issue owes its block index, and naming by its id a document of that issue that
+# still owes it; after each run, and at each read below, both issues owe their block index; the
+# server's log holds the step's deferred line for each, and both read converted: false, and read
+# so again once the step has ticked again with the leases still held
+# (docs.BlockIndexReconcileInterval, read from its source), so the step probes a deferred issue's
+# index on each tick. Over the whole hold, neither server's log holds a pass of either lease
+# (duty.Exclusive's `leased pass ran`), and this head's holds a skipped tick of each. It gives both
+# back and runs no command: both read converted: true within 300 s, and the store census reads no
+# difference.
 #
 # The sockets speak the Hocuspocus framing the browser's provider speaks, through the Bun program
 # e2e/acceptance/issue-room-peer.ts, which lib-tree.sh's tree_peer_start runs.
@@ -109,7 +118,7 @@ USAGE
 . "$(dirname "${BASH_SOURCE[0]}")/seed-corpus.sh"
 
 require_env DATABASE_URL PROJECT BASELINE_SHA
-require_commands bun cmp curl git go grep head jq psql tail
+require_commands bun cmp curl git go grep head jq psql sed tail
 readonly driver=issue-room-cutover.sh
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 project="$PROJECT"
@@ -130,8 +139,33 @@ readonly base_commit
 # (deferBlockIndexBlocks), so that write leaves it to the reconciliation.
 readonly deferred_blocks=2100
 # The seconds between two ticks of the issue room step (docs.IssueRoomStep, which ticks every
-# docs.BlockIndexReconcileInterval).
-readonly issue_room_cutover_step_interval=30
+# docs.BlockIndexReconcileInterval), as this checkout's docs/block_index.go states it.
+issue_room_cutover_step_interval="$(sed -nE 's/^[[:space:]]*BlockIndexReconcileInterval[[:space:]]*=[[:space:]]*([0-9]+) \* time\.Second$/\1/p' \
+  "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go")"
+[[ "$issue_room_cutover_step_interval" =~ ^[1-9][0-9]*$ ]] || {
+  printf 'no BlockIndexReconcileInterval of whole seconds in %s\n' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go" >&2
+  exit 2
+}
+readonly issue_room_cutover_step_interval
+# The leases of the two loops the deferral pass keeps off what it leaves owed, by the names
+# duty.Exclusive takes them by before each pass: the block index's reconciliation tick's
+# (docs.BlockIndexLease) and the reference forms drain's (docs.RefsFormsLease), as this checkout's
+# docs/block_index.go and docs/refs_forms.go state them. The deferral pass holds these
+# (index_leases, which lib.sh's give_index_lease and drop_index_leases give back), read from the
+# source rather than from lib.sh's list, a copy that a rename leaves behind: it named the drain's
+# lease `refs-forms` after f93d38902a4 renamed it `refs-forms-decisions`, and a hold of a name no
+# loop takes leaves the drain running.
+issue_room_cutover_loop_leases=(
+  "$(sed -nE 's/^const BlockIndexLease = "([a-z0-9-]+)"$/\1/p' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go")"
+  "$(sed -nE 's/^const RefsFormsLease = "([a-z0-9-]+)"$/\1/p' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/refs_forms.go")"
+)
+[[ -n "${issue_room_cutover_loop_leases[0]}" && -n "${issue_room_cutover_loop_leases[1]}" ]] || {
+  printf 'no BlockIndexLease in %s or no RefsFormsLease in %s\n' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go" \
+    "$tree_dispatch_dir/../envoy/internal/dispatch/docs/refs_forms.go" >&2
+  exit 2
+}
+readonly issue_room_cutover_loop_leases
+index_leases=("${issue_room_cutover_loop_leases[@]}")
 
 work_dir
 mkdir "$work/capture" "$work/bin"
@@ -332,15 +366,63 @@ issue_room_cutover_owed() {
   owed="$answer"
 }
 
-# issue_room_cutover_names_document LINE ISSUE: whether LINE names a document of ISSUE, by its id,
-# its address or its slug.
-issue_room_cutover_names_document() {
-  local line="$1" id ref slug
-  while IFS='|' read -r id ref slug; do
-    [[ "$line" != *"$id"* && "$line" != *"$ref"* && "$line" != *"$slug"* ]] || return 0
-  done < <(env -u PGHOSTADDR psql "$database_url" -X -q -At -c "
-    select id::text || '|' || ref_key || '|' || slug from artifacts where issue_key = '$2' and kind = 'doc'" 2>/dev/null)
-  return 1
+# issue_room_cutover_named_owed LINE ISSUE: the document of ISSUE that LINE names by its id and
+# that still owes its block index, by either mark, as `<id> (<slug>)` in named_owed, empty where
+# LINE names no such document by its id. A slug names no one document: every issue's spec is
+# `spec`.
+issue_room_cutover_named_owed() {
+  local id ids=""
+  named_owed=""
+  while IFS= read -r id; do
+    ids+="${ids:+,}'$id'"
+  done < <(grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$1" || true)
+  [[ -n "$ids" ]] || return 0
+  query owed "read the document of $2 that a deferral names by its id" "
+    select coalesce((select a.id::text || ' (' || a.slug || ')' from artifacts a join document_block_versions d on d.artifact_id = a.id
+      where a.issue_key = '$2' and a.kind = 'doc' and a.id in ($ids) and (d.version is null or d.store_owed_at is not null)
+      order by a.id limit 1), '')"
+  named_owed="$answer"
+}
+
+# issue_room_cutover_both_owe SECTION WHEN: while the leases are held, each issue of the deferral
+# pass, large and small, owes its block index: a document of it does (issue_room_cutover_owed),
+# read WHEN, which the line names.
+issue_room_cutover_both_owe() {
+  local section="$1" when="$2" issue held=""
+  for issue in "$large" "$small"; do
+    issue_room_cutover_owed "$issue"
+    [[ -n "$owed" ]] ||
+      fail "$section" "while the leases are held both issues owe their block index" "no document of $issue owes its block index ($when)"
+    held+="${held:+, }$issue by $owed"
+  done
+  pass "$section" "while the leases are held both issues owe their block index ($when): $held"
+}
+
+# issue_room_cutover_no_pass_ran SECTION: while this driver held the leases, no pass of either loop
+# of issue_room_cutover_loop_leases ran. duty.Exclusive writes `leased pass ran` with the lease's
+# name once each pass it runs has ended, before it gives the lease back, and `leased pass skipped`
+# at each tick that finds the lease held. Neither the baseline's log after the hold was taken
+# (defer_base_log past its line held_from_line) nor this head's log, which it began while the
+# leases were held, holds a `ran` line of either lease; and this head's holds a `skipped` line of
+# each, so each of its loops ticked and found its lease held.
+issue_room_cutover_no_pass_ran() {
+  local section="$1" lease ran skipped counts=""
+  for lease in "${issue_room_cutover_loop_leases[@]}"; do
+    ran="$(tail -n +"$((held_from_line + 1))" "$defer_base_log" | grep -m 3 -E "msg=\"dispatch duty: leased pass ran\" lease=${lease}( |\$)" || true)"
+    [[ -z "$ran" ]] ||
+      fail "$section" "no reconciliation tick and no reference forms drain runs while this driver holds the leases" \
+        "the baseline's log holds a pass of the $lease lease after the hold was taken: $ran"
+    ran="$(grep -m 3 -E "msg=\"dispatch duty: leased pass ran\" lease=${lease}( |\$)" "$tree_head_log" || true)"
+    [[ -z "$ran" ]] ||
+      fail "$section" "no reconciliation tick and no reference forms drain runs while this driver holds the leases" \
+        "this head's log holds a pass of the $lease lease: $ran"
+    skipped="$(grep -c -E "msg=\"dispatch duty: leased pass skipped\" lease=${lease}( |\$)" "$tree_head_log" || true)"
+    ((skipped > 0)) ||
+      fail "$section" "no reconciliation tick and no reference forms drain runs while this driver holds the leases" \
+        "this head's log holds no tick of the $lease lease that found it held (duty.Exclusive's 'leased pass skipped'), so its loop took another lease or none"
+    counts+="${counts:+, }$skipped of $lease"
+  done
+  pass "$section" "no reconciliation tick and no reference forms drain ran while this driver held the leases: neither the baseline's log after the hold nor this head's holds a pass of ${issue_room_cutover_loop_leases[*]}, and this head's holds ticks that found them held ($counts)"
 }
 
 # issue_room_cutover_hold_leases SECTION: lib.sh's hold_index_leases, with each lease of
@@ -573,9 +655,21 @@ want_value "$section" "the conversion that closed the held socket moved $held_is
     select count(*) from document_rooms d join issue_trees t on t.artifact_id = d.room
     where d.artifact_id = '$held_spec' and t.issue_key = '$held_issue'"
 pass "$section" "the socket held on $held_issue's spec, open until the conversion ran, closed (${reply#closed held }) once the conversion moved the spec into $held_issue's room"
+# The held socket is closed. A browser's editor whose provider lost its socket keeps taking edits
+# into the document it kept, and the provider sends them once it reconnects: the peer writes this
+# block into the held socket's document and sends nothing (`unsent` on a closed socket), and the
+# reconnection below sends it to the issue's room with the rest of what the room lacks of that
+# document, where it must land in no fragment.
+readonly after_close=p-after-close
 tree_peer "$section" "write through the closed socket" append held prosemirror \
-  "$(jq -cn '{type: "paragraph", id: "p-after-close", text: "Written through the held socket after its close."}')"
-[[ "$reply" == "unsent held" ]] || fail "$section" "no write of the held socket reaches a document after the close" "the peer answered: $reply"
+  "$(jq -cn --arg id "$after_close" '{type: "paragraph", id: $id, text: "Written through the held socket after its close."}')"
+[[ "$reply" == "unsent held" ]] ||
+  fail "$section" "the held socket, closed, sends nothing of a write it takes after its close" "the peer answered: $reply"
+tree_peer "$section" "read the held socket's document after the write" blocks held prosemirror
+kept="$(jq -r --arg id "$after_close" '[.[] | select(.id == $id)] | length' <<<"${reply#blocks held }")" ||
+  fail "$section" "the held socket keeps the write it takes after its close" "the peer answered: $reply"
+[[ "$kept" == 1 ]] ||
+  fail "$section" "the held socket keeps the write it takes after its close, for its reconnection to send" "its document holds $after_close $kept times: $reply"
 issue_room_cutover_outcome "$work/first.out" "$held_issue"
 [[ "$outcome" == converted ]] ||
   fail "$section" "convert-issues prints $held_issue converted" "it prints $outcome for it: ${outcome_line:-no line}"
@@ -598,13 +692,25 @@ pass "$section" "the held socket reconnected with the state vector it held, was 
 # The reconnection kept the document its old room held, and has now sent the room what the room
 # lacks of it (issue-room-peer.ts answers the room's sync step 1 once it has read the room): every
 # block of the old room, which stand under the fragment the tree's own blocks stand under in the
-# issue's room. The room refuses that update and closes the socket that sent it (docs'
-# oldRoomDocument), so the close is waited for before the room is read for what landed.
+# issue's room, and the block the held socket wrote after its close. The room refuses that update
+# and closes the socket that sent it (docs' oldRoomDocument), so the close is waited for before the
+# room is read for what landed; what landed is read before the close's code, so a room that takes
+# the update and keeps the socket is read for the write it took.
 tree_peer "$section" "wait for the room to close the reconnection" wait-close held 60
-[[ "$reply" == "closed held 4205 "* ]] ||
-  fail "$section" "the room refuses the document the reconnection kept of its old room and closes its socket with 4205" "the peer answered: $reply"
-pass "$section" "the room refused the old room's document the reconnection sent it, and closed its socket (${reply#closed held })"
+reconnection_closed="$reply"
 tree_peer_open "$section" probe-held "$held_tree"
+for fragment in prosemirror "$held_spec" "$held_verification" "$held_plan"; do
+  tree_peer "$section" "read the $fragment fragment of $held_issue's room" blocks probe-held "$fragment"
+  landed="$(jq -r --arg id "$after_close" '[.[] | select(.id == $id)] | length' <<<"${reply#blocks probe-held }")" ||
+    fail "$section" "read the $fragment fragment of $held_issue's room" "the peer answered: $reply"
+  [[ "$landed" == 0 ]] ||
+    fail "$section" "no write of the held socket reaches a document after the close" \
+      "the block $after_close, which the held socket wrote after its close and its reconnection sent, stands in the $fragment fragment of $held_issue's room"
+done
+pass "$section" "the block the held socket wrote after its close, which its reconnection sent, stands in no fragment of $held_issue's room"
+[[ "$reconnection_closed" == "closed held 4205 "* ]] ||
+  fail "$section" "the room refuses the document the reconnection kept of its old room and closes its socket with 4205" "the peer answered: $reconnection_closed"
+pass "$section" "the room refused the old room's document the reconnection sent it, and closed its socket (${reconnection_closed#closed held })"
 tree_peer "$section" "read the tree's own fragment of $held_issue's room" blocks probe-held prosemirror
 landed="$(jq -r --slurpfile before "$work/held-before.json" \
   '[.[] | .id] as $now | [$before[0][] | .id | select(. as $id | $now | index($id))] | join(", ")' <<<"${reply#blocks probe-held }")"
@@ -826,7 +932,15 @@ issue_room_cutover_snapshot
 [[ "$snapshot" == "$before_dry" ]] ||
   fail "$section" "a dry run changes no row of document_rooms, doc_updates or graph_tuples" "they read $before_dry before it and $snapshot after"
 pass "$section" "the dry run changed no row of document_rooms, doc_updates or graph_tuples"
-grep -qiE 'total' "$work/dry.out" || fail "$section" "the dry run prints a total" "its output: $(tail -n 10 "$work/dry.out")"
+# The dry run's total, its line of counts and total time (convertIssues, cmd/dispatch's
+# convert_issues.go): `convert-issues: project=<key> converted=<n> passed_over=<n> deferred=<n>
+# failed=<n> total=<time> dry_run=true`.
+dry_total="$(grep -E "^convert-issues: project=${project} " "$work/dry.out" | tail -n 1 || true)"
+total_pattern="^convert-issues: project=${project} converted=([0-9]+) passed_over=([0-9]+) deferred=([0-9]+) failed=0 total=([0-9][^[:space:]]*s) dry_run=true\$"
+[[ "$dry_total" =~ $total_pattern ]] ||
+  fail "$section" "the dry run prints a total" "its line of counts and total time: ${dry_total:-none}; its output: $(tail -n 10 "$work/dry.out")"
+dry_counted=$((BASH_REMATCH[1] + BASH_REMATCH[2] + BASH_REMATCH[3]))
+dry_converted="${BASH_REMATCH[1]}"
 query "$section" "read the issues of $project" "select string_agg(key, ' ' order by key) from issues where project_key = '$project'"
 read -r -a project_issues <<<"$answer"
 named=()
@@ -838,7 +952,10 @@ for issue in "${project_issues[@]}"; do
 done
 [[ " ${named[*]} " == *" $dry_one "* && " ${named[*]} " == *" $dry_two "* ]] ||
   fail "$section" "the dry run names $dry_one and $dry_two, which the earlier release wrote beside this head" "it names ${named[*]:-none} to convert"
-pass "$section" "the dry run prints each of the ${#project_issues[@]} issues with its time, and a total, and names ${named[*]} to convert"
+((dry_counted == ${#project_issues[@]} && dry_converted == ${#named[@]})) ||
+  fail "$section" "the dry run's total counts each issue it prints once, and those it would convert as converted" \
+    "it reads '$dry_total' for the ${#project_issues[@]} issues of $project, ${#named[@]} of which it prints to be converted (${named[*]:-none})"
+pass "$section" "the dry run prints each of the ${#project_issues[@]} issues with its time, and a total, and names ${named[*]} to convert: $dry_total"
 issue_room_cutover_run "$section" real
 [[ "$tree_envoy_status" == 0 ]] || fail "$section" "the real run runs" "it exited $tree_envoy_status: $(tail -n 10 "$work/real.out")"
 converted_now=()
@@ -902,10 +1019,15 @@ tree_stop_head
 tree_reset_database "$database_url" '?*_upgrade' "$section"
 issue_room_cutover_boot_beside defer-base "$baseline_binary" plain
 beside_pid="$beside_boot_pid"
+defer_base_log="$baseline_log"
+readonly defer_base_log
 base="$beside_boot_url"
 tree_sign_in "$section" "$person_login"
 tree_create_project "$section" "$project" "The deferral of an issue's conversion"
 issue_room_cutover_hold_leases "$section"
+# Every line the baseline writes from here on is written while this driver holds the leases.
+held_from_line="$(wc -l <"$defer_base_log")"
+readonly held_from_line
 issue_room_cutover_write_issue "$section" "An issue whose Verification document is left to the reconciliation" deferred-large "$deferred_blocks"
 large="$written" large_verification="$written_verification"
 issue_room_cutover_write_issue "$section" "An issue of a few blocks a document" deferred-small
@@ -918,6 +1040,7 @@ beside_pid=""
 tree_boot_head deferral unheld
 base="$tree_head_url"
 tree_wait_announcement "$section"
+declare -A deferral_lines=()
 for run in dry real; do
   if [[ "$run" == dry ]]; then
     issue_room_cutover_run "$section" deferral-dry --dry-run
@@ -928,11 +1051,22 @@ for run in dry real; do
     issue_room_cutover_outcome "$work/deferral-$run.out" "$issue"
     [[ "$outcome" == deferred ]] ||
       fail "$section" "the $run run prints $issue deferred while the leases are held" "it prints $outcome: ${outcome_line:-no line}"
-    issue_room_cutover_names_document "$outcome_line" "$issue" ||
-      fail "$section" "the $run run's deferral of $issue names a document of $issue that owes its block index" "its line: $outcome_line"
+    # writeConvertedIssue's line of a deferral: `<issue> deferred in <took>: <reason>`.
+    [[ "$outcome_line" =~ ^${issue}\ deferred\ in\ [^:]+:\ (.+)$ && "${BASH_REMATCH[1]}" == *"owes its block index"* ]] ||
+      fail "$section" "the $run run's deferral of $issue gives its reason, that a document of $issue owes its block index" "its line: $outcome_line"
+    deferral_lines[$issue]="$outcome_line"
   done
+  issue_room_cutover_both_owe "$section" "after the $run run"
+  for issue in "$large" "$small"; do
+    issue_room_cutover_named_owed "${deferral_lines[$issue]}" "$issue"
+    [[ -n "$named_owed" ]] ||
+      fail "$section" "the $run run's deferral of $issue names a document of $issue that owes its block index" \
+        "its line names by its id no document of $issue that still owes its block index: ${deferral_lines[$issue]}"
+    deferral_lines[$issue]+=" (names $named_owed, which still owes it)"
+  done
+  printf 'the %s run defers %s and %s\n' "$run" "${deferral_lines[$large]}" "${deferral_lines[$small]}"
 done
-pass "$section" "the dry run and the real run each print $large and $small deferred, each naming a document that owes its block index"
+pass "$section" "the dry run and the real run each print $large and $small deferred, each naming a document that owes its block index: each line gives the reason, that a document of its issue owes its block index, and names by its id a document of that issue that still owes it"
 deadline=$((SECONDS + tree_wait_seconds))
 for issue in "$large" "$small"; do
   until grep -E "deferred" "$tree_head_log" | grep -qE "(^|[^A-Za-z0-9-])${issue}([^0-9]|\$)"; do
@@ -949,9 +1083,8 @@ pass "$section" "the server's log holds the step's deferred line for $large and 
 deferred_seen=$SECONDS
 for read in first after-the-next-tick; do
   if [[ "$read" == after-the-next-tick ]]; then
-    while ((SECONDS < deferred_seen + issue_room_cutover_step_interval + 5)); do
-      sleep "$tree_poll_seconds"
-    done
+    next_tick_read=$((deferred_seen + issue_room_cutover_step_interval + 5))
+    ((SECONDS >= next_tick_read)) || sleep "$((next_tick_read - SECONDS))"
   fi
   for issue in "$large" "$small"; do
     tree_converted "$section" "$issue"
@@ -962,7 +1095,9 @@ for read in first after-the-next-tick; do
     fi
   done
   pass "$section" "$large and $small read converted: false while the leases are held ($read read)"
+  issue_room_cutover_both_owe "$section" "$read read"
 done
+issue_room_cutover_no_pass_ran "$section"
 give_index_lease "$section"
 deadline=$((SECONDS + tree_wait_seconds))
 while true; do

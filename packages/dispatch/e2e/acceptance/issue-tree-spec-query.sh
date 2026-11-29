@@ -335,6 +335,32 @@ tree_kept_expect "$work/spec-view.json" spec \
   '[.nodes[] | select(.supertag == "requirement")
     | select(.parent == null or (.parent.id // "") == "" or (.parent.supertag // "") == "" or (.parent.first_line // "") == "")
     | {block_id, parent}]'
+# Each requirement's parent in ?view=spec is the node the first read places it under, a node of the
+# first read (the issue's own node or another), and carries that node's own supertag and the first
+# line of its text, as the tree read names a parent (parentOf, treeFirstLine): past a typed
+# block's opening line, its first line that is not blank, its leading markdown marks trimmed.
+misnamed="$(jq -r --slurpfile first "$work/tree.json" '
+  def first_line:
+    [split("\n") | to_entries[] | .value |= gsub("^\\s+|\\s+$"; "")
+      | select(.value != "" and .value != ":::" and ((.key == 0 and (.value | startswith(":::"))) | not))][0]
+    | if . == null then "" else .value | sub("^[#>*+ -]+"; "") | gsub("^\\s+|\\s+$"; "") end;
+  ($first[0].nodes | map({key: "\(.kind):\(.id)", value: .}) | from_entries) as $nodes
+  | ($first[0].nodes | map(select((.block_id // "") != "" and (.issue // "") == "") | {key: .block_id, value: .parent})
+     | from_entries) as $placed
+  | .nodes[] | select(.supertag == "requirement")
+  | ($placed[.block_id] // null) as $was
+  | "\(.parent.kind):\(.parent.id)" as $named
+  | ($nodes[$named] // null) as $p
+  | if $was == null then "\(.block_id) has no parent in the first read"
+    elif $named != "\($was.kind):\($was.id)" then "\(.block_id) names the parent \($named), where the first read places it under \($was.kind):\($was.id)"
+    elif $p == null then "\(.block_id) names the parent \($named), which the first read answers as no node"
+    else [.parent.supertag, .parent.first_line] as $got | [$p.supertag, ($p.text // "" | first_line)] as $want
+      | select($got != $want) | "\(.block_id) names its parent \($named) by \($got | tojson), want \($want | tojson)"
+    end' "$work/spec-view.json")" ||
+  fail spec "read the parents of ?view=spec against the first read" "jq could not read the answers: $(head -c 600 "$work/spec-view.json")"
+[[ -z "$misnamed" ]] ||
+  fail spec "each requirement of ?view=spec carries the id, supertag and first line of the node the first read places it under" "${misnamed//$'\n'/; }"
+pass spec "each requirement of ?view=spec carries the id, supertag and first line of the node the first read places it under"
 
 # --- the spec query node ---------------------------------------------------------------------------
 

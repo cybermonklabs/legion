@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A person's rebuild of a document (`POST /api/v1/artifacts/{id}/rebuild`) from supplied markdown that adds a requirement block to the spec of an issue that is a view on its ancestor's spec is refused `409 REQUIREMENT_BELONGS_TO_ANCESTOR`, naming that ancestor, and writes nothing, as an upload and both edit routes refuse it. Before, the rebuild took the requirement, and it read as a gap of the view, `<block id> is a requirement on a view`. A rebuild that keeps a requirement the latest version already holds is still taken, and one let through holding a requirement on an issue that is no view makes the issue's spec its own, as the other writes do.
+time: 2026-11-29T07:00:00Z
+custom:
+    Issue: INFRA-1253

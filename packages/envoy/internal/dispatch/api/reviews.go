@@ -208,7 +208,13 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 // asks whether the document stands approved hears that it does not. Where the versions were read
 // with their digests (artifactVersionDigestsStatement, the artifact read), the approval also
 // answers the latest version's digest, the one it stands against (current_sha256), and whether
-// that version still owes its record's digest (digest_owed), R14's hash gate.
+// that version still owes its record's digest (digest_owed), R14's hash gate. While it does,
+// current_sha256 is null and the approval is judged against the newest version whose digest is
+// known (newestKnownDigest): approved where it pins that version's digest, stale where it pins none
+// that matches, and digest_owed says the latest version is not judged yet. No route that acts on an
+// approval reads that state: each reads its versions without their digests (loadArtifact), so its
+// approval is judged at the latest version, and the review routes fill the owed digest first
+// (queueApprovalReviews).
 func applyApprovals(
 	byID map[string]*model.Artifact,
 	latestReviews map[string]latestReview,
@@ -223,11 +229,19 @@ func applyApprovals(
 			}
 		}
 		approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
+		owed := current != nil && current.DigestOwed != nil && *current.DigestOwed
 		if current != nil && current.DigestOwed != nil {
-			approval.CurrentSHA256, approval.DigestOwed = current.Digest, current.DigestOwed
+			approval.DigestOwed = current.DigestOwed
+			approval.CurrentSHA256 = json.RawMessage("null")
+			if !owed && current.Digest != nil {
+				approval.CurrentSHA256 = strconv.AppendQuote(nil, *current.Digest)
+			}
 		}
 		if held, ok := latestReviews[artifact.ID]; ok {
-			review := held.review
+			review, stand := held.review, held.stand
+			if owed {
+				stand.Current = newestKnownDigest(artifact.Versions)
+			}
 			version := review.Version
 			at := review.CreatedAt.UTC().Format(time.RFC3339Nano)
 			actor := review.Actor
@@ -244,7 +258,7 @@ func applyApprovals(
 			switch {
 			case review.State == "changes_requested":
 				approval.State = "changes_requested"
-			case !artifact.Retired && held.stand.Approves(review.Version, latest):
+			case !artifact.Retired && stand.Approves(review.Version, latest):
 				approval.State = "approved"
 			default:
 				approval.State = "stale"
@@ -261,6 +275,21 @@ func applyApprovals(
 		}
 		artifact.Approval = approval
 	}
+}
+
+// newestKnownDigest is the digest of the newest of versions whose record's digest no
+// version_renders row still owes (Version.DigestOwed false), and nil where none is: what the
+// artifact read judges an approval against while the latest version owes its digest
+// (applyApprovals).
+func newestKnownDigest(versions []model.Version) *string {
+	var known *string
+	newest := 0
+	for _, version := range versions {
+		if version.DigestOwed != nil && !*version.DigestOwed && version.Number > newest {
+			newest, known = version.Number, version.Digest
+		}
+	}
+	return known
 }
 
 // queueApprovals queues in b the latest review and the open approval request of every document in

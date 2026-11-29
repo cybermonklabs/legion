@@ -1,15 +1,17 @@
 package api
 
-//ci:builds packages/envoy ./cmd/dispatch convertIssues builds envoy-dispatch, whose convert-issues TestSearchFollowsABlockThatChangesOwner runs as the conversion of R6 of the issue-tree spec
+//ci:builds packages/envoy ./cmd/dispatch convertIssues and searchKeyDryRun build envoy-dispatch, whose convert-issues TestSearchFollowsABlockThatChangesOwner runs as the conversion of R6 of the issue-tree spec
 //ci:reads packages/envoy/internal/dispatch/store/migrations/*_issue_tree_*.up.sql searchKeyMigrationSet, which TestSearchFollowsABlockThatChangesOwner reads through pgmigrate.TouchedTables
 
 import (
 	"bytes"
 	"context"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,6 +82,64 @@ func searchKeyMigrationSet(t *testing.T) map[string]string {
 	return set
 }
 
+// searchKeyRank is the rank the search route answered the document id at in response, 0 where it
+// answered no hit of it.
+func searchKeyRank(response model.SearchResponse, id string) float64 {
+	for _, result := range response.Results {
+		if result.Kind == "document" && result.ID == id {
+			return result.Rank
+		}
+	}
+	return 0
+}
+
+// searchKeyDryRun runs `envoy-dispatch convert-issues --project <project> --dry-run` over
+// database, as convertIssues runs the conversion, and answers what it printed: the line of each
+// issue says what the dry run did with it, converted and rolled back, passed over or deferred,
+// where its exit status is 0 for each. It fails t unless the command exits 0.
+func searchKeyDryRun(t *testing.T, database *store.Store, project string) string {
+	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "envoy-dispatch", Dir: "../../../cmd/dispatch",
+		Flags: []string{"-ldflags", "-X main.buildCommit=" + conversionCommit},
+	})
+	args := []string{"convert-issues", "--project", project, "--dry-run"}
+	home := t.TempDir()
+	command := exec.Command(binary, args...)
+	command.Dir = home
+	command.Env = []string{
+		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
+		"DATABASE_URL=" + database.Pool.Config().ConnString(), "DISPATCH_NATS_DISABLED=1",
+	}
+	out, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("envoy-dispatch %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	t.Logf("envoy-dispatch %s printed:\n%s", strings.Join(args, " "), out)
+	return string(out)
+}
+
+// requireOneGuardedDocumentSearchStatement fails unless exactly one statement of the removal's
+// clears (artifactRemovalClears) names document_search, and that one runs its delete only where
+// to_regclass('document_search') finds the table: a DO block whose one statement stands inside
+// that test. It is the statement the removal of
+// TestThisBuildBootsAndRemovesWithTheRootsSearchTablesDropped runs over a database the root's pull
+// request has dropped document_search from.
+func requireOneGuardedDocumentSearchStatement(t *testing.T, artifactID string) {
+	t.Helper()
+	names := regexp.MustCompile(`\bdocument_search\b`)
+	guarded := regexp.MustCompile(`^do \$\$ begin if to_regclass\('document_search'\) is not null then [^;]+; end if; end \$\$$`)
+	var naming []string
+	for _, clear := range artifactRemovalClears(model.Artifact{ID: artifactID}) {
+		if names.MatchString(clear.statement) {
+			naming = append(naming, strings.Join(strings.Fields(clear.statement), " "))
+		}
+	}
+	if len(naming) != 1 || !guarded.MatchString(naming[0]) {
+		t.Errorf("the removal's clears (artifactRemovalClears) name document_search in the statements %q, want one, which runs its delete only where to_regclass('document_search') is not null", naming)
+	}
+}
+
 // searchKeyEmbeddingKinds are the kinds embeddings_kind_check admits as migration
 // 20261102233625_block_embedding_windows states it, which no later migration restates: the
 // whole-text kinds and each window kind (refs' windowKinds).
@@ -100,6 +161,13 @@ var searchKeyEmbeddingKinds = []string{
 // the spec's own record of the block, never off the room's first version of the spec, which the
 // conversion wrote, nor off the node it checks: once the authored_by tuples the conversion
 // carried are taken off, it reads a row no tuple states at each block.
+//
+// The conversion's dry run prints that it converted the issue and rolled its transaction back. The
+// census's count follows the old owner's windows: one of them set aside, it reads one fewer. The
+// moved block's hit carries the meaning list's part of its rank beside the keyword list's. The
+// removal's one statement naming document_search runs only where to_regclass finds the table, and
+// with the artifact_versions_document_search trigger disabled a version write leaves
+// document_search as it stood.
 func TestSearchFollowsABlockThatChangesOwner(t *testing.T) {
 	t.Parallel()
 	const project = "SKEY"
@@ -134,7 +202,11 @@ func TestSearchFollowsABlockThatChangesOwner(t *testing.T) {
 	// writes none under the issue's tree node: the store holds no document window under any owner
 	// key but the old owner's, the tree node's among them.
 	openTheConversionFleet(t, database)
-	convertIssues(t, database, project, true)
+	dryRun := searchKeyDryRun(t, database, project)
+	if !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(issue.Key) + ` would be converted in \S+, rolled back:`).MatchString(dryRun) {
+		t.Errorf("the conversion's dry run printed:\n%s\nwant the line %q: its transaction writes the block rows of %s and is rolled back, where a run that passed over or deferred the issue wrote nothing to roll back",
+			dryRun, issue.Key+" would be converted in <took>, rolled back:", issue.Key)
+	}
 	if after := searchKeyWindows(t, database, issue.PrimaryArtifactID); !slices.Equal(after, oldWindows) {
 		t.Errorf("the conversion rolled back left the old owner's windows %v, want %v as they were", after, oldWindows)
 	}
@@ -192,6 +264,33 @@ func TestSearchFollowsABlockThatChangesOwner(t *testing.T) {
 	if countedOnce != 1 {
 		t.Errorf("the store census names the %d windows the old owner keeps on %d moved_owner_windows lines, want one line counting them as the class the root deletes", len(oldWindows), countedOnce)
 	}
+	// The line counts the old owner's windows and not those under the issue's tree node, which
+	// stand as many, the same two blocks under the same title: with one of the old owner's windows
+	// set aside under a key that names no document, the census counts one fewer, the tree node's
+	// windows standing as they were. The window is put back before anything reads it again.
+	setAside := oldWindows[0]
+	if tag, err := database.Pool.Exec(ctx, `update embeddings set id = 'set-aside:' || id where kind = $1 and id = $2`,
+		refs.DocumentWindowKind, setAside); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the old owner's window %s aside: %v (%d rows)", setAside, err, tag.RowsAffected())
+	}
+	underTree := searchKeyWindows(t, database, tree)
+	var fewer bytes.Buffer
+	storeCensus(t, database).Write(&fewer)
+	var movedLines []string
+	for _, line := range strings.Split(fewer.String(), "\n") {
+		if strings.HasPrefix(line, "census: store moved_owner_windows=") {
+			movedLines = append(movedLines, line)
+		}
+	}
+	countedFewer := regexp.MustCompile(`^census: store moved_owner_windows=` + strconv.Itoa(len(oldWindows)-1) + ` \(`)
+	if len(movedLines) != 1 || !countedFewer.MatchString(movedLines[0]) {
+		t.Errorf("with one of the %d windows the old owner %s keeps set aside, the store census reads %q, want one line moved_owner_windows=%d: it counts the old owner's windows, not the %d under the issue's tree node %s",
+			len(oldWindows), issue.PrimaryArtifactID, movedLines, len(oldWindows)-1, len(underTree), tree)
+	}
+	if tag, err := database.Pool.Exec(ctx, `update embeddings set id = $2 where kind = $1 and id = 'set-aside:' || $2`,
+		refs.DocumentWindowKind, setAside); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("put the old owner's window %s back: %v (%d rows)", setAside, err, tag.RowsAffected())
+	}
 
 	// The conversion carried each block's authors to its node in the room: alice's, and never the
 	// conversion's, whose version of the spec the room records the blocks in first. The census
@@ -230,6 +329,17 @@ func TestSearchFollowsABlockThatChangesOwner(t *testing.T) {
 	// windows the search read. The windows of the old owner alone matching a search by meaning,
 	// that search answers nothing of the spec: this build reads none of them.
 	requireOldOwnerWindowsUnread(t, handler, database, issue.PrimaryArtifactID, tree, issue.PrimaryArtifactID, movedBlock, len(oldWindows))
+	// The search above answers the moved block by meaning: the spec's hit carries the meaning
+	// list's part beside its keyword part, the cosine 0.9 of its window under the issue's tree node
+	// weighed as the fused score weighs it (searchFusedSQL). The keyword-only search of the same
+	// words ranks the spec at its keyword part alone, and so would a search whose meaning leg read
+	// no window of the moved block.
+	keywordAlone := searchKeyRank(searchResponse(t, handler, "q="+url.QueryEscape(query)+"&keywords_only=true"), issue.PrimaryArtifactID)
+	meaningPart := searchMeaningWeight * 0.9 / (searchFusionK + 1)
+	if fused := searchKeyRank(meaning, issue.PrimaryArtifactID); math.Abs(fused-keywordAlone-meaningPart) > 1e-6 {
+		t.Errorf("a search by meaning for the moved block's words ranks the spec %s at %v, want %v: its keyword-only rank %v and %v, the meaning list's part for its window under the issue's tree node %s at cosine 0.9; the meaning leg read no window of the moved block %s",
+			issue.PrimaryArtifactID, fused, keywordAlone+meaningPart, keywordAlone, meaningPart, tree, movedBlock)
+	}
 
 	// No migration of this issue touches embeddings, so its kind constraint stands as it is.
 	var constraint string
@@ -253,6 +363,8 @@ func TestSearchFollowsABlockThatChangesOwner(t *testing.T) {
 			}
 		}
 	}
+	// The removal's one statement that names document_search runs only where the table stands.
+	requireOneGuardedDocumentSearchStatement(t, issue.PrimaryArtifactID)
 
 	// The lexical search: a word written into one block is held by node_search for that node, and
 	// the search route answers that node.
@@ -399,6 +511,38 @@ func TestSearchFollowsABlockThatChangesOwner(t *testing.T) {
 	if authors.Rows != 2 || authors.Nodes != 0 || authors.RowDifferences != 2 || authors.NodeDifferences != 0 || !slices.Equal(read, want) {
 		t.Errorf("with the carried authors taken off the store census reads block_author rows=%d tuples=%d, the row differences %v and the tuple differences %+v, want two rows, no tuple and %v",
 			authors.Rows, authors.Nodes, read, authors.ReportedNodes, want)
+	}
+
+	// Only the artifact_versions_document_search trigger fills document_search, and nothing of this
+	// build replaces it: with the trigger disabled, a version of the spec written through the edits
+	// route, with every pass it owes run, leaves document_search as it stood, holding no row of the
+	// spec, whose row the test emptied above.
+	if _, err := database.Pool.Exec(ctx, `alter table artifact_versions disable trigger artifact_versions_document_search`); err != nil {
+		t.Fatalf("disable the trigger artifact_versions_document_search: %v", err)
+	}
+	var before int
+	if err := database.Pool.QueryRow(ctx, `select count(*)::int from document_search`).Scan(&before); err != nil {
+		t.Fatalf("count the rows of document_search: %v", err)
+	}
+	succeeded(t, "write a version of the spec with the trigger disabled", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "before the survey", "with": "before the field survey"}},
+	}, "alice"))
+	reconcileUntilNothingOwed(t, handler, deps, issue.Key)
+	written := latestVersion(t, database, issue.PrimaryArtifactID).Number
+	if written <= version {
+		t.Fatalf("the edit of the spec %s left its latest version at %d, want one past %d", issue.PrimaryArtifactID, written, version)
+	}
+	var rows, specRows int
+	if err := database.Pool.QueryRow(ctx, `select count(*)::int, (count(*) filter (where artifact_id = $1::uuid))::int from document_search`,
+		issue.PrimaryArtifactID).Scan(&rows, &specRows); err != nil {
+		t.Fatalf("read document_search after the spec's version %d: %v", written, err)
+	}
+	if rows != before || specRows != 0 {
+		t.Errorf("with the trigger artifact_versions_document_search disabled, writing version %d of the spec %s left document_search holding %d rows, %d of them the spec's, want the %d it held and none of the spec's: only that trigger fills it, and nothing of this build replaces it",
+			written, issue.PrimaryArtifactID, rows, specRows, before)
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table artifact_versions enable trigger artifact_versions_document_search`); err != nil {
+		t.Fatalf("enable the trigger artifact_versions_document_search: %v", err)
 	}
 }
 

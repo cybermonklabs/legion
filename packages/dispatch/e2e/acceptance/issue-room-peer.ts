@@ -20,7 +20,10 @@
  *                             document but the marks map; `open` answers the same list
  *    append NAME FRAGMENT J   appends the block the JSON J describes - {type, id, text, attrs?} -
  *                             at the end of FRAGMENT and waits for the server's answer:
- *                             `appended NAME <1|0>`, or `unsent NAME` on a closed socket
+ *                             `appended NAME <1|0>`, or `unsent NAME` on a closed socket, which
+ *                             keeps the block in its document, as a browser's editor keeps an
+ *                             edit while its provider has no socket, so a reconnection of NAME
+ *                             sends it with the rest of what the room lacks
  *    blocks NAME FRAGMENT     `blocks NAME <json>`: each element of FRAGMENT with a blockId, {id,
  *                             type, text}, in document order
  *    wait-close NAME SECONDS  `closed NAME <code> <reason>` once the socket closes, else
@@ -283,13 +286,13 @@ async function run(line: string): Promise<string> {
     case "append": {
       const fragment = rest[0] ?? "";
       const spec = JSON.parse(rest.slice(1).join(" "));
-      if (peer.closed !== undefined) return `unsent ${name}`;
+      // A closed socket sends nothing (sendSync), and its document keeps the block all the same.
       const before = peer.sent;
       peer.doc.transact(() => {
         const target = peer.doc.getXmlFragment(fragment);
         target.insert(target.length, [build(spec)]);
       }, "local");
-      if (peer.sent === before) return `unsent ${name}`;
+      if (peer.closed !== undefined || peer.sent === before) return `unsent ${name}`;
       const answered = await until(
         () => peer.statuses.length >= peer.sent || peer.closed !== undefined
       );

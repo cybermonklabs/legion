@@ -501,7 +501,8 @@ type BlockIndexing struct {
 	// namesSurvivingRows says the pass names the node of every surviving block_refs row of the
 	// document that names none, stating the link that row projects (queueBlockRefs), because
 	// such a row may be another release's: on the drain of this build's mark (marked) and where
-	// the pass reads the store's statement of the document as stale (blockStand.stale).
+	// the pass reads the store's statement of the document as stale or no pass of marking rule 2
+	// or a later one stated the latest version any release indexed (blockStand.textsStale).
 	namesSurvivingRows bool
 	// deleted are the blocks the version no longer holds; ids, types, sums and excerpts the
 	// blocks whose text it changed (new, changed or restored), and since and sinceAt the version
@@ -732,7 +733,10 @@ func (b BlockIndexing) retains(blockID string) bool {
 // version writes, retracted (unheldLinks). A tuple another writer states out of a block - a
 // requirement's constrained_by, a changed_by_run - is no such link, and the pass leaves it where
 // it stands. And since that release rewrote the row of each block whose text its version moved
-// and stated no text value, the pass states the text of every block it places (planBlockValues).
+// and stated no text value, the pass states the text of every block it places (planBlockValues),
+// as it does where a build of marking rule 1 indexed the document's latest version after a pass of
+// this build last stated it (blockStand.textsStale): such a build writes store_version, so the
+// stand does not read stale, but it states no text value either.
 // That is no repair: what decides each statement is the version's render, and the store is read
 // only for what it would go on asserting against it, as planBlockParents reads it for the
 // parents. Such a pass also names the node of every block_refs row that survives naming none,
@@ -801,7 +805,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 		return indexing, nil
 	}
 	stale := index.stand.stale()
-	indexing.won, indexing.marked, indexing.namesSurvivingRows = true, marked, marked || stale
+	indexing.won, indexing.marked, indexing.namesSurvivingRows = true, marked, marked || index.stand.textsStale()
 	if record.At.IsZero() {
 		if err := q.QueryRow(ctx, `select clock_timestamp()`).Scan(&record.At); err != nil {
 			return BlockIndexing{}, fmt.Errorf("read the time of the block index of %s: %w", artifactID, err)
@@ -1214,7 +1218,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	indexing.stated.State(parents...)
 	// The blocks' values are held as a run the append builds a batch at a time (blockValueRun), in
 	// their place among the pass's facts, rather than as the tuples of every block at once.
-	values, heldValues, err := planBlockValues(ctx, q, index, record, markdown, nodes, placement, changed, stale, fragments)
+	values, heldValues, err := planBlockValues(ctx, q, index, record, markdown, nodes, placement, changed, fragments)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -1383,10 +1387,13 @@ func (b BlockIndexing) Marked() bool {
 }
 
 // Corrects says the indexing states over what another release left of the documents it covers:
-// it drains this build's mark (Marked), or it reads the store's statement of the document as
-// stale (blockStand.stale), as the release before leaves a document it writes and indexes after
-// this build stated it, setting no mark. Either way the versions that release wrote hold no
-// version node, and the caller writes their nodes in this same transaction (docs'
+// it drains this build's mark (Marked), or no pass of marking rule 2 or a later one stated the
+// latest version any release indexed (blockStand.textsStale), as the release before leaves a
+// document it writes and indexes after this build stated it, setting no mark. A release that
+// states nothing in the store leaves the store's statement stale (blockStand.stale); a build of
+// marking rule 1 writes store_version at its version as this build's pass does, so the statement
+// does not read stale, but it writes no stated_version. Either way the versions that release
+// wrote hold no version node, and the caller writes their nodes in this same transaction (docs'
 // indexRenderedVersion): once this pass commits, the document stands stated at its version by
 // this build's rule, so neither a later pass nor the block-index tick's marking reaches them. It
 // is the condition the pass names the surviving rows of the document on (namesSurvivingRows).

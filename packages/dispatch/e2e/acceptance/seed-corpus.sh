@@ -376,7 +376,7 @@ corpus_large_document() {
 # blocks are read again, the difference added to corpus_large_written. A document already past
 # TARGET fails, since no edit here takes a block out.
 corpus_large_role_size() {
-  local section="$1" issue="$2" name="$3" document="$4" target="$5" missing index text=""
+  local section="$1" issue="$2" name="$3" document="$4" target="$5" before="$corpus_block_count" missing index text=""
   missing=$((target - corpus_block_count))
   ((missing >= 0)) ||
     fail "$section" "$issue $name holds the $target blocks the role split states" "its own text holds $corpus_block_count already"
@@ -387,7 +387,7 @@ corpus_large_role_size() {
     corpus_edit "$section" "bring $issue $name to the $target blocks the role split states" "$document" \
       "$(jq -cn --arg m "$text" '[{op: "insert", after: "end", markdown: $m}]')"
     corpus_blocks "$section" "$document"
-    corpus_large_written=$((corpus_large_written + corpus_block_count - target + missing))
+    corpus_large_written=$((corpus_large_written + corpus_block_count - before))
   fi
   ((corpus_block_count == target)) ||
     fail "$section" "$issue $name holds the $target blocks the role split states" "it holds $corpus_block_count"
