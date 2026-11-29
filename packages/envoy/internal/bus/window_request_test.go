@@ -513,11 +513,23 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 // prints it, and requires the probe unanswered then, with the server silent and the fake short of
 // that timeout; only then does it move the fake to the timeout, so the ErrUnavailable the probe
 // answers is the timeout's, read from the order of the two and not from a clock.
+//
+// Once the server stops, the row waits for the client to see the connection lost and then for the
+// life the window pinned to end (bus.WindowLifeEnded): connLife's drain ends that life on a
+// goroutine of its own as it takes nats.go's report of the loss, and the client hears of the loss
+// on nats.go's callback goroutine, so either can come first. Only then does it probe the lost
+// connection, which its pin answers ErrUnavailable without a flush. A probe whose pin still read
+// the old life as current would flush a reconnecting connection, whose flush timeout is on the
+// window fake the row no longer moves, and never return. The client's own clock (WithClock) is a
+// fake the row never moves, which holds off its life check (lifeCheckEvery): the stopped server's
+// relay still takes each redial, which nats.go counts as a reconnect before the handshake fails,
+// so the check would end the life too. So a window whose life does not end at nats.go's report
+// fails the row at that wait's give-up.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	t.Parallel()
 	const silentTimeout = 200 * time.Millisecond
 	windows := clocktest.New(time.Now())
-	server, _, client := requestClient(t, bus.WithWindowClock(windows))
+	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(clocktest.Held()))
 	window := client.WindowUntil(nil)
 	probe := func(what string, timeout time.Duration) error {
 		t.Helper()
@@ -559,6 +571,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 		connected := client.Connected()
 		return connected, !connected
 	})
+	testwait.Receive(t, "the life the window pinned to end once the server stopped, as connLife's drain takes nats.go's report of the loss (bus.WindowLifeEnded)", bus.WindowLifeEnded(window))
 	if err := probe("the Probe of a lost connection to return", silentTimeout); !errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("a Probe of a lost connection returned %v, want ErrUnavailable", err)
 	}

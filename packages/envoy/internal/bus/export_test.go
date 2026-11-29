@@ -43,6 +43,14 @@ func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what s
 	return endsOnlyAt(t, fake, end, what, ended)
 }
 
+// WindowLifeEnded is lifeEnded of sender, a window (WindowUntil) a send or a Probe has pinned: the
+// channel closed once the life it pinned ends (connLife), which the drain records on a goroutine of
+// its own as it takes nats.go's report of the loss, for a test outside the package whose next step
+// needs that end. It is nil for a window nothing has pinned yet.
+func WindowLifeEnded(sender Sender) <-chan struct{} {
+	return sender.(*window).lifeEnded()
+}
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that

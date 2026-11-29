@@ -119,9 +119,16 @@ func waitsForConnLock(traces []string, id uint64) (state string, waits bool) {
 // nats.go's ends a call the row waits for. Each client redials shortReconnectWait apart
 // (WithReconnectWait), so the hold takes its reconnect as soon as nats.go makes it, and no verdict
 // reads how long that took. The two cases run at once, each on a client and a hold of its own. The
-// negative control is the pin as it was (ensureConnWithContext, Stats and current() under
-// pinning): its answers do not come while the attempt is held, so the wait for them gives up, and
-// its first sends do not both reach their wait for a connection while the handshake is held.
+// first case waits, once the attempt is held, for the life the window pinned to end (lifeEnded)
+// before it makes the sends and the Probe: connLife's drain ends that life on a goroutine of its
+// own as it takes nats.go's report of the drop, and nothing orders that before the hold takes the
+// attempt, so a send checked before the drain ran would still find the life current and answer
+// nil, and the Probe would flush into the held lock. The negative control is the pin as it was
+// (ensureConnWithContext, Stats and current() under pinning): its answers do not come while the
+// attempt is held, so the wait for them gives up, and its first sends do not both reach their wait
+// for a connection while the handshake is held. A life that does not end at nats.go's report fails
+// the first case at the wait for that end, which gives up: the client's life check cannot end it
+// either, since its reads wait for the lock the held attempt holds.
 func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	pinsAgain := func(t *testing.T, client *Client, hold *testnats.HandshakeHold) {
@@ -146,6 +153,7 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 			t.Fatalf("control: the window's first send could not pin the connection before the hold: %v", err)
 		}
 		hold.HoldReconnectUntilEnded(t, w.conn)
+		waitForLifeEnded(t, w.lifeEnded())
 		probe := func() error { return w.Probe(time.Second) }
 		answers := hold.AnswersWithinAttempt(t, w.conn, "a send or probe of the pinned window", w.pinToSend, w.pinToSend, probe)
 		for i, err := range answers {
@@ -227,19 +235,25 @@ func heardReconnects(client *Client) <-chan struct{} {
 // that caller would, so the client has heard of neither; then a disconnect hook, which runs on
 // nats.go's callback goroutine ahead of the reconnect's callback, holds the client between hearing of
 // the drop and hearing of the reconnect. Every step waits for an event: nats.go reconnected with the
-// reconnect counted, the hook entered, the client's reconnect hook run. The client redials
-// shortReconnectWait apart (WithReconnectWait), so nats.go reconnects as soon as the hold is
-// restored, and no verdict reads how long that took.
+// reconnect counted, the old life ended, the hook entered, the client's reconnect hook run. The old
+// life ends when connLife's drain takes nats.go's report of the drop, on a goroutine of its own that
+// waits for neither the client's lock nor its callbacks, so the row waits for that end
+// (waitForLifeEnded) once nats.go has reconnected and before the old window's first check, while
+// the client still has heard of nothing. The client redials shortReconnectWait apart
+// (WithReconnectWait), so nats.go reconnects as soon as the hold is restored, and no verdict reads
+// how long that took; its own clock (WithClock) is a fake the row never moves, which holds off the
+// life check's period (lifeCheckEvery), so nothing but nats.go's report ends the old life.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
 // windows are checked; the client has heard of neither event at the first check, of the drop alone
 // at the next, and of the reconnect by the last; and a window pinned after the client heard sends.
 // The negative controls: a check that reads nothing of nats.go's until the client has heard of an
 // event lets the old window send before the client hears of the drop; a check that takes any client
-// event since the pin for a loss refuses the new window once the client heard.
+// event since the pin for a loss refuses the new window once the client heard; a life that does not
+// end at nats.go's report fails the row at the wait for that end, which gives up.
 func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	before := conn.Stats().Reconnects
 	old := client.WindowUntil(nil).(*window)
@@ -269,6 +283,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	hold.Cut()
 	hold.Restore()
 	waitForReconnect(t, conn, before)
+	waitForLifeEnded(t, old.lifeEnded())
 	select {
 	case <-entered:
 		t.Fatal("control: the client heard of the drop while the row held its lock, so the first gap was not held")

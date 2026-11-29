@@ -32,24 +32,31 @@ import (
 // flush is answered, each answer is in its inbox. Once the stream's acknowledgement is in the
 // forward's inbox too, the row holds the reconnect's handshake under a connect timeout of the
 // test's own (HoldReconnectUntilEnded), so the attempt ends only when the row releases the hold.
-// Then it lets the two requests go on and calls the forward's Wait. Each answers within the attempt
-// held then (HandshakeHold.AnswersWithinAttempt): the probe and the consumer request with the
-// responder's answer, the forward nil. Every inbox is gone once the hold is released. The client
-// redials shortReconnectWait apart (WithReconnectWait), so the hold takes its reconnect as soon as
-// nats.go makes it, and no verdict reads how long that took; each flush ends at the server's PONG,
-// within the shared wait (testnats.Context).
+// It then waits for the life the three inboxes were subscribed in to end (waitForLifeEnded):
+// connLife's drain ends it on a goroutine of its own as it takes nats.go's report of the drop, and
+// nothing orders that before the hold takes the attempt, so a request let go before then would take
+// its reply in a life still current and rightly end its inbox on its own goroutine, behind the held
+// lock. Only then does it let the two requests go on and call the forward's Wait. Each answers
+// within the attempt held then (HandshakeHold.AnswersWithinAttempt): the probe and the consumer
+// request with the responder's answer, the forward nil. Every inbox is gone once the hold is
+// released. The client redials shortReconnectWait apart (WithReconnectWait), so the hold takes its
+// reconnect as soon as nats.go makes it, and no verdict reads how long that took; each flush ends
+// at the server's PONG, within the shared wait (testnats.Context).
 //
 // The controls: the three inboxes are subscribed before the hold; once the three have answered,
 // AnswersWithinAttempt reads that the lock is still held and that no later attempt has reached the
 // hold. The negative controls make the waits count every reply as one over a live link:
 // with stored.go's waits so changed, the probe and the consumer request give no answer while the
 // attempt is held; with nats.go's, the forward gives none; either way the attempt ends only at the
-// row's release, and the wait for their answers gives up, naming the first that gave none.
+// row's release, and the wait for their answers gives up, naming the first that gave none. A life
+// that does not end at nats.go's report fails the row at the wait for that end, which gives up.
 //
 // The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
 // the row never moves (clocktest.Held), so it never ends the send or Wait: only the stream's
-// acknowledgement does, however long the stream takes. The row waits for the send to return
-// through the shared wait (testwait.Returns), which names a send that does not.
+// acknowledgement does, however long the stream takes. The same fake holds off the client's life
+// check (lifeCheckEvery), so nothing but nats.go's report ends the life the row waits on. The row
+// waits for the send to return through the shared wait (testwait.Returns), which names a send that
+// does not.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
@@ -143,7 +150,9 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their three inboxes", subscribed)
 	}
 
+	life := lifeOf(conn).current()
 	hold.HoldReconnectUntilEnded(t, conn)
+	waitForLifeEnded(t, life)
 	letGo()
 	got := make([]answer, 2)
 	answers := hold.AnswersWithinAttempt(t, conn, "a request whose answer was in its inbox (RequestCore, requestConfirmed, PendingForward.Wait, in that order)",

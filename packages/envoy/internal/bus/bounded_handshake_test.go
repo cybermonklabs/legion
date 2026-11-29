@@ -932,7 +932,11 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 // the wait's answer too, so a wait that returned first fails the row at once and prints it); the
 // row waits until the stream's acknowledgement is in the inbox, holds the reconnect's handshake
 // under a connect timeout of the test's own (HoldReconnectUntilEnded), so the attempt ends only
-// when the row releases the hold, and then lets the wait go on. The wait then finds the
+// when the row releases the hold, waits for the life the window pinned to end (lifeEnded), and then
+// lets the wait go on. connLife's drain ends that life on a goroutine of its own as it takes
+// nats.go's report of the drop, and nothing orders that before the hold takes the attempt, so a
+// wait let go before then would take its reply while the window's connection was still current
+// and rightly end its inbox on its own goroutine, behind the held lock. The wait then finds the
 // acknowledgement, whichever of its cases it takes first: the reply's or the connection's change.
 // It answers nil within the attempt held then (HandshakeHold.AnswersWithinAttempt, which reads,
 // once it has answered, that the lock is still held and that no later attempt has reached the
@@ -944,7 +948,9 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 // The controls: the acknowledgement is in the inbox before the hold begins. The negative control
 // takes every answer the wait reads for a reply over a live link: then the request gives no answer
 // while the attempt is held, which only the row's release ends, and the wait for its answer gives
-// up.
+// up. A life that does not end at nats.go's report fails the row at the wait for that end, which
+// gives up: the client's life check cannot end it either, since its reads wait for the lock the
+// held attempt holds.
 func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait), WithPublishAcknowledgementClock(clocktest.Held()))
@@ -983,6 +989,7 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 		return held, held > 0
 	})
 	hold.HoldReconnectUntilEnded(t, conn)
+	waitForLifeEnded(t, w.lifeEnded())
 	answer := hold.AnswersWithinAttempt(t, conn, "the request whose acknowledgement was in its inbox", func() error {
 		letGo()
 		return <-answered
