@@ -11,13 +11,17 @@ import (
 )
 
 // AdoptionBackgroundHold identifies a live launch holding adoption. Since is the stored
-// activity report's time, or the last turn's end when AwaitingReport is true.
+// activity report's time, or the last turn's end when AwaitingReport is true. RetryAt is when an
+// AwaitingReport hold lapses: that turn's end plus the grace the daemon gives the turn's report.
+// Nothing need tell the waiting claim of that moment, so its machine decides the adoption again
+// then (TimerAdoptionRetry). A report of running work has no such moment, and its RetryAt is zero.
 type AdoptionBackgroundHold struct {
 	Holder           claim.Token
 	HolderGeneration uint64
 	Kinds            []string
 	Since            time.Time
 	AwaitingReport   bool
+	RetryAt          time.Time
 }
 
 // AdoptionBackgroundStall identifies the hold and the delivery it prevents.
@@ -28,14 +32,16 @@ type AdoptionBackgroundStall struct {
 	Age        time.Duration
 }
 
-// adoptionBackgroundHold deduplicates logs and notices while the same holder and cause stand.
-// It carries no clock: a restored machine reads the same age from the store.
+// adoptionBackgroundHold deduplicates logs, notices and grace timers while the same holder and
+// cause stand. It carries no clock: a restored machine reads the same age from the store.
+// retryAt is the grace deadline TimerAdoptionRetry was last armed for (armAdoptionRetry).
 type adoptionBackgroundHold struct {
 	delivery         string
 	holder           claim.Token
 	holderGeneration uint64
 	awaitingReport   bool
 	warnedSince      time.Time
+	retryAt          time.Time
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -55,6 +61,7 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 		return true, m.noteAdoptionBackgroundHold(ctx, delivery, hold)
 	}
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}
+	m.disarm(TimerAdoptionRetry)
 	if !asked {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
 			line := "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it"
@@ -106,6 +113,7 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 		m.log.Info("supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share",
 			"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "kinds", activity.Kinds, "reason", reason)
 	}
+	m.armAdoptionRetry(p.ID, activity)
 	limit, age := m.deps.AdoptionBackgroundLimit, m.deps.Clock.Now().Sub(activity.Since)
 	if activity.AwaitingReport || hold.warnedSince.Equal(activity.Since) || activity.Since.IsZero() || limit <= 0 || age < limit {
 		return nil
@@ -129,3 +137,37 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 		"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "reason", reason, "age", age, "notice", outcome)
 	return nil
 }
+
+// armAdoptionRetry arms TimerAdoptionRetry, on the held task's delivery, at the grace deadline of
+// a hold that awaits a turn's report (AdoptionBackgroundHold.RetryAt). The hold lapses there, and
+// nothing else need come then: the activity route wakes no claim, the holding claim's agent may
+// send nothing more, and the sweep can be a minute away. A report of running work has no deadline,
+// so it arms nothing, and the timer an earlier hold armed is disarmed. One deadline is armed once.
+// A decision that reads it again while its timer is armed keeps that timer. One that reads it
+// again at or after it arms nothing more, since that timer has fired, and the next trigger
+// decides. A deadline still ahead whose timer is gone, as a rebuild disarms every timer, is armed
+// again.
+func (m *Machine) armAdoptionRetry(delivery string, activity AdoptionBackgroundHold) {
+	hold := &m.adoptionBackgroundHold
+	if !activity.AwaitingReport || activity.RetryAt.IsZero() {
+		hold.retryAt = time.Time{}
+		m.disarm(TimerAdoptionRetry)
+		return
+	}
+	if hold.retryAt.Equal(activity.RetryAt) {
+		if _, armed := m.timers[TimerAdoptionRetry]; armed || !m.deps.Clock.Now().Before(activity.RetryAt) {
+			return
+		}
+	}
+	hold.retryAt = activity.RetryAt
+	m.armAt(TimerAdoptionRetry, activity.RetryAt, delivery)
+}
+
+// adoptionRetryDue is the grace deadline of a hold that awaited a turn's report
+// (armAdoptionRetry): the held phase task's adoption is decided again, as a turn's end elsewhere
+// on the issue decides it (issueTurnEnded). Nothing tells the waiting claim of the report itself,
+// so a report that came within the grace and says nothing runs lets the task go here too, and
+// one that says work runs holds it with no deadline. Before it adopts, the task still asks the
+// agent whether it is in a turn of its own, which records the claim working instead
+// (adoptionHeld, recordAgentTurn).
+func adoptionRetryDue(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }

@@ -1484,6 +1484,7 @@ It sends the task when that turn ends, and the adoption runs then.
 It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
+If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
 When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.

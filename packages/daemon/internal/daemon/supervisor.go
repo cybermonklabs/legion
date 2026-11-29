@@ -127,7 +127,9 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 // its relaunch is written.
 //
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
-// holds from that turn's end, marked AwaitingReport.
+// holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
+// (RetryAt), where the waiting machine decides its adoption again (supervise's
+// TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
 func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (supervise.AdoptionBackgroundHold, error) {
 	var awaiting supervise.AdoptionBackgroundHold
 	if issue == "" || s.deps.ClaimActivity == nil {
@@ -147,7 +149,8 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (sup
 			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
 		}
 		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd, AwaitingReport: true}
+			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
 		}
 	}
 	return awaiting, nil
@@ -158,8 +161,9 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (sup
 const turnEndReportBound = 3 * time.Second
 
 // turnEndReportGrace allows two 5 s Oh My Pi activity samples plus turnEndReportBound. It bounds
-// the adoption wait for a missing report, not how long a report can take. A running report, if
-// one arrives, has no grace deadline.
+// the adoption wait for a missing report, not how long a report can take: the hold lapses at the
+// end of it (AdoptionBackgroundHold.RetryAt). A running report, if one arrives, has no grace
+// deadline.
 const turnEndReportGrace = 2*5*time.Second + turnEndReportBound
 
 // awaitsTurnReport is whether c's last turn, begun after its agent last said it was ready

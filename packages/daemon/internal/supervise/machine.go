@@ -1231,7 +1231,9 @@ type Deps struct {
 	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
-	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery.
+	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
+	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
+	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
 	// AdoptionBackgroundLimit is when to notify the architect, not when to allow adoption.
 	AdoptionBackgroundLimit time.Duration
@@ -2201,8 +2203,8 @@ type Machine struct {
 	// session it does not hold, so its Error line is written once per delivery rather than at every
 	// sweep that asks again. Memory only.
 	unheldDelivery string
-	// adoptionBackgroundHold prevents duplicate logs and notices. It does not decide whether
-	// a task may adopt the working copy.
+	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
+	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
@@ -3699,13 +3701,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 }
 
 // timesADelivery is whether a timer of kind waits on one delivery rather than on the claim or
-// its process: the wait for an outstanding prompt's turn, and the ladder's wait a provider
-// error arms (providererror.go). Each is fenced on the claim's pending delivery as well as on
-// the id the arming recorded, so one that fires after the task it was armed for was replaced
-// decides nothing about the task that replaced it.
+// its process: the wait for an outstanding prompt's turn, the ladder's wait a provider error arms
+// (providererror.go), and the grace deadline of a hold on a phase task's adoption
+// (armAdoptionRetry). Each is fenced on the claim's pending delivery as well as on the id the
+// arming recorded, so one that fires after the task it was armed for was replaced decides nothing
+// about the task that replaced it.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry:
+	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry:
 		return true
 	default:
 		return false

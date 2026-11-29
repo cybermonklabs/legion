@@ -200,6 +200,12 @@ const (
 	// TimerPromptRetry is the wait before a task a provider error took back is sent to the same
 	// session again (promptRetryDelay), armed on that task's own delivery id.
 	TimerPromptRetry TimerKind = "prompt_retry"
+	// TimerAdoptionRetry is the grace deadline of a hold that keeps a phase task from adopting its
+	// working copy while a claim of its issue owes the report of a turn that has just ended
+	// (AdoptionBackgroundHold.RetryAt, armAdoptionRetry), armed on the held task's own delivery id.
+	// The hold lapses then, and the firing decides the adoption again (adoptionRetryDue) rather
+	// than leave the task to the next sweep.
+	TimerAdoptionRetry TimerKind = "adoption_retry"
 	// TimerPause is the gate's own stop of a claim whose launch it held while the project is paused
 	// (pauseGate, pauseStopDue): armed at once by the decision that held the launch, so the stop is
 	// the claim's next decision, and again at the probe interval when that stop fails. A claim with
@@ -999,6 +1005,8 @@ const (
 	onWakeTimer     eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (promptResulted).
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
+	// The grace deadline of an adoption hold that awaits a turn's report (armAdoptionRetry).
+	onAdoptionRetryTimer eventKind = timerPrefix + eventKind(TimerAdoptionRetry)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
 	onPauseTimer eventKind = timerPrefix + eventKind(TimerPause)
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod).
@@ -1365,6 +1373,18 @@ func fillTable(t *builder) {
 		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
+
+	// The grace deadline of a hold that kept a phase task from adopting while a claim of its issue
+	// owed a turn's report. It decides the adoption again as a turn's end elsewhere on the issue
+	// does, and the probe of the agent it can make before the adoption can record the claim working
+	// (adoptionHeld). It is dropped with the task it is for (retirePending), once nothing holds the
+	// task or the hold names no deadline (adoptionHeld, armAdoptionRetry), and with the process it
+	// was armed under (letGo).
+	t.row(onAdoptionRetryTimer, "the grace for a turn's report that held a phase task's adoption is over: decide the adoption again", adoptionRetryDue,
+		[]ClaimState{StateWorking}, prompted...)
+	t.ignore(onAdoptionRetryTimer, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
+	t.ignore(onAdoptionRetryTimer, noSend, unready...)
+	t.ignore(onAdoptionRetryTimer, noSend, gone...)
 
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)

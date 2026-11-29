@@ -1230,7 +1230,7 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // by the question a restart left (askFirst): a root architect's task of a run (asksRoot), which
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
 // (unsentNews), a production check look task no prompt of its own carried to an
-// acknowledgement (unacknowledgedLook), or an unacknowledged phase task held before adoption.
+// acknowledgement (unacknowledgedLook), or an adopting phase task no prompt carried to an acknowledgement.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
 	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
 }
@@ -1864,8 +1864,10 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		}
 	}
 	p := m.claim.Pending
-	// The ladder's wait is this task's, so it ends with it (providererror.go).
+	// The ladder's wait is this task's, so it ends with it (providererror.go), and so does the
+	// grace deadline of a hold on its adoption (armAdoptionRetry).
 	m.disarm(TimerPromptRetry)
+	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
 	if !p.ConfirmedAt.IsZero() {
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
