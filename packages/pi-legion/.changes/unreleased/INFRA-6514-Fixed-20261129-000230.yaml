@@ -5,7 +5,8 @@ body: |-
     a role reports one turn outcome for that run, and the model fallback steps the session down
     once for its refusal, not twice. The cyber_policy ladder climbs no rung for a refused reply that
     carries a tool call, a turn that build ends without taking a hook's continuation, so the turn's
-    activity report is sent.
+    activity report is sent; nor at the `session_stop` pass that build runs once a background wait
+    ends with no wake, after it published the run's end, refusal and all, to the daemon.
 time: 2026-11-29T00:02:30Z
 custom:
     Issue: INFRA-6514

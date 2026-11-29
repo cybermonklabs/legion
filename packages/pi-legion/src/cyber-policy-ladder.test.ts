@@ -265,6 +265,35 @@ describe("one pass of the ladder", () => {
     expect(pane.calls).toEqual(["outside false"]);
   });
 
+  // The pinned host publishes an end that waits on a background job as yielded, its refusal in the
+  // prompt's result, and runs the turn's `session_stop` pass only once the wait ends with no wake.
+  test("a deferred stop after a yielded run ends the pass without climbing", async () => {
+    const pane = rig({ weaker: WEAKER, compact: "absent" });
+    const plain = refused();
+
+    // Only the weaker-model rung is left when the host publishes the yielded end.
+    await pane.stop(plain);
+    await pane.stop(plain);
+    pane.waits.length = 0;
+    pane.calls.length = 0;
+    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true });
+
+    const result = await pane.stop(plain);
+    expect({ result, waits: pane.waits, calls: pane.calls }).toEqual({
+      result: undefined,
+      waits: [],
+      calls: [],
+    });
+
+    pane.ladder.runStarted();
+    expect(await pane.stop(plain)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(pane.waits).toEqual([15_000]);
+    expect(pane.calls).toEqual(["outside false"]);
+  });
+
   test("a call the hold held keeps the pass climbing, but never starts one", async () => {
     const pane = rig();
     expect(await pane.stop(held())).toBeUndefined();
