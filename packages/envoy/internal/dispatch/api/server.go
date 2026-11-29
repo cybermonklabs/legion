@@ -258,13 +258,13 @@ type Deps struct {
 	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
 	// resolves its caller again (whileCallerResolves), the bound on each listener lookup of a
 	// comment's route and mentions (resolveMentionTarget's mentionLookupTimeout), the read of a
-	// role's holder (roleHolderMayBe), the listener client's window, the take-over's tries
+	// role's holder (roleHolderMayBe), the bound on listRouteRoster's read of the listener's
+	// session list (routeRosterTimeout), the listener client's window, the take-over's tries
 	// (takeoverRetry), the related-item check's allowance
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
-	// clock too. Two listener lookups bound themselves on the wall clock instead
-	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
-	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
+	// clock too. One listener lookup bounds itself on the wall clock instead
+	// (context.WithTimeout), and only the listener client's window of it runs on this clock: a
 	// broadcast's resolution of its recipients (resolveBroadcastSessions,
 	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
