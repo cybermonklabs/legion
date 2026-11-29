@@ -217,11 +217,15 @@ func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, in
 // (servicePersistenceAdapter.Compact), which would fold the versions the benchmark lays out once
 // they are old; it leaves a room whose advisory lock another holder has for a later compaction,
 // so the eviction runs while this holds that lock (holdDocumentLock). The eviction appends nothing
-// that would wait for it: the write path made every update durable.
+// that would wait for it: the write path made every update durable. Evict's context bounds only
+// its retries and cannot interrupt ygo's close, so the call runs through testwait.Returns, and a
+// close that never returns fails the benchmark naming the eviction rather than hanging the binary.
 func evictRoomLoadRoom(tb testing.TB, service *Service, artifactID string) {
 	tb.Helper()
 	unlock := holdDocumentLock(tb, service.store, artifactID)
-	evicted := service.Evict(testwait.Context(tb), artifactID)
+	ctx := testwait.Context(tb)
+	var evicted error
+	testwait.Returns(tb, "the room's eviction to return", func() { evicted = service.Evict(ctx, artifactID) })
 	unlock()
 	if evicted != nil {
 		tb.Fatalf("evict document room: %v", evicted)
