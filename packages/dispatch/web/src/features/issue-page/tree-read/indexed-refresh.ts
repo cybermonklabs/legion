@@ -134,17 +134,17 @@ export function indexedMarksNow(
 }
 
 /**
- * The target an `artifact.indexed` event of issue `key` names its tree by, and so does a
- * document's approval (`artifact.approved`), which the first pass over an approved deferred
- * version sends right after its `artifact.indexed`: the tree's key, by prefix, as every event of
- * the issue names it but those `api/event-refresh.ts`' `ownerTargets` lists at its guard, with a
- * check that reads nothing now and holds the tree and every view under its key for the issue's
- * index read (`indexedMarksNow`), which reads them all once at the burst's end. So a pass that
- * sends both reads the tree once, and an approval no pass sent, a person's, opens a burst of its
- * own and is read at its end, as a lone pass is. Any other event of the issue refreshes them as it
- * did. A query whose read is out as the event comes is judged as that read lands
- * (`refreshQueries`), and counts as an event of then. A check handed no client, apart from a
- * refresh, reads the tree as another event's would.
+ * The target an `artifact.indexed` event of issue `key` names its tree by, and so does the answer
+ * of an approval request of the issue (`ask.answered` of an ask of kind `approval`), which a pass
+ * sends right after its `artifact.indexed` where the approval it carries completes the request:
+ * the tree's key, by prefix, as every event of the issue names it but those
+ * `api/event-refresh.ts`' `ownerTargets` lists at its guard, with a check that reads nothing now
+ * and holds the tree and every view under its key for the issue's index read (`indexedMarksNow`),
+ * which reads them all once at the burst's end. So a pass that sends both reads the tree once, and
+ * an answer no pass sent, a person's, opens a burst of its own and is read at its end, as a lone
+ * pass is. Any other event of the issue refreshes them as it did. A query whose read is out as the
+ * event comes is judged as that read lands (`refreshQueries`), and counts as an event of then. A
+ * check handed no client, apart from a refresh, reads the tree as another event's would.
  */
 export function indexedTreeTarget(key: string): RefreshTarget {
   return {

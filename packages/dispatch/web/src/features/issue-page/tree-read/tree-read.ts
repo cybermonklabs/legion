@@ -1088,9 +1088,10 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  *   that is out once more when it settles, and starts one at most once a second, and marks stale
  *   a view no filter has on, which is read when its filter is next on; but the events of the
  *   block index catching up (`artifact.indexed`) of one issue are read once for each burst they
- *   come in, and so is a document's approval (`artifact.approved`), which the first pass over an
- *   approved deferred version sends right after its `artifact.indexed` (`indexed-refresh.ts`'
- *   `indexedTreeTarget`);
+ *   come in, and so is the answer of an approval request (`ask.answered` of an ask of kind
+ *   `approval`), which a pass sends right after its `artifact.indexed` where the approval it
+ *   carries completes the request (`indexed-refresh.ts`' `indexedTreeTarget`); a document's
+ *   review, an approval or a request for changes, is among the events the guard lists;
  * - every write of the issue the write store makes - one whose request's path names the issue,
  *   or whose surface names it (`WriteSpec.issue`) - holds the tree and its views from going out to
  *   landing or refusal (`onIssueWrite`). A write of another issue, or one naming none, holds

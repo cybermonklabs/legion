@@ -505,9 +505,12 @@ const TREE_NODES_MOVED: Readonly<
   // A rename writes the document's name alone, the words a node standing under the document
   // names as its parent's; its slug, and so its blocks' addresses and its role, stay.
   "artifact.renamed": ["document"],
-  // A review and the approval ask it answers: not shown to leave any kind alone.
-  "artifact.approved": EVERY_KIND,
-  "artifact.changes_requested": EVERY_KIND,
+  // No tree read carries an approval or a review (a request for changes): a review writes its own
+  // row and its event alone (`approval_review.go`), and the approval request it answers moves
+  // through its own `ask.answered`. Neither reads its own issue's tree either (`ownerTargets`'
+  // guard).
+  "artifact.approved": [],
+  "artifact.changes_requested": [],
   // The notice of a person's settled edits, each of which its own version carried.
   "artifact.human_edited": [],
   // Dispatch's record digest of a query document's version and its verdict on whether the
@@ -1991,20 +1994,30 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // of its issue may have moved, so it is told of each one, read once by the scheduler where
   // something draws it and marked stale where nothing does, but for the events this guard lists,
   // the one list of the events of an issue that refresh no tree: a person's edit notice
-  // (`artifact.human_edited`) and a record digest (`artifact.digest`). Neither moves a node the
-  // tree or a view draws (their branches below), and a digest, which an index pass sends right
+  // (`artifact.human_edited`), a record digest (`artifact.digest`), and a document's review, an
+  // approval (`artifact.approved`) or a request for changes (`artifact.changes_requested`). None
+  // moves a node the tree or a view draws (their branches below; no tree read carries an approval
+  // or a review, `TREE_NODES_MOVED`), and a digest or an approval, which an index pass sends right
   // after its `artifact.indexed` and the feed refreshes with it, would read the tree at once, past
   // that event's burst (`indexedTreeTarget`). The digest's exemption relies on every pass that
   // restates a version sending `artifact.indexed` for it, as the block index's passes do. The
   // server's mismatch repair at the base's `77e66b71` does not yet (`version_render.go`'s
   // `repairDocumentMismatch` and `repairRoomMismatch` restate nodes and send a digest alone), so
-  // the tree misses what a repair restated until the issue's next event: the model's to fix. An
-  // approval (`artifact.approved`), which the first pass over an approved deferred version sends
-  // right after its `artifact.indexed`, takes that event's burst, so a pass that carries both
-  // reads the tree once.
-  if (event.type !== "artifact.human_edited" && event.type !== "artifact.digest") {
+  // the tree misses what a repair restated until the issue's next event: the model's to fix. The
+  // answer of an approval request (`ask.answered` of an ask of kind `approval`), which a pass sends
+  // right after its `artifact.indexed` where the approval it carries completes the request, moves
+  // the request's node, and takes that event's burst, so a pass that carries both reads the tree
+  // once; an answer no pass sent, a person's, opens a burst of its own and is read at its end.
+  // Every other answer reads the tree at once, as every other event does.
+  if (
+    event.type !== "artifact.human_edited" &&
+    event.type !== "artifact.digest" &&
+    event.type !== "artifact.approved" &&
+    event.type !== "artifact.changes_requested"
+  ) {
     targets.push(
-      event.type === "artifact.indexed" || event.type === "artifact.approved"
+      event.type === "artifact.indexed" ||
+        (event.type === "ask.answered" && event.payload.kind === "approval")
         ? indexedTreeTarget(key)
         : { queryKey: issueTreeKey(key) }
     );
