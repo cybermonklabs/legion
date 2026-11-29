@@ -61,9 +61,13 @@ const (
 	// rigDeliveryMode is the targeted delivery mode every mention and broadcast here asks for,
 	// and one every session in this file advertises: resolution, not capability, is under test.
 	rigDeliveryMode = "steer"
-	// dispatchRigAgentWait is the delivery listener's agent wait (ENVOY_UNPLACEABLE_RETRY_WINDOW):
-	// a copy for a session with no record waits this long before its wake is reported.
-	dispatchRigAgentWait = 2 * time.Second
+	// dispatchRigAgentWait is the delivery listener's agent wait (ENVOY_UNPLACEABLE_RETRY_WINDOW,
+	// a minute in production): a copy for a session with no record waits this long before its wake
+	// is reported. The wait is the NATS server's redelivery delay (NakWithDelay), which no clock of
+	// this module reaches, so the rig passes a short one; a row reads it only as a lower bound of
+	// when the wake is stored, which a slow machine can only make later (INFRA-3149's answer,
+	// dispatch://INFRA-3149/comment/cb3f348b-f762-44b5-9f3f-debabeb560ee).
+	dispatchRigAgentWait = 200 * time.Millisecond
 	// dispatchLookupBound is Dispatch's bound on one listener lookup of a comment's mention
 	// (mentionLookupTimeout in internal/dispatch/api, unexported there), timed on Dispatch's clock.
 	dispatchLookupBound = 250 * time.Millisecond
