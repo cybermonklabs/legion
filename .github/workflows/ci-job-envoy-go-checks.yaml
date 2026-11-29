@@ -20,6 +20,15 @@ name: CI job envoy-go-checks
 # time of each of its lines in the artifact the upload keeps
 # (.github/ci-notes/ci.md#the-harness-pool).
 #
+# The parity fuzz of the proof editor's markdown engine runs behind a filter of its own,
+# parity_fuzz, which names the script, the sources it loads, the four patches it holds the
+# workspace to and the pmdoc package it puts its readings to: it is the longest harness of the
+# job when it runs, and it can fail for a real reason only when one of those changes. A step of
+# a called workflow cannot read `needs.changes.outputs.<name>`, so ci.yaml's calling job hands
+# this file the list of the filters that matched, `matched-filters`
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and the gated step reads its
+# own filter out of it.
+#
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -30,6 +39,20 @@ on:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+        type: string
+        required: true
+      changes-result:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.result`: the gated step below runs when
+          `changes` did not succeed, as every gated step of ci-job-test.yaml does.
+        type: string
+        required: true
+      matched-filters:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's
+          list of the filters that matched, as JSON (`["envoy_go_checks","parity_fuzz"]`), or
+          `all` on a run that selects every job and on one whose filters fell open. The parity
+          fuzz step below runs when `parity_fuzz` is in it.
         type: string
         required: true
 
@@ -153,15 +176,29 @@ jobs:
       - name: Test loadtest/cluster/cluster.sh, part refusals (fakes kubectl, gh and curl; no cluster)
         run: ../../.github/scripts/harness-pool.sh start --minutes 15 'loadtest/cluster/cluster.test.sh refusals' bash -c 'LEGION_PROOF_DEADLINE_MS=$HARNESS_POOL_DEADLINE_MS exec bash loadtest/cluster/cluster.test.sh refusals'
         working-directory: packages/envoy
+      # The parity fuzz of the proof editor's markdown engine: every document it generates and
+      # every document it reads, through the four patched packages and through the unpatched ones
+      # it installs under the runner's temporary directory, then again under the block-nesting
+      # bound, with each document the bound read differently put to pmdoc's own two readers. It
+      # prints one PASS or FAIL line per check and turns a missing go, a failed oracle install or
+      # missing CommonMark examples into a failed setup check, never a skip. The counts are a
+      # tenth of the script's own defaults. It is the longest entry of the pool when it runs and
+      # the one harness of this job that compiles Go, so it is queued before the vm parts; behind
+      # its own filter it is absent from every run but one that changes what it reads.
+      - name: Parity fuzz of the proof editor's markdown patches and nesting bound
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"parity_fuzz"')
+        run: ../../.github/scripts/harness-pool.sh start scripts/parity-fuzz.ts bun scripts/parity-fuzz.ts --documents 5200 --deep 800 --lazy 1200
+        working-directory: packages/proof-editor
       # The vm harness runs as fourteen parts, `vm.test.sh <part>`, each a pool entry of its own with
       # a temporary directory of its own, so they run beside the other harnesses and beside each
       # other. As one serial entry it took 337.2 s and 129.6 CPU-seconds in merge-group job
       # 140927396087 (268.0 to 586.7 s over 11 green merge-group runs of 2026-11-27 and 2026-11-28);
       # as parts, in pull-request job 140965312130 (2026-11-28), each took 14.3 to 59.0 s, and all
       # fourteen 128.4 CPU-seconds; the parts are queued longest first by those walls. The pool counts
-      # each entry as one slot however many cores it uses, so the block is queued right after the
-      # cluster parts, its parts taking each slot a cluster part frees, and the minter parts, the
-      # CPU-heavy daemon-release-gate (about 1.1 cores) and legacy-subjects-gate start after it.
+      # each entry as one slot however many cores it uses, so the block is queued after the
+      # cluster parts and the parity fuzz, its parts taking each slot a cluster part frees, and
+      # the minter parts, the CPU-heavy daemon-release-gate (about 1.1 cores) and
+      # legacy-subjects-gate start after it.
       # Queued longest first, all of these before the block (the minters then one entry of about 2.2
       # cores), the job asked for more cores than the runner has: two parts took 97.0 and 64.7 s and
       # the job 756 s (job 140971945901, 2026-11-28).

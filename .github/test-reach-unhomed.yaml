@@ -154,8 +154,6 @@ unhomed:
     row: "test-value-md 5.12 smoke-delivery.sh (devbox-tests-md section 5): delete; INFRA-5797"
   - finding: "script: packages/pi-envoy/scripts/smoke-registration-stall.sh: smoke-registration-stall.sh"
     row: "test-value-md 5.14 smoke-registration-stall.sh (devbox-tests-md section 5): delete; INFRA-5797"
-  - finding: "script: packages/proof-editor/scripts/parity-fuzz.ts: parity-fuzz.ts"
-    row: "test-value-md 5.8 parity-fuzz.ts (devbox-tests-md section 5): keep, envoy-go-checks on its own files; INFRA-5796"
   - finding: "script: scripts/e2e/behind-entry-fence.sh: behind-entry-fence.sh"
     row: "test-value-md 6.1 behind-entry-fence (devbox-tests-md section 6): delete; INFRA-5797"
   - finding: "script: scripts/e2e/child-adoption.sh: child-adoption.sh"

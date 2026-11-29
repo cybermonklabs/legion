@@ -802,8 +802,13 @@ the scripts, fixtures and compose files beside it, so the filter names that tree
 workspace install the job's Bun step reads and .github/actions/install-helm, the helm the
 cluster suite's render of nats.yaml runs, and .github/actions/install-gotestsum with
 .github/scripts/go-test.sh and go-test.jq, which backend-count.test.sh's runs of
-backend-count.sh go through over its stub go. No step's `run:` starts a go command, so the
-workspace's module files are not on it.
+backend-count.sh go through over its stub go. No step's `run:` starts a go command, so no go
+command's closure is on it.
+The job's parity fuzz step has a filter of its own, parity_fuzz, so it runs only when the proof
+editor's script, the sources it loads, the four markdown patches, the pmdoc package whose test
+binary that script builds or the manifests its two installs read change; the job's own filter
+holds that step's reads too, since a step gate decides nothing in a job that was not selected,
+and that is how packages/envoy/go.mod and the Go files of that binary come to be on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch
 

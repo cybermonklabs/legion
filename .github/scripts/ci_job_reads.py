@@ -2833,6 +2833,93 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # The step that waits for the script harnesses a job queued through .github/scripts/harness-pool.sh
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+# The envoy-go-checks step that fuzzes the proof editor's markdown engine against the unpatched
+# packages, behind a narrow filter of its own (parity_fuzz), so it runs only when a file it reads
+# changes: it is the longest harness of the job when it runs and the one step of it whose script
+# compiles Go. The job's own filter takes this step's reads too, as it takes every step gate's
+# (ci_filter_coverage.gate_read_sets).
+PARITY_FUZZ_JOB = "envoy-go-checks"
+PARITY_FUZZ_STEP = "Parity fuzz of the proof editor's markdown patches and nesting bound"
+PROOF_EDITOR = "packages/proof-editor"
+PARITY_FUZZ_SCRIPT = f"{PROOF_EDITOR}/scripts/parity-fuzz.ts"
+# The patch of each of the four packages the fuzz holds this workspace to and the oracle against
+# (`packages/proof-editor/scripts/parity-fuzz.ts#packages`).
+PARITY_FUZZ_PATCHES = (
+    "patches/micromark@4.0.2.patch",
+    "patches/micromark-core-commonmark@2.0.3.patch",
+    "patches/micromark-extension-gfm-footnote@2.1.0.patch",
+    "patches/mdast-util-from-markdown@2.0.3.patch",
+)
+PMDOC = f"{ENVOY}/internal/dispatch/pmdoc"
+# Every first-party package but pmdoc's own that pmdoc's test binary compiles, as
+# `cd packages/envoy/internal/dispatch/pmdoc && GOWORK=off go list -deps -test .` names it;
+# pmdoc and pmdoc/heavybodies stand under the pmdoc glob below. A package's own test files are
+# no part of that binary, so each one is read as its non-test .go files.
+PARITY_FUZZ_PMDOC_PACKAGES = (
+    "httpoutage",
+    "internal/cipher/oauthwire",
+    "internal/contracts",
+    "internal/cputest",
+    "internal/dispatch/bytelru",
+    "internal/dispatch/docs/crafted",
+    "internal/dispatch/docs/docstest",
+    "internal/dispatch/model",
+    "internal/dispatch/text",
+    "internal/fold",
+    "internal/id",
+    "internal/stacktest",
+    "internal/testcleanup",
+    "internal/testwait",
+    "internal/weborigin",
+    "listenerwire",
+)
+
+
+def parity_fuzz_reads():
+    """What the parity fuzz step reads: the script, the three sources of packages/proof-editor it
+    loads, the CommonMark examples committed beside it, the four patches, the pmdoc package whose
+    test binary it builds and the first-party packages that binary compiles, and the manifests
+    the two installs read. The step starts no go command of its own: its script does, inside the
+    pmdoc directory and with GOWORK=off, so the closure is named here rather than reduced."""
+    step = at(PARITY_FUZZ_JOB, PARITY_FUZZ_STEP)
+    builds = (f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#refusedByGo` builds the "
+              "pmdoc test binary and runs TestDifferentialDump out of it")
+    return reads(
+        (PARITY_FUZZ_SCRIPT, f"{step} runs it"),
+        (f"{PROOF_EDITOR}/scripts/commonmark-spec-0.31.2.json",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#specPath` reads the committed CommonMark examples, "
+         "the first family of documents the fuzz puts through both trees"),
+        (f"{PROOF_EDITOR}/src/block-nesting.ts",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#boundBlockNesting` is imported from it, "
+         "and installing that bound is the second half of the run"),
+        (f"{PROOF_EDITOR}/src/directive-container.ts",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#directiveContainerSyntax` is imported from it"),
+        (f"{PROOF_EDITOR}/src/directive-factories.ts",
+         "`packages/proof-editor/src/directive-container.ts#factoryAttributes`, "
+         "`packages/proof-editor/src/directive-container.ts#factoryLabel` and "
+         "`packages/proof-editor/src/directive-container.ts#factoryName` are imported from it"),
+        *[(patch, f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#patchState` holds each package of this "
+                  "workspace to the marker of its patch and each of the oracle's to none of them")
+          for patch in PARITY_FUZZ_PATCHES],
+        (f"{PMDOC}/**",
+         f"{builds}, and `packages/proof-editor/scripts/parity-fuzz.ts#documents` reads this package's corpus, its "
+         "refused corpus and its fixtures as three of the families it compares; the test files are part of the "
+         "binary, so they are on the read too"),
+        *[(path, f"{builds}, which compiles this file")
+          for directory in PARITY_FUZZ_PMDOC_PACKAGES
+          for path in files_but_tests(f"{ENVOY}/{directory}")],
+        (f"{ENVOY}/go.mod", f"{builds}, under this module"),
+        (f"{ENVOY}/go.sum", f"{builds}, under this module"),
+        ("package.json", f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#resolvedVersions` reads the version "
+                         "this workspace resolved for every package the oracle's install then pins, and the root "
+                         "manifest's `package.json#patchedDependencies` is what patched them"),
+        ("bun.lock", f"{step}: the lockfile decides those resolved versions, so the oracle's tree moves with it"),
+        (f"{PROOF_EDITOR}/package.json",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#locate` resolves remark-parse and remark-gfm from "
+         "this package, so its dependencies decide which trees the fuzz compares"),
+    )
+
+
 # The check that no migration a database may have run is edited without its replaces line: a
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
