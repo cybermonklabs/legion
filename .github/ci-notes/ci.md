@@ -2490,6 +2490,29 @@ instead (`tools/quality/internal/census/census.go#Check` counts it as unknown). 
 add its line to .gitattributes and its row to classes.go: the census package's test
 TestRootGitattributesUsesOnlyKnownClassesAndEveryClass holds the two to each other.
 
+The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
+severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
+with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
+adds or changes: `git diff --no-renames --diff-filter=d` from the event's base commit to the
+checked-out commit, through the pathspec `:(attr:quality-class=shell)`. When the change edits
+.gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class file instead,
+because a reclassified file or a new ShellCheck then reaches files the diff does not list.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds
+no error, the changed files are the whole set that can hold a new one. On a pull request the base
+is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only adds
+files to the set, never removes one. `!cancelled()` lets the step report beside a failed census
+step or any earlier failed step. When the `shell` class lists no tracked file, the step prints
+UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census step,
+since every path still has a value, and would leave this step nothing to read and a pass. A typo
+in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
+class value. A dispatched run of main skips the step, as it skips the daemon API contract step
+of the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change
+has merged, and no base is there to compare with. xargs runs four `docker run` at a time, 32
+files each. It exits 123 when any run exits non-zero, which a ShellCheck error and a `docker run`
+that cannot start its container (status 125) both do, 125 when a run is killed, and 127 when it
+cannot start docker at all; each fails the step. With no changed `shell` file, xargs runs nothing
+and exits 0.
+
 ## Why every Biome step prints every warning and error
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries
