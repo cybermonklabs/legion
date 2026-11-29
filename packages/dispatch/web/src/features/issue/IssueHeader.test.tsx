@@ -332,6 +332,59 @@ test.each([
   }
 });
 
+// The same close as Save's, by the reader's Escape or Cancel: the editor goes, and the focus goes
+// back to the button that opened it rather than to the page body (WAI-ARIA Authoring Practices,
+// the dialog pattern's "Keyboard Interaction", which the spec's R2 names for Save).
+test.each([
+  {
+    title: "Escape in the route editor gives the focus to the route button once the editor closes",
+    opener: "Messages default to no route",
+    field: "Message route",
+    cancel: false,
+  },
+  {
+    title: "Cancel of the route editor gives the focus to the route button once the editor closes",
+    opener: "Messages default to no route",
+    field: "Message route",
+    cancel: true,
+  },
+  {
+    title:
+      "Escape in the parent editor gives the focus to the parent button once the editor closes",
+    opener: "None, set parent issue",
+    field: "Parent",
+    cancel: false,
+  },
+  {
+    title:
+      "Cancel of the parent editor gives the focus to the parent button once the editor closes",
+    opener: "None, set parent issue",
+    field: "Parent",
+    cancel: true,
+  },
+])("$title", async ({ opener, field, cancel }) => {
+  const view = renderHeldPatch();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const details = view.q.getByRole("button", { name: "Details" });
+    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
+    act(() => view.q.getByRole("button", { name: opener }).focus());
+    await view.user.keyboard("{Enter}");
+    const box = view.q.getByRole("textbox", { name: field });
+    expect(box).toHaveFocus();
+    if (cancel) act(() => view.q.getByRole("button", { name: "Cancel" }).focus());
+    await view.user.keyboard(cancel ? "{Enter}" : "{Escape}");
+
+    expect(box).not.toBeInTheDocument();
+    const next = view.q.getByRole("button", { name: opener });
+    expect(focusedName(next, opener)).toBe(opener);
+    expect(view.patch).not.toHaveBeenCalled();
+  } finally {
+    stopFocusFixup();
+    await view.finish();
+  }
+});
+
 // The pin's answer went into the cache under a read of the viewer's state asked while the PUT was
 // out, and that read's answer, of the state from before Dispatch took the pin, landed over it: the
 // issue read as unpinned again wherever the state was next drawn. Nothing reads the state here,
