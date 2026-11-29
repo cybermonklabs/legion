@@ -537,14 +537,20 @@ decided that settles the write, such as a 4xx with its code where no attempt may
 prints that refusal and none of those words: the write did not take effect. Reads, the `PUT` of
 `dispatch follow`, the `PUT` and `DELETE` of `dispatch project-update`, the `DELETE` of
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment` and `dispatch delete-message`, carry no key. Each goes once, and again
-only where Dispatch did nothing with it: once more after Dispatch calls the token it presented
-dead, and on an old build's "no route" during a rolling release. Such a `PUT` or `DELETE` may or
+`dispatch delete-comment` and `dispatch delete-message`, carry no key. Each is sent again after
+`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
+`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
+passes, at most three sends within the command's deadline. Otherwise each goes again only where
+Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
+old build's "no route" during a rolling release. Such a `PUT` or `DELETE` may or
 may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
 before retrying it.
-`dispatch api`'s request, a write too, carries no key either: it goes once, and once more only after
+`dispatch api`'s request, a write too, carries no key either: it is sent again after
+`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
+`GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
+passes, at most three sends within the command's deadline, and otherwise once more only after
 Dispatch calls the token it presented dead. Its write (any method but `GET`) may or may not have
 taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
