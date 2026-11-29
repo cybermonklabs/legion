@@ -1613,6 +1613,21 @@ def hold_agent_harness_pane_tests():
 
 hold_agent_harness_pane_tests()
 
+# ci.yaml's agent-harness job, whose steps are composite actions: the installs, which write the
+# job's environment (AGENT_HARNESS_INSTALL), and every other step of each leg (AGENT_HARNESS_ACTION).
+# The pane-drivers leg runs the three tests above by name in one go test, on a line of its own,
+# which .github/ci-gates/agent-harness.py pins as AGENT_HARNESS_PANE_SCRIPT builds it here from
+# AGENT_HARNESS_PANE_TESTS, the list the daemon-go race step's -skip is built from too
+# (DAEMON_RACE_SKIP), so the run and the skip cannot come to name different tests. The 20-minute
+# -timeout is under the leg's timeout-minutes of 40 with the leg's installs beside it
+# (.github/ci-notes/ci.md#the-agent-harness-job-and-its-legs).
+AGENT_HARNESS_JOB = "agent-harness"
+AGENT_HARNESS_ACTION = ".github/actions/agent-harness/action.yml"
+AGENT_HARNESS_INSTALL = ".github/actions/agent-harness/install/action.yml"
+AGENT_HARNESS_PANE_STEP = "Run the pane drivers on the pinned Oh My Pi"
+AGENT_HARNESS_PANE_SCRIPT = under_runner(
+    DAEMON, f"go test -count=1 -timeout 20m -run {names_pattern(AGENT_HARNESS_PANE_TESTS)} ./{AGENT_HARNESS_PANE_PACKAGE}/")
+
 
 # ---------------------------------------------------------------- the step-models chain
 # Two tests of internal/daemon carry the e2e build tag. They drive both real harnesses behind the

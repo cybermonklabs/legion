@@ -2016,8 +2016,9 @@ What that gives, with each job's 90th percentile in minutes:
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4, step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes) and daemon-live (10.0 at most over four runs, held for its filter's reach:
-  #the-daemon-live-job);
+  40 minutes), daemon-live (10.0 at most over four runs, held for its filter's reach:
+  #the-daemon-live-job) and agent-harness (held for the same reach:
+  #the-agent-harness-job-and-its-legs);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -2201,8 +2202,8 @@ cache, at the version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite, as `full-ci` turns on all of
-them. `<output>` is one of the seventeen outputs the `full-ci` term gates. The label turns that
-output on where its paths matched. The seventeen are `daemon_go_tests`, `daemon_live`,
+them. `<output>` is one of the eighteen outputs the `full-ci` term gates. The label turns that
+output on where its paths matched. The eighteen are `agent_harness`, `daemon_go_tests`, `daemon_live`,
 `dispatch_browser`, `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`,
 `envoy_go`, `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
@@ -2230,7 +2231,7 @@ to start a run at a head that must not move, and when to take it off are the lab
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output and leaves every other one as an unlabelled pull request has it. `full-ci` still
-turns all seventeen on, and the paths term still holds under both. A label naming no such output
+turns all eighteen on, and the paths term still holds under both. A label naming no such output
 turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
@@ -3036,6 +3037,93 @@ takes that test's own time again. A failed or cancelled run uploads LEGION_TEST_
 the artifact daemon-live-daemon-live-logs: a directory per test, with the daemon's log at debug and
 Dispatch's and the listener's where the test starts them (internal/daemon's liveLogDir). Its go
 test events are the artifact every Go job keeps (docs/testing.md#which-tests-a-ci-job-ran).
+
+## The agent-harness job and its legs
+
+The tests and scripts that run the pinned agent hosts, Oh My Pi, Claude Code and the Codex CLI,
+against model stand-ins of their own, which no job ci-ok needs ran before (dispatch://INFRA-5797).
+The job is written in ci.yaml itself, as daemon-live is (#the-daemon-live-job), and runs one
+runner per leg of its matrix, each named `agent-harness / <leg>`, with `fail-fast: false`, so a
+failed leg stops no other. Each leg runs its checkout and its ci-ok report, YAML anchors of
+daemon-live's two steps; .github/actions/ci-postgres, which starts the leg's Postgres and reads its
+settings back;
+.github/actions/agent-harness/install, a step of its own because each host install writes the
+job's environment (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_CODEX), which the steps after
+it read; and .github/actions/agent-harness, which holds every other step of each leg and says why
+each is there.
+
+- pane-drivers runs the three tests of internal/daemon that drive real Oh My Pi panes, the busy
+  relaunch, the claim compaction and the provider-error retry (.github/scripts/ci_job_reads.py's
+  AGENT_HARNESS_PANE_TESTS), by name in one `go test` under .github/scripts/go-test.sh. Each
+  boots the whole daemon over the leg's Postgres and the package's test NATS server, builds
+  `legion` and packs both Oh My Pi plugins from this checkout. The daemon-go race step, which
+  runs their package, skips them by name, its `-skip` built from the same list, and
+  ci_job_reads.py refuses at import a name the package no longer declares and a second test in one
+  of their files (hold_agent_harness_pane_tests). The leg needs the NATS image of
+  internal/testnats, pulled first, jj, which the daemon refuses to start without, Oh My Pi, Bun
+  and the frozen install, and gotestsum.
+- tmux-scripts runs scripts/e2e/clean-session-stop-tmux.sh: a role whose agent is killed under
+  its worker shim reads gone to the listener within ten seconds, in the panes of the daemon's own
+  tmux server. It needs tmux, psql, jj, Oh My Pi and Bun.
+- session-scripts runs scripts/e2e/envoy-session-delivery.sh, every Envoy event reaching an Oh My
+  Pi and a Claude Code session once across a fault of each part of the stack, and then its two
+  forms against the base of the change, the commit .github/scripts/fetch-compared-base.sh resolves
+  and fetches: --plugins-from, this checkout's hub with the base's plugins, and
+  --resume-plugins-from with --disruptions a, sessions that start on the base's plugins and resume
+  on this checkout's. Each runs whether or not the one before it failed. It needs socat, whose
+  ACCEPT-FD the script's NATS proxies serve on, psql, Oh My Pi, Claude Code and Bun.
+- nats-callout-sessions runs scripts/e2e/nats-callout-sessions.sh: an Oh My Pi, a Claude Code and
+  two Codex CLI sessions, each the pinned host with this checkout's plugin, join their own
+  channels on packages/envoy/scripts/dev-stack.sh --callout with their own broker tokens, and a
+  probe run in one session's environment is refused another's channel. It needs tmux, psql, Oh My
+  Pi, Claude Code, the Codex CLI at .codex-pin (.github/actions/install-codex) and Bun.
+
+Each test and script refuses on GitHub Actions without a host it runs (testprereq.Require in the
+Go tests, each script's prerequisites check), and each host comes from its pin: .omp-pin,
+.claude-code-pin and .codex-pin. Every leg runs on its own Postgres, the pgvector image
+daemon-go's legs run, at LEGION_TEST_PG_DSN. No test or script reads a model key or reaches
+GitHub; session-scripts' fetch of the base is a step of its own before the two forms that read it.
+
+There are four legs, not fewer. The source branch (cybermonklabs/legion#4397) measured the pane
+drivers' tests at 2.90, 1.83 and 2.38 minutes, envoy-session-delivery.sh at 4.03 minutes, which
+session-scripts runs three times, nats-callout-sessions.sh's leg at 4.62 minutes, and
+clean-session-stop-tmux.sh at 0.39 minutes (dispatch://INFRA-3411's test-value table). The
+clean stop would fit beside the Codex sessions under the 18 minutes a leg may take, but each of
+the three scripts names in its own header the leg that runs it, and a leg of its own keeps one
+script's failure off the other's check run.
+
+Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, and
+what the legs read beyond it, declared on .github/ci-gates/agent-harness.py: the pane drivers'
+`legion` build and their two plugin packs, keyed on their names rather than //ci: lines of their
+files for the reason #the-daemon-live-job gives; each script, the files of scripts/e2e/lib it
+sources, runs or starts under bun, and the go builds it starts, dev-stack.sh's among them, with
+that script's libraries; the claude-envoy build; the frozen install;
+.agents/plugins/marketplace.json, which the Codex plugin is installed from; and the three pins with
+their install actions. So a change to packages/daemon, packages/envoy, a package the plugins are
+built from (pi-envoy, pi-legion, pi-shared, contracts, envoy-client, cipher-client,
+test-fixtures, claude-envoy), skills, patches, a pin, .bun-version or one of those scripts selects
+it, where the job reads the file changed.
+
+It is held to the merge queue as daemon-live is
+(#how-a-slow-suite-is-held-back-on-a-pull-request): `agent_harness` is true in a merge group
+whose diff its filter selects, and on a pull request only under `full-ci` or
+`lane:agent_harness`, which .github/scripts/ci-router-outputs.test.sh holds. Its filter takes
+packages/daemon and packages/envoy, as daemon-live's does, and its pane-drivers leg alone ran 7.1
+minutes of tests on the source branch, so on every pull request it would set the time of most of
+them, past dispatch://INFRA-3411/spec#b-r10's 9-minute median for an unlabelled run. It is not
+fail-open, for daemon-live's reason.
+
+Its bounds: each leg's timeout-minutes is its matrix entry's `t`, and its JOB_TIMEOUT_MINUTES the
+same expression, which check-workflow-files.sh compares as written. A step's worst case is its
+longest green run plus its own `-timeout`, as daemon-live's says: pane-drivers' go test runs under
+`-timeout 20m`, and its tests' 7.1 minutes on the source branch with the leg's installs come to
+well under the other 20 of the leg's 40. tmux-scripts takes 20 for one 0.39-minute script and
+its builds; session-scripts' 30 and nats-callout-sessions' 25 are the source branch's. A failed
+or cancelled leg uploads $RUNNER_TEMP/agent-harness-logs as the artifact
+agent-harness-<leg>-logs: each script's evidence directory, and the pane drivers' daemon logs, a
+directory per test
+(LEGION_TEST_DAEMON_LOG_DIR). The pane-drivers leg keeps its go test events, the artifact every Go
+job keeps (docs/testing.md#which-tests-a-ci-job-ran).
 
 ## The private-names-port job, and the closure it took off the test filter
 

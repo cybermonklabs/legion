@@ -51,6 +51,7 @@ env:
       "tooling-checks": "tooling_checks",
       "daemon-go": "daemon_go_tests",
       "daemon-live": "daemon_live",
+      "agent-harness": "agent_harness",
       "plugin-pack": "plugin_pack",
       "step-models-chain": "step_models_chain",
       "private-names-port": "private_names_port",
@@ -133,6 +134,7 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-has-an-output-of-its-own
       daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:daemon_go_tests')) && steps.filter.outputs.daemon_go_tests || 'false' }}
       daemon_live: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:daemon_live')) && steps.filter.outputs.daemon_live || 'false' }}
+      agent_harness: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:agent_harness')) && steps.filter.outputs.agent_harness || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-plugin-pack-has-an-output-of-its-own
       plugin_pack: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.plugin_pack }}
       # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
@@ -465,18 +467,41 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-postgres
       - uses: ./.github/actions/daemon-live
         with:
           check-run-id: ${{ job.check_run_id }}
-      - if: always()
+      - &ci-ok-report
+        if: always()
         uses: ./.github/actions/ci-ok-report
         with:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
+
+  # why: .github/ci-notes/ci.md#the-agent-harness-job-and-its-legs
+  agent-harness:
+    needs: changes
+    if: needs.changes.outputs.agent_harness == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    name: agent-harness / ${{ matrix.leg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.t }}
+    env:
+      JOB_TIMEOUT_MINUTES: ${{ matrix.t }}
+    permissions: *report
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{leg: pane-drivers, t: 40}, {leg: tmux-scripts, t: 20}, {leg: session-scripts, t: 30}, {leg: nats-callout-sessions, t: 25}]
+    steps:
+      - *checkout
+      - uses: ./.github/actions/ci-postgres
+      - {uses: ./.github/actions/agent-harness/install, with: {leg: '${{ matrix.leg }}'}}
+      - {uses: ./.github/actions/agent-harness, with: {leg: '${{ matrix.leg }}', check-run-id: '${{ job.check_run_id }}'}}
+      - *ci-ok-report
 
   # why: .github/ci-notes/ci.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
   plugin-pack:
@@ -990,6 +1015,7 @@ jobs:
       - tooling-checks
       - daemon-go
       - daemon-live
+      - agent-harness
       - plugin-pack
       - step-models-chain
       - private-names-port

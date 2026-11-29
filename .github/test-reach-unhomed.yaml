@@ -88,8 +88,6 @@ unhomed:
     row: "test-value-md 7.16 codex-real.test.ts: keep, claude-envoy; INFRA-5796"
   - finding: "variable: packages/daemon/internal/api/claims_owed_tree_size_test.go: LEGION_OWED_TIMING"
     row: "test-value-md 9.21 TestClaimOwedTimingOnAChainOf1024Issues: tool, a Benchmark function in a file of its own; INFRA-5797"
-  - finding: "variable: packages/daemon/internal/daemon/live_agent_proof_test.go: LEGION_TEST_OMP"
-    row: "test-value-md 1.2, 1.3 and 1.21, the pane drivers busy-relaunch, claim-compaction and provider-error-retry (devbox-tests-md section 1): keep, agent-harness; INFRA-5797"
   - finding: "variable: packages/daemon/internal/intake/drain_test.go: LEGION_TEST_DRAIN_MEASURE"
     row: "test-value-md 3.14 the drain bound of TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent (devbox-tests-md section 3): keep, daemon-go with LEGION_TEST_DRAIN_MEASURE set; INFRA-5797"
   - finding: "variable: packages/daemon/internal/launcher/memoryguard_live_test.go: LEGION_MEMORY_GUARD_LIVE"
