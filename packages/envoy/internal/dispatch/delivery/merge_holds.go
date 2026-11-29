@@ -27,7 +27,8 @@ import (
 // commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
-// row, which says whether the reconcile will still offer it (ListStalePullRequestHeads).
+// row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
 type MergedPullRequest struct {
 	Repo            string
 	Number          int

@@ -189,25 +189,27 @@ type DispatchArgs struct {
 	// optional in the schema while the resolver is what requires it: a generated Go SDK emits a
 	// nil check in its constructor for every required input whose type can be nil, so a
 	// cluster-only consumer, which sets none of these, could not call the component at all while
-	// they stayed required. With clusterOnly off, three of the thirteen — the digest-pinned images
+	// they stayed required. With clusterOnly off, three of the fourteen — the digest-pinned images
 	// envoyImage and cloudSqlProxyImage, and natsUrl — every deployment sets, and
 	// newDispatchSettings refuses each one missing by name, in the wording it always used; of
 	// natsSeedSecret and natsAudience, the pods' NATS credential, every deployment sets exactly one,
 	// and natsSeedSecret is refused missing by name while natsAudience is unset too
-	// (refuseDispatchNATSCredential). The other eight are two groups, each set whole or left
+	// (refuseDispatchNATSCredential). The other nine are two groups, each set whole or left
 	// wholly unset: the tailnet group (dispatchTailnetInputs), which builds the front door and
-	// serves Dispatch at its tailnet name, and the sign-in group (dispatchSignInInputs), which runs
-	// people's browser sign-in.
+	// serves Dispatch at its tailnet name, and whose credential is exactly one of tailnetAuthKey
+	// and tailnetIdentity, a stored key or a federated identity; and the sign-in group
+	// (dispatchSignInInputs), which runs people's browser sign-in.
 	// Both unset, with publicOrigin unset too, is the sandbox, which the resolver accepts; the
 	// tailnet group set with the sign-in group unset is a tailnet Dispatch that runs no browser
 	// sign-in, which it accepts too. A sign-in input sent with the tailnet group and publicOrigin
 	// unset is refused for being sent at all (refuseDispatchSandbox). Otherwise a group set in
 	// part is refused by the per-input refusal it always gave, trailing one clause naming every
 	// input of that group still unset (dispatchGroupClause). With clusterOnly on the resolver
-	// refuses each of the thirteen that is set.
-	TailnetDnsName string             `pulumi:"tailnetDnsName,optional"`
-	Tags           []string           `pulumi:"tags,optional"`
-	TailnetAuthKey pulumi.StringInput `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	// refuses each of the fourteen that is set.
+	TailnetDnsName  string               `pulumi:"tailnetDnsName,optional"`
+	Tags            []string             `pulumi:"tags,optional"`
+	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
 	EnvoyImage         string `pulumi:"envoyImage,optional"`
 	TailscaleImage     string `pulumi:"tailscaleImage,optional"`
@@ -775,6 +777,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return value.input, true
 		}
 	}
+	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
+		if bus.HoldsSeed(f.value) {
+			return f.path, true
+		}
+	}
 	for i, tag := range args.Tags {
 		if bus.HoldsSeed(tag) {
 			return fmt.Sprintf("tags[%d]", i), true
@@ -1267,19 +1274,32 @@ type dispatchInput struct {
 
 // dispatchTailnetInputs is the tailnet group: every input that exists only because Dispatch has a
 // front door on a tailnet, from the name it is served at to the images its pods run. A consumer
-// sets all five, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where no
-// front door is built and the app is reached inside its cluster alone. Each row's set-predicate is
-// written here and nowhere else, dispatchClusterOnlyRefusals taking the group from here, so the
-// resolver's mode, the refusals of a half-set group and clusterOnly's can never read an input two
-// ways. The rows are in the order a refusal names them in (dispatchGroupClause).
-func dispatchTailnetInputs(args *DispatchArgs) []dispatchInput {
-	return []dispatchInput{
-		{"tailnetDnsName", args.TailnetDnsName != ""},
-		{"tags", len(args.Tags) > 0},
-		{"tailnetAuthKey", args.TailnetAuthKey != nil},
-		{"tailscaleImage", args.TailscaleImage != ""},
-		{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+// sets all of them, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where
+// no front door is built and the app is reached inside its cluster alone; of the credential the
+// front door's nodes join with, it sets exactly one, tailnetAuthKey or tailnetIdentity, so the
+// group counts the two as one row, "tailnetAuthKey or tailnetIdentity", set when either is. With
+// clusterOnly, which refuses each of the two by its own name, they are two rows. Each row's
+// set-predicate is written here and nowhere else, dispatchClusterOnlyRefusals taking the group
+// from here, so the resolver's mode, the refusals of a half-set group and clusterOnly's can never
+// read an input two ways. The rows are in the order a refusal names them in (dispatchGroupClause).
+func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput {
+	inputs := make([]dispatchInput, 0, 6)
+	inputs = append(inputs,
+		dispatchInput{"tailnetDnsName", args.TailnetDnsName != ""},
+		dispatchInput{"tags", len(args.Tags) > 0},
+	)
+	if clusterOnly {
+		inputs = append(inputs,
+			dispatchInput{"tailnetAuthKey", args.TailnetAuthKey != nil},
+			dispatchInput{"tailnetIdentity", args.TailnetIdentity != nil},
+		)
+	} else {
+		inputs = append(inputs, dispatchInput{"tailnetAuthKey or tailnetIdentity", args.TailnetAuthKey != nil || args.TailnetIdentity != nil})
 	}
+	return append(inputs,
+		dispatchInput{"tailscaleImage", args.TailscaleImage != ""},
+		dispatchInput{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+	)
 }
 
 // dispatchSignInInputs is the sign-in group: the Google client Dispatch hands a browser to, and
@@ -1316,12 +1336,12 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 // true is the only value that leaves the cluster this mode makes a subnetwork. existingCluster and
 // existingDatabaseInstance are among the refused: one names the cluster Dispatch runs in and the
 // other the database instance it uses, and clusterOnly runs no Dispatch, always makes its own
-// cluster and uses no database. The eight inputs of the two groups and the four database inputs
-// come from their own definitions (dispatchTailnetInputs, dispatchSignInInputs and
-// dispatchDatabaseInputs), so an input any of them gains is refused here without being written
-// down a second time.
+// cluster and uses no database. The nine inputs of the two groups, the tailnet group's two
+// credentials each by its own name, and the four database inputs come from their own definitions
+// (dispatchTailnetInputs, dispatchSignInInputs and dispatchDatabaseInputs), so an input any of
+// them gains is refused here without being written down a second time.
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
-	return slices.Concat(dispatchTailnetInputs(args), dispatchSignInInputs(args), []dispatchInput{
+	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"outsideOrigin", args.OutsideOrigin != ""},
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
@@ -1444,11 +1464,12 @@ func refuseDispatchInputsWithout(endpoint, reason string, inputs []dispatchInput
 
 // refuseDispatchTailnetGroup judges the tailnet group alone: the tailnet name Dispatch is served
 // at, the tags its front-door nodes carry, the two images those pods run, held to the digest rule
-// the app's own images are held to, and the key the nodes join the tailnet with. It runs only
-// while that group is set, so the sandbox, which sets none of it, reaches none of these checks,
-// and every refusal trails clause, which names every tailnet input still unset
-// (dispatchGroupClause): a group set in part is refused for the first input that is wrong and
-// told the whole shortfall at once.
+// the app's own images are held to, and the credential the nodes join the tailnet with, exactly
+// one of tailnetAuthKey and tailnetIdentity. It runs only while that group is set, so the sandbox,
+// which sets none of it, reaches none of these checks, and every refusal trails clause, which
+// names every tailnet input still unset (dispatchGroupClause): a group set in part is refused for
+// the first input that is wrong and told the whole shortfall at once. The identity's fields are
+// judged last (checkTailnetIdentity), once the rest of the group is whole and clause is empty.
 func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 	if !tailnetDNSNameRule.MatchString(args.TailnetDnsName) {
 		return core.InputErrorf("tailnetDnsName", "tailnetDnsName %q must match %s%s", args.TailnetDnsName, tailnetDNSNameRule, clause)
@@ -1469,10 +1490,13 @@ func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 			return core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>%s", image.field, image.ref, clause)
 		}
 	}
-	if args.TailnetAuthKey == nil {
-		return core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is required%s", clause)
+	switch {
+	case args.TailnetAuthKey == nil && args.TailnetIdentity == nil:
+		return core.InputErrorf("tailnetAuthKey", "one of tailnetAuthKey or tailnetIdentity is required%s", clause)
+	case args.TailnetAuthKey != nil && args.TailnetIdentity != nil:
+		return core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be set%s", clause)
 	}
-	return nil
+	return checkTailnetIdentity(args.TailnetIdentity)
 }
 
 const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs an https origin, the tailnet inputs' or publicOrigin: without either Dispatch is reached at an in-cluster http:// address, which no OAuth provider takes as a redirect origin, so no browser could sign in; unset %s, or set the tailnet inputs or publicOrigin"
@@ -2041,7 +2065,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// first, so a sign-in input sent beside it is refused for being sent at all; it takes
 	// signInDomain alone of the sign-in group and runs no Google sign-in, so the group is off
 	// beside it.
-	tailnetGroup, signInGroup := dispatchTailnetInputs(args), dispatchSignInInputs(args)
+	tailnetGroup, signInGroup := dispatchTailnetInputs(args, false), dispatchSignInInputs(args)
 	frontDoor, signInOn := dispatchGroupSet(tailnetGroup), dispatchGroupSet(signInGroup)
 	if args.IapAudience != nil {
 		if err := refuseDispatchIAP(args); err != nil {
