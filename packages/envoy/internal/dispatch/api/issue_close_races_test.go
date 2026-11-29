@@ -569,13 +569,11 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	awaitSettled(t, database, spec)
 }
 
-// awaitRequests releases start, then waits for requests to answer. clocks are the fake clocks of
-// the document services under test: while the requests run, the wait moves each one to its
-// earliest deadline within reach after each read, so a settlement a request's write arms runs
-// beside the other request, as on the real clock, and it returns only once the requests have
-// answered and no clock has a deadline left within reach (awaitSettledOn). Its one bound is the
-// test binary's deadline (testwait.Until): a deadlock between them fails the test by name, and a
-// pair a loaded machine merely slows still answers.
+// awaitRequests releases start, then waits for requests to answer. It moves clocks, the fake
+// clocks of the document services under test, as awaitSettledOn does. It moves them while the
+// requests run, so a settlement a request's write arms runs beside the other request, as on the
+// real clock. Its one bound is the test binary's deadline (testwait.Until): a deadlock between
+// them fails the test by name, and a pair a loaded machine merely slows still answers.
 func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	answered := make(chan struct{})

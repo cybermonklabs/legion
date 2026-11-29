@@ -99,12 +99,7 @@ func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	// clock, and its issue.updated carries that start (created_at, the transaction's now()). A
 	// stamp at or before the cut would put the reopen inside the read at the cut, which would then
 	// prove nothing about the close's stamp.
-	var reopenedAt time.Time
-	if err := database.Pool.QueryRow(context.Background(), `
-		select created_at from events where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1
-	`, issue.Key).Scan(&reopenedAt); err != nil {
-		t.Fatalf("read the reopen's issue.updated of %s: %v", issue.Key, err)
-	}
+	reopenedAt := latestIssueEventAt(t, database, issue.Key, "issue.updated")
 	if !reopenedAt.After(cut.Time()) {
 		t.Fatalf("the reopen of %s is stamped %s, not later than the cut %s, so the cut is not between the close and the reopen",
 			issue.Key, reopenedAt.UTC().Format(time.RFC3339Nano), cut)

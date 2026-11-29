@@ -9,11 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type askIdentity struct {
@@ -535,13 +531,7 @@ func TestResolveAskRejectsNumberedIDWithClientGuidance(t *testing.T) {
 func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Three decisions", strings.Join([]string{
 		"Context\n",
 		":::ask{#ask-one urgency=\"med\" multiple=\"false\"}\nShip one?\n:::\n",

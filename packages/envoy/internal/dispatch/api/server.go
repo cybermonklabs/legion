@@ -269,7 +269,8 @@ type Deps struct {
 	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
 	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
 	// broadcast's resolution of its recipients (resolveBroadcastSessions,
-	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
+	// broadcastResolveAllowance). The server also stamps an ask's resolution off it
+	// (docs.WriteAskResolutionAt). Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
 	// clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -2675,12 +2676,9 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 
 // clock is the clock the server's timers run on: Deps.Clock, clock.Real() where that is nil, for
 // a server Register builds and for one built directly alike, so no server literal sets a clock.
-// It is also the clock the server stamps the moments it dates itself with, rather than the
-// database: an ask's resolution, whether the ask was resolved, retracted or declined, withdrawn by
-// a close or a repair, or left resolved by a refused restore. A test that judges such a stamp sets
-// Deps.Clock, through clocktest.WithNow where the server's timers must keep running on another
-// clock, so the moment it compares is one it set rather than a bracket of wall-clock reads around
-// the write, and the server reads its stamps and its timers off one clock, as it does in production.
+// It is also the clock the server stamps an ask's resolution with (Deps.Clock), so a test that
+// judges that stamp sets Deps.Clock, through clocktest.WithNow where the timers must keep running
+// on another clock.
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock

@@ -314,17 +314,14 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	}
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
 
-	// The repair stamps each withdrawal off the server's clock (s.clock(), Deps.Clock). Here that
-	// clock's waits run on the real clock and its Now stands a minute after the close, so a
-	// withdrawal stamped at the close, or off the wall clock, fails by name.
+	// The repair stamps each withdrawal off the server's clock (s.clock(), Deps.Clock). Here the
+	// repair runs on a copy of the fixture whose clock's waits run on the real clock and whose Now
+	// stands a minute after the close, so a withdrawal stamped at the close, or off the wall clock,
+	// fails by name.
 	repairedAt := closedAt.Add(time.Minute)
-	deps := f.deps
-	deps.Clock = clocktest.WithNow(clock.Real(), func() time.Time { return repairedAt })
-	s := &server{deps: deps}
-	repair, _, _, err := s.repairIssueAsks(context.Background(), nil, nil)
-	if err != nil {
-		t.Fatalf("repair: %v", err)
-	}
+	stamped := f
+	stamped.deps.Clock = clocktest.WithNow(clock.Real(), func() time.Time { return repairedAt })
+	repair := repairNow(t, stamped)
 	if repair.Withdrawn != len(asks) || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want %d withdrawn and none restored", repair, len(asks))
 	}

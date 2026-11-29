@@ -749,13 +749,7 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, database := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed and reopened twice", closeDecision)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", fake)
 	asks := []string{requireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision"), createSessionAsk(t, handler, issue.Key, "Which region?")}

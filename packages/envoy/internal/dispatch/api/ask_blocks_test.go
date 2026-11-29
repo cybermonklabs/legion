@@ -62,13 +62,7 @@ func TestAnswerBlockAskWritesItsServerStateIntoTheDocument(t *testing.T) {
 func TestSearchAskBlockOptionDescription(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Agent written ask", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -129,13 +123,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 func TestAskBlockWithoutOptionsSettles(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "No-option ask", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -262,13 +250,7 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, database := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Reject malformed ask edit", "Context\n")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -363,10 +345,8 @@ func TestDocumentEditExplainsRenderedQuoteMiss(t *testing.T) {
 }
 
 // awaitIndexedAskBlock polls the inbox until the ask block with blockID on artifactID is
-// indexed, failing the test when settlement never reaches it. clocks are the fake clocks of the
-// document services under test: after each read the wait moves each one to its earliest deadline
-// within reach, and it returns only once none has a deadline left within reach (awaitSettledOn).
-// With no clocks it waits for a settlement on the real timer. Its one bound is the test binary's
+// indexed, failing the test when settlement never reaches it. It moves clocks, the fake clocks of
+// the document services under test, as awaitSettledOn does. Its one bound is the test binary's
 // deadline (testwait.Until): a settlement a loaded machine starts late still ends the wait, and
 // its failure names the block ids the inbox last listed.
 func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string, clocks ...*clocktest.Fake) {
@@ -399,13 +379,7 @@ func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Seeded decisions",
 		"Context\n\n:::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nShip the seeded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?", fake)
@@ -416,13 +390,7 @@ func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
 func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Uploaded decisions", "Before\n")
 	uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor":        sessionActor(),
@@ -443,13 +411,7 @@ func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, database := blockAskHandler(t, fake)
 	spec := "Context\n\n" +
 		":::ask{#rec-answered urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n\n" +
 		":::ask{#rec-resolved urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n\n" +
@@ -536,11 +498,9 @@ func documentTexts(t *testing.T, handler http.Handler, document string) (string,
 }
 
 // awaitDocumentText polls document until its live text and its latest version both hold, failing
-// the test at once when either shows refused (nil refuses nothing). clocks are the fake clocks of
-// the document services under test: after each read the wait moves each one to its earliest
-// deadline within reach, and it returns only once none has a deadline left within reach
-// (awaitSettledOn). With no clocks it waits for a settlement on the real timer. Its one bound is
-// the test binary's deadline (testwait.Until), and its failure prints the two texts it last read.
+// the test at once when either shows refused (nil refuses nothing). It moves clocks, the fake
+// clocks of the document services under test, as awaitSettledOn does. Its one bound is the test
+// binary's deadline (testwait.Until), and its failure prints the two texts it last read.
 func awaitDocumentText(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool, clocks ...*clocktest.Fake) {
 	t.Helper()
 	type texts struct{ live, version string }
@@ -571,13 +531,7 @@ func contains(parts ...string) func(string) bool {
 func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, database := blockAskHandler(t, fake)
 	spec := "Context\n\n" +
 		":::ask{#later-answered urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n\n" +
 		":::ask{#later-resolved urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n"
@@ -638,13 +592,7 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, database := blockAskHandler(t, fake)
 	spec := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Source reworded after its copy", spec)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?", fake)
@@ -706,13 +654,7 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	monday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	tuesday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Tuesday?\n\n- Tuesday: Ship it.\n- No: Later.\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Answered ask reworded by upload", monday)
@@ -762,13 +704,7 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Free-text decision", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -799,10 +735,8 @@ type askBlockEventPayload struct {
 }
 
 // awaitAskBlockEvent polls the issue's events until one of eventType names the ask block
-// blockID, failing the test when settlement never emits it. clocks are the fake clocks of the
-// document services under test: after each read the wait moves each one to its earliest deadline
-// within reach, and it returns only once none has a deadline left within reach (awaitSettledOn).
-// With no clocks it waits for a settlement on the real timer. Its one bound is the test binary's
+// blockID, failing the test when settlement never emits it. It moves clocks, the fake clocks of
+// the document services under test, as awaitSettledOn does. Its one bound is the test binary's
 // deadline (testwait.Until), and its failure prints the event types it last read.
 func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType, blockID string, clocks ...*clocktest.Fake) askBlockEventPayload {
 	t.Helper()
@@ -841,13 +775,7 @@ func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType,
 func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Attributed decision",
 		"Context\n\n:::ask{#seeded urgency=\"med\" multiple=\"false\"}\nSeeded question?\n:::\n")
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded", "Seeded question?", fake)

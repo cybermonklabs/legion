@@ -312,13 +312,7 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask block followers", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-writer"},

@@ -90,13 +90,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	// Each build's document service runs on a fake clock of its own, as each process's timers are
 	// its own, and each wait below moves the clock of the build whose settlement it waits for.
 	thisClock, newerClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	var thisService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		thisService = docs.New(docs.Deps{Store: database, Clock: thisClock})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), thisService) })
-		return thisService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, thisService, thisClock)
+	handler, database := blockAskHandler(t, thisClock)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "region", "Which region goes first?", thisClock)

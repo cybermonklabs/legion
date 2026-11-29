@@ -157,19 +157,14 @@ func documentVersions(t *testing.T, handler http.Handler, artifactID string) []m
 // It publishes the version's event only after releasing them, which makes the event, not the
 // stored version, the signal that settlement has finished.
 //
-// clocks are the fake clocks of the document services under test. With clocks, each read of the
-// wait drains published without blocking, and after it the wait moves each fake to its earliest
-// deadline within reach; it returns once the event has come and no fake has a deadline left
-// within reach (awaitSettledOn). With no clocks it receives on published while the settlement runs
-// on the real timer. The wait's one bound is the test binary's deadline (testwait.Receive, or
-// testwait.Until under awaitSettledOn): a settlement a loaded machine runs late still publishes,
-// and one that never does fails the test by name. A subscription that closes fails it at once.
+// It moves clocks, the fake clocks of the document services under test, as awaitSettledOn does.
+// Each of its reads drains published without blocking. Its one bound is the test binary's
+// deadline (testwait.Until): a settlement a loaded machine runs late still publishes, and one
+// that never does fails the test by name, printing the types of the events read. A subscription
+// that closes fails it at once.
 func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID string, number int, clocks ...*clocktest.Fake) {
 	t.Helper()
 	what := fmt.Sprintf("settlement to publish version %d of %s", number, artifactID)
-	closed := func() {
-		t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
-	}
 	// publishes reports whether event is the artifact.version event of the version waited for.
 	publishes := func(event model.Event) bool {
 		if event.Type != "artifact.version" {
@@ -182,17 +177,6 @@ func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 		}
 		return payload["artifact_id"] == artifactID && version.Number == number
 	}
-	if len(clocks) == 0 {
-		for {
-			event := testwait.Receive(t, what, published)
-			if event.Type == "" {
-				closed()
-			}
-			if publishes(event) {
-				return
-			}
-		}
-	}
 	// The reading names the type of every event read so far, which a give-up prints.
 	var read []string
 	found := false
@@ -201,7 +185,7 @@ func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 			select {
 			case event, open := <-published:
 				if !open {
-					closed()
+					t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
 				}
 				read = append(read, event.Type)
 				found = publishes(event)
@@ -886,12 +870,7 @@ func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 			}
 		}(round)
 		proceed <- struct{}{}
-		finished := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(finished)
-		}()
-		testwait.Receive(t, fmt.Sprintf("round %d's block-ask edit and document edit to finish", round), finished)
+		testwait.Returns(t, fmt.Sprintf("round %d's block-ask edit and document edit to finish", round), wg.Wait)
 		join(t)
 	}
 
@@ -1193,15 +1172,7 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{
-			Store: database, Clock: fake, Identity: headerIdentity(database),
-		})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
-		return documentService
-	})
-	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
+	handler, _, documentService := blockAskHandlerWithDocuments(t, fake)
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?", fake)
 	indexed := readBlockAsk(t, handler, askID).Options
 

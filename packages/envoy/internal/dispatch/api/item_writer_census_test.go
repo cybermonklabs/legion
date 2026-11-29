@@ -175,7 +175,7 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/docs/ask_row.go": {
 		"queueAskResolution": "the ask's owner lock, which every caller holds: the route that " +
-			"resolves it (WriteAskResolution) and settlement (lockArtifactOwner)",
+			"resolves it (WriteAskResolutionAt) and settlement (lockArtifactOwner)",
 		"WriteRestoredAsks": "the issue's owner lock, which the reopen holds " +
 			"(api's prepareRestoration, under lockIssue)",
 	},
