@@ -662,75 +662,63 @@ func streamFull(socket *liveSocket) bool {
 	return cap(socket.stream) > 0 && len(socket.stream) == cap(socket.stream)
 }
 
-// servedSpans wraps the server's listener so a test reads, for each connection the server accepts,
-// in the order it accepts them, the server's own end of the socket: the close frame it began to
-// write, whether or not the frame then reached the peer, or, where it wrote none (a page that
-// answered no ping), its close of the connection. A record of the server's own calls holds none of
-// the client's reads or close reply, which a loaded machine stretches, and a close frame a reset
-// kept from the page.
-type servedSpans struct {
+// servedCloseFrames wraps the server's listener so a test reads, for each connection the server
+// accepts, in the order it accepts them, whether the server began to write a close frame on it,
+// whether or not the frame then reached the peer: a record of the server's own writes, which a
+// reset that keeps the frame from the page does not erase.
+type servedCloseFrames struct {
 	mu    sync.Mutex
-	conns []*spannedConn
+	conns []*closeFrameConn
 }
 
-// listen is newLiveSocketRig's listen: every connection the server accepts records its end.
-func (spans *servedSpans) listen(listener net.Listener) net.Listener {
-	return spannedListener{Listener: listener, spans: spans}
+// listen is newLiveSocketRig's listen: every connection the server accepts records its close frame.
+func (frames *servedCloseFrames) listen(listener net.Listener) net.Listener {
+	return closeFrameListener{Listener: listener, frames: frames}
 }
 
 // wroteCloseFrame reports whether the server began to write a close frame on the nth connection it
-// accepted (spannedConn.Write), whether or not the frame then reached the peer.
-func (spans *servedSpans) wroteCloseFrame(n int) bool {
-	spans.mu.Lock()
-	defer spans.mu.Unlock()
-	return n < len(spans.conns) && !spans.conns[n].closeFrame.IsZero()
+// accepted (closeFrameConn.Write), whether or not the frame then reached the peer.
+func (frames *servedCloseFrames) wroteCloseFrame(n int) bool {
+	frames.mu.Lock()
+	defer frames.mu.Unlock()
+	return n < len(frames.conns) && frames.conns[n].closeFrame
 }
 
-type spannedListener struct {
+type closeFrameListener struct {
 	net.Listener
-	spans *servedSpans
+	frames *servedCloseFrames
 }
 
-func (l spannedListener) Accept() (net.Conn, error) {
+func (l closeFrameListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		return conn, err
 	}
-	spanned := &spannedConn{Conn: conn, spans: l.spans}
-	l.spans.mu.Lock()
-	l.spans.conns = append(l.spans.conns, spanned)
-	l.spans.mu.Unlock()
-	return spanned, nil
+	recorded := &closeFrameConn{Conn: conn, frames: l.frames}
+	l.frames.mu.Lock()
+	l.frames.conns = append(l.frames.conns, recorded)
+	l.frames.mu.Unlock()
+	return recorded, nil
 }
 
-// spannedConn is one accepted connection, which records when the server began to write its close
-// frame on it and when it closed it; spans.mu guards the two.
-type spannedConn struct {
+// closeFrameConn is one accepted connection, which records whether the server began to write its
+// close frame on it; frames.mu guards closeFrame.
+type closeFrameConn struct {
 	net.Conn
-	spans              *servedSpans
-	closeFrame, closed time.Time
+	frames     *servedCloseFrames
+	closeFrame bool
 }
 
 // Write records the server's close frame as it starts to write it. gorilla writes a control frame
 // in one Write, its first byte the FIN bit and the opcode; no data frame's write starts with that
 // byte, and a JSON payload written on its own starts with '{'.
-func (c *spannedConn) Write(p []byte) (int, error) {
-	c.record(&c.closeFrame, len(p) > 0 && p[0] == 0x80|gws.CloseMessage)
-	return c.Conn.Write(p)
-}
-
-func (c *spannedConn) Close() error {
-	c.record(&c.closed, true)
-	return c.Conn.Close()
-}
-
-// record stamps moment with now, when ok is set and moment holds no stamp yet.
-func (c *spannedConn) record(moment *time.Time, ok bool) {
-	c.spans.mu.Lock()
-	defer c.spans.mu.Unlock()
-	if ok && moment.IsZero() {
-		*moment = time.Now()
+func (c *closeFrameConn) Write(p []byte) (int, error) {
+	if len(p) > 0 && p[0] == 0x80|gws.CloseMessage {
+		c.frames.mu.Lock()
+		c.closeFrame = true
+		c.frames.mu.Unlock()
 	}
+	return c.Conn.Write(p)
 }
 
 // The delivery hub runs on the server's clock (register's hubClockOf), a fake here that stands
@@ -1314,7 +1302,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 // caller no longer resolves. The page reads that end as the end of the stream, which gorilla
 // reports as a 1006 no frame carried, or as a reset, which gorilla reports with no code. So the row
 // requires each page's read to end on the transport (docstest.ReadEndedOnTransport), and reads
-// whether the server began a close frame off its own writes (servedSpans), which record a frame
+// whether the server began a close frame off its own writes (servedCloseFrames), which record a frame
 // even where a reset after it can keep the frame from the page.
 //
 // The pings run on a fake of the row's own (liveSocketPingClock) and the read deadlines on another
@@ -1325,8 +1313,8 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	pings, deadlines := clocktest.New(start), clocktest.New(start)
-	spans := &servedSpans{}
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, spans.listen)
+	frames := &servedCloseFrames{}
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, frames.listen)
 	heartbeat := rig.served.deps.StreamHeartbeat
 	// Where a page that answers no ping ends with the wrong close, it does so through a race in the
 	// writer, so one silent page would show a regression only in some runs. Eight pages, each racing
@@ -1380,7 +1368,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	// server accepted their connections in their order.
 	rig.sockets(t, 0)
 	for i := range silent {
-		if spans.wroteCloseFrame(i) {
+		if frames.wroteCloseFrame(i) {
 			t.Errorf("the server began to write a close frame on silent page %d's socket, want none: a page that answers no ping loses its socket with no close frame", i)
 		}
 	}
