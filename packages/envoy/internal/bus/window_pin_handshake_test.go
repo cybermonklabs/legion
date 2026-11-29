@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,6 +51,43 @@ func firstSend(t *testing.T, w *window, what string) (err error) {
 	t.Helper()
 	testwait.Returns(t, what, func() { err = w.pinToSend() })
 	return err
+}
+
+// waitsForConnLock reports whether the goroutine numbered id (goroutinetest.ID) waits for nats.go's
+// connection lock now, with the state its trace's header names ("goroutine <id> [<state>]:",
+// without how long it has been in it), which is "" once it has returned. It reads one dump of
+// every goroutine (goroutinetest.Traces), and takes the goroutine for one waiting for that lock
+// when its state is a wait for a sync lock and the first frame below the runtime's and the sync
+// package's own is a method of nats.go's Conn: a Conn's calls hold no other lock of theirs longer
+// than a read or a write of a map (subsMu), so a goroutine that stays there waits for the
+// connection lock (Conn.mu). A row reads it to know that a call waits where nothing but the lock's
+// release, the row's own next action, ends its wait, since neither the bus nor nats.go counts the
+// callers the lock holds back. It reads where the goroutine is, never how long it has been there.
+func waitsForConnLock(id uint64) (state string, waits bool) {
+	header := fmt.Sprintf("goroutine %d [", id)
+	for _, trace := range goroutinetest.Traces() {
+		rest, ok := strings.CutPrefix(trace, header)
+		if !ok {
+			continue
+		}
+		state, _, _ = strings.Cut(rest, "]")
+		state, _, _ = strings.Cut(state, ",")
+		switch state {
+		case "sync.Mutex.Lock", "sync.RWMutex.Lock", "sync.RWMutex.RLock":
+		default:
+			return state, false
+		}
+		for _, frame := range strings.Split(trace, "\n")[1:] {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") || strings.HasPrefix(frame, "sync.") || strings.HasPrefix(frame, "internal/sync.") {
+				continue
+			}
+			// The runtime prints the package path's last element with its dots escaped,
+			// github.com/nats-io/nats%2ego, so the match is on its start and the method's receiver.
+			return state, strings.HasPrefix(frame, "github.com/nats-io/nats") && strings.Contains(frame, ".(*Conn).")
+		}
+		return state, false
+	}
+	return "", false
 }
 
 // A window's pin is not held across a reconnect's handshake. While the hub holds its answer to the
@@ -250,9 +289,6 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	}
 }
 
-// Serial: its negative control reads nats.go's status within 100 ms of the wall clock on every
-// send, which parallel load pushed past (#5217).
-//
 // A window does not take a connection that stays connected for a lost one while a write holds
 // nats.go's connection lock: a slow socket holds it for as long as the write takes, and nothing
 // about the connection has changed. A send and a Probe of a window pinned before the write answer
@@ -260,12 +296,20 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // budget (outbox's probeTimeout, 2 s), as the batch's probe of a connection whose sends failed is,
 // on the client's window clock, which the row never moves, so only the lock decides when it answers.
 //
-// The controls: nats.go's lock is held while the send and the Probe wait (RequireLockHeld), and both
-// answer once the lock is let go. The negative control is a pin that reads nats.go's status within
+// The row makes the send and the Probe, each on a goroutine whose id it notes, and lets the lock go
+// only once both goroutines wait for it (waitsForConnLock): there nothing but the lock's release
+// ends their wait, and neither the window nor nats.go counts the callers the lock holds back.
+//
+// The controls: nats.go's lock is held once both wait for it (RequireLockHeld), and both answer
+// once the lock is let go. The negative control is a pin that reads nats.go's status within
 // 100 ms on every send: it takes the held write for a lost connection, and the send and the Probe
 // answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
-// dropped.
+// dropped. Their goroutines then wait in that read's bound and never for nats.go's lock, and they
+// answer while the write still holds it, which fails the row: the row lets the lock go only once
+// both wait for it, so a loaded machine, which once held such a read past a fixed span of the
+// row's (#5217), only makes that answer come later.
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
 	w := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, w, "control: the window's first send to pin the connection before the held write"); err != nil {
@@ -277,20 +321,34 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 		EventID: fmt.Sprintf("held-write-%d", time.Now().UnixNano()), Source: "dispatch",
 		Topic: "notifications.agent.held-write", DedupeKey: fmt.Sprintf("held.write.%d", time.Now().UnixNano()),
 	}
-	// PublishAsync writes on its caller's goroutine, so the send is made on one of its own.
+	// PublishAsync writes on its caller's goroutine, so the send is made on one of its own. Each
+	// goroutine sends its id first, so the row can read where it waits.
+	sender, prober := make(chan uint64, 1), make(chan uint64, 1)
 	sent := make(chan error, 1)
-	go func() { sent <- <-w.PublishAsync(item) }()
+	go func() {
+		sender <- goroutinetest.ID()
+		sent <- <-w.PublishAsync(item)
+	}()
 	probed := make(chan error, 1)
-	go func() { probed <- w.Probe(2 * time.Second) }()
-	testwait.Span(t, 300*time.Millisecond, "a send or a probe kept waiting for nats.go's connection lock leaves no state to read: neither the window nor nats.go counts the callers the lock holds back, the client does real NATS I/O, which synctest cannot hold, and no later action of the row is ordered behind a call the lock holds")
+	go func() {
+		prober <- goroutinetest.ID()
+		probed <- w.Probe(2 * time.Second)
+	}()
+	sending := testwait.Receive(t, "control: the send's goroutine to start", sender)
+	probing := testwait.Receive(t, "control: the probe's goroutine to start", prober)
+	testwait.Until(t, "the send and the probe to wait for nats.go's connection lock, which the write holds (the reading is their goroutines' states)", func() (string, bool) {
+		select {
+		case err := <-sent:
+			t.Fatalf("the send answered %v while the write held nats.go's lock, want it to wait for the link", err)
+		case err := <-probed:
+			t.Fatalf("the probe answered %v while the write held nats.go's lock, want it to wait for the link", err)
+		default:
+		}
+		sendState, sendWaits := waitsForConnLock(sending)
+		probeState, probeWaits := waitsForConnLock(probing)
+		return fmt.Sprintf("send %q, probe %q", sendState, probeState), sendWaits && probeWaits
+	})
 	testnats.RequireLockHeld(t, conn)
-	select {
-	case err := <-sent:
-		t.Fatalf("the send answered %v while the write held nats.go's lock, want it to wait for the link", err)
-	case err := <-probed:
-		t.Fatalf("the probe answered %v while the write held nats.go's lock, want it to wait for the link", err)
-	default:
-	}
 	thaw()
 	for what, answer := range map[string]<-chan error{"send": sent, "probe": probed} {
 		if err := testwait.Receive(t, "the "+what+" to answer once the lock was let go", answer); err != nil {
