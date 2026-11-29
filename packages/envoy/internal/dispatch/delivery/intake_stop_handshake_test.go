@@ -359,11 +359,13 @@ func (r *stopRow) reconnect(t *testing.T) {
 //     the callback writes once it has read the server's URL under nats.go's lock, until a write
 //     holds that lock; the callback then waits for it as it reads nats.go's reconnect count
 //     (bus.Client.onReconnect, nats.Conn.Stats), with the client's lock free, so a call that takes
-//     the client's lock (bus.Client.Connection) answers meanwhile. Once the handler returns, the
-//     stop's wait for its drain reads the connection within callNATS, and the stop returns once
-//     the row moves the call clock past that read's wait and then the unsubscribe's, while the
-//     write still holds nats.go's lock. The row reads the goroutines it watches by their own ids
-//     (goroutineTrace), so no other test's goroutine reads as one of them.
+//     the client's lock (bus.Client.Connection) answers meanwhile. A call of the client's then takes
+//     the client's lock and keeps it while it waits for nats.go's, as it reads the connection's
+//     status (bus.Client.ResendRefusedCore). Once the handler returns, the stop's wait for its drain
+//     reads the connection within callNATS, where the read waits for the client's lock, and the stop
+//     returns once the row moves the call clock past that read's wait and then the unsubscribe's,
+//     while the write still holds nats.go's lock. The row reads the goroutines it watches by their
+//     own ids (goroutineTrace), so no other test's goroutine reads as one of them.
 //
 // The negative control is the stop as it was (DrainSubscription, the hand-backs and Unsubscribe
 // inside the once with no bound): no StopDelivering answers within the attempt or while the write is
@@ -372,13 +374,17 @@ func (r *stopRow) reconnect(t *testing.T) {
 // answer begun before the stop with no bound, in the fifth to seventh; a hand-back published inline,
 // in the ninth; a wait for the drain that reads nothing of the connection, in the tenth; a stop that
 // sets stopping only after its give-up is armed, in the eleventh, whose woken handler publishes the
-// hand-back the stop withholds; and a reconnect callback that reads nats.go's reconnect count with
-// the client's lock held (bus.Client.onReconnect), in the twelfth, where the client's Connection
-// waits for that lock until the write is let go, and the row fails at the shared wait's give-up,
-// naming that call. A callNATS that waits on the real clock (time.NewTimer) arms no wait on the
-// fake, and fails each subtest that waits for one (passCallWait) by name; one that waits for its
-// call's answer once its wait has fired never returns while the lock is held, and fails each
-// subtest whose stop meets the lock by name (requireAnswered).
+// hand-back the stop withholds; and two in the twelfth: a reconnect callback that reads nats.go's
+// reconnect count with the client's lock held (bus.Client.onReconnect), where the client's
+// Connection waits for that lock until the write is let go, and the row fails at the shared wait's
+// give-up, naming that call; and a drain wait that takes the channel of the client's next
+// connection event outside callNATS (bus.Client.ConnectionChanged), where the stop's own goroutine
+// waits for the client's lock, which ResendRefusedCore holds until the write is let go, and the row
+// fails by name with that goroutine's trace. A callNATS that waits on the real clock
+// (time.NewTimer) arms no wait on the fake, and fails each subtest that waits for one
+// (passCallWait) by name; one that waits for its call's answer once its wait has fired never
+// returns while the lock is held, and fails each subtest whose stop meets the lock by name
+// (requireAnswered).
 func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	t.Run("a drain NATS has not taken", func(t *testing.T) {
@@ -694,6 +700,19 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		// until a write holds nats.go's lock.
 		letDisconnectGoOn()
 		callback := testwait.Receive(t, "the client's reconnect callback to write its line (envoy nats reconnected, control)", reconnecting)
+		// The client's ResendRefusedCore, which the row starts once its Connection has answered,
+		// holds the client's lock until nats.go lets it read the connection's status. Registered
+		// before the write's hold, this runs after the write's release and before the client's
+		// close, and waits for ResendRefusedCore to return.
+		var resent chan error
+		t.Cleanup(func() {
+			if resent == nil {
+				return
+			}
+			if err := testwait.Receive(t, "the client's ResendRefusedCore to return once the write was let go", resent); err != nil {
+				t.Errorf("the client's ResendRefusedCore: %v", err)
+			}
+		})
 		row.hold.HoldWriteLock(t, row.conn)
 		letReconnectGoOn()
 		testwait.Until(t, "the reconnect callback to wait for nats.go's lock as it reads nats.go's reconnect count (bus.Client.onReconnect, nats.Conn.Stats, control)", func() (string, bool) {
@@ -708,10 +727,25 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		if !row.sub.IsValid() {
 			t.Fatal("control: the stop's drain ended before its wait for it began: the drain's watch gave it up at the client's reports of the disconnect and the reconnect")
 		}
+		// A call of the client's takes the client's lock now, and keeps it while it waits for
+		// nats.go's, which the write holds: ResendRefusedCore reads the connection's status with the
+		// client's lock held. It starts only now, since the client's Connection above takes that lock.
+		resent = make(chan error, 1)
+		resendIDs := make(chan uint64, 1)
+		go func() {
+			resendIDs <- goroutinetest.ID()
+			resent <- row.client.ResendRefusedCore()
+		}()
+		resending := testwait.Receive(t, "the client's ResendRefusedCore to start (control)", resendIDs)
+		testwait.Until(t, "the client's ResendRefusedCore to wait for nats.go's lock with the client's lock held, as it reads the connection's status (bus.Client.ResendRefusedCore, nats.Conn.Status, control)", func() (string, bool) {
+			trace := goroutineTrace(resending)
+			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).Status(") && strings.Contains(trace, "envoy/internal/bus.(*Client).ResendRefusedCore(")
+		})
 		// The handler returns, so the stop goes on to its wait for its drain, whose first read of the
-		// connection waits for nats.go's lock inside callNATS, which arms its wait on the call clock.
-		// A read that waited for the client's lock outside callNATS would park the stop's own
-		// goroutine there, with no bound, for as long as whatever holds that lock.
+		// connection waits for the client's lock, which ResendRefusedCore holds, inside callNATS,
+		// which arms its wait on the call clock. A read that took the client's lock outside callNATS
+		// (bus.Client.ConnectionChanged) would park the stop's own goroutine on it, with no bound,
+		// until the write is let go.
 		finishHandler()
 		readAt := row.callClock.Now().Add(callWait(t))
 		testwait.Until(t, "the stop's wait for its drain to read the connection within callNATS, its wait armed on the clock of the intake's calls", func() (string, bool) {
@@ -723,7 +757,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 				t.Fatal("control: the stop returned before its wait for its drain read the connection")
 			}
 			if parkedOnALock(trace) && strings.Contains(trace, "envoy/internal/bus.(*Client).") {
-				t.Fatalf("the stop's wait for its drain waits for the bus client's lock outside callNATS, with no bound: the stop waits past its deadline for as long as whatever holds that lock. The stop's goroutine:\n%s", trace)
+				t.Fatalf("the stop's wait for its drain waits outside callNATS for the client's lock, which the client's ResendRefusedCore holds while it waits for nats.go's: the stop has no bound and waits until the write is let go. The stop's goroutine:\n%s", trace)
 			}
 			return trace, false
 		})
@@ -941,7 +975,7 @@ func (h recordHook) WithGroup(string) slog.Handler      { return h }
 
 // goroutineTrace is the trace of the goroutine whose id goroutinetest.ID gave, from one dump of
 // every goroutine (goroutinetest.Traces), or "" once that goroutine has returned. A row reads the
-// goroutines it started by their ids, which the runtime gives no other goroutine, so another
+// goroutines it watches by their ids, which the runtime gives no other goroutine, so another
 // test's goroutines, parked wherever they are, never read as the row's.
 func goroutineTrace(id uint64) string {
 	header := fmt.Sprintf("goroutine %d ", id)
