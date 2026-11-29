@@ -158,7 +158,16 @@ const SURFACES: readonly Surface[] = [
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
       await expect(row.locator(BODY)).toHaveCount(0);
-      await selectRow(page, seed.asks.byOption.id);
+      // The row's age, as `selectRow` clicks it. The view then draws in place of the list, under
+      // the pointer the click left, and a reference link it draws there - its head's owner link,
+      // or a reference in the card's words - starts its hover card, whose prefetch is a read the
+      // row's own script caused, not the view. So the pointer moves off right after the click,
+      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
+      // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
+      // and stays at the top of the window: the open view fills the window and scrolls in a box
+      // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
+      await row.locator("time").first().click();
+      await page.mouse.move(0, 0);
       return ask(readingView(page), seed.asks.byOption.id);
     },
   },

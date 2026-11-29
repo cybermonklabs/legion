@@ -292,8 +292,10 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 }
 
 // retryLockTimeouts is RetryLockTimeouts' loop for what, named name under the log key key, retried
-// while timedOut says its error is a lock timeout. Its pause runs on l's Clock, so a test moves a
-// fake clock past it once it is armed rather than waiting it out.
+// while timedOut says its error is a lock timeout. Each WARN it writes names the lock_timeout the
+// runner set for the attempt (Pin's, l's timeoutSetting), which a migration that sets its own
+// replaces for its statements. Its pause runs on l's Clock, so a test moves a fake clock past it
+// once it is armed rather than waiting it out.
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
 	for n := 1; ; n++ {
 		err := attempt(ctx)
@@ -301,10 +303,10 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			return err
 		}
 		if n == LockTimeoutAttempts {
-			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; the runner fails", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "reason", err.Error())
+			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; the runner fails", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "lock_timeout", l.timeoutSetting(), "reason", err.Error())
 			return fmt.Errorf("after %d attempts: %w", n, err)
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; the runner tries it again", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "pause", LockTimeoutRetryPause, "reason", err.Error())
+		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; the runner tries it again", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "lock_timeout", l.timeoutSetting(), "pause", LockTimeoutRetryPause, "reason", err.Error())
 		if l.clock().Sleep(ctx, LockTimeoutRetryPause) != nil {
 			return fmt.Errorf("after %d attempts: %w", n, err)
 		}
