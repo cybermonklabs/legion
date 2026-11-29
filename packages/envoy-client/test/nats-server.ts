@@ -11,6 +11,13 @@ const NATS_IMAGE =
   "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
 
 /**
+ * How long the test server waits for client authentication, in seconds.
+ * The 2 s default refused a client under CPU load before the reply-grant scenario began.
+ * No row using these configurations asserts the server's authentication timeout.
+ */
+const NATS_AUTH_TIMEOUT_SECONDS = 30;
+
+/**
  * A NATS server container of its own, uniquely named, with JetStream. A test file makes it at
  * the scope that uses it, starts it in a `beforeAll` and stops it in an `afterAll`, so a start
  * that fails leaves whatever it got to for the `afterAll` to remove, rather than spending its
@@ -87,6 +94,7 @@ export function sessionGrantConfig(options: {
   const subscribe = rules(fixture.subscribe, fixture.subscribe_deny);
   return `jetstream {}
 authorization {
+  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}
   users = [
     { nkey: ${JSON.stringify(requesterKey)} }
     { nkey: ${JSON.stringify(sessionKey)}, permissions: { publish: ${publish}, subscribe: ${subscribe} } }
@@ -209,7 +217,7 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
     directory,
     nkeyUser === undefined
       ? "jetstream {}\n"
-      : `jetstream {}\nauthorization {\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
+      : `jetstream {}\nauthorization {\n  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
   );
 }
 
