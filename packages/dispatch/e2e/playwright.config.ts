@@ -501,6 +501,12 @@ const parallelProjects = [
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
+  // The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
+  // Chromium and WebKit make no stop of a box that holds a control, so dispatch://INFRA-5614's
+  // rows read each such box's stop: `scroll-box-names`' two rows, the sweep that finds every box
+  // that scrolls on each scanned page by its computed style, and the Tab walk over a wide table,
+  // code block and Mermaid preview in a document and in a node's words and a wide code block in
+  // an ask footer. The per-site rows of other files carry the same tag and name this clause.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",
