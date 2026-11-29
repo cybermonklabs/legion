@@ -1084,8 +1084,7 @@ type Clock interface {
 	// is armed here, never for the wait from an earlier read of Now: time that passes between that
 	// read and the arm would put the timer past the moment, and a test's clock, which another
 	// goroutine moves forward without waiting, can move by any amount there. The envoy package has
-	// the same shape in dispatch/api's hubClock (delivery_live_hub.go) and dispatch/delivery's
-	// jobClock (jobs.go).
+	// the same shape in dispatch/api's hubClock (delivery_live_hub.go).
 	At(at time.Time, f func()) Cancel
 	// Sleep waits d, or returns ctx's error once ctx ends first.
 	Sleep(ctx context.Context, d time.Duration) error

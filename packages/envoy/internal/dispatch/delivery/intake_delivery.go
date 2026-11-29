@@ -304,7 +304,7 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 		(*armed)()
 	}
 	d.stopped.Do(func() {
-		draining, answered := callNATS(d, "drain the intake's subscription", func() (*natsgo.Subscription, error) {
+		draining, answered := callNATS(d.tuning, "drain the intake's subscription", func() (*natsgo.Subscription, error) {
 			return d.nats.DrainSubscription(d.sub)
 		})
 		d.mu.Lock()
@@ -351,28 +351,39 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 // out no reconnect attempt, and no stalled write, for a drain nats.go cannot end during it. It reads
 // that as the wait begins, at each connection event of the client (bus.Client.ConnectionChanged: a
 // disconnect, a reconnect in place, a close, a replacement), and drainCheckEvery after each read,
-// since nothing reports a lock a write holds. The deadline and the spacing of the reads run on the
+// since nothing reports a lock a write holds. Each read takes the channel of the client's next
+// connection event in the same call, before it reads the connection, so an event between the read
+// and the wait still wakes the wait. The client hands that channel out under its own lock, which its
+// reconnect callback holds while it waits for nats.go's (bus.Client.onReconnect): taken outside the
+// call, it kept the stop waiting with that callback, past the stop's deadline, for whatever dial or
+// write held nats.go's lock; a read that does not answer for the client's lock gives the wait up as
+// one that does not answer for nats.go's does. The deadline and the spacing of the reads run on the
 // intake's clock (clock), and each read's own wait on the tuning's callClock (callNATS), so a test
 // moves a fake past each rather than waiting it out.
 func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
+	// connReading is one read of the connection: the channel the client closes at its next
+	// connection event, taken first, and whether the connection was connected after it.
+	type connReading struct {
+		changed   <-chan struct{}
+		connected bool
+	}
 	waitedFrom := d.clock.Now()
 	drained := draining.StatusChanged(natsgo.SubscriptionClosed)
 	bound := d.clock.NewTimer(time.Duration(d.tuning.drainWait.Load()))
 	defer bound.Stop()
 	expired := false
 	for {
-		// Taken before the reads, so an event between them and the wait still wakes it.
-		changed := d.nats.ConnectionChanged()
 		if !draining.IsValid() {
 			return
 		}
-		connected, answered := callNATS(d, "read whether NATS is connected while the drain ends", func() (bool, error) {
-			return d.nats.Connected(), nil
+		read, answered := callNATS(d.tuning, "read whether NATS is connected while the drain ends", func() (connReading, error) {
+			changed := d.nats.ConnectionChanged()
+			return connReading{changed, d.nats.Connected()}, nil
 		})
-		lost := !answered || !connected
+		lost := !answered || !read.connected
 		if lost || expired || d.handling.Err() != nil {
 			d.tuning.log.Error("dispatch delivery: the intake's subscription did not finish draining; unsubscribing it", "waited", d.clock.Now().Sub(waitedFrom), "connection_lost", lost)
-			callNATS(d, "unsubscribe the intake's subscription", func() (struct{}, error) {
+			callNATS(d.tuning, "unsubscribe the intake's subscription", func() (struct{}, error) {
 				return struct{}{}, draining.Unsubscribe()
 			})
 			return
@@ -380,7 +391,7 @@ func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 		check := d.clock.NewTimer(drainCheckEvery)
 		select {
 		case <-drained:
-		case <-changed:
+		case <-read.changed:
 		case <-d.handling.Done():
 		case <-bound.C():
 			expired = true
@@ -396,9 +407,9 @@ func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 // which no event of the client or of nats.go reports.
 const drainCheckEvery = 10 * time.Millisecond
 
-// callNATS makes call, one call to NATS named by what, where the stop of delivery d waits for it --
-// a call of the stop's own, or a handler's answer, which the stop waits for (keyedRunner.wait) -- and
-// waits for it at most the intake's callWait (tuning; bus.ConnLockWait, 100 ms, outside tests) on the
+// callNATS makes call, one call to NATS named by what, where an intake's stop waits for it -- a call
+// of the stop's own, or a handler's answer, which the stop waits for (keyedRunner.wait) -- and waits
+// for it at most the intake's callWait (tuning's; bus.ConnLockWait, 100 ms, outside tests) on
 // tuning's callClock: the real one outside tests and in every row that does not assert the give-up,
 // and in a row that does, a fake the row moves past the wait once callNATS has armed it. The wait
 // has a clock of its own, apart from the intake's (clock), so that a row moving the intake's clock
@@ -413,8 +424,7 @@ const drainCheckEvery = 10 * time.Millisecond
 // already closed is how a call that outlived the stop ends when the client closes at shutdown, and
 // is logged as that rather than as an error; a publish refused because the connection is
 // reconnecting (ErrReconnectBufExceeded) is logged at INFO.
-func callNATS[T any](d *intakeDelivery, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
-	tuning := d.tuning
+func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
 	answers := make(chan T, 1)
 	go func() {
 		v, err := call()
@@ -568,7 +578,7 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 	if hook := d.afterHandBackAdmitted.Load(); hook != nil {
 		(*hook)()
 	}
-	callNATS(d, "hand a message back for redelivery", func() (struct{}, error) {
+	callNATS(d.tuning, "hand a message back for redelivery", func() (struct{}, error) {
 		defer func() {
 			written()
 			d.mu.Lock()
@@ -669,7 +679,7 @@ func (d *intakeDelivery) mayHandBack() bool {
 	if !allowed {
 		return false
 	}
-	connected, answered := callNATS(d, "read whether NATS is connected before a hand-back", func() (bool, error) {
+	connected, answered := callNATS(d.tuning, "read whether NATS is connected before a hand-back", func() (bool, error) {
 		return d.nats.Connected(), nil
 	})
 	if answered && connected {
@@ -687,7 +697,7 @@ func (d *intakeDelivery) mayHandBack() bool {
 // it lands, since the message's handling is done; if it then fails, the message stays outstanding
 // for the ack wait. One NATS refused in time is handed back, under handBack's rule.
 func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
-	failed, answered := callNATS(d, "acknowledge message", func() (bool, error) {
+	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
 		err := msg.Ack()
 		return err != nil, err
 	}, "subject", msg.Subject)
