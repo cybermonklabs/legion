@@ -111,7 +111,7 @@ type outbox struct {
 	// Engine.HandOverKept, Engine.CatchUpTheTreesOwed), in the settlement's own transaction. A test
 	// that builds the runner by hand and reaches a hand-over sets it; a hand-over with none fails.
 	engine *workflow.Engine
-	log        *slog.Logger
+	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
