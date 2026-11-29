@@ -409,9 +409,14 @@ func (s *server) recordPendingMessageDelivery(
 	// The issue is locked before the message row and the attempt rows, the order every other
 	// message transaction takes them in, so the two halves of a delivery cannot deadlock
 	// against each other. It is also the receipt owner a supersede below appends against. A
-	// closed issue still takes a delivery, so the lock refuses nothing.
+	// closed issue still takes a delivery, so the lock refuses nothing. Its project_key is read
+	// plainly in the statement after the advisory owner lock (store.LockOwnerAndRead), rather
+	// than inside the message row's FOR NO KEY UPDATE below, so no locking statement names
+	// issues (TestNoForUpdateOnOwnerTables) and the transaction takes no xid before the lock.
+	var project string
 	if message.IssueKey != nil {
-		if _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
+		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*message.IssueKey),
+			`select project_key from issues where key = $1`, []any{*message.IssueKey}, &project); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 	}
@@ -425,13 +430,10 @@ func (s *server) recordPendingMessageDelivery(
 	// so the body the caller read is the body it has, and its row gives the target alone.
 	var target string
 	var deleted bool
-	var project string
 	if message.IssueKey != nil {
 		if err := tx.QueryRow(ctx, `
-			select target, body, edited_at, deleted_at is not null,
-			       (select project_key from issues where key = messages.issue_key)
-			from messages where id = $1 for no key update
-		`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted, &project); err != nil {
+			select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update
+		`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 	} else if err := tx.QueryRow(ctx, `select target from messages where id = $1 for no key update`, message.ID).Scan(&target); err != nil {

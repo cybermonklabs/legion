@@ -268,11 +268,29 @@ func (p *recordingPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 	return answered(p.Publish(item))
 }
 
-// Request takes a role forward to roleHolder's subject under the forward's dedupe key as the
-// stream's acknowledgement of the copy it stored answers it, recording the envelope, whose topic
-// is still the role's.
+// PublishStoredAsync takes a private project's stored publish of item (private.<project>.<item.Topic>)
+// as a window does, recording the envelope, whose topic stays in the public form. Any other stored
+// publish (such as a role keep, which tests that keep roles use keepRecorder or a bus.Client for)
+// still fails through publishOnly.
+func (p *recordingPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
+	if _, inner, ok := contracts.SplitPrivate(subject); !ok || inner != item.Topic {
+		return p.publishOnly.PublishStoredAsync(subject, item, "")
+	}
+	if !bus.StreamCaptures(subject) {
+		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, subject))
+	}
+	return answered(p.Publish(item))
+}
+
+// Request takes a role forward to roleHolder's subject (in public or private form) under the
+// forward's dedupe key as the stream's acknowledgement of the copy it stored answers it, recording
+// the envelope, whose topic is still the role's.
 func (p *recordingPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	if subject != contracts.LegacyAgentSubject(roleHolder) || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+	target := subject
+	if _, inner, ok := contracts.SplitPrivate(target); ok {
+		target = inner
+	}
+	if target != contracts.LegacyAgentSubject(roleHolder) || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
 		return answered(fmt.Errorf("a Request to %q with dedupe key %q is no role forward to %s", subject, item.DedupeKey, roleHolder))
 	}
 	return answered(p.Publish(item))

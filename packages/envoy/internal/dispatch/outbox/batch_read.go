@@ -179,7 +179,7 @@ var readBatchSQL = `
 // reader of the log reads it, coalesce(e.project_key, i.project_key, ar.project_key), over the
 // event's issue i and its document ar: an issue's or a document's event has no project_key of its
 // own. Each read that sends an event or a copy of it joins it (readBatchSQL, fallbackEventsQuery,
-// expiryClaimQuery), each before privateProjectSQL reads p.
+// expiryPrivateProjectsQuery), each before privateProjectSQL reads p.
 const eventProjectJoinSQL = `projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)`
 
 // privateProjectSQL is p's key when that project is closing or private

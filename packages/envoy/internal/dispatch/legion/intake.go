@@ -418,8 +418,7 @@ func (in *Intake) Run(ctx context.Context) {
 // SettingsChanged queues each configured project's starting point (startingPoint) on the project's
 // runner of the durable of its form as the database holds it (configuredForms, durableOfForm): the
 // private durable for a private or closing project, the public durable for every other. A write of
-// a Legion setting wakes it (SettingsChannel), and each take-over of either durable queues it
-// (takenOver).
+// a Legion setting wakes it (SettingsChannel).
 // A message that arrives meanwhile, a message of a store the project's cursor drops included, waits
 // on the runner behind that starting point and is judged against the cursor it leaves. Whether the
 // starting point reads the daemon whole, and when, is the read rule's (startingPoint,
@@ -429,6 +428,14 @@ func (in *Intake) Run(ctx context.Context) {
 // (delivery.HeldDurable.Queue answers false): the process that holds that durable reads the same
 // form, heard the same notification, and queues it there.
 func (in *Intake) SettingsChanged(ctx context.Context) {
+	in.queueStartingPoints(ctx, nil)
+}
+
+// queueStartingPoints reads every configured project's form and queues each project's starting
+// point on its form's durable. Where only is non-nil (a durable's take-over, takenOver), it queues
+// only the projects whose form belongs to only, so taking over both durables at boot or taking
+// over one durable alone queues each project once on the durable that delivers its form.
+func (in *Intake) queueStartingPoints(ctx context.Context, only *formDurable) {
 	forms, err := configuredForms(ctx, in.pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -438,6 +445,9 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 	}
 	for _, form := range forms {
 		project, on := form.project, in.durableOfForm(form.private)
+		if only != nil && on != only {
+			continue
+		}
 		on.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, on, project, true) })
 	}
 }
@@ -488,15 +498,16 @@ func (in *Intake) durableOfForm(private bool) *formDurable {
 // for the owed read is queued (calling), since the delivery before the take-over dropped each call
 // that still waited when it stopped, starts the durable's counts of the messages that wait on each
 // runner again at 0 (waiting), since that delivery handed back each message that still waited, and
-// queues SettingsChanged on the durable's settingsKey runner. The other durable's calls and counts
-// are its own subscription's, which this take-over did not stop. The callback runs on the durable's
-// run loop, which waits for it, so it only queues the settings read and does not make it.
+// queues queueStartingPoints for on's projects on the durable's settingsKey runner. The other
+// durable's calls and counts are its own subscription's, which this take-over did not stop. The
+// callback runs on the durable's run loop, which waits for it, so it only queues the settings read
+// and does not make it.
 func (in *Intake) takenOver(on *formDurable) {
 	in.mu.Lock()
 	clear(on.calling)
 	on.waiting = newWaitingCounts()
 	in.mu.Unlock()
-	on.durable.Queue(settingsKey, in.SettingsChanged)
+	on.durable.Queue(settingsKey, func(ctx context.Context) { in.queueStartingPoints(ctx, on) })
 }
 
 // durableOf is the durable msg arrived on: the private durable for a message in a private project's

@@ -237,10 +237,7 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 // kept for role for the attempt'th time under dedupeKey, which the stream holds at sequence on
 // role's kept lane, the keep and drop times its notice named, how many of the pass's sends of it
 // failed so far (attempt_count), and claim, the next_attempt_at the pass's claim set, which every
-// write of the pass's record is guarded on. private is the event's project when the claim read it
-// closing or private, and "" for a public one (expiryClaimQuery): the copy is kept again, or
-// forwarded, in that project's form as the claim finds it (roleForward.private), as a batch sends
-// an event in the form its own read finds (pendingEvent.private).
+// write of the pass's record is guarded on.
 type expiredCopy struct {
 	eventID   int64
 	role      string
@@ -251,7 +248,6 @@ type expiredCopy struct {
 	droppedAt time.Time
 	failures  int
 	claim     time.Time
-	private   string
 }
 
 // expiryRecord is what the expiry pass came to for one row: outcome when it settled it, failed
@@ -351,6 +347,14 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		failedAttempt(held.failures+1, "expired copy", "event_id", held.eventID, "role", held.role, "keep_attempt", held.attempt)
 		records = append(records, expiryRecord{held: held, failed: true})
 	}
+	privateProjects, err := loadExpiryPrivateProjects(ctx, deps, claimed)
+	if err != nil {
+		slog.Error("dispatch outbox: read the projects of expired copies", "error", err)
+		for _, held := range claimed {
+			fail(held)
+		}
+		return full, false
+	}
 	type sentKeep struct {
 		held    expiredCopy
 		forward *roleForward
@@ -378,7 +382,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := forwardOf(held.role, item, resolution, err, time.Now())
-		forward.settledKeys, forward.keepAttempt, forward.private = item.MentionDedupeKeys, held.attempt+1, held.private
+		forward.settledKeys, forward.keepAttempt, forward.private = item.MentionDedupeKeys, held.attempt+1, privateProjects[held.eventID]
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
@@ -454,10 +458,7 @@ func readExpiredCopy(ctx context.Context, deps Deps, held expiredCopy) (contract
 // (fallbackClaimQuery). It claims nothing while the publisher hold's row does not name the
 // claiming process, on the database's clock, and no row of an event already recorded undelivered
 // to its role (recordExpiry settles those, and this keeps any it missed from being kept again).
-// Beside each row it reads the event's project, as the batch read reads it (eventProjectJoinSQL,
-// readBatchSQL), when that project is closing or private (privateProjectSQL), and an empty string
-// otherwise (expiredCopy.private).
-var expiryClaimQuery = `
+const expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2
 			where (event_id, role, keep_attempt) in (
@@ -474,16 +475,22 @@ var expiryClaimQuery = `
 			)
 			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count, next_attempt_at
 		)
-		select c.event_id, c.role, c.keep_attempt, c.copy_sequence, c.dedupe_key, c.kept_at, c.dropped_at,
-		       c.attempt_count, c.next_attempt_at, coalesce((
-			select ` + privateProjectSQL + `
-			from events e
-			left join issues i on i.key = e.issue_key
-			left join artifacts ar on ar.id = e.artifact_id
-			join ` + eventProjectJoinSQL + `
-			where e.id = c.event_id
-		       ), '')
-		from claimed c
+		select event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count, next_attempt_at
+		from claimed
+	`
+
+// expiryPrivateProjectsQuery is loadExpiryPrivateProjects's one statement: for each claimed
+// expiry's event, the event's project when it is closing or private (eventProjectJoinSQL,
+// privateProjectSQL), and "" otherwise. Read outside expiryClaimQuery's for update statement so no
+// locking statement names issues, artifacts or projects (TestNoForUpdateOnOwnerTables), just as the
+// fallback pass separates fallbackClaimQuery and fallbackEventsQuery.
+var expiryPrivateProjectsQuery = `
+		select e.id, coalesce(` + privateProjectSQL + `, '')
+		from events e
+		left join issues i on i.key = e.issue_key
+		left join artifacts ar on ar.id = e.artifact_id
+		left join ` + eventProjectJoinSQL + `
+		where e.id = any($1)
 	`
 
 // claimExpiredCopies claims at most batchSize unsettled expiry rows that are due, for instance, in
@@ -501,12 +508,42 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 		var held expiredCopy
 		var sequence int64
 		if err := row.Scan(&held.eventID, &held.role, &held.attempt, &sequence, &held.dedupeKey, &held.keptAt, &held.droppedAt,
-			&held.failures, &held.claim, &held.private); err != nil {
+			&held.failures, &held.claim); err != nil {
 			return expiredCopy{}, err
 		}
 		held.sequence = uint64(sequence)
 		return held, nil
 	})
+}
+
+// loadExpiryPrivateProjects reads, by event id, the project of each claimed expiry's event when
+// that project is closing or private, and "" otherwise (expiryPrivateProjectsQuery).
+func loadExpiryPrivateProjects(ctx context.Context, deps Deps, claimed []expiredCopy) (map[int64]string, error) {
+	ids := make([]int64, 0, len(claimed))
+	for _, held := range claimed {
+		ids = append(ids, held.eventID)
+	}
+	rows, err := deps.Store.Pool.Query(ctx, expiryPrivateProjectsQuery, ids)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		eventID int64
+		private string
+	}
+	read, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var item row
+		err := r.Scan(&item.eventID, &item.private)
+		return item, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	byEvent := make(map[int64]string, len(read))
+	for _, item := range read {
+		byEvent[item.eventID] = item.private
+	}
+	return byEvent, nil
 }
 
 // expiryRecordQuery is recordExpiredCopies's one statement, fenced on the publisher hold and on

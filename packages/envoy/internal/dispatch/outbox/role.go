@@ -84,7 +84,7 @@ type roleForward struct {
 	// (contracts.InProjectForm, D8 of dispatch://INFRA-6179), under the ids of those private
 	// subjects. Whoever makes the forward sets it from what it read of the message's event: the
 	// batch (pendingEvent.private, resolveRoleHolders), the fallback pass (fallbackEvent.private)
-	// and the expiry pass (expiredCopy.private).
+	// and the expiry pass (loadExpiryPrivateProjects).
 	private string
 }
 
