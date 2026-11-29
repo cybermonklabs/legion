@@ -23,8 +23,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-    # No concurrency group: each deletion names another group, and a removal that waited behind
-    # another would cancel nothing while its run went on holding runners.
     steps:
       # For .github/scripts/cancel-started-act.sh and the scripts it runs. A delete run checks out
       # the default branch's last commit (github.sha), so no code of a pull request runs here.

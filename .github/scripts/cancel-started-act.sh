@@ -236,8 +236,6 @@ report_probe() {
   limit=${limit// /} remaining=${remaining// /} reset=${reset// /}
   [[ $remaining =~ ^[0-9]+$ && $limit =~ ^[0-9]+$ ]] ||
     report_unknown "read 4's first answer (the job of $report_canceller run $1) carried no X-RateLimit-Limit and X-RateLimit-Remaining, so the API budget is unread"
-  # The smaller of 5,000 and half the hour's limit: 5,000 for a 15,000-call installation token,
-  # 2,500 for a 5,000-call one.
   floor=$((limit / 2 < 5000 ? limit / 2 : 5000))
   if [ "$remaining" -lt "$floor" ]; then
     [[ $reset =~ ^[0-9]+$ ]] && reset=$(utc "$reset") || reset="its reset"
@@ -286,7 +284,6 @@ first_line() {
 # median: the median of the numbers on stdin, one a line.
 median() { jq -s 'sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end'; }
 
-# The deletions, the canceller runs and the cancel candidates, from reads 1 to 3.
 read -r -d '' report_program <<'JQ' || true
 def ts: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
 def queue: startswith("gh-readonly-queue/");
@@ -297,9 +294,10 @@ def acted: any(.runs[]; .conclusion == "success");
 ($listed | split("\n") | map(select(length > 0))) as $listed
 | [$ci[0][] | select(.headBranch | queue)] as $runs
 | $cancellers[0] as $cancellers
-| ([$runs[].headBranch] | unique | map(select(IN($listed[]) | not))) as $deleted
-| [$deleted[] as $branch
-   | select(([$runs[] | select(.headBranch == $branch) | .updatedAt | ts] | max) <= $read3 - 600)
+| ($runs | group_by(.headBranch) | map(select(.[0].headBranch | IN($listed[]) | not))) as $deleted
+| [$deleted[]
+   | .[0].headBranch as $branch
+   | select(([.[] | .updatedAt | ts] | max) <= $read3 - 600)
    | {branch: $branch,
       runs: [$cancellers[] | select(.displayTitle == $branch) | {id: .databaseId, conclusion: (.conclusion // "none yet")}]}]
   as $judged
