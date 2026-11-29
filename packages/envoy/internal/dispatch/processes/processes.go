@@ -38,6 +38,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -368,15 +369,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
 // against every live process but id itself, it returns the refusal of the first whose key set does
 // not share instance's (keySetsShared) and writes nothing; when each shares, it writes id's row as
-// instance, or, where the row is there already (a lapsed heartbeat, Registration.renew), stamps its
-// heartbeat. The second result is a failure to reach a decision. The caller commits.
-//
-// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
-// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
-// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
-// column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// instance (writeRow). The second result is a failure to reach a decision. The caller commits.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -391,18 +384,45 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	return nil, writeRow(ctx, tx, id, instance, 0)
+}
+
+// execer is what the registry's shared statements run on (writeRow, deleteRow): admit's
+// transaction, Deregister's own pool, or the pool StandInForTest writes a stand-in on.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// writeRow is the registry's insert: it writes id's row as instance, its heartbeat stamped ahead
+// past the database's now(), or, where the row is there already (a lapsed heartbeat,
+// Registration.renew), stamps its heartbeat alone, at that same moment. admit writes with ahead
+// 0, so its row's heartbeat is now(), the column's default (migration 0135), and a conflict
+// stamps now(); StandInForTest writes a stand-in's further on.
+//
+// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
+// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
+// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
+// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
+// column's default, 0, is an earlier build's, which legion's startBlocked reads
+// (EarlierLegionIntake).
+func writeRow(ctx context.Context, db execer, id string, instance Instance, ahead time.Duration) error {
+	_, err := db.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		on conflict (instance) do update set heartbeat_at = now()`,
+			legion_state_intake, heartbeat_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + make_interval(secs => $11))
+		on conflict (instance) do update set heartbeat_at = excluded.heartbeat_at`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
-		return nil, err
-	}
-	return nil, nil
+		store.OwnerLockProtocol, LegionStateIntake, ahead.Seconds())
+	return err
+}
+
+// deleteRow is the registry's delete of id's row: a process gone (Deregister), or a stand-in that
+// leaves (StandInForTest).
+func deleteRow(ctx context.Context, db execer, id string) error {
+	_, err := db.Exec(ctx, `delete from server_processes where instance = $1`, id)
+	return err
 }
 
 // rotationAdvice is what every refusal tells the operator to do.
@@ -583,7 +603,7 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if _, err := r.pool.Exec(ctx, `delete from server_processes where instance = $1`, r.ID); err != nil {
+	if err := deleteRow(ctx, r.pool, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil
