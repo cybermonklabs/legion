@@ -87,9 +87,11 @@ func (t *Tmux) SessionStore() string {
 // `pi_config_files`, a list of overlay paths, `take_over`, the runtime whose claims the daemon
 // takes over, and `session_store`, files by default, with `session_dsn_file`, the one key postgres
 // carries and files refuses, as runtime.kubernetes' session keys do; each optional. A path holding
-// the list separator `:` is refused, since PI_CONFIG_FILES could not name it, and a take_over other
-// than kubernetes, the one runtime whose claims the tmux runtime can take over. The DSN file is
-// kept as written; resolve settles it against the file's directory.
+// the list separator `:` is refused by its number, never as written, since PI_CONFIG_FILES could
+// not name it and it need not be a path at all, and a take_over other than kubernetes, the one
+// runtime whose claims the tmux runtime can take over, is named as written only where it has a
+// key's shape (shapelessWord). The DSN file is kept as written; resolve settles it against the
+// file's directory.
 func readTmux(value *yaml.Node) (*Tmux, error) {
 	block := &Tmux{}
 	if value.Tag == "!!null" {
@@ -111,9 +113,9 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 		if block.PiConfigFiles, err = readStrings(node, tmuxKey+".pi_config_files"); err != nil {
 			return nil, err
 		}
-		for _, path := range block.PiConfigFiles {
+		for index, path := range block.PiConfigFiles {
 			if strings.Contains(path, ":") {
-				return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %q holds `:`, which separates the overlays PI_CONFIG_FILES names", path)
+				return nil, fmt.Errorf(tmuxKey+".pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
 			}
 		}
 	}
@@ -124,6 +126,9 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 		}
 		if takeOver != nil {
 			if *takeOver != TakeOverKubernetes {
+				if !keyShape(*takeOver) {
+					return nil, shapelessWord(lineOf(tmuxKey+".take_over", node), TakeOverKubernetes)
+				}
 				return nil, fmt.Errorf(tmuxKey+".take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
 			}
 			block.TakeOver = *takeOver
@@ -204,7 +209,7 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s entry %d: %s", key, i/2+1, why)
 		}
 		if name == runtime.SpendAttributesVariable {
-			if why := runtime.SpendAttributesRefusal(read); why != "" {
+			if why := spendAttributesRefusal(read); why != "" {
 				return nil, fmt.Errorf("%s names %s with %s: %s", key, name, spendAttributesRule, why)
 			}
 		}
