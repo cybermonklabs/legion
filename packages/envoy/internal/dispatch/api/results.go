@@ -723,10 +723,8 @@ type issueCheckResults struct {
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
 //
-// GET /api/v2/issues/{key}/checks reads the same checks (readIssueChecks) and makes none of this
-// route's own shaping: the compatibility currency, the moves of the facts newer than an older
-// dispatch command out of the fields it reads (keepFieldsOlderCommandsRead), and the answer under
-// the hide-state file are /api/v1's alone.
+// GET /api/v2/issues/{key}/checks reads the same checks (readIssueChecks), which says what each
+// version shapes of them.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -749,12 +747,6 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	// An issue with no Verification document names no document, and is answered as the read
-	// found it: it has no check to shape, no tree to resolve and no state to hide.
-	if body.VerificationArtifactID == "" {
-		WriteJSON(w, http.StatusOK, body)
 		return
 	}
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
@@ -786,10 +778,12 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
 // An issue with no Verification document answers no check, no artifact id and a nil reader. trees
 // is the request's own reader of the checks' trees, nil for a caller that asked for none
-// (checkBlocksIn). It registers the tree of no result's observed text: each caller registers
-// those once its own shaping is done (registerObservedTrees) and resolves trees. At a cut it reads
-// the checks of the Verification document's version then (checkBlocksAtTheCut), reads nothing
-// from GitHub, derives nothing and compares nothing, and answers a nil reader (results_as_of.go).
+// (checkBlocksIn). It registers the tree of no result's observed text, and a caller must call
+// registerObservedTrees itself once its own shaping is done, then resolve: what a registration
+// holds is a pointer into a result's row, so one made before a shaping that copies the rows
+// would hold a pointer into a row the answer no longer carries. At a cut it reads the checks of
+// the Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub,
+// derives nothing and compares nothing, and answers a nil reader (results_as_of.go).
 //
 // The two versions shape what it answers apart. /api/v1 (listCheckResults) answers each result's
 // compatibility currency (answerCompatibilityCurrency), moves the facts newer than an older

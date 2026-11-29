@@ -100,18 +100,20 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
-// record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
-// and those of a document the document service could not serve, since both read the check's
-// attributes out of the live document (resolveCheck, checkBlockAttributes).
+// record writes (readResultRequest, checkResultInput.refusalFor), with more, the route's own,
+// after them. Neither route declares the document service's refusals: both read the check from
+// the block index (resolveCheck, settledCheckUnderLocks), and no handler of either reaches
+// s.deps.Docs, so a document that does not load or stands outside the schema is no refusal of
+// theirs.
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(documentRefusals([]apicode.Refusal{
+	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
-	}...), more...)
+	}, more...)
 }
 
 // The refusals of a result's input, and of a step's, a rating's and a plan's write
@@ -1051,13 +1053,9 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
-// /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
-// want of anything to compare with naming which of the cases stopped it
-// (comparedNothingV2), and no result answering /api/v1's compatibility currency. It makes none
-// of /api/v1's other shaping either: a branch head a check compares with stays in compared_with,
-// and each result of a check CI proves in results, as the read answered them
-// (keepFieldsOlderCommandsRead, which serves a dispatch command older than those facts), and the
-// hide-state file hides nothing here (stateHidden).
+// /api/v1/issues/{key}/results reads (readIssueChecks, which says what each version shapes of
+// them), each check that compared with nothing for want of anything to compare with naming which
+// of the cases stopped it (comparedNothingV2).
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
