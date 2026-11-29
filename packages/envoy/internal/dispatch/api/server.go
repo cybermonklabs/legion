@@ -1414,7 +1414,8 @@ type apiError struct {
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
 	// that carries none. Only a refusal that knows when the caller may come back sets it:
-	// brokerTokenActor's 429, the results write's 409 CHECK_CONTENDED, both deletes' 409
+	// brokerTokenActor's 429 and its 503 BROKER_UNAVAILABLE where the broker's own 503
+	// named a wait, the results write's 409 CHECK_CONTENDED, both deletes' 409
 	// DELETE_CONTENDED, linkedReadRefusal's 502 for a linked repository's read GitHub
 	// rate-limited with a wait, and the keyed layer's 409 KEY_IN_FLIGHT (writeKeyInFlight,
 	// writeKeyFreed). writeHandlerError writes the header.

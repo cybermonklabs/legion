@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // deliveryFreshnessRow is the settings row's freshness columns: as migration 0100's trigger writes
@@ -24,25 +25,21 @@ type deliveryFreshnessRow struct {
 // error runs to delivery's maxLastErrorLength bytes and the note on its cut.
 const deliveryFreshnessErrorLength = 1000
 
-// freshnessError is lastError as a delivery_freshness notification carries it: its first
-// deliveryFreshnessErrorLength characters, counted in runes as Postgres's left counts them, and
-// nil for nil. The hub hears the error from those notifications and from its own reads of the
-// row (readFreshness, the first recompute), and judgeLocked compares the text: a read that gave
-// the hub the whole of a longer error would send every open page a frame, and the next
-// notification would send the cut text back, while the error stood unchanged.
+// freshnessError is lastError as a delivery_freshness notification carries it, and nil for nil:
+// its first deliveryFreshnessErrorLength characters, the cut text.HeadRunes makes as Postgres's
+// left does (goingItemText). The hub hears the error from those notifications and from its own
+// reads of the row (readFreshness, the first recompute), and judgeLocked compares the text: a
+// read that gave the hub the whole of a longer error would send every open page a frame, and the
+// next notification would send the cut text back, while the error stood unchanged.
 func freshnessError(lastError *string) *string {
 	if lastError == nil {
 		return nil
 	}
-	runes := 0
-	for i := range *lastError {
-		if runes == deliveryFreshnessErrorLength {
-			cut := (*lastError)[:i]
-			return &cut
-		}
-		runes++
+	cut := text.HeadRunes(*lastError, deliveryFreshnessErrorLength)
+	if cut == *lastError {
+		return lastError
 	}
-	return lastError
+	return &cut
 }
 
 // applyFreshness applies one delivery_freshness payload to g, reading nothing.

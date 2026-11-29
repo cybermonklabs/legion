@@ -213,8 +213,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			break
 		}
 		if !g.known {
-			// The first verdict is the read's, which the body just sent carries, so it is set
-			// silently, its error cut as a notification cuts it (freshnessError). A freshness row
+			// The first verdict is set silently from the read, whose body was just sent. The
+			// verdict's error is cut as a notification cuts it (freshnessError), while the body
+			// keeps the whole text, so a frame and a notification name one text. A freshness row
 			// heard since the recompute began (heard) is kept in place of the read's, which may be
 			// older: the notifications, in commit order, and the read after each LISTEN reach the
 			// newest row without it (readFreshness). The kept row is judged against the read's, so
