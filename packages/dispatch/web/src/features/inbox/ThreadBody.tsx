@@ -31,6 +31,7 @@ import type {
   MyReplyAgentRow,
   MyReplyRow,
   MyReplyThreadRow,
+  OpenAskOwner,
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -70,6 +71,8 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { threadOwner } from "./list-row";
+import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
  *  marks a corrected post carries are read into it rather than from the row. */
@@ -114,11 +117,14 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
 
 function ThreadTurnView({
   first,
+  threadOn,
   turn,
   unread,
 }: {
   /** Whether this is the first unread message of the thread, which the pane opens scrolled to. */
   first?: boolean;
+  /** What the thread is on, named in the head between the author and the time (`ThreadOn`). */
+  threadOn: OpenAskOwner | null;
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
@@ -131,7 +137,8 @@ function ThreadTurnView({
     >
       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         <span>
-          <AgentName actor={turn.author} inline /> · <Timestamp at={turn.created_at} />
+          <AgentName actor={turn.author} inline />
+          <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
         {unread ? (
@@ -168,6 +175,7 @@ function ThreadTurns({
   replies,
   root,
   threadId,
+  threadOn,
   unread,
 }: {
   composer: ReactNode;
@@ -182,6 +190,9 @@ function ThreadTurns({
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
   threadId: string;
+  /** What the thread is on, which each message's head names: its issue or project document
+   *  (`threadOwner`), or null for an Agent row's, which is on neither. */
+  threadOn: OpenAskOwner | null;
   unread: ReadonlySet<string>;
 }): ReactNode {
   const [order] = useThreadOrder();
@@ -213,6 +224,7 @@ function ThreadTurns({
       <div ref={turn.id === newestId ? markNewest : undefined}>
         <ThreadTurnView
           first={turn.id === firstUnreadId}
+          threadOn={threadOn}
           turn={turn}
           unread={unread.has(turn.id)}
         />
@@ -391,6 +403,7 @@ function CommentThreadBody({
       replies={replies}
       root={rootTurn}
       threadId={thread.thread_id}
+      threadOn={threadOwner(thread)}
       unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
     />
   );
@@ -501,6 +514,7 @@ function MessageThreadBody({
       replies={replies}
       root={rootTurn}
       threadId={thread.thread_id}
+      threadOn={threadOwner(thread)}
       unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
     />
   );
@@ -545,6 +559,7 @@ function AskThreadBody({
         key={read.data.ask.id}
         owner={thread.document}
         thread="inline"
+        threadOn={threadOwner(thread) ?? undefined}
         unread={unreadWrites(thread, read.data.replies ?? [])}
         variant="full"
       />
@@ -647,6 +662,7 @@ function AgentThreadBody({
         replies={turns.slice(1)}
         root={turns[0]}
         threadId={thread.thread_id}
+        threadOn={null}
         unread={unreadWrites(thread, turns)}
       />
       {/* A session the live list no longer holds takes no message at all, so the thread shows
