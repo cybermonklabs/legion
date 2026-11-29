@@ -682,10 +682,15 @@ export function boxChange(
  *  listeners of the socket, timed around each call); and the moment each React commit ended
  *  (`commits`), through the hook React's production build calls at the end of every commit, which
  *  React's developer tools install. Every time of a DOM change or a mark is read twice: `at`, the
- *  change, and `painted`, two animation frames later, once the browser has presented it. Times are
- *  milliseconds since the epoch, so they compare with the database's commit timestamps and the
- *  server's log; the navigation's own start is `start`. */
-function instrument(split: boolean): string {
+ *  change, and `painted`, two animation frames later, once the browser has presented it. A split
+ *  run's alone, at the presentation of each section's box and drawing marks and of each CI job
+ *  list, once a frame, counts the page's DOM (`doms`, domAt): its elements and its SVG elements,
+ *  and each section's (`[data-section]`, the cards' among them) with its `data-state`, so the
+ *  count at the presentation that ended the first paint is the DOM the first paint drew; each
+ *  count reads the document's elements a few times over, work a plain run's page never does.
+ *  Times are milliseconds since the epoch, so they compare with the database's commit timestamps
+ *  and the server's log; the navigation's own start is `start`. */
+export function instrument(split: boolean): string {
   const splitParts = !split
     ? ""
     : `
@@ -739,13 +744,33 @@ function instrument(split: boolean): string {
   Measured.prototype.removeEventListener = function (type, listener, options) {
     return unlisten.call(this, type, (typeof listener === "function" && timed.get(listener)) || listener, options);
   };`;
+  // A split run's count of the page's DOM at a presentation (the doc above), none in a plain run.
+  const domParts = !split
+    ? ""
+    : `
+  record.doms = [];
+  const SVG = "http://www.w3.org/2000/svg";
+  let counted = null;
+  const countDom = (frame, at) => {
+    if (frame === counted) return;
+    counted = frame;
+    const sections = [];
+    for (const element of document.querySelectorAll("[data-section]"))
+      sections.push({ id: element.getAttribute("data-section"), state: element.getAttribute("data-state"),
+        elements: element.getElementsByTagName("*").length, svg: element.getElementsByTagNameNS(SVG, "*").length });
+    record.doms.push({ at, elements: document.getElementsByTagName("*").length,
+      svg: document.getElementsByTagNameNS(SVG, "*").length, sections });
+  };`;
+  const presented = !split
+    ? "() => { entry.painted = now(); }"
+    : "(frame) => { entry.painted = now(); if (dom) countDom(frame, entry.painted); }";
   return `(() => {
   const record = { start: performance.timeOrigin, sections: {}, jobLists: {}, narrowing: {}, frames: [], sockets: 0 };
   window.__evalbench = record;
-  const now = () => performance.timeOrigin + performance.now();
-  const stamp = (entry) => {
+  const now = () => performance.timeOrigin + performance.now();${domParts}
+  const stamp = (entry, dom) => {
     entry.at = now();
-    requestAnimationFrame(() => requestAnimationFrame(() => { entry.painted = now(); }));
+    requestAnimationFrame(() => requestAnimationFrame(${presented}));
     return entry;
   };
   let opened = null;
@@ -779,7 +804,7 @@ function instrument(split: boolean): string {
       if (box || name.startsWith(DRAWN)) {
         const section = sectionOf(name.slice(box ? BOX.length : DRAWN.length));
         const key = box ? "box" : "drawn";
-        if (section[key] === undefined) section[key] = stamp({});
+        if (section[key] === undefined) section[key] = stamp({}, true);
       }
     }
     return entry;
@@ -812,7 +837,7 @@ function instrument(split: boolean): string {
       if (element.querySelector('[role="status"]') !== null) continue;
       const owner = element.closest("[data-section]");
       record.jobLists[id] = stamp({ failed: (element.textContent || "").includes("could not load"),
-        section: owner === null ? null : owner.getAttribute("data-section") });
+        section: owner === null ? null : owner.getAttribute("data-section") }, true);
     }
     const loading = document.querySelector('[data-narrowing="loading"]') !== null;
     if (loading && record.narrowing.loading === undefined) record.narrowing.loading = stamp({});
@@ -861,6 +886,47 @@ export interface Instrumented {
   longTasks: { at: number; ms: number }[];
   /** When each React commit ended. */
   commits: number[];
+  /** The page's DOM at each presentation of a section's mark or a CI job list, once a frame: a
+   *  split run's alone, none in a plain run. */
+  doms: DomCount[];
+}
+
+/** The page's DOM as the instrument counted it at one presentation (`doms`): when, in
+ *  milliseconds since the epoch, its elements and its SVG elements (those of SVG's namespace), and
+ *  each section's (`[data-section]`, in the document's order) with its `data-state` then. */
+export interface DomCount {
+  at: number;
+  elements: number;
+  svg: number;
+  sections: { id: string; state: string | null; elements: number; svg: number }[];
+}
+
+/** The last of `doms` counted at or before `moment`, milliseconds since the epoch, null where none
+ *  was: at the first paint, the count the presentation that ended it took (instrument). The moment
+ *  is a presentation's own, read back from its time since the navigation, so a count 10 µs after
+ *  it is taken as at it; the next presentation comes a frame later. */
+export function domAt(doms: readonly DomCount[], moment: number): DomCount | null {
+  return doms.findLast((one) => one.at <= moment + 0.01) ?? null;
+}
+
+/** The `tab paint dom` line, `head` the case and the rate: when the DOM was counted, in
+ *  milliseconds from `start`, the navigation (`at_ms`), its elements and SVG elements, and each
+ *  section's, `<id>:<elements>/<svg>:<state>`, the state `stateOf` gives it (`drawn` or `box` at
+ *  the first paint), else its `data-state` then (`closed`), else `none`; every number `none` where
+ *  no count was taken (`count` null). */
+export function domLine(
+  head: string,
+  count: DomCount | null,
+  start: number,
+  stateOf: (id: string) => string | null
+): string {
+  const sections = (count?.sections ?? []).map(
+    (one) => `${one.id}:${one.elements}/${one.svg}:${stateOf(one.id) ?? one.state ?? "none"}`
+  );
+  return (
+    `tab paint dom ${head} at_ms=${ms(count === null ? null : count.at - start)} ` +
+    `elements=${count?.elements ?? "none"} svg=${count?.svg ?? "none"} sections=[${sections.join(",")}]`
+  );
 }
 
 /** Reads the instrument's record off the page: in a split run, the marks its observer has been
@@ -873,7 +939,8 @@ export async function readInstrument(page: Page): Promise<Instrumented> {
          .map((entry) => ({ name: entry.name, at: performance.timeOrigin + entry.startTime }));
        return { start: r.start, sections: r.sections, jobLists: r.jobLists, narrowing: r.narrowing,
          frames: r.frames, opened: r.opened || [], sends: r.sends || [],
-         marks: (r.marks || []).concat(held), longTasks: r.longTasks || [], commits: r.commits || [] }; })()`
+         marks: (r.marks || []).concat(held), longTasks: r.longTasks || [], commits: r.commits || [],
+         doms: r.doms || [] }; })()`
   );
   const seen = new Set<string>();
   record.marks = record.marks.filter((one) => {

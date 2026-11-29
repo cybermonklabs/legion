@@ -32,8 +32,12 @@ import {
   chromiumAtLeast,
   codeCacheOf,
   cpuOf,
+  type DomCount,
   dbTopLines,
+  domAt,
+  domLine,
   inFirstScreen,
+  instrument,
   judge,
   judgedByRule,
   LOGGED,
@@ -1296,5 +1300,60 @@ describe("the server's recomputes within the first paint", () => {
       "evals:delivery:subscribe:12.0:250.0:narrowed",
     ]);
     expect(otherRecomputes(within, [], START)).toHaveLength(within.length);
+  });
+});
+
+describe("the DOM at the first paint", () => {
+  const START = 1_764_400_000_000;
+  /** A count of the page's DOM `at` ms after the navigation. */
+  const count = (at: number, elements: number, sections: DomCount["sections"]): DomCount => ({
+    at: START + at,
+    elements,
+    svg: sections.reduce((n, one) => n + one.svg, 0),
+    sections,
+  });
+  const doms = [
+    count(120, 410, [{ id: "cards", state: "subscribed", elements: 12, svg: 0 }]),
+    // The count of the presentation that ended the first paint, taken a few microseconds after
+    // the moment it reads back.
+    count(250.004, 2380, [
+      { id: "cards", state: "painted", elements: 640, svg: 212 },
+      { id: "legion", state: "subscribed", elements: 18, svg: 0 },
+      { id: "timeline", state: "closed", elements: 9, svg: 0 },
+      { id: "logged", state: null, elements: 3, svg: 0 },
+    ]),
+    count(900, 5120, []),
+  ];
+
+  test("the count of the presentation that ended the first paint, none before the first", () => {
+    expect(domAt(doms, START + 250)).toBe(doms[1] ?? null);
+    expect(domAt(doms, START + 899)).toBe(doms[1] ?? null);
+    expect(domAt(doms, START + 120)).toBe(doms[0] ?? null);
+    expect(domAt(doms, START + 119)).toBeNull();
+    expect(domAt([], START + 250)).toBeNull();
+  });
+
+  test("the line: the elements, the SVG elements and each section's, drawn, its box, or its state", () => {
+    const head = "case=84d-compare rate=stated";
+    const states: Record<string, string> = { cards: "drawn", legion: "box" };
+    expect(domLine(head, domAt(doms, START + 250), START, (id) => states[id] ?? null)).toBe(
+      `tab paint dom ${head} at_ms=250.0 elements=2380 svg=212 ` +
+        "sections=[cards:640/212:drawn,legion:18/0:box,timeline:9/0:closed,logged:3/0:none]"
+    );
+    expect(domLine(head, null, START, () => "drawn")).toBe(
+      `tab paint dom ${head} at_ms=none elements=none svg=none sections=[]`
+    );
+  });
+
+  test("a split run's instrument counts the DOM, a plain run's holds no count at all", () => {
+    const plain = instrument(false);
+    const split = instrument(true);
+    // Each is a script a page can run.
+    expect(() => new Function(plain)).not.toThrow();
+    expect(() => new Function(split)).not.toThrow();
+    for (const counting of ["countDom", "getElementsByTagName", "doms"]) {
+      expect(plain).not.toContain(counting);
+      expect(split).toContain(counting);
+    }
   });
 });

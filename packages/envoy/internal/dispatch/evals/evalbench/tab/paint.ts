@@ -43,6 +43,16 @@
 // control, each load runs in a Chromium of its own on a fresh profile, so no load has stored code
 // to run and the timed load's FAIL line shows.
 //
+// A split run's `RESULT tab paint dom` line counts the timed load's DOM at its first paint: the
+// split's instrument counts the page's elements, its SVG elements and each section's at each
+// presentation of a section's mark or a CI job list, once a frame, and the line takes the count of
+// the presentation that ended the first paint (lib.ts's instrument, domAt): its moment from the
+// navigation (`at_ms`), the elements, the SVG elements, and each section in the document's order,
+// `<id>:<elements>/<svg>:<drawn|box>` as it stood at the first paint, a section outside the case's
+// (the merge timeline) by its `data-state` (lib.ts's domLine). The counts read the document's
+// elements a few times over at each presentation, work inside the page that a plain run's judged
+// numbers must not carry: a plain run's instrument counts nothing, and no dom line prints.
+//
 // The both-ways run (--both-ways 1, run.sh's EVALBENCH_BOTH_WAYS=1), which judges nothing: after
 // the timed load, once more the first reader of a restarted server, a fourth load runs with its CPU
 // throttled at index ÷ 1500 (lib.ts's throttle) and each time taken as measured, and a `RECORD tab
@@ -210,8 +220,8 @@
 // machine type or CPU model fails nothing. A bundle load alone over 400 ms fails nothing: its line
 // goes to the architect with its numbers (ledger item 62). Each line is a RESULT, each missed budget
 // a FAIL, and the step exits 3 (lib.ts's MISSED_EXIT) when any FAIL was printed; the boot's, the
-// split's, the payload split's, the narrowed read's, the db_top, the recomputes and the RECORD
-// lines' fields judge nothing.
+// split's, the payload split's, the narrowed read's, the db_top, the recomputes, the dom and the
+// RECORD lines' fields judge nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -230,6 +240,8 @@ import {
   database,
   dbTopLines,
   deflateWire,
+  domAt,
+  domLine,
   exitStatus,
   type Frame,
   fail,
@@ -1068,6 +1080,22 @@ result(
     `resized=${boxes.filter((one) => one.changed === true).length} unread=${boxes.filter((one) => one.changed === null).length} ` +
     `sections=[${boxes.map((one) => `${one.id}:${sizeText(one.shown)}->${sizeText(one.drawn)}${one.marked ? "" : "(no box mark)"}`).join(" ")}]`
 );
+// The DOM the first paint drew, a split run's alone (the header): each section drawn or showing
+// its box by then.
+if (split)
+  result(
+    domLine(
+      `case=${which} rate=${rate}`,
+      firstPaint === null ? null : domAt(record.doms, record.start + firstPaint),
+      record.start,
+      (id) => {
+        const one = perSection.find((each) => each.id === id);
+        if (firstPaint === null || one === undefined) return null;
+        if (one.drawn !== null && one.drawn <= firstPaint) return "drawn";
+        return one.shown !== null && one.shown <= firstPaint ? "box" : null;
+      }
+    )
+  );
 result(
   `tab paint case=${which} rate=${rate} payload_wire_bytes=${wire} payload_raw_bytes=${raw} budget_wire_bytes=${BUDGET_WIRE} ` +
     `payload_frames=[${Object.entries(payload)
