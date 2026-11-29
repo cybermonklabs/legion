@@ -7,9 +7,9 @@ in the workflow file, or, for a value the proof job's matrix carries, in the com
 
 ## The proof step's own limit
 
-`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-four of the thirty-one hosted scripts
-source `scripts/e2e/lib/live-daemon-proof.sh`, whose `live_daemon_proof` installs nats-server with
-`go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound,
+`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-four of the thirty-three hosted
+scripts source `scripts/e2e/lib/live-daemon-proof.sh`, whose `live_daemon_proof` installs
+nats-server with `go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound,
 5 x 180 + 150 = 1050 s; `scripts/e2e/dispatch-session-settings.sh` retries the same install the
 same way, and is no hosted row. With no limit of its own, the step was held by the job's alone,
 which counts every step before it too, so a retry still running there could be cut part way, on
@@ -19,9 +19,9 @@ headroom, plus those 1050 s where the script sources one of those two files, dir
 a library it sources, written as the whole minute strictly above the sum (the Budgets note of
 `.github/ci-budgets.md` says why equal is not enough). A script that sources
 neither Go helper and carries no retry term of its own (every other hosted script except
-shared-clone-kind.sh, which has its own three-download term below) gets its own measured figure
-as its limit all the same, as the next whole minute above it, so a proof that hangs ends on its
-own step.
+shared-clone-kind.sh and issue-pod-start-kind.sh, each with its own download term below, and
+issue-pod-start-small-kind.sh, which runs the second) gets its own measured figure as its limit
+all the same, as the next whole minute above it, so a proof that hangs ends on its own step.
 
 Each row's measured figure is the one its `timeout_minutes` starts from (the comment of
 `.github/e2e-scripts.json`), derived per row below:
@@ -49,12 +49,26 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
   reads, the pull token and the manifest of ghcr.io/cybermonklabs/legion-worker, read this
   repository's own package and stay bare, since a failed read of it is a fault of that package,
   seen and not retried over (dispatch://INFRA-1545, round 68).
+- issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh, which runs it with `--small`,
+  whose run makes the same three downloads through scripts/e2e/lib/kind-sandbox.sh at the same
+  60 s, five times in all: kind once, among its prerequisites, since e2e.yaml names no
+  LEGION_E2E_KIND, and Agent Sandbox's manifest and gVisor's tarball once in each of its two
+  arms, base and then head, each a `run_arm` with a cluster of its own: main's 120 minutes plus
+  5 x (5 x 60 + 150) = 2250 s, 7200 + 2250 = 9450 s -> 158 min. Its ghcr.io reads, each arm's
+  pull token and manifest of ghcr.io/cybermonklabs/legion-worker, stay bare as
+  shared-clone-kind.sh's do (dispatch://INFRA-1545, round 68), and nothing else it runs is
+  retried, so nothing else adds a term: GitHub's compare answer, whose 403 or 429 ends the run
+  void, and git's reads of the repository's tip are one attempt each. Main's #5882 added those
+  reads after the download gate moved to dispatch://INFRA-6158, which decides whether they retry
+  (dispatch://INFRA-1545, round 83).
 
 The Go module download before the proof has retry arithmetic of 1050 s.
 It is shorter than the slowest retried step in rows that select `jj`, `bun` or `apt`.
 install-omp's fetch of the release archive, which a row whose `omp` is true runs after install-jj,
 is 5 x 60 + 150 = 450 s, shorter still, so it sizes no row.
 shared-clone-kind.sh's job limit is derived in this file's section "The Kind row's job limit".
+issue-pod-start-kind.sh's and issue-pod-start-small-kind.sh's are derived below, after main's
+other rows.
 Every row's job limit stays above its step's: `.github/scripts/select-e2e-proofs.sh` refuses one
 that does not, so the pairs are read from `.github/e2e-scripts.json` and not copied here.
 plan-ratings.sh's row had a `timeout_minutes` of 25, its measured figure alone, though its `jj` is
@@ -108,6 +122,30 @@ e2e.yaml runs 46218721769, 46190541803 and 46188746025 (2026-11-28 and 2026-11-2
 second call is the `--base-commit` control's, so the step carries 1500 + 1050 = 2550 s -> 43 min
 and the job install-jj's 1500 + 3866 = 5366 s -> 90 min. Its second sum is the smaller: the
 steps before install-jj took 29 s, 29 s and 33 s, and 33 + 3900 = 3933 s (dispatch://INFRA-1545).
+
+Main's #5882 added issue-pod-start-kind.sh and issue-pod-start-small-kind.sh, each
+`dispatch_only` with its `jj` and `bun` false, at 120 minutes and with no `run_timeout_minutes`;
+neither its commit nor its body says what the 120 minutes rest on, so they are each row's
+measured figure, as main's 25 minutes are the rows' above. issue-pod-start-kind.sh's proof step
+took 1316 s, 1672 s, 1393 s, 1148 s, 1337 s and 1941 s in jobs 140818484122, 140828090493,
+140891042243, 140904510776, 140981642051 and 140992651647 of the dispatched e2e.yaml runs
+46093127794, 46096201372, 46116345430, 46120274495, 46145818837 and 46149411044 (2026-11-28),
+so the 7200 s is 3.7 times its slowest run. issue-pod-start-small-kind.sh's took 543 s, 517 s,
+521 s, 522 s, 484 s, 513 s and 501 s in jobs 140711545182, 140818498486, 140828100013,
+140891055344, 140904686573, 140981654080 and 140992657984 of the runs 46059914333,
+46093131672, 46096204148, 46116348341, 46120277261, 46145821892 and 46149413570 (2026-11-27
+and 2026-11-28), 13.3 times its slowest. Each step carries the bullet's 7200 + 2250 = 9450 s ->
+158 min, above main's job limit of 120. That step is each job's slowest retried step,
+its 2250 s above the module download's 1050 s, so each job's limit is the larger of the sums of
+.github/ci-budgets.md#the-budgets-note, the second, as shared-clone-kind.sh's is: the time
+before the proof step, at most 46 s in the first row's runs (job 140992651647) and 41 s in the
+second's (job 140711545182), plus the module download's 1050 s, a bound, since none of those
+runs had that step, plus the step's rounded 9480 s: 46 + 1050 + 9480 = 10576 s and
+41 + 1050 + 9480 = 10571 s, each -> 177 min. The first sum is the smaller: 46 + 7200 + 2250 =
+9496 s and 41 + 7200 + 2250 = 9491 s, each -> 159 min. Rounding leaves 44 s and 49 s to spare,
+so the 46 s and 41 s are no bound: with the module download's whole bound spent and more than
+90 s spent by the other steps before the proof, either job can stop the proof before its own
+limit (dispatch://INFRA-1545).
 
 Every figure here is derived by hand. What holds them is
 `.github/scripts/select-e2e-proofs.sh`, which refuses a row whose `run_timeout_minutes` is
