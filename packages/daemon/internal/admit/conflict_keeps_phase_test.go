@@ -21,12 +21,13 @@ import (
 // issue in accepting, retro or merging, which keep no slot, takes no slot for the merge, and an
 // issue in testing keeps the slot it already held (record.KeepsSlot). The conflict is read through
 // the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart
-// against a base that requires a check the head has not passed. In testing that asks the
-// implementer and in merging the merger (cybermonklabs/legion#4979); in accepting and retro of
-// these default steps the merge comes next, so the conflict waits for merging and nothing is
-// asked. The cap has room for every issue here, so a merge forward that owed a worker a start
-// would put the issue in the waiting line and the pass would grant it a slot; none does. The
-// active set the state shows (projection.Project's Admission.Active) agrees with the slot rows.
+// against a base that requires a check the head has not passed. The base also requires a current
+// head in the testing case, so the daemon asks the implementer. In merging it asks the merger
+// (cybermonklabs/legion#4979). In accepting and retro of these default steps, the daemon asks
+// nobody because the conflict waits for merging. The cap has room for every issue here, so a
+// merge forward that owed a worker a start would put the issue in the waiting line and the pass
+// would grant it a slot. None does. The active set in projection.Project's Admission.Active
+// agrees with the slot rows.
 func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -60,7 +61,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		for _, after := range []time.Duration{0, time.Minute} {
 			read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: tc.number, Base: "main", HeadSHA: "head",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow.Add(after),
-				Rules: &record.BaseRules{Required: []string{"ci"}}}
+				Rules: &record.BaseRules{Required: []string{"ci"}, Strict: tc.row.stands == phase.Testing}}
 			if result, err := intake.ApplyFact(ctx, pool, "github", "conflict-"+tc.row.key+"-"+after.String(), read, engine, admission); err != nil || result.Refusal != nil {
 				t.Fatalf("apply the conflicting read of %s %s after the first = %+v, %v", tc.row.key, after, result.Refusal, err)
 			}

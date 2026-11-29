@@ -19,6 +19,7 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 		phase phase.Phase
 		role  claim.Role
 	}{
+		{phase.Admitted, claim.RoleArchitect},
 		{phase.Implementing, claim.RoleImplementer},
 		{phase.Planning, claim.RolePlanner},
 		{phase.Testing, claim.RoleTester},
@@ -27,7 +28,11 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 		{phase.Retro, claim.RoleImplementer},
 	} {
 		t.Run(string(tc.phase), func(t *testing.T) {
-			pool := seedConflictIssue(t, tc.phase, PhaseStatus(tc.phase), settledGreen("ci"))
+			status := PhaseStatus(tc.phase)
+			if tc.phase == phase.Admitted {
+				status = "in_progress"
+			}
+			pool := seedConflictIssue(t, tc.phase, status, settledGreen("ci"))
 			var reads []string
 			applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
 			if !reflect.DeepEqual(reads, []string{key}) {

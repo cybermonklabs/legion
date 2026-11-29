@@ -76,6 +76,8 @@ type roleForReader struct {
 // the phase the issue stands in, so it reads accepting's architect at most and never admitted's.
 // The owner walk reads no role: where it starts is its caller's to say
 // (record.NoticeStartsAtParent, for a notice).
+// Engine.tellConfirmedConflict sends an informational notice to the architect at admitted
+// if the issue has an open pull request. It starts no worker.
 //
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
@@ -116,6 +118,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}:                   {calls: 1, test: "TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}:                    {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
+	{file: "internal/workflow/review.go", fn: "Engine.tellConfirmedConflict"}:         {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}:          {calls: 1, test: "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"},
 	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                 {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                  {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
