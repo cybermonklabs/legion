@@ -254,7 +254,15 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // reads cold shared buffers; a database that holds an event log and no embedding is a build that
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
 // CI never runs it, and it fails no bound.
+//
+// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
+// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
+// the variable, no workflow or test command of the repository sets it, and a read stopped at
+// asOfCostCap is a row of the record, never a failure.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
+	// Not parallel: its figures are timings, which the package's parallel tests would change if
+	// they ran beside it with DISPATCH_ASOF_SYNTHETIC_URL set.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
