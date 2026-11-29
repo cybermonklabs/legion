@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -114,11 +115,12 @@ func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, 
 	parent = base
 	var options []string
 	if q.Below != "" {
-		if _, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", q.Below, q.Head); err != nil {
-			if exitOne(err) {
-				return "", "", nil, errStackNotUpToDate
-			}
+		upToDate, err := g.isAncestor(ctx, q.Below, q.Head)
+		if err != nil {
 			return "", "", nil, err
+		}
+		if !upToDate {
+			return "", "", nil, errStackNotUpToDate
 		}
 		below, err := g.merge(ctx, nil, "change", base, "priority", q.Below)
 		if err != nil {
@@ -206,17 +208,14 @@ func normalNames(paths map[string]bool) []string {
 	names := make(map[string]bool, len(paths))
 	for path := range paths {
 		for _, suffix := range []string{"~change", "~priority", "~landed"} {
-			if strings.HasSuffix(path, suffix) {
-				path = strings.TrimSuffix(path, suffix)
+			if trimmed, ok := strings.CutSuffix(path, suffix); ok {
+				path = trimmed
 				break
 			}
 		}
 		names[path] = true
 	}
-	out := make([]string, 0, len(names))
-	for path := range names {
-		out = append(out, path)
-	}
+	out := slices.AppendSeq(make([]string, 0, len(names)), maps.Keys(names))
 	slices.Sort(out)
 	return out
 }
@@ -227,6 +226,8 @@ type comparison struct {
 	g       *gitRunner
 	entries map[treePath]treeEntry
 	blobs   map[string][]byte
+	// renamed is the change's renames, read once as the script reads them; nil until read.
+	renamed map[string]string
 }
 
 func (c *comparison) entry(ctx context.Context, tree, path string) (treeEntry, error) {
@@ -345,9 +346,10 @@ func (c *comparison) compare(ctx context.Context, base, change string, ours, bef
 			caused[p] = true
 		}
 	}
-	renamed, err := c.readRenames(ctx, base, change)
-	if err != nil {
-		return nil, err
+	if c.renamed == nil {
+		if c.renamed, err = c.readRenames(ctx, base, change); err != nil {
+			return nil, err
+		}
 	}
 	for path := range ours.paths {
 		if ours.marked[path] {
@@ -358,7 +360,7 @@ func (c *comparison) compare(ctx context.Context, base, change string, ours, bef
 			continue
 		}
 		old := path
-		if from, ok := renamed[path]; ok {
+		if from, ok := c.renamed[path]; ok {
 			old = from
 		}
 		if slices.Equal(stages, before.stages[old]) {

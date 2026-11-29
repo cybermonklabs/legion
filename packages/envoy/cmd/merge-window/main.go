@@ -9,6 +9,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -22,13 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
-
-func setting(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return value
-	}
-	return fallback
-}
 
 func main() {
 	slog.SetDefault(slog.New(logging.NewCloudHandler(os.Stderr)))
@@ -47,9 +41,9 @@ func run() error {
 			return errors.New("MERGE_WINDOW_PARALLEL must be a positive integer, got " + strconv.Quote(value))
 		}
 	}
-	addr := setting("MERGE_WINDOW_LISTEN", ":8780")
-	gitDir := setting("MERGE_WINDOW_GIT_DIR", "/var/lib/merge-window")
-	origin := setting("MERGE_WINDOW_ORIGIN", "https://github.com")
+	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
+	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
+	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
 	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
