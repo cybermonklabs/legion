@@ -41,7 +41,9 @@ body: |-
   at two steps is done or stopped. Before you pin the earlier image, remove from every project's
   `default_steps` each role it names at two steps, which the earlier release refuses when it loads
   `legion.yaml`, and remove from every hook's `moves` the eight moves back it refuses there:
-  `implementing-testing`, `implementing-reviewing`, `implementing-accepting`, and each phase a step
-  runs as moved back to itself, such as `implementing-implementing`. With every daemon stopped,
-  delete the queued hook prompts of such a move of a phase to itself, which the earlier release
-  fails at every attempt. The migration's header and the Kubernetes guide hold the way back.
+  `implementing-testing`, `implementing-reviewing`, `implementing-accepting`, `planning-planning`,
+  `implementing-implementing`, `testing-testing`, `reviewing-reviewing` and `accepting-accepting`
+  (`step-step` stays: the earlier release takes it). The way back in the migration's header, run
+  with every daemon stopped, also deletes the queued hook prompts of those five moves of a phase to
+  itself, which the earlier release fails at every attempt. The migration's header and the
+  Kubernetes guide hold the way back.

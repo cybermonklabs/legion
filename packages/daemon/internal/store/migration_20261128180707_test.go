@@ -75,7 +75,23 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	}
 	t.Logf("the release before's upsert over the new key is refused: %v", err)
 
+	// The hook prompts the release before's decode refuses: a move back of a phase to itself, which
+	// a role at two steps makes, step-step aside, which that release takes. The way back deletes
+	// those and keeps the rest: step-step, a move between two phases, and every other kind.
+	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('hook_prompt', 'LEGION-208', '{"from":"implementing","to":"implementing","role":"implementer"}', 0, now(), ''),
+		('hook_prompt', 'LEGION-208', '{"from":"reviewing","to":"reviewing","role":"reviewer"}', 0, now(), ''),
+		('hook_prompt', 'LEGION-208', '{"from":"step","to":"step","role":"implementer"}', 0, now(), ''),
+		('hook_prompt', 'LEGION-208', '{"from":"implementing","to":"reviewing","role":"implementer"}', 0, now(), ''),
+		('phase_ended', 'LEGION-208', '{"from":"testing","to":"testing","role":"tester"}', 0, now(), '')`)
+	const queued = `select concat_ws(' ', kind, payload->>'from', payload->>'to') from outbox where issue = 'LEGION-208' order by id`
+
 	exec(wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease))
+	kept := []string{"hook_prompt step step", "hook_prompt implementing reviewing", "phase_ended testing testing"}
+	if got := rowsAsText(t, store, queued); !reflect.DeepEqual(got, kept) {
+		t.Fatalf("the queued rows after the way back = %v, want the hook prompts of a phase moved back to itself gone, step-step and the rest kept: %v",
+			got, kept)
+	}
 	if got, want := rowsAsText(t, store, key), []string{"issue,role"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the key of phases after the way back = %v, want %v", got, want)
 	}

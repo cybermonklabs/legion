@@ -23,10 +23,13 @@
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack), run with every project's daemon on
 -- the database stopped, before the earlier image is pinned. It deletes each row of a role but the
--- one with the highest entry, writes the key (issue, role) again, and deletes this migration's
--- version row. The key is owed to the release before, whose writes need it; the delete is owed to
--- that key, which two rows of one role would refuse; and the deleted version row is owed to the
--- roll forward, which then runs this file again. What the delete costs is the report of each
+-- one with the highest entry, writes the key (issue, role) again, deletes each queued hook prompt
+-- of a move back of a phase to itself, the move from step to step aside, and deletes this
+-- migration's version row. The key is owed to the release before, whose writes need it; the delete
+-- of rows is owed to that key, which two rows of one role would refuse; the hook prompts are owed
+-- to the release before's decode, which refuses such a move (record.HookPrompt, phase.IsMovePair)
+-- and fails its row at every attempt; and the deleted version row is owed to the roll forward,
+-- which then runs this file again. What the delete of rows costs is the report of each
 -- earlier step of a role that stands at two steps of a task: after the rollback, the task of a
 -- later step of such a task names the report of that role's latest step alone. It also deletes the
 -- implementer's row of its last step wherever its retro's row stands, which costs nothing the
@@ -42,13 +45,9 @@
 -- release before refuses such a list when it loads legion.yaml (config/roles.go), so before the
 -- earlier image is pinned, remove from every project's default_steps each role it names at two
 -- steps. This release also takes eight moves back the release before refuses in a hook's moves
--- (config/hooks.go): implementing to testing, to reviewing and to accepting, and each phase a step
--- runs as moved back to itself, planning, implementing, testing, reviewing and accepting; so
--- before the earlier image is pinned, remove those eight from every hook's moves. And the release
--- before refuses a queued hook prompt of such a move of a phase to itself at every attempt
--- (record.HookPrompt, phase.IsMovePair), so with every project's daemon on the database stopped,
--- delete the hook prompts of such a move, the move from step to step aside, before the earlier
--- image is pinned (docs/kubernetes.md's section gives the statement). A rollback past
+-- (config/hooks.go): implementing to testing, to reviewing and to accepting, and each of planning,
+-- implementing, testing, reviewing and accepting moved back to itself (step-step it takes); so
+-- before the earlier image is pinned, remove those eight from every hook's moves. A rollback past
 -- 20261117034837_issue_plans, which drops step_task and
 -- step_place and this key with them, runs this way back first, and so does a rollback past the
 -- release that records each step, whose way back reads one row of each role (step_run_witness,
@@ -57,6 +56,7 @@
 -- begin;
 -- delete from phases p using phases q where p.issue = q.issue and p.role = q.role and (p.entry, p.step_task, p.step_place) < (q.entry, q.step_task, q.step_place);
 -- alter table phases drop constraint phases_pkey, add primary key (issue, role);
+-- delete from outbox where kind = 'hook_prompt' and payload->>'from' = payload->>'to' and payload->>'from' <> 'step';
 -- delete from schema_version where version = 20261128180707;
 -- commit;
 alter table phases drop constraint phases_pkey, add primary key (issue, role, step_task, step_place);

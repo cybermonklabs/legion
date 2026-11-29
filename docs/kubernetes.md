@@ -3353,22 +3353,12 @@ The earlier release's loader refuses a hook whose `moves` names any of them (`re
 So remove those eight pairs from every hook's `moves` before you pin the earlier image, and remove a hook that names no other move, since the earlier release refuses an empty `moves` too (`… names no move back …`); a daemon of the earlier release does not start on a file it refuses.
 Run the earlier release's `legion config check` on the file to see it taken.
 
-**Delete the hook prompts of a self-pair the earlier release refuses.**
-A `hook_prompt` row of a move back of a phase to itself, `step-step` aside, names a pair the earlier release does not take: its decode refuses it (`a hook prompt names the move back that fired it; … is no move back`, `validateOutboxPayload` in `record/outbox.go`), which is no permanent refusal for that kind (`permanentRefusal` in `internal/daemon/outbox.go`), so it fails the row at every attempt and retries it on its backoff until the roll forward, and its words reach nobody.
-A hook prompt of `implementing-testing`, `implementing-reviewing` or `implementing-accepting` names two different phases, which that decode takes.
-Run this with every daemon of the database stopped, before the earlier image is pinned:
-
-```sql
-delete from outbox where kind = 'hook_prompt' and payload->>'from' = payload->>'to' and payload->>'from' <> 'step';
-```
-
-A deleted row is a hook's words that no worker reads for that move.
-Every daemon of the database moves past this release together, so the statement takes the rows of every project.
-The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a self-pair: the earlier release decodes the map whatever pairs it holds (`decodeBackwardMoves` in `record/plan.go`), adds such a count into the number of a hook that selects every move back (`hookCount` in `workflow/hooks.go`), and lists only the pairs of its own vocabulary in a hook's words (`HookPrompt.Message` in `record/outbox.go`), so such a count stays and needs no statement.
-
-At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it deletes each phases row of a role but the one with the highest entry, writes the key `(issue, role)` again and deletes the migration's version row, so the roll-forward's `Migrate` runs the migration again.
+At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it deletes each phases row of a role but the one with the highest entry, writes the key `(issue, role)` again, deletes each queued hook prompt of a move back of a phase to itself, `step-step` aside, and deletes the migration's version row, so the roll-forward's `Migrate` runs the migration again.
 The key is owed to the earlier release, whose every write of a phases row needs it.
-What the delete costs is the report of each earlier step of a role that stands at two steps of a task: after the rollback, the task of a later step names the report of that role's latest step alone, which the read above leaves to no running task.
+The hook prompts are owed to its decode, which refuses a pair of a phase with itself but `step-step` (`a hook prompt names the move back that fired it; … is no move back`, `validateOutboxPayload` in `record/outbox.go`) and counts that as no permanent refusal for the kind (`permanentRefusal` in `internal/daemon/outbox.go`), so it would fail such a row at every attempt until the roll forward, and its words would reach nobody; a hook prompt of `implementing-testing`, `implementing-reviewing` or `implementing-accepting` names two different phases, which that decode takes, so it stays.
+A deleted row is a hook's words that no worker reads for that move, and every daemon of the database moves past this release together, so the delete takes the rows of every project.
+The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a self-pair: the earlier release decodes the map whatever pairs it holds (`decodeBackwardMoves` in `record/plan.go`), adds such a count into the number of a hook that selects every move back (`hookCount` in `workflow/hooks.go`), and lists only the pairs of its own vocabulary in a hook's words (`HookPrompt.Message` in `record/outbox.go`), so such a count stays and needs no statement.
+What the delete of phases rows costs is the report of each earlier step of a role that stands at two steps of a task: after the rollback, the task of a later step names the report of that role's latest step alone, which the read above leaves to no running task.
 It also deletes the implementer's row of its last step wherever its retro's row stands, which a later entry raised above it; that costs nothing the earlier release reads, since that release keeps one implementer row, which the retro's completion writes over.
 A rollback past `20261117034837_issue_plans` runs this way back first, since that release's way back drops `step_task` and `step_place`, and this key with them; so does a rollback past the release that records each step, whose block reads one phases row of each role ([Rolling back the release that records each step](#rolling-back-the-release-that-records-each-step)).
 
