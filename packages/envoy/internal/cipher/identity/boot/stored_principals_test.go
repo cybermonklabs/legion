@@ -173,6 +173,20 @@ func machineAccountOf(c recordedCaller) string {
 	return ""
 }
 
+// machineToken is the Google identity token claims a machine of this row presented, as the
+// provider reads them (google.ReadIdentity): the account, that Google verified it, and the
+// Compute Engine instance where the row records one.
+func machineToken(c recordedCaller) map[string]any {
+	token := map[string]any{"email": machineAccountOf(c), "email_verified": true}
+	if c.Compute != nil {
+		token["google"] = map[string]any{"compute_engine": map[string]any{
+			"project_id": c.Compute.Project, "zone": c.Compute.Zone,
+			"instance_name": c.Compute.Instance, "instance_id": c.Compute.InstanceID,
+		}}
+	}
+	return token
+}
+
 // identityOf is the Google identity token's claims the row's machine presented.
 func identityOf(c recordedCaller) google.Identity {
 	id := google.Identity{Account: machineAccountOf(c), EmailVerified: true}
@@ -284,15 +298,25 @@ func subjectStaysValid(t *testing.T, row recordedRow) {
 	if err != nil || !ok || thumbprint == "" {
 		t.Fatalf("the stored subject %q no longer authenticates: AuthenticateLauncher = %q, %t, %v", row.Value, thumbprint, ok, err)
 	}
-	// The same subject, spelled again by the code that writes one today.
+	// The same subject, spelled again by the writer the exchange calls today
+	// (oauth.launcherSubject → identity.Launcher.LauncherSubject), from this row's own facts: a
+	// mistake in the provider's dispatch between a machine's credential and a person's sign-in
+	// leaves both spellings right and only this comparison wrong.
 	var spelled string
-	switch {
-	case c.Kind == "kubernetes":
+	if c.Kind == "kubernetes" {
 		spelled = c.Account
-	case c.Person != "":
-		spelled = google.PersonSubject(c.Person, c.MachineAccount, c.Thumbprint)
-	default:
-		spelled = google.MachineSubject(identityOf(c), c.Thumbprint)
+	} else {
+		provider, held := registry.Provider(google.Kind)
+		if !held {
+			t.Fatalf("this build holds no %s provider, which writes a machine's and a person's subject", google.Kind)
+		}
+		machines := provider
+		trade, claims := identity.Trade{TokenType: google.SubjectTokenType, Subject: machineToken(c)}, exchange.Claims{}
+		if c.Person != "" {
+			trade = identity.Trade{TokenType: google.PersonTokenType, Actor: machineToken(c)}
+			claims = exchange.Claims{Person: c.Person, Actor: c.MachineAccount}
+		}
+		spelled, _ = machines.LauncherSubject(trade, claims, c.Thumbprint)
 	}
 	if spelled != row.Value {
 		t.Fatalf("the new code spells the subject %q, and the stored one is %q", spelled, row.Value)
