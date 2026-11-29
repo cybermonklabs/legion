@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
@@ -25,18 +24,6 @@ func postEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[
 	return response.Code, body.Code, body.Error
 }
 
-// listIDOf is the id of the block GET …/blocks lists whose markdown is the spec's one list.
-func listIDOf(t *testing.T, handler http.Handler, artifactID string) string {
-	t.Helper()
-	for markdown, id := range blockIDsByText(t, handler, artifactID) {
-		if strings.TrimSpace(markdown) == "- old one\n- old two" {
-			return id
-		}
-	}
-	t.Fatalf("no block of %s is the list", artifactID)
-	return ""
-}
-
 // An operation whose target an earlier operation of the same edit removed is refused, naming the
 // operation, and the document keeps its text and its versions: the replace ahead of both is not
 // written either. Each operation reads the document as the operations before it left it, and the
@@ -47,7 +34,7 @@ func TestAnOperationWhoseBlockAnEarlierOperationRemovedIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "BATCH", "Removed in the batch", removedInBatchSpec)
-	list := listIDOf(t, handler, issue.PrimaryArtifactID)
+	list := paragraphIDOf(t, handler, issue.PrimaryArtifactID, "- old one\n- old two")
 	before, versions := documentMarkdown(t, handler, issue.PrimaryArtifactID), len(documentVersions(t, handler, issue.PrimaryArtifactID))
 	status, code, refusal := postEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "replace", "find": "Intro.", "with": "Opening."},
@@ -76,7 +63,7 @@ func TestAListInsertedAfterAListTheSameEditDeletesIsKept(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "BATCH", "Kept in the batch", removedInBatchSpec)
-	list := listIDOf(t, handler, issue.PrimaryArtifactID)
+	list := paragraphIDOf(t, handler, issue.PrimaryArtifactID, "- old one\n- old two")
 	if status, code, refusal := postEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "insert", "after": "block:" + list, "markdown": "- new one\n- new two"},
 		{"op": "delete", "block": list},

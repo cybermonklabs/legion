@@ -198,7 +198,7 @@ func listIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	var id string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if (node.Type == "bullet_list" || node.Type == "ordered_list") && strings.Contains(pmdoc.TextContent(node), text) {
-			id, _ = node.Attrs[pmdoc.BlockIDAttr].(string)
+			id = blockID(node)
 		}
 		return true
 	})
@@ -344,7 +344,7 @@ func TestABlockInsertedAfterAListItemsTextWritesNoEmptyParagraph(t *testing.T) {
 			empty := false
 			for _, child := range item.Children {
 				kinds = append(kinds, child.Type)
-				empty = empty || (child.Type == "paragraph" && strings.TrimSpace(textOf(child)) == "")
+				empty = empty || (child.Type == "paragraph" && strings.TrimSpace(pmdoc.TextContent(child)) == "")
 			}
 			if empty {
 				t.Errorf("the item holds an empty paragraph: its children are %v", kinds)
@@ -487,7 +487,7 @@ func TestAnInsertIntoATypedBlockAListItemOrAQuoteWritesOnlyItsBlocks(t *testing.
 					}
 					empty := false
 					pmdoc.Walk(out, func(node *pmdoc.Node) bool {
-						empty = empty || node.Type == "paragraph" && strings.TrimSpace(textOf(node)) == ""
+						empty = empty || node.Type == "paragraph" && strings.TrimSpace(pmdoc.TextContent(node)) == ""
 						return !empty
 					})
 					if empty {
@@ -526,15 +526,6 @@ func firstNodeOfType(node *pmdoc.Node, kind string) *pmdoc.Node {
 		}
 	}
 	return nil
-}
-
-func textOf(node *pmdoc.Node) string {
-	var b strings.Builder
-	b.WriteString(node.Text)
-	for _, child := range node.Children {
-		b.WriteString(textOf(child))
-	}
-	return b.String()
 }
 
 // parentIDOfBlock is the id of the block whose children hold the block carrying childID.

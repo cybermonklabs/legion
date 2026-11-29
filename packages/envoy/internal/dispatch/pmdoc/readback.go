@@ -269,10 +269,8 @@ func RefuseMisreadDocument(doc *Node) error {
 // ValidDocument.ListBoundary) - so it changes no table, and every table reads back the same way
 // before and after it under the same block ids: a table that reads back otherwise does so in
 // both, and NewMisread's filter of misreads before already held, which keys on the block id, sets
-// it aside either way. Spanless,
-// a render writes no more than the cells
-// the tables hold, and its parse pads the rows a span leaves short on the read-back's own budget
-// (ParseRendering).
+// it aside either way. Spanless, a render writes no more than the cells the tables hold, and its
+// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering).
 func RefuseMisreadWrite(before, after *Node) error {
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)

@@ -54,7 +54,7 @@ func (d ValidDocument) TextblockRemoval(r Range) ([]int, error) {
 
 // UncoveredBlocks is what of the node at path in the tree d validated, the outermost node a
 // removal takes there (BlockRemoval, TextblockRemoval), a guard naming the block ids in named
-// leaves uncovered, as the listing names blocks (ListedBlocks): nothing where a node from the
+// leaves uncovered, as the listing names blocks (listedBlocks): nothing where a node from the
 // document down to that node, the node included, carries a named id, and otherwise what
 // uncoveredIn finds in that node. An empty path, which a removal of nothing answers, takes
 // nothing, so it leaves nothing uncovered, and the zero ValidDocument, which holds no tree, leaves
@@ -77,13 +77,13 @@ func (d ValidDocument) UncoveredBlocks(path []int, named map[string]struct{}) []
 // leaves uncovered: nothing where node is named; for a list, a list item or a quote that holds a
 // named block, what each block it holds leaves uncovered, since such a wrapper holds nothing of its
 // own but its attributes, which no listed token covers, so one emptied of covered blocks is covered
-// too; and otherwise node as the listing names it (ListedBlocks), whose tokens cover all it holds.
+// too; and otherwise node as the listing names it (listedBlocks), whose tokens cover all it holds.
 func uncoveredIn(node *Node, named map[string]struct{}) []string {
 	if carriesNamedID(node, named) {
 		return nil
 	}
 	if !wrapsBlocks(node.Type) || !holdsNamedBlock(node, named) {
-		return ListedBlocks(node)
+		return listedBlocks(node)
 	}
 	var uncovered []string
 	for _, child := range node.Children {
@@ -112,7 +112,7 @@ func holdsNamedBlock(node *Node, named map[string]struct{}) bool {
 	return holds
 }
 
-// ListedBlocks is the ids of the outermost blocks in node, node included, that the document's
+// listedBlocks is the ids of the outermost blocks in node, node included, that the document's
 // listing names (RenderWithBlockOffsets), in document order: node's own where it carries one and is
 // no list item, and otherwise those of the blocks it holds. It is for the node a removal takes
 // (BlockRemoval, TextblockRemoval), of which a list item is the one kind the listing never names:
@@ -120,14 +120,14 @@ func holdsNamedBlock(node *Node, named map[string]struct{}) bool {
 // of the blocks after it, a nested list or a typed block, whose tokens cover all the blocks the
 // item holds. No listed token covers the item's own attributes: a task item's checked mark lies on
 // the list_item, outside its paragraph's token.
-func ListedBlocks(node *Node) []string {
+func listedBlocks(node *Node) []string {
 	if id, _ := node.Attrs[BlockIDAttr].(string); id != "" && node.Type != "list_item" {
 		return []string{id}
 	}
 	var ids []string
 	for _, child := range node.Children {
 		if !isInlineNodeType(child.Type) {
-			ids = append(ids, ListedBlocks(child)...)
+			ids = append(ids, listedBlocks(child)...)
 		}
 	}
 	return ids

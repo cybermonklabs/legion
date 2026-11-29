@@ -117,7 +117,7 @@ func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
 		}
 		kept := covering[:0]
 		for _, mark := range covering {
-			if carriesMark(node, mark) {
+			if containsSameMark(node.Marks, mark) {
 				kept = append(kept, mark)
 			}
 		}
@@ -132,15 +132,6 @@ func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
 		}
 	}
 	return anchors, spans
-}
-
-func carriesMark(node *Node, want Mark) bool {
-	for _, mark := range node.Marks {
-		if mark.Type == want.Type && attrsEqual(mark.Attrs, want.Attrs) {
-			return true
-		}
-	}
-	return false
 }
 
 // AddMarks adds marks to every text node under node, in place.
@@ -287,7 +278,7 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites
 		}
 		kept := opened[:0]
 		for _, o := range opened {
-			if child != nil && carriesMark(child, o.mark) {
+			if child != nil && containsSameMark(child.Marks, o.mark) {
 				kept = append(kept, o)
 				continue
 			}

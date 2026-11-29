@@ -61,14 +61,12 @@ var ErrJoinEmptiesTypedBlock = errors.New("the range runs into a typed block fro
 // Boundary is where an insert anchored on a block lands (ValidDocument.BlockBoundary,
 // ValidDocument.ListBoundary): Position, between two children of Holder, the block whose children
 // the insert joins - the innermost typed block, list item or blockquote holding the anchor, a
-// list for list content, or the document (Holder nil); Index, the place among those children the
-// inserted blocks take; and Content, the range Holder's children span, which is the zero Range
-// for the document, whose children span it whole.
+// list for list content, or the document (Holder nil); and Index, the place among those children
+// the inserted blocks take.
 type Boundary struct {
 	Position int
 	Index    int
 	Holder   *Node
-	Content  Range
 }
 
 // BlockBoundary is the boundary before or after the block containing target among the children
@@ -113,20 +111,17 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 	if err != nil {
 		return Boundary{}, err
 	}
-	boundary := besideChild(nil, Range{}, index, start, end, after)
+	boundary := besideChild(nil, index, start, end, after)
 	for node, from, to := d.doc.Children[index], start, end; !isOpaqueNodeType(node.Type); {
 		content := Range{From: from + 1, To: to - 1}
 		if index, start, end, err = childBlock(node, content.From, target); err != nil {
 			if list && isList(node) {
-				boundary = Boundary{Position: content.From, Holder: node, Content: content}
-				if after {
-					boundary.Position, boundary.Index = content.To, len(node.Children)
-				}
+				boundary = insideList(node, content, after)
 			}
 			break
 		}
 		if holdsInsert(node, list) {
-			boundary = besideChild(node, content, index, start, end, after)
+			boundary = besideChild(node, index, start, end, after)
 		}
 		node, from, to = node.Children[index], start, end
 	}
@@ -150,12 +145,20 @@ func holdsInsert(node *Node, list bool) bool {
 }
 
 // besideChild is the boundary before or after the child at index of holder, whose range is start
-// to end, among holder's children, which span content.
-func besideChild(holder *Node, content Range, index, start, end int, after bool) Boundary {
+// to end, among holder's children.
+func besideChild(holder *Node, index, start, end int, after bool) Boundary {
 	if after {
-		return Boundary{Position: end, Index: index + 1, Holder: holder, Content: content}
+		return Boundary{Position: end, Index: index + 1, Holder: holder}
 	}
-	return Boundary{Position: start, Index: index, Holder: holder, Content: content}
+	return Boundary{Position: start, Index: index, Holder: holder}
+}
+
+// insideList is the boundary inside list, before its first item or, where after, past its last.
+func insideList(list *Node, content Range, after bool) Boundary {
+	if after {
+		return Boundary{Position: content.To, Index: len(list.Children), Holder: list}
+	}
+	return Boundary{Position: content.From, Holder: list}
 }
 
 // childBlock is the index and the ProseMirror range of the child of parent holding target, the

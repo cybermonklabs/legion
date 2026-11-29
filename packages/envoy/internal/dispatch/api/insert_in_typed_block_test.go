@@ -29,17 +29,9 @@ func paragraphIDOf(t *testing.T, handler http.Handler, artifactID, text string) 
 // insertAfter posts one insert of markdown after the block holding text alone, as the session.
 func insertAfter(t *testing.T, handler http.Handler, artifactID, text, markdown string) (int, string, string) {
 	t.Helper()
-	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{
-			"op": "insert", "after": "block:" + paragraphIDOf(t, handler, artifactID, text), "markdown": markdown,
-		}},
-		"actor": sessionActor(),
-	})
-	body := decodeBody[struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}](t, response)
-	return response.Code, body.Code, body.Error
+	return postEdits(t, handler, artifactID, []map[string]any{{
+		"op": "insert", "after": "block:" + paragraphIDOf(t, handler, artifactID, text), "markdown": markdown,
+	}})
 }
 
 // An insert anchored on a block inside a typed block lands next to that block, inside the typed

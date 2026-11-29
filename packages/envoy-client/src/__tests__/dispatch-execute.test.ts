@@ -12188,10 +12188,7 @@ describe("executeDispatchTool", () => {
         });
       }
       if (path === "/api/v1/artifacts/artifact-42/edits") {
-        return new Response(JSON.stringify(body), {
-          status: 409,
-          headers: { "Content-Type": "application/json" },
-        });
+        return response(body, 409);
       }
       throw new Error(`unexpected request: ${path}`);
     };

@@ -301,7 +301,7 @@ func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 // items it selects (listItemQuoteMatches), choosing among them as Find chooses among a quote's
 // matches, and the markup the item's text spells over the range it matched, as FindSpelling
 // reports it; a quote that selects no item is Find's miss. Only a document edit asks it, after
-// Find matched nothing: a quote a comment or an ask anchors is text the document held, whose
+// FindWritten matched nothing: a quote a comment or an ask anchors is text the document held, whose
 // marker is text, so no anchor is ever read as a selector.
 func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelling, error) {
 	if err := f.prepare(); err != nil {
@@ -408,7 +408,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	return f.cascade(quoteCascade[:], quote), nil
 }
 
-// cascade is the matches of quote's first matcher of matchers that has any, as quoteMatches takes
+// cascade is the matches of quote's first matcher of matchers that has any, as quoteCascade orders
 // them. An edit's finder (EditQuoteFinder) counts only a match inside one textblock: a matcher
 // whose every match spans two or more gives way to the next, and where no matcher has a match
 // inside one, the matches are the spans of the first that had any, which choose resolves to the
@@ -471,6 +471,10 @@ func (f *QuoteFinder) insideOneTextblock(r Range) bool {
 	at := sort.Search(len(f.textblocks), func(index int) bool { return f.textblocks[index].From > r.From }) - 1
 	return at >= 0 && r.To <= f.textblocks[at].To
 }
+
+// SpansBlocks is TargetSpansBlocks(doc, r) over the finder's document, read off its textblock
+// ranges (insideOneTextblock) rather than off another walk.
+func (f *QuoteFinder) SpansBlocks(r Range) bool { return !f.insideOneTextblock(r) }
 
 // prepare validates the finder's document and flattens its text at the first call, and answers
 // what that found every call after.
@@ -955,25 +959,14 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 
 // quoteCascade is the matcher cascade a plain quote runs through, in its order: exact text first,
 // then whitespace-normalized text, then the quote read as markdown against inline markup. A quote
-// takes the matches of the first matcher that has any (quoteMatches), a list item's quote the
-// first that has any at a start of an item it selects (listItemQuoteMatches), and a heading
+// takes the matches of the first matcher that has any (QuoteFinder.matches), a list item's quote
+// the first that has any at a start of an item it selects (listItemQuoteMatches), and a heading
 // quote's title the first that has any that are a heading's whole text (headingQuoteMatches).
 // writtenCascade is its first two, which read the quote as written (FindWritten).
 var (
 	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
 	writtenCascade = quoteCascade[:2]
 )
-
-// quoteMatches is the matches of quote's first matcher in the cascade (quoteCascade) that has
-// any, and none where no matcher has any.
-func quoteMatches(text flattenedText, quote string) []quoteMatch {
-	for _, matcher := range quoteCascade {
-		if matches := matcher(text, quote); len(matches) > 0 {
-			return matches
-		}
-	}
-	return nil
-}
 
 func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
 	needle := utf16.Encode([]rune(quote))

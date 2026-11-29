@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { ArtifactBlock } from "@legion/contracts";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -22,14 +23,6 @@ const SESSION = "session-typed-block-insert-live";
 const PROJECT = "TYPED";
 /** The words the row inserts into the requirement. */
 const INSERTED = "It answers within a second.";
-
-/** A block of a document as GET /api/v1/artifacts/{id}/blocks lists it. */
-interface ListedBlock {
-  readonly id: string;
-  readonly type: string;
-  readonly from: number;
-  readonly to: number;
-}
 
 /** The coverage reading of an issue, GET /api/v1/issues/{key}/coverage. */
 interface Coverage {
@@ -75,7 +68,7 @@ describe.skipIf(!dispatchStackEnabled)(
       );
       const spec = `/api/v1/artifacts/${issue.primary_artifact_id}`;
       const { markdown } = await asPerson<{ markdown: string }>("GET", `${spec}/text`);
-      const blocks = await asPerson<ListedBlock[]>("GET", `${spec}/blocks`);
+      const blocks = await asPerson<ArtifactBlock[]>("GET", `${spec}/blocks`);
       const paragraph = blocks.find(
         (block) =>
           block.type === "paragraph" &&

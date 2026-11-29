@@ -292,7 +292,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		// structurally valid body so settlement can mark it `invalid`; uploads and edits refuse
 		// an ask they write that breaks the rule (AskContentError).
 		if n.Type == "ask" {
-			if len(n.Children) == 0 || !childrenAreBlocks(n.Children) {
+			if contentBreak(BlockContentBlocks, n.Children) != "" {
 				return fmt.Errorf("%w: typed block %q requires block children", ErrSchema, n.Type)
 			}
 			break
@@ -544,15 +544,6 @@ func countWord(count int) string {
 func childrenAre(children []*Node, typeName string) bool {
 	for _, child := range children {
 		if child == nil || child.Type != typeName {
-			return false
-		}
-	}
-	return true
-}
-
-func childrenAreBlocks(children []*Node) bool {
-	for _, child := range children {
-		if child == nil || !isBlockNodeType(child.Type) {
 			return false
 		}
 	}

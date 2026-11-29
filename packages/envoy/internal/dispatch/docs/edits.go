@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -516,10 +518,7 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	if rule, broken := pmdoc.ContentBreak(holder, holder.Children); rule == "" || broken != "" {
 		return nil
 	}
-	children := make([]*pmdoc.Node, 0, len(holder.Children)+len(fragment.Children))
-	children = append(children, holder.Children[:boundary.Index]...)
-	children = append(children, fragment.Children...)
-	children = append(children, holder.Children[boundary.Index:]...)
+	children := slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
 	rule, broken := pmdoc.ContentBreak(holder, children)
 	if broken == "" {
 		return nil
@@ -1542,19 +1541,24 @@ func boundedReadBack(entries []readBackEntry) string {
 // agent told it holds every block left unshown would read its delete as not done. It is exported
 // so a caller's test reads the line this package writes rather than a copy of its wording.
 func ReadBackCutLine(characters, blocks, lines int) string {
-	// A part is left out where it counts nothing, and one block or one line is named in the
-	// singular, which is shorter, so boundedReadBack's room for the line, measured at the most it
-	// could name, still holds.
+	// A part is left out where it counts nothing, and a count of one takes the singular - its
+	// noun, its verb and, for the characters, "it" - which is shorter, so boundedReadBack's room
+	// for the line, measured at the most it could name, still holds: each block left unshown
+	// leaves at least one of its characters unshown, so the characters reach none only with the
+	// blocks, which leaves their part out.
 	opening := fmt.Sprintf("the read-back shows at most %d characters; ", editReadBackBound)
-	named := fmt.Sprintf("%d %s naming blocks the edit removed, left empty or moved", lines, plural(lines, "line"))
+	named := fmt.Sprintf("%d %s naming blocks the edit removed, left empty or moved %s not shown", lines, plural(lines, "line"), agree(lines, "is", "are"))
 	if blocks == 0 {
-		return opening + named + " are not shown here"
+		return opening + named + " here"
 	}
-	markdown := fmt.Sprintf("%d characters of %d %s are not shown here, and the document holds them", characters, blocks, plural(blocks, "block"))
+	markdown := fmt.Sprintf(
+		"%d %s of %d %s %s not shown here, and the document holds %s",
+		characters, plural(characters, "character"), blocks, plural(blocks, "block"), agree(characters, "is", "are"), agree(characters, "it", "them"),
+	)
 	if lines == 0 {
 		return opening + markdown
 	}
-	return opening + markdown + "; " + named + " are not shown either"
+	return opening + markdown + "; " + named + " either"
 }
 
 // plural is noun for count, with an s for any count but one.
@@ -1563,6 +1567,15 @@ func plural(count int, noun string) string {
 		return noun
 	}
 	return noun + "s"
+}
+
+// agree is one for a count of one and other for any other count: a verb or a pronoun agreeing
+// with the count of its subject.
+func agree(count int, one, other string) string {
+	if count == 1 {
+		return one
+	}
+	return other
 }
 
 // batchTree is a tree an edit batch works on, beside the one validation it pays for: the first
@@ -1596,9 +1609,7 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 	wrote := t.wrote
 	if len(ids) > 0 {
 		wrote = make(map[string]struct{}, len(t.wrote)+len(ids))
-		for id := range t.wrote {
-			wrote[id] = struct{}{}
-		}
+		maps.Copy(wrote, t.wrote)
 		for _, id := range ids {
 			wrote[id] = struct{}{}
 		}
@@ -2551,7 +2562,11 @@ func quoteInOneTextblock(tree *batchTree, field, quote string, occurrence *int) 
 	if err != nil {
 		return pmdoc.Range{}, pmdoc.Spelling{}, false, err
 	}
-	if pmdoc.TargetSpansBlocks(tree.node, r) {
+	finder, err := tree.finder()
+	if err != nil {
+		return pmdoc.Range{}, pmdoc.Spelling{}, false, err
+	}
+	if finder.SpansBlocks(r) {
 		return pmdoc.Range{}, pmdoc.Spelling{}, false, quoteSpansBlocks(tree, field, quote, r)
 	}
 	return r, spelled, byMarker, nil
