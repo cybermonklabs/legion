@@ -12,10 +12,10 @@
 # has passed by the moment it would sleep (a slow host), it runs the command once more at once and
 # logs no wait. When that time falls past the limit, or no limit can be read, it runs nothing more
 # and fails by name at once. Any other failure keeps the command's status and stderr, not its
-# stdout: a failed call can print an error body or only the first pages of a list. It returns the
-# status of the run it ended on, or 75 when it failed by name: a wait past the limit, no limit to
-# wait within, a reset it could not read, or a refusal again after the wait. Every line of its own
-# goes to stderr. Stdout holds only the final run's stdout, and only if that run succeeded.
+# stdout: a failed call can print an error body or only the first pages of a list. The helper
+# returns the final run's status, the copy's status if the saved stdout cannot be read, or 75 if
+# the helper cannot wait for the rate limit or the retry hits it again. Its own lines go to
+# stderr. It copies stdout only after a successful run.
 #
 # --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
@@ -188,13 +188,13 @@ gh_wait_reset() {
     echo "::error::$failure" >&2
     status=75
   elif [ "$status" -eq 0 ]; then
-    # The caller may test our status in an if, where errexit will not stop us.
+    # A caller that checks the status in a condition disables errexit here.
     cat "$dir/out" || {
       status=$?
       printf 'gh-read.sh: could not read the saved output of %s (exit %s)\n' "${1##*/}" "$status" >&2
     }
   elif [ ! -s "$dir/err" ]; then
-    printf 'gh-read.sh: could not read the output of %s (exit %s)\n' "${1##*/}" "$status" >&2
+    printf 'gh-read.sh: %s exited %s without writing to stderr. Its stdout is not passed on.\n' "${1##*/}" "$status" >&2
   fi
   rm -rf "$dir"
   return "$status"

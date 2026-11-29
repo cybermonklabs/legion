@@ -269,9 +269,15 @@ reads_of 40 "ci-ok|in_progress|-|1"
 printf '#!/usr/bin/env bash\nexit 42\n' > "$work/bin/sort"
 chmod +x "$work/bin/sort"
 run_lead
-rm "$work/bin/sort"
 check "fails without run=true or run=false (got $status|$(output))" "$(is "$status|$(output)" '2|')"
 check "names the run list it could not sort" "$(contains "$out" 'could not sort the approval-time runs at abc')"
+check "gives the rerun remedy" "$(contains "$out" 'gh run rerun 41 --failed')"
+check "does not blame GitHub for the sort failure" "$(is "$(contains "$out" 'GitHub refused the runs')" false)"
+reads "approval|completed|skipped|1"
+run_hold
+rm "$work/bin/sort"
+check "hold also fails rather than retrying an unsorted list" "$(is "$status" 2)"
+check "hold gives the rerun remedy too" "$(contains "$out" 'gh run rerun 41 --failed')"
 
 echo "case: lead with an earlier run that passed, after one that failed"
 reset
@@ -318,7 +324,7 @@ run_lead
 check "runs the suites rather than follow nothing" "$(is "$(output)" "run=true ")"
 check "and warns" "$(contains "$out" '::warning::GitHub refused the approval-time runs at abc')"
 check "with the remedy, naming this run and that the earlier ones it could not read come first" \
-  "$(contains "$out" 'first each earlier one whose ci-ok failed (GitHub refused the runs at this head, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
 
 self='ci-ok|in_progress|-|1'
 lead_done='lead|completed|success|1'

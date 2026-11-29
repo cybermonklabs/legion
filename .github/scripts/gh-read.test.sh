@@ -301,7 +301,7 @@ chmod +x "$work/fail-bin/gh"
 drive PATH="$work/fail-bin:$PATH" -- 'gh_wait_reset gh api --paginate repos/o/r/pulls'
 check "exits as gh does and withholds the partial list (got $status|$out)" "$(is "$status|$out" '42|')"
 check "names the command that could not provide a complete response" \
-  "$(contains "$err" 'gh-read.sh: could not read the output of gh (exit 42)')"
+  "$(contains "$err" 'gh-read.sh: gh exited 42 without writing to stderr')"
 rm "$work/fail-bin/gh"
 
 echo "case: a call that succeeds passes through untouched"
