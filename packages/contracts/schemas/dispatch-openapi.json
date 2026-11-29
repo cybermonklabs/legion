@@ -103,7 +103,7 @@
     },
     "/api/v1/access-groups/{name}": {
       "put": {
-        "description": "Create an access group or replace its members as its owner. Set {owner} to transfer an existing group to another full member who has signed in.",
+        "description": "Create an access group or replace its members as its owner. Set {owner} to transfer an existing group to another full member who has signed in. Limited members get 403 FULL_MEMBER_REQUIRED.",
         "operationId": "putApiV1AccessGroupsByName",
         "parameters": [
           {
@@ -163,7 +163,7 @@
         "x-write-scope": "deployment"
       },
       "delete": {
-        "description": "Delete an access group as its owner and remove it from the project access lists that name it.",
+        "description": "Delete an access group as its owner and remove it from the project access lists that name it. Limited members get 403 FULL_MEMBER_REQUIRED.",
         "operationId": "deleteApiV1AccessGroupsByName",
         "parameters": [
           {

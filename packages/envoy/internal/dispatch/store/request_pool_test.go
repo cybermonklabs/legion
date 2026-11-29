@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -245,6 +246,44 @@ func versionBeforeTheRequestRole(t *testing.T) int {
 		previous = migration.Version
 	}
 	return latestVersion
+}
+
+// versionBeforeThisRelease is the newest shipped migration before this release's first
+// (20261128155912_limited_members_through_groups). A table a migration after it makes is one the
+// read login of Dispatch's database may not read yet: a CronJob gives that login its grants after
+// a deploy.
+const versionBeforeThisRelease = 20261127114415
+
+// The parts of a migration's text tablesMadeSinceThisRelease reads: its comments, which it drops
+// first, so a comment that names a create table or a drop table is no statement, and each CREATE
+// TABLE, its table's name the first group.
+var (
+	sqlComment   = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/`)
+	createdTable = regexp.MustCompile(`(?i)\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:"?public"?\s*\.\s*)?"?([a-z_][a-z0-9_$]*)`)
+)
+
+// tablesMadeSinceThisRelease names, sorted, each table of schema public in s that a CREATE TABLE
+// of a shipped migration after versionBeforeThisRelease makes, so a table a later migration makes
+// is named too. It fails t where those migrations make no table at all, which would mean the text
+// is read wrong.
+func tablesMadeSinceThisRelease(t *testing.T, ctx context.Context, s *Store) []string {
+	t.Helper()
+	var made []string
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version <= versionBeforeThisRelease {
+			continue
+		}
+		for _, create := range createdTable.FindAllStringSubmatch(sqlComment.ReplaceAllString(migration.SQL, " "), -1) {
+			made = append(made, strings.ToLower(create[1]))
+		}
+	}
+	if len(made) == 0 {
+		t.Fatalf("no migration after %d makes a table, by its text: the reading of CREATE TABLE is wrong", versionBeforeThisRelease)
+	}
+	return collectKeys(t)(s.Pool.Query(ctx, `
+		select c.relname::text from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relname = any($1::text[])
+		order by 1`, made))
 }
 
 // TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed (plan D1, D2, D3, D5, D7; R2, R3): the
@@ -793,6 +832,128 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		if len(short) > 0 {
 			t.Errorf("a role other than %s with SELECT, and no viewer setting, reads fewer rows than the owner of: %s", requestRole, strings.Join(short, ", "))
+		}
+	})
+
+	// The architect's condition on the read login
+	// (dispatch://INFRA-6168/comment/376a9599-69a3-4712-86c9-8be45209fcac): the read login of
+	// Dispatch's database (agent-infra's legion/dispatch-read.sh) holds no table SELECT on people or
+	// agent_tokens, only SELECT on each of their columns but people.refresh_token and
+	// agent_tokens.token_hash, and no grant on a table a release makes until the CronJob that gives
+	// its grants runs after the deploy. A role with those grants, SELECT on every other table of
+	// schema public and none on a table a migration after this release's start makes
+	// (tablesMadeSinceThisRelease), reads a row of each other table that holds a policy, with no
+	// viewer setting, and is refused (42501) on none: no policy reads a withheld column, a whole row
+	// of either table or a table this release makes but through a function that runs as its owner.
+	// Its own read of each withheld column and of each new table is refused, so a policy that read
+	// one would fail here.
+	t.Run("a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer", func(t *testing.T) {
+		tables := policyTables(t, ctx, f.system)
+		fresh := tablesMadeSinceThisRelease(t, ctx, f.system)
+		role := scratchRole(t, ctx, f.system, "rls_read_login", "")
+		t.Logf("the tables a migration after %d makes, which %s holds no grant on: %s", versionBeforeThisRelease, role, strings.Join(fresh, ", "))
+		withheld := map[string]string{"people": "refresh_token", "agent_tokens": "token_hash"}
+		ungranted := []string{"public.people", "public.agent_tokens"}
+		for _, table := range fresh {
+			ungranted = append(ungranted, pgx.Identifier{"public", table}.Sanitize())
+		}
+		grants := []string{
+			"grant usage on schema public to " + role,
+			"grant select on all tables in schema public to " + role,
+			"revoke select on " + strings.Join(ungranted, ", ") + " from " + role,
+		}
+		for table, column := range withheld {
+			columns := collectKeys(t)(f.system.Pool.Query(ctx, `
+				select quote_ident(a.attname) from pg_attribute a
+				where a.attrelid = ('public.' || $1)::regclass and a.attnum > 0 and not a.attisdropped and a.attname <> $2
+				order by a.attnum`, table, column))
+			if len(columns) == 0 {
+				t.Fatalf("%s holds no column but %s", table, column)
+			}
+			grants = append(grants, "grant select ("+strings.Join(columns, ", ")+") on public."+table+" to "+role)
+		}
+		for _, grant := range grants {
+			if _, err := f.system.Pool.Exec(ctx, grant); err != nil {
+				t.Fatalf("give %s the read login's grants (%s): %v", role, grant, err)
+			}
+		}
+		for table, column := range withheld {
+			var tableSelect, columnSelect, anyColumn bool
+			if err := f.system.Pool.QueryRow(ctx, `select has_table_privilege($1, $2, 'SELECT'), has_column_privilege($1, $2, $3, 'SELECT'), has_any_column_privilege($1, $2, 'SELECT')`,
+				role, "public."+table, column).Scan(&tableSelect, &columnSelect, &anyColumn); err != nil {
+				t.Fatalf("read %s's privileges on %s: %v", role, table, err)
+			}
+			if tableSelect || columnSelect || !anyColumn {
+				t.Fatalf("%s on %s: table SELECT %t, SELECT of %s %t, SELECT of a column %t; want the read login's: no table SELECT, the withheld column refused, the others read",
+					role, table, tableSelect, column, columnSelect, anyColumn)
+			}
+		}
+		for _, table := range fresh {
+			var tableSelect, anyColumn bool
+			if err := f.system.Pool.QueryRow(ctx, `select has_table_privilege($1, $2, 'SELECT'), has_any_column_privilege($1, $2, 'SELECT')`,
+				role, pgx.Identifier{"public", table}.Sanitize()).Scan(&tableSelect, &anyColumn); err != nil {
+				t.Fatalf("read %s's privileges on %s: %v", role, table, err)
+			}
+			if tableSelect || anyColumn {
+				t.Fatalf("%s on %s, a table this release makes: table SELECT %t, SELECT of a column %t; want the read login's before its CronJob runs: neither",
+					role, table, tableSelect, anyColumn)
+			}
+		}
+		conn := connectForTest(t, ctx, f.system)
+		readAsRole := func(statement string) error {
+			t.Helper()
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin a transaction: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, "set local role "+role); err != nil {
+				t.Fatalf("set local role %s: %v", role, err)
+			}
+			var one any
+			if err := tx.QueryRow(ctx, statement).Scan(&one); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			return nil
+		}
+		permissionDenied := func(err error) (string, bool) {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+				return pgErr.Message, true
+			}
+			return "", false
+		}
+		for table, column := range withheld {
+			if err := readAsRole("select " + column + " from public." + table + " limit 1"); err == nil {
+				t.Errorf("%s read %s.%s, want 42501: the role does not hold the read login's grants, so the reads below prove nothing", role, table, column)
+			} else if _, denied := permissionDenied(err); !denied {
+				t.Errorf("%s's read of %s.%s answered %v, want 42501 (permission denied)", role, table, column, err)
+			}
+		}
+		for _, table := range fresh {
+			if err := readAsRole("select 1 from " + pgx.Identifier{"public", table}.Sanitize() + " limit 1"); err == nil {
+				t.Errorf("%s read %s, a table this release makes, want 42501: the role holds a grant there the read login lacks until its CronJob runs, so the reads below prove nothing", role, table)
+			} else if _, denied := permissionDenied(err); !denied {
+				t.Errorf("%s's read of %s answered %v, want 42501 (permission denied)", role, table, err)
+			}
+		}
+		var refused []string
+		read := 0
+		for _, table := range tables {
+			if slices.Contains(fresh, table) {
+				continue
+			}
+			read++
+			err := readAsRole("select 1 from public." + pgx.Identifier{table}.Sanitize() + " limit 1")
+			if message, denied := permissionDenied(err); denied {
+				refused = append(refused, fmt.Sprintf("%s (%s)", table, message))
+			} else if err != nil {
+				t.Errorf("read a row of %s as %s with no viewer: %v", table, role, err)
+			}
+		}
+		if len(refused) > 0 {
+			t.Errorf("a role with the read login's grants, and no viewer setting, is refused (42501) on %d of the %d tables that hold a policy and that no migration of this release makes: %s",
+				len(refused), read, strings.Join(refused, ", "))
 		}
 	})
 

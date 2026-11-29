@@ -37,18 +37,23 @@ func NewPgPeopleStore(pool *Pool, keys auth.SigningKeys, revoker RefreshTokenRev
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
-// Record notes that email has signed in, keeping any membership it already holds; a row an admin
-// registered before the first sign-in (signed_in_at null) takes the time now. Its error does
-// not name email: a header identity (identity.HeaderIdentity) passes the request's own header
-// value here, and the error reaches the operator's log through writeHandlerError, which writes no
-// value a request's header carries (CodeQL go/clear-text-logging).
+// Record inserts a new signed-in person or stamps a pre-registered person's first sign-in
+// without changing their membership. A person who has already signed in takes no row lock.
+// Its errors omit email because a header identity can pass a request header value here and
+// writeHandlerError logs the error (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `
-		insert into people (email) values ($1)
-		on conflict (email) do update set signed_in_at = now()
-		where people.signed_in_at is null
-	`, email); err != nil {
+	inserted, err := s.pool.Exec(ctx, `
+		insert into people (email) values ($1) on conflict (email) do nothing
+	`, email)
+	if err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
+	}
+	if inserted.RowsAffected() == 0 {
+		if _, err := s.pool.Exec(ctx, `
+			update people set signed_in_at = now() where email = $1 and signed_in_at is null
+		`, email); err != nil {
+			return fmt.Errorf("stamp the person's first sign-in: %w", err)
+		}
 	}
 	return nil
 }

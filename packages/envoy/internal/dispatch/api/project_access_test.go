@@ -65,6 +65,14 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		}
 		return decodeBody[model.AccessGroup](t, call(t, http.MethodPut, groups+"/"+name, body, login, http.StatusOK, ""))
 	}
+	pendingRevocation := func(t *testing.T, login string) bool {
+		t.Helper()
+		var owed bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from machine_login_revocations where email = $1 and done_at is null)`, login).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		return owed
+	}
 
 	t.Run("project_creation_requires_a_full_default_assignee", func(t *testing.T) {
 		const endpoint = "/api/v1/projects"
@@ -111,9 +119,8 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		if got := readAccess(t, path, owner); len(got.People)+len(got.Groups) != 0 {
 			t.Fatalf("access after removal = %+v", got)
 		}
-		var owed bool
-		if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from machine_login_revocations where email = $1 and done_at is null)`, limited).Scan(&owed); err != nil || !owed {
-			t.Fatalf("person removal left no pending machine login revocation: %v", err)
+		if !pendingRevocation(t, limited) {
+			t.Fatal("person removal left no pending machine login revocation")
 		}
 		call(t, http.MethodDelete, groups+"/crew", nil, owner, http.StatusNoContent, "")
 	})
@@ -215,6 +222,76 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		call(t, http.MethodDelete, alpha, nil, other, http.StatusNotFound, "GROUP_NOT_FOUND")
 		if gone := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups, nil, owner, http.StatusOK, "")); len(gone.Groups) != 0 {
 			t.Fatalf("group list after deletes = %+v", gone)
+		}
+	})
+
+	t.Run("limited_member_cannot_probe_group_names", func(t *testing.T) {
+		writeGroup(t, "known", owner, []string{}, "")
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			for _, name := range []string{"known", "unknown"} {
+				t.Run(method+"/"+name, func(t *testing.T) {
+					var body any
+					if method == http.MethodPut {
+						body = map[string]any{"members": []string{}}
+					}
+					call(t, method, groups+"/"+name, body, limited, http.StatusForbidden, "FULL_MEMBER_REQUIRED")
+				})
+			}
+		}
+	})
+
+	t.Run("group_removal_revokes_only_lost_access", func(t *testing.T) {
+		for _, row := range []struct {
+			key, name string
+			change    func(t *testing.T, path, name string)
+		}{
+			{"UNLIST", "unlist_group", func(t *testing.T, path, name string) {
+				call(t, http.MethodDelete, path+"/groups/"+name, nil, owner, http.StatusOK, "")
+			}},
+			{"REPLACE", "replace_members", func(t *testing.T, _, name string) {
+				writeGroup(t, name, other, []string{}, "")
+			}},
+			{"DELETE", "delete_group", func(t *testing.T, _, name string) {
+				call(t, http.MethodDelete, groups+"/"+name, nil, other, http.StatusNoContent, "")
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				lost := row.name + "-lost@example.com"
+				keeps := row.name + "-keeps@example.com"
+				seedPeople(t, database, lost, keeps)
+				if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email in ($1, $2)`, lost, keeps); err != nil {
+					t.Fatal(err)
+				}
+				path := project(t, row.key)
+				writeGroup(t, row.name, other, []string{lost, keeps}, "")
+				call(t, http.MethodPut, path+"/groups/"+row.name, nil, owner, http.StatusOK, "")
+				// Keep a direct grant in one case. In the others, keep a second group
+				// grant to a different person than the one losing access.
+				if row.key == "UNLIST" {
+					call(t, http.MethodPut, path+"/people/"+keeps, nil, owner, http.StatusOK, "")
+				} else {
+					private(t, row.key)
+					alternate := row.name + "-alternate"
+					writeGroup(t, alternate, owner, []string{keeps}, "")
+					call(t, http.MethodPut, path+"/groups/"+alternate, nil, owner, http.StatusOK, "")
+					call(t, http.MethodGet, path, nil, other, http.StatusNotFound, "PROJECT_NOT_FOUND")
+				}
+				for _, login := range []string{lost, keeps} {
+					readAccess(t, path, login)
+					if pendingRevocation(t, login) {
+						t.Fatalf("%s owed a machine-login revocation before the group change", login)
+					}
+				}
+				row.change(t, path, row.name)
+				call(t, http.MethodGet, path, nil, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
+				readAccess(t, path, keeps)
+				if !pendingRevocation(t, lost) {
+					t.Errorf("%s lost %s without a pending machine-login revocation", lost, row.key)
+				}
+				if pendingRevocation(t, keeps) {
+					t.Errorf("%s kept access to %s but owes a machine-login revocation", keeps, row.key)
+				}
+			})
 		}
 	})
 
