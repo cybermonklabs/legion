@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // onClosed is wired as the ClosedCB callback, for nc, the connection that closed. It reports the
@@ -238,8 +240,9 @@ func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 // deleted by its inactive threshold.
 var ErrConnectionLost = errors.New("bus: the connection was lost during the drain")
 
-// runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline and by
-// conn staying connected.
+// runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline, a moment
+// on the client's clock (WithClock) whose deadline a call into nats.go still reads
+// (clock.WithShownDeadline), and by conn staying connected.
 func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.drainHooks)
@@ -249,8 +252,10 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	ctx, cancelDeadline := context.WithDeadline(ctx, deadline)
+	ctx, cancelDeadline := c.ownClock().WithDeadline(ctx, deadline)
 	defer cancelDeadline()
+	ctx, cancelShown := clock.WithShownDeadline(ctx)
+	defer cancelShown()
 	lost := conn.StatusChanged(nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED)
 	defer conn.RemoveStatusListener(lost)
 	if !conn.IsConnected() {
@@ -467,8 +472,8 @@ func (c *Client) recover() {
 	}
 }
 
-// recoverUntilHealthy retries, with backoff, until the connection, every subscription and the
-// reconnect hooks are current, or the client stops.
+// recoverUntilHealthy retries, with backoff on the client's clock (WithClock), until the
+// connection, every subscription and the reconnect hooks are current, or the client stops.
 func (c *Client) recoverUntilHealthy() {
 	// The dial retries a lost server for up to ten attempts; the stop cancels it, so a recovery
 	// ends at Close or Drain instead of outliving the client.
@@ -541,11 +546,13 @@ func (c *Client) recoverUntilHealthy() {
 				c.reportHookFailure(hookErr)
 			}
 		}
+		backoffEnded := c.ownClock().NewTimer(backoff)
 		select {
 		case <-c.stopCh:
+			backoffEnded.Stop()
 			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
 			return
-		case <-time.After(backoff):
+		case <-backoffEnded.C():
 		}
 		backoff = min(backoff*2, maxBackoff)
 	}

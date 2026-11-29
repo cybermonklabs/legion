@@ -31,9 +31,9 @@ func WithKeepInterval(interval time.Duration) ConnectOption {
 // c (keep). A test of a program that connects through this package hands it a clocktest.Fake,
 // which reports the period the keeper arms (AwaitArmedAt), so the test moves the keeper's time
 // past that period and waits for what the pass keeps, without waiting out a period or shortening
-// it. Only the period is on c: the hang guard of a pass's steps stays on the wall clock
-// (keepPass). It is exported for those tests, as WithKeepInterval is: no deployment sets it, and
-// no caller outside a test may.
+// it. Only the period is on c: the hang guard of a pass's steps runs on the client's own clock
+// (WithClock), and the limit of each read of a pass on the wall clock (keepPass). It is exported for
+// those tests, as WithKeepInterval is: no deployment sets it, and no caller outside a test may.
 func WithKeepClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepClock = c })
 }
@@ -116,20 +116,22 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, c.Connection())
+	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, c.Connection(), c.versionRead())
 	js := c.JS()
 	// Each step's first read of the stream, and the read after an update that drew no answer, is
 	// sent again while the server leaves it unanswered (readAgain, updateStream), and those reads
 	// end when the client stops or the step's hang guard passes, the one a start's step takes
-	// (startHangGuard), or a test's (withKeeperStepGuard). The step's update is one send under the
-	// JetStream context's own wait, which the connection's close at a stop ends too (awaitKeeper);
-	// the next pass, 30 s later, makes the step again either way.
+	// (startHangGuard), or a test's (withKeeperStepGuard), armed on the client's clock (WithClock);
+	// each read's own limit stays on the wall clock (readLimitOf). The step's update is one send
+	// under the JetStream context's own wait, which the connection's close at a stop ends too
+	// (awaitKeeper); the next pass, 30 s later, makes the step again either way.
 	guard := startHangGuard
 	if c.keeperStepGuard > 0 {
 		guard = c.keeperStepGuard
 	}
+	guarded := withWaitClock(ctx, c.ownClock())
 	step := func(run func(ctx context.Context) error) error {
-		ctx, cancel := hangGuard(ctx, guard)
+		ctx, cancel := hangGuard(guarded, guard)
 		defer cancel()
 		return run(ctx)
 	}
