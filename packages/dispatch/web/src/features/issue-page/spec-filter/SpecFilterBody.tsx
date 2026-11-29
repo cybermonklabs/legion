@@ -112,6 +112,10 @@ import { treeRead } from "./tree-read";
  *  none: every statement is drawn whole (R2: "a filter draws every branch it kept open"). */
 const NOTHING = (): void => {};
 
+/** The rows of this body whose words a press puts the caret in: each statement, and each row an
+ *  address keeps that takes a caret (`OtherRow`), as a statement takes one (R8). */
+const PRESSED_ROWS = "[data-spec-statement], [data-spec-other][data-editable]";
+
 /**
  * The Spec filter's body (R5, R17, R22, R35, the prototype's `.spec`).
  *
@@ -777,22 +781,17 @@ export function SpecFilterBody({
             return;
           }
           const rowKey = item.dataset.rowKey;
-          // A press on the focused statement's words opens the editor where it was; a drag that
-          // selected words opens none, and the selection stays.
-          const at = wordsPressAt(
-            event.nativeEvent,
-            words,
-            "[data-spec-statement]",
-            item,
-            editingRow
-          );
+          // A press on the focused statement's words, or a kept row's that takes a caret, opens
+          // the editor where it was; a drag that selected words opens none, and the selection
+          // stays.
+          const at = wordsPressAt(event.nativeEvent, words, PRESSED_ROWS, item, editingRow);
           if (at !== undefined && rowKey !== undefined) {
             const node = rows.find((row) => row.node.id === item.dataset.nodeId)?.node;
             if (node === undefined) return;
             // Run after the press focus settles and the outline releases any edit the press
             // left. A link or control never supplies a words box here.
             window.setTimeout(() => {
-              if (document.activeElement !== item || !item.contains(words)) return;
+              if (!item.contains(document.activeElement) || !item.contains(words)) return;
               reportHere("");
               edit(rowKey, node, at);
             }, 0);
@@ -850,10 +849,10 @@ export function SpecFilterBody({
           press.onMouseDown();
           const words =
             event.button === 0 && !event.defaultPrevented
-              ? rowWordsAt(event.target, "[data-spec-statement]")
+              ? rowWordsAt(event.target, PRESSED_ROWS)
               : null;
           pressedWords.current = words;
-          const row = words?.closest<HTMLElement>("[data-spec-statement]")?.dataset.nodeId;
+          const row = words?.closest<HTMLElement>(PRESSED_ROWS)?.dataset.nodeId;
           wordsPressActs.current?.abort();
           wordsPressActs.current =
             row === undefined ? undefined : abortOnReaderAct(() => setWordsPressRow(undefined));
