@@ -23,7 +23,7 @@ export type CaretAt = Readonly<{
   word?: Word;
   after?: "text" | "atoms";
 }>;
-type Word = readonly [before: string, word: string, after: string, into: number];
+type Word = readonly [before: string, word: string, following: string, into: number];
 
 /** The first place of `block` a caret can stand at: the start of its first text a caret can
  *  enter, or the block itself where it holds none. An atom's text and a collaborator's cursor
@@ -64,11 +64,12 @@ function placeAt(block: HTMLElement, at: CaretAt): Point {
       else held.push(node);
     }
   }
-  const [before, word, after, into] = at.word ?? ["", "", "", 0];
+  const [before, word, following, into] = at.word ?? ["", "", "", 0];
   const text = held.map((node) => (node instanceof Text ? node.data : "\n")).join("");
   const start = at.offset - into - before.length;
-  const later = text.indexOf(before + word + after, start);
-  const earlier = text.lastIndexOf(before + word + after, start);
+  const pressed = before + word + following;
+  const later = text.indexOf(pressed, start);
+  const earlier = text.lastIndexOf(pressed, start);
   const found = later < 0 || (earlier >= 0 && start - earlier < later - start) ? earlier : later;
   let remaining = Math.max(0, found < 0 ? at.offset : found + before.length + into);
   // A count of 0 stands before the atoms that open the block's first paragraph, where any do:

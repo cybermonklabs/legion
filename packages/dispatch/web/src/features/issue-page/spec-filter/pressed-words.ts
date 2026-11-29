@@ -20,13 +20,36 @@ export function rowWordsAt(target: EventTarget | null, rows: string): HTMLElemen
   return words !== null && !words.contains(control) ? words : null;
 }
 
+/** The press a click reads on `words` (`pressInWords`) where it puts the caret in `row`: `words`
+ *  are what the press's `mousedown` hit (`rowWordsAt`), and the click is a press, as a key's is
+ *  not, on the same words of a row `rows` selects, that selected nothing - a drag that selects
+ *  words opens no editor, and the selection stays - on `row`, which has a key other than
+ *  `editingRow`, the row edited, and which the press gave the focus. None where any of that fails. */
+export function wordsPressAt(
+  event: MouseEvent,
+  words: HTMLElement | null,
+  rows: string,
+  row: HTMLElement | null,
+  editingRow: string | undefined
+): CaretAt | undefined {
+  const rowKey = row?.dataset.rowKey;
+  if (
+    event.detail > 0 &&
+    words !== null &&
+    words === rowWordsAt(event.target, rows) &&
+    window.getSelection()?.isCollapsed !== false &&
+    rowKey !== undefined &&
+    rowKey !== editingRow &&
+    document.activeElement === row
+  ) {
+    return pressInWords(words, event.clientX, event.clientY);
+  }
+  return undefined;
+}
+
 /**
- * What a statement's drawn words draw in place of the text its editor holds otherwise, each
- * marked by the words' renderer with the editor's text for it (`ROW_WRITTEN`) and counted as that
- * text. So the count reads one mark and no list of shapes, and a kind the words draw in a new way
- * needs only its mark. Which kinds are marked, and with what, is the renderer's to say:
- * `row-references.ts`'s `linkRowReferences` marks each reference it draws by its target's name,
- * and its `markDrawnAtoms` everything else the words draw in place of the editor's text.
+ * Each element of a row's drawn words that carries `ROW_WRITTEN`, counted as the text its mark
+ * holds: what the words draw in place of the text the editor holds (`row-references.ts`).
  *
  * Every other text counts as drawn: a hard break is a `br` in both and a paragraph a `p`, and each
  * reading counts a hard break and the start of each paragraph after the first as one character,
@@ -58,7 +81,7 @@ function isAtom(element: Element): boolean {
  * first, or an atom, which counts as no character - says so (`after: "text"`), and the editor
  * puts the caret in that text, where the press was: after the atom, on the line after a hard
  * break, or in the paragraph after another. A hard break's "\n" keeps the count after the break
- * from the count before it, and so does a paragraph's: a statement's block can hold more than one
+ * from the count before it, and so does a paragraph's: a row's block can hold more than one
  * paragraph, and the end of each ends its last line as a hard break ends a line. A hard break, or
  * the start of a paragraph after the first, at or after the press's place, met before that place
  * is counted, ends the line the press was on: the count is the end of that line, before the "\n",
@@ -119,12 +142,8 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   // Whether a paragraph has been met, so that the next one met is a paragraph after the first.
   let paragraphMet = false;
   for (let drawn = walker.nextNode(); drawn !== null; drawn = walker.nextNode()) {
-    // An element counts only where it is drawn in place of the editor's text, which is where it
-    // is one of `HELD_OTHERWISE` itself, so every other element is passed unread, but for a hard
-    // break and the start of a paragraph after the first: one "\n", the last thing counted, and
-    // the end of the line the press was on where it stands at or after the press's place, met
-    // before that place is counted. A place inside a hard break stands at the break, at the end of
-    // the line it ends; a place at a paragraph's first place stands after the paragraph's start.
+    // Every element but one of `HELD_OTHERWISE` is passed unread, but for a hard break and the
+    // start of a paragraph after the first, each counted as the doc above says.
     if (drawn instanceof Element && !drawn.matches(HELD_OTHERWISE)) {
       const paragraph = drawn.localName === "p";
       const opens = paragraph && paragraphMet;
@@ -170,8 +189,8 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
 }
 
 /** Whether the point (`x`, `y`) stands past the end of `atom`'s last line: right of its last box.
- *  The last box is the rightmost of that line: the view draws every statement left to right -
- *  nothing in it sets `dir` or `direction` - and Chromium gives the boxes of one line left to right
+ *  The last box is the rightmost of that line: the page draws every row left to right - nothing
+ *  in it sets `dir` or `direction` - and Chromium gives the boxes of one line left to right
  *  on the screen. A box is on the last line where its middle stands at or below the last box's
  *  top; a padded atom's boxes can be taller than its line and overlap the line above, as a link
  *  under `.prose` is, so no edge tells the two lines apart. An atom's box is as tall as its font,
@@ -267,6 +286,6 @@ function pressedWord(text: string, offset: number): CaretAt["word"] {
   const end = across(offset, 1, false);
   if (start === end) return undefined;
   const before = text.slice(across(across(start, -1, true), -1, false), start);
-  const after = text.slice(end, across(across(end, 1, true), 1, false));
-  return [before, text.slice(start, end), after, offset - start];
+  const following = text.slice(end, across(across(end, 1, true), 1, false));
+  return [before, text.slice(start, end), following, offset - start];
 }

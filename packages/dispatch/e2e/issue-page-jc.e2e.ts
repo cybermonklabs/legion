@@ -1,3 +1,4 @@
+/** the editor that opens on a press is the live document's (`/ws/doc`), and the letter typed there is read back from the document the server stores; the link rows are named by the server's batched names read */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
@@ -19,6 +20,7 @@ import {
   PHONE,
 } from "./issue-page-g";
 import { caretInNode, caretInRowBlock, focusInside, rowReference } from "./issue-page-i";
+import { caretWord } from "./issue-page-j";
 import { planBody, planView } from "./issue-page-k";
 import { expect, type Locator, type Page, test } from "./test";
 import type { Point } from "./touch";
@@ -141,35 +143,6 @@ async function storedMarkdown(artifactId: string): Promise<string> {
   return (await getArtifactText(artifactId)).markdown;
 }
 
-/** The word the caret stands in and how many characters into it, or the ones a point of the page
- *  would put it at: the run of characters that are no space around the offset in its text. Null
- *  where that offset is in no text. Read in the page. */
-function caretPlace(
-  page: Page,
-  at: Point | "selection"
-): Promise<{ readonly offset: number; readonly word: string } | null> {
-  return page.evaluate((point) => {
-    let node: Node | null = null;
-    let offset = 0;
-    if (point === "selection") {
-      const selection = window.getSelection();
-      node = selection?.anchorNode ?? null;
-      offset = selection?.anchorOffset ?? 0;
-    } else {
-      const position = document.caretPositionFromPoint(point.x, point.y);
-      node = position?.offsetNode ?? null;
-      offset = position?.offset ?? 0;
-    }
-    if (node?.nodeType !== Node.TEXT_NODE) return null;
-    const text = node.textContent ?? "";
-    let start = offset;
-    let end = offset;
-    while (start > 0 && !/\s/.test(text.charAt(start - 1))) start -= 1;
-    while (end < text.length && !/\s/.test(text.charAt(end))) end += 1;
-    return { offset: offset - start, word: text.slice(start, end) };
-  }, at);
-}
-
 /** The text of block `blockId` of the editor a row holds with the focus in it, its spaces run
  *  together; null while no row's editor holds the focus or it draws no such block. */
 function editedBlockText(page: Page, blockId: string): Promise<string | null> {
@@ -263,7 +236,7 @@ async function wordPoint(
     `the point (${at.x}, ${at.y}) is not on the ${what}'s words`
   ).toBe(true);
   expect(
-    await caretPlace(page, at),
+    await caretWord(page, at),
     `the point (${at.x}, ${at.y}) is not ${pressed.at} characters into the word "${pressed.word}"`
   ).toEqual({ offset: pressed.at, word: pressed.word });
   return at;
@@ -297,7 +270,7 @@ async function expectPressPutsCaret(
     })
     .toBe(true);
   await expect
-    .poll(() => caretPlace(page, "selection"), {
+    .poll(() => caretWord(page, "selection"), {
       message: `a press ${pressed.at} characters into "${pressed.word}" put the caret elsewhere`,
     })
     .toEqual({ offset: pressed.at, word: pressed.word });

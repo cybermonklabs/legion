@@ -409,12 +409,13 @@ function drawnWordPoint(
   }, word);
 }
 
-/** The word the caret stands in, or the one a point of the page would put it in: the run of
- *  characters that are no space around `offset` in the text of `node`. Read in the page. */
-export function wordAtCaret(
+/** The word the caret stands in and how many characters into it, or the ones a point of the page
+ *  would put it at: the run of characters that are no space around the offset in its text. Null
+ *  where that offset is in no text. Read in the page. */
+export function caretWord(
   page: Page,
   at: { x: number; y: number } | "selection"
-): Promise<string> {
+): Promise<{ readonly offset: number; readonly word: string } | null> {
   return page.evaluate((point) => {
     let node: Node | null = null;
     let offset = 0;
@@ -427,13 +428,23 @@ export function wordAtCaret(
       node = position?.offsetNode ?? null;
       offset = position?.offset ?? 0;
     }
-    const text = node?.nodeType === Node.TEXT_NODE ? (node.textContent ?? "") : "";
+    if (node?.nodeType !== Node.TEXT_NODE) return null;
+    const text = node.textContent ?? "";
     let start = offset;
     let end = offset;
     while (start > 0 && !/\s/.test(text.charAt(start - 1))) start -= 1;
     while (end < text.length && !/\s/.test(text.charAt(end))) end += 1;
-    return text.slice(start, end);
+    return { offset: offset - start, word: text.slice(start, end) };
   }, at);
+}
+
+/** The word the caret stands in, or the one a point of the page would put it in (`caretWord`);
+ *  none where that place is in no text. */
+export async function wordAtCaret(
+  page: Page,
+  at: { x: number; y: number } | "selection"
+): Promise<string> {
+  return (await caretWord(page, at))?.word ?? "";
 }
 
 // ---------------------------------------------------------------------------------------------

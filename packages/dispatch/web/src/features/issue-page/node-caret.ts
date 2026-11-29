@@ -785,7 +785,7 @@ const NORMAL_LINE_HEIGHT = 1.2;
  * there: the body under the words, and on a phone the line of the tag, the author and the time
  * under them (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`).
  */
-function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number, bring = true): void {
+function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number, bring: boolean): void {
   const published = getComputedStyle(document.documentElement);
   const height = (property: string) => {
     const value = Number.parseFloat(published.getPropertyValue(property));

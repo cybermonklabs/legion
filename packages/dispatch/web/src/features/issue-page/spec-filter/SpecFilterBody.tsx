@@ -96,7 +96,7 @@ import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
-import { focusedTreeItem, pressInWords, rowWordsAt } from "./pressed-words";
+import { focusedTreeItem, rowWordsAt, wordsPressAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,
@@ -779,18 +779,16 @@ export function SpecFilterBody({
           const rowKey = item.dataset.rowKey;
           // A press on the focused statement's words opens the editor where it was; a drag that
           // selected words opens none, and the selection stays.
-          if (
-            event.detail > 0 &&
-            words !== null &&
-            words === rowWordsAt(event.target, "[data-spec-statement]") &&
-            window.getSelection()?.isCollapsed !== false &&
-            rowKey !== undefined &&
-            rowKey !== editingRow &&
-            document.activeElement === item
-          ) {
+          const at = wordsPressAt(
+            event.nativeEvent,
+            words,
+            "[data-spec-statement]",
+            item,
+            editingRow
+          );
+          if (at !== undefined && rowKey !== undefined) {
             const node = rows.find((row) => row.node.id === item.dataset.nodeId)?.node;
             if (node === undefined) return;
-            const at = pressInWords(words, event.clientX, event.clientY);
             // Run after the press focus settles and the outline releases any edit the press
             // left. A link or control never supplies a words box here.
             window.setTimeout(() => {

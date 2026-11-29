@@ -25,7 +25,7 @@ import {
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
-import { pressInWords, rowWordsAt } from "./spec-filter/pressed-words";
+import { rowWordsAt, wordsPressAt } from "./spec-filter/pressed-words";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
@@ -104,7 +104,6 @@ export function nodeEditable(
  * does. That act is the reader's latest press, or a key pressed after that press had ended: a key
  * pressed while a press is held is part of the press, and a key after it - Tab out, `j` - or a
  * press in the tree moves on from the row.
- * A press starts at the pressed text without moving the page; Enter starts at the block's start.
  * The editor's own redrawing can drop that caret before the reader has done anything, and this
  * puts it back until they have. From then on, a focus the editor drops while the reader writes
  * goes back to the caret they had, or to the node's block where the editor has redrawn the text
@@ -165,20 +164,22 @@ export function nodeEditable(
  * by then and the reader has not acted since: a key or a press after Escape, or a focus something
  * else took, is where the focus stays.
  *
- * A press on the words of a row of the tree that takes a caret (`nodeEditable`), as
- * `NodeRow.tsx` draws one - in the outline, and in a view that draws the outline's rows, as Plan
- * draws its steps - puts the caret where the press landed, as Enter puts it at the block's start.
- * The press is read at its `mousedown` - of the main button, its default not prevented - on the
- * words and on no link, control or chip in them (`pressed-words.ts`'s `rowWordsAt`), and at its
- * click, which a tap sends as well: a click that is a press, as a key's is not, on the same words,
- * that selected nothing - a drag that selects words opens no editor, and the selection stays - on
- * a row that is not the one edited and that the press gave the focus. The point is read at that
- * click, before the row the press focused draws its body (`pressInWords`); the caret goes in a
- * task later, once the tree has taken the press's focus (`IssueTree.tsx`'s `usePressFocus`) and
- * let go of an editing the press ended (the press rule, above), where the row still holds the
- * focus and the words. A press on a row that takes no caret only focuses it, and one on a link or
- * a control does what it does. The Spec view's statements and cells are no such rows, and keep
- * their own press (`SpecFilterBody.tsx`), which puts the caret in a statement once.
+ * A press on a statement's words in the Spec view (`SpecFilterBody.tsx`), and on the words of a
+ * row of the tree that takes a caret (`nodeEditable`), as `NodeRow.tsx` draws one - in the
+ * outline, and in a view that draws the outline's rows, as Plan draws its steps - puts the caret
+ * where the press landed, without moving the page, as Enter puts it at the block's start. The
+ * press is read at its `mousedown` - of the main button, its default not prevented - on the words
+ * and on no link, control or chip in them (`pressed-words.ts`'s `rowWordsAt`), and at its click,
+ * which a tap sends as well (`wordsPressAt`): a click that is a press, as a key's is not, on the
+ * same words, that selected nothing - a drag that selects words opens no editor, and the
+ * selection stays - on a row that is not the one edited and that the press gave the focus. The
+ * point is read at that click, before the row the press focused draws its body (`pressInWords`);
+ * the caret goes in a task later, once the tree has taken the press's focus (`IssueTree.tsx`'s
+ * `usePressFocus`) and let go of an editing the press ended (the press rule, above), where the
+ * row still holds the focus and the words. A press on a row that takes no caret only focuses it,
+ * and one on a link or a control does what it does. The Spec view's statements and cells are no
+ * rows this hook's listener reads: the Spec view reads its own press, by the same rule, so a
+ * press puts the caret in a statement once.
  */
 export function useNodeEditing({
   artifacts,
@@ -933,24 +934,13 @@ export function useNodeEditing({
         const row = words?.closest<HTMLElement>("[data-node-row]") ?? null;
         const rowKey = row?.dataset.rowKey;
         const id = row?.dataset.nodeId;
-        if (
-          event.detail > 0 &&
-          words !== null &&
-          words === rowWordsAt(event.target, rows) &&
-          window.getSelection()?.isCollapsed !== false &&
-          row !== null &&
-          rowKey !== undefined &&
-          id !== undefined &&
-          rowKey !== pressReads.current.editingRow &&
-          document.activeElement === row
-        ) {
-          const at = pressInWords(words, event.clientX, event.clientY);
-          window.setTimeout(() => {
-            if (document.activeElement === row && row.contains(words)) {
-              pressReads.current.edit(rowKey, { id }, at);
-            }
-          }, 0);
-        }
+        const at = wordsPressAt(event, words, rows, row, pressReads.current.editingRow);
+        if (at === undefined || row === null || rowKey === undefined || id === undefined) return;
+        window.setTimeout(() => {
+          if (document.activeElement === row && row.contains(words)) {
+            pressReads.current.edit(rowKey, { id }, at);
+          }
+        }, 0);
       },
       { signal: listening.signal }
     );
