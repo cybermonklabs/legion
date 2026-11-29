@@ -346,17 +346,18 @@ func TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent(t *testing.T) {
 // run's own context allows, so a bucket that stops answering holds the session's frames no longer
 // than that: the mark's write is then the error, on which the relay gives the withheld event back
 // (giveBackWithheld), and the clear's is logged. The mark and the clear each read the entry from
-// the stream's leader (session.SessionRegistry.SetRepositoryGap and ClearRepositoryGap), a read no
-// bucket handle carries, and then write it back, so a bucket can stop answering at either step:
-//   - the entry's conditional write stalls until the test ends (stalledSessionEntryKV), with the
-//     leader's read answering;
-//   - the leader's read stalls for the session's key until its context ends
-//     (stalledGapLeaderReadKV), with the bucket's own reads and writes answering.
+// the stream's leader (session.SessionRegistry.SetRepositoryGap and ClearRepositoryGap), then
+// write it back. The test stalls these steps three ways:
+//   - The entry's conditional write stalls (stalledSessionEntryKV), with the leader's read answering.
+//   - A double stalls the leader read for this session until its context ends (stalledGapLeaderReadKV).
+//   - A frozen server stalls the real leader read, with the bucket's own reads and writes answering.
 //
-// Each must arm its own deadline on the relay's clock, then end when that deadline passes.
+// Both writes must arm a deadline on the relay's clock. The first two subtests advance that clock
+// to end the writes. The frozen-server subtest leaves the clock alone and cancels the relay run.
 // The relays' writes are every listener's, so the row passes with edge mode off by design.
-// Control: a write under the relay run's context, which has no deadline, arms nothing on the
-// fake. A leader read that discards the write's context stays live past the relay's deadline.
+// Controls: using the run context directly arms no deadline. A read that loses the write context
+// stays live past the fake deadline in the double, or returns its own timeout instead of the run's
+// cancellation on the frozen connection.
 func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	// A read with no caller deadline can wait this long on its own. The relay must give
@@ -431,6 +432,62 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			ends("the relay's clear of the mark a frame carried", func() { rig.relays.repositoryGapSent(t.Context(), sessionID, "an-earlier-mark") })
 		})
 	}
+	t.Run("the stream leader's read on a frozen connection", func(t *testing.T) {
+		fake := clocktest.New(time.Unix(0, 0))
+		rig := newEdgeRigServing(t, edgeTestProjects(t), func(relay *sessionRelays) { relay.clock = fake })
+		const sessionID, earlierMark = "ses_edge_gap_frozen_leader", "an-earlier-mark"
+		requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration")
+		// The clear reads the bucket only for an entry this listener's copy holds marked.
+		if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, earlierMark); err != nil {
+			t.Fatalf("mark %s's entry: %v", sessionID, err)
+		}
+
+		server, uri := testnats.Start(t)
+		frozen, err := jetstream.New(testnats.Connect(t, uri))
+		if err != nil {
+			t.Fatalf("a jetstream context on the server that stops answering: %v", err)
+		}
+		t.Cleanup(server.Freeze(t))
+		swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(old.Legacy(), old.WatchHandle(), frozen)
+		})
+
+		// The fake clock's timeout context reports no deadline, so NewestFromLeader adds
+		// RequestTimeout beneath it. Canceling the run still reaches GetLastMsg through both
+		// contexts. A detached read instead returns its own deadline error.
+		cancelWrite := func(what string, write func(context.Context)) {
+			t.Helper()
+			runCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			due := fake.Now().Add(repositoryGapWriteTimeout)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				write(runCtx)
+			}()
+			fake.AwaitArmedAt(t, what+"'s deadline", due)
+			cancel()
+			testwait.Receive(t, what+" to return after the relay run is canceled", done)
+		}
+
+		var markErr error
+		cancelWrite("the relay's mark", func(ctx context.Context) { _, markErr = rig.relays.noteRepositoryGap(ctx, sessionID) })
+		if !errors.Is(markErr, context.Canceled) {
+			t.Errorf("the relay's mark ended with %v, want context.Canceled", markErr)
+		}
+
+		cancelWrite("the relay's clear", func(ctx context.Context) { rig.relays.repositoryGapSent(ctx, sessionID, earlierMark) })
+		const clearWarning = "edge listener could not clear the session's repository gap on its entry;"
+		lines := edgeSessionLogLines(rig.harness.logs.String(), "WARN", clearWarning, sessionID)
+		if len(lines) != 1 {
+			t.Fatalf("the relay logged %d clear warnings for %s, want 1", len(lines), sessionID)
+		}
+		// The logger records the wrapped error as a string.
+		loggedErr, _ := lines[0]["error"].(string)
+		if !strings.HasSuffix(loggedErr, ": "+context.Canceled.Error()) {
+			t.Errorf("the relay's clear logged error %q, want context.Canceled", loggedErr)
+		}
+	})
 }
 
 // stalledSessionEntryKV is stalledSessionGetKV whose conditional write of key does not answer
