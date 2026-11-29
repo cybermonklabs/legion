@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Writes script_verdicts.json: .github/scripts/priority-conflicts.sh's answer for each method case
-# of origin.sh against each approved or queued priority head, read from the script's own output.
+# of origin.sh against each approved or queued priority head, read from the script's own output,
+# in the shape the lint job's Biome formatter keeps.
+#
+# Run from anywhere, after `bun install`: it formats its output with the Biome that bun.lock pins.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 script="$root/.github/scripts/priority-conflicts.sh"
+biome="$root/node_modules/.bin/biome"
+if [ ! -x "$biome" ]; then
+  echo "gen-script-verdicts: $biome is missing, so this script cannot format its output with the Biome bun.lock pins; run bun install first" >&2
+  exit 2
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/temp"
@@ -50,4 +58,6 @@ for case in "${cases[@]}"; do
   done
 done
 jq -s 'if length == 216 then . else error("expected 216 script verdicts") end' "$work/rows" > "$here/script_verdicts.json"
+# The lint job's `biome check .` refuses any other shape (.github/scripts/check-biome-tree.sh).
+(cd "$root" && "$biome" format --write --colors=off "$here/script_verdicts.json" > /dev/null)
 echo 'Captured 216 script verdicts.'
