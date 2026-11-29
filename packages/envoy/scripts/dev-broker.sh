@@ -85,11 +85,11 @@
 # is told where that name is (BROKER_AIRLOCK_TEST_RESOLVE) and that it may dial it there
 # (BROKER_AIRLOCK_TEST_DIAL_ALLOW). Binding port 443 needs a machine that lets this user bind it,
 # so the stack leaves it out unless asked, and a call through the proxy to api.github.test is then
-# refused, since the name resolves nowhere. github-profile-check.sh sets it, and sets
-# DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more space-separated
+# refused, since the name resolves nowhere. DEV_BROKER_GITHUB_PERMISSIONS sets what the App's
+# installations hold, as one or more space-separated
 # <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
-# place of building one, which is how a check's control swaps the broker and nothing else.
+# place of building one, so a run swaps the broker for another build and nothing else of the stack.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -473,7 +473,7 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
   fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
-# The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
+# The end of the build, which a caller that waits on the build reads under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2

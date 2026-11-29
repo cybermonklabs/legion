@@ -443,63 +443,6 @@ and `k15` needs `lake` from the Lean toolchain the environment names. Each bound
 listens on one loopback address and port 443, so only one stack runs on a machine at a
 time.
 
-## github-profile-check.sh
-
-Runs the end-to-end checks of the broker's named GitHub profiles on a local stack of
-its own — `p1`, the profiles file served; `p2`, a GitHub profile's token asked for with
-its permissions cut to what the installation holds; `p3`, a proxied profile's token
-kept in the proxy and sent only where its block allows; and `p4`, a body carrying the
-removed `github_app` field refused `GITHUB_APP_FIELD_REMOVED` — and prints one `PASS`
-or `FAIL` line for each property they name, then `all <n> assertions passed` when every
-one passed, so a reader tells a complete run from a cut-off one.
-
-```bash
-DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/github-profile-check.sh
-```
-
-It starts `dev-broker.sh`, whose profiles file declares the kind `github` and names three of
-its `github-app` secrets, and the two proxied profiles (`DEMO_GITHUB_READ` and
-`DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy of
-`DEMO_GITHUB_APP` tagged `proxy=github`, with `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's
-installations hold less than the profiles ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`,
-so the stand-in GitHub is served over TLS on port 443 of a loopback address
-(`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set), where the broker's proxy
-reaches it as `api.github.test`. It is the one driver that hands the stand-in an
-installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
-session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
-`p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check`
-on the stack's file, and adds a `github-app` secret no profile names to the store,
-which is refused `PROFILE_REFUSED` naming `github-app-no-profile`. `p2` reads the token
-request the stand-in recorded, the broker's left-out lines and the values answer's
-`github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
-token wider than asked (`MINT_FAILED`, given back). `p3` runs a child under each proxied
-profile: its value, sent straight to the stand-in, is refused; its read through the
-proxy reaches the stand-in with a minted token; a `POST`, which the `github` kind's
-`allow` does not hold, is refused by the proxy and reaches nothing; and the stand-in's deploy-key,
-organization-installations and commit-status routes answer by what the cut left in
-each token. `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
-`POST /v1/grants/{id}/values`.
-
-No line it prints is a credential: a child prints the status of each call and no part
-of any answer, a token read back from the stand-in is printed by its length, and a
-refusal is printed as `agent-secrets` wrote it. Every line names the exit or HTTP status
-it read. When the stack does not start, or the session cannot be enrolled, it prints one
-`UNKNOWN` line saying which and exits 3, since no property was read. It exits 0 when
-every property passed, 1 when one did not, and 2 on a usage error; `--keep-stack`
-leaves the stack and the run's work directory up to look at a failure with, and
-`--help` prints the usage.
-
-Its negative control swaps the broker alone: `DEV_BROKER_BROKER_BIN`, which it passes
-to `dev-broker.sh`, names a broker binary that script starts in place of the one it
-builds, and a broker built before the profile mint and the proxy's profile token fails
-`p2` and `p3`. It needs bash, curl, jq, go and setsid, and a machine that lets this
-user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
-cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache
-holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s six builds
-under a bound of their own, up to 30 minutes. The stack runs in a session of its own and
-is stopped as one process group, so a stop during the build ends that build with the
-stack.
-
 ## project-secrets-check.sh
 
 Shows on the local stack that a private Dispatch project's secret goes only to a
@@ -1667,13 +1610,15 @@ DATABASE_URL=<copy> packages/envoy/scripts/search-smoke.sh \
 ```
 
 `search-latency-compare.sh` compares a base checkout (usually `main`) with this one on the same
-copy: it runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
-every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
-base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
-never a fixed number of milliseconds.
+copy: it runs `BenchmarkSearchLatencyOnCorpus` from each, alternately, for five rounds by default, and
+prints every run's p50 and p95 and the two medians of p95. It holds no limit of its own: whether a
+change's latency is worth it is the decision of the person who runs the comparison. A runner who
+wants a limit passes `max-rise-percent`, and the run then exits 1 when this checkout's median p95
+is more than that many percent above the base's. A copy answers in whatever time the machine and
+its load allow, so such a limit is relative, never a fixed number of milliseconds.
 
 ```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
+DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds] [max-rise-percent]
 ```
 
 ## build-dispatch-build.sh
@@ -2141,55 +2086,3 @@ That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's vers
 and the time of the migrations, the time of the fill, the span and its margin under 60 s.
 The script exits with the test's own status, and with 1 when the test printed fewer such lines than the runs it was given.
 CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
-
-## going-smoke.sh
-
-Proves, on a booted server, that the real `envoy-dispatch` binary answers a question over HTTP and
-streams it. It builds `./cmd/dispatch`, starts the fake chat-completions model it serves itself,
-boots the binary against `DATABASE_URL` with `DISPATCH_ANSWERER=endpoint` pointed at that model,
-reads `GET /api/v1/going/capability` and refuses anything but `{"model_configured":true}`, seeds a
-project and an issue whose own text is worth citing through the API as the identity header's
-person, asks a question of that issue over `POST /api/v1/going/requests` and prints the run's id
-and `ends_at`, then prints every frame of `GET /api/v1/going/requests/{id}/stream` as
-`<elapsed ms> <event> <data>` as it arrives, so two builds' runs diff, with the first `text`
-frame's arrival on a line of its own. It ends `going-smoke: OK` only when the stream carried at
-least one `text` frame, exactly one `item` frame naming the seeded issue and exactly one terminal
-frame, and the first `text` frame arrived before the stream ended; any refusal names what was
-missing and prints the server's and the model's logs. It needs `curl`, `jq`, `python3`, `openssl`
-and `psql`, and names the one it cannot find.
-
-No cloud model is called: the model is a fake the script starts. It serves TLS, because
-`DISPATCH_CHAT_ENDPOINT` is an absolute https URL with a host and no query or fragment
-(`cmd/dispatch/answerer.go`, `chatEndpoint`), so the run makes a self-signed certificate for
-`127.0.0.1` with the IP in a subject alternative name, serves it from a small `python3` server and
-hands the binary `SSL_CERT_FILE`, which Go's `crypto/x509` reads — no setting of Dispatch's own is
-bent to admit a plain-http endpoint. The fake answers a streamed completion that links the seeded
-issue by the href the server gave it, in several frames with a pause between them, and refuses any
-call that does not present the bearer `DISPATCH_CHAT_TOKEN_FILE` holds, so a run that reports OK is
-one whose token file reached the call. The server runs with a throwaway `HOME`, a made-up agent
-token and a trusted identity header, so it reads no operator configuration and holds no credential,
-and with NATS off. `DATABASE_URL` names the Postgres server rather than one database: the run makes
-a database of its own on it, which the binary migrates as every start does, and drops it at the end.
-
-```bash
-legion-testpg ensure
-cd packages/envoy && DATABASE_URL="$LEGION_TEST_PG_DSN" bash scripts/going-smoke.sh
-```
-
-Options:
-
-- `--binary <envoy-dispatch>` — run this binary instead of building `./cmd/dispatch` from this
-  checkout.
-- `--model-status <code>` — answer every call to the fake model with that status instead of a
-  completion. `--model-status 401` is one negative control: the stream carries
-  `error ANSWER_FAILED` and nothing else, and the run exits 1 naming the frames it did not get.
-- `--no-model` — boot the server with `DISPATCH_ANSWERER` unset and no `DISPATCH_CHAT_*` setting.
-  That is the other negative control: the capability route answers `{"model_configured":false}`
-  and the run exits 1 naming it.
-
-No CI job runs this one, and none should: it builds the binary, boots a server, serves TLS and
-reads an answer as it streams, which takes a machine with a Postgres server and the better part of
-a minute, and what it proves is that a reader gets an answer on a real deployment's own path — a
-thing a person reads rather than a status a job reports. Run it by hand, or as the role proving a
-change to `going/`, to the answerer settings in `cmd/dispatch`, or to the three `going` routes, and
-paste its output: the frame lines are the evidence.

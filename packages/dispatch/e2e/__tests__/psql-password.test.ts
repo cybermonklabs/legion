@@ -152,8 +152,8 @@ test("a query key %EF%BB%BFpassword is not the password, and stays in the URL", 
 });
 
 /** Runs `call` in bash with packages/envoy's shell split sourced and the functions `names` read out
- *  of `script` (this directory's run-broker.sh or acceptance/ci-check.sh), as the script defines
- *  them, with `url` in DATABASE_URL and database_url, so its psql is the stand-in's. */
+ *  of `script` (this directory's run-broker.sh), as the script defines them, with `url` in
+ *  DATABASE_URL and database_url, so its psql is the stand-in's. */
 function runScriptPsql(script: string, names: readonly string[], url: string, call: string): void {
   const e2e = join(import.meta.dir, "..");
   const definitions = names
@@ -180,19 +180,6 @@ test("run-broker.sh hands psql DATABASE_URL without its password, and the passwo
     ["psql_without_hostaddr", "broker_psql"],
     "postgres://tester:not-a-secret%21@127.0.0.1:5999/dispatch?sslmode=disable",
     "broker_psql -c 'select 1'"
-  );
-  const { args, pgpassword } = handed();
-  expect(args[0]).toBe("postgres://tester@127.0.0.1:5999/dispatch?sslmode=disable");
-  expect(args.filter((argument) => argument.includes("not-a-secret"))).toEqual([]);
-  expect(pgpassword).toBe("not-a-secret!");
-});
-
-test("acceptance/ci-check.sh hands psql DATABASE_URL without its password, and the password in PGPASSWORD alone", () => {
-  runScriptPsql(
-    "acceptance/ci-check.sh",
-    ["psql_without_hostaddr", "psql_quiet"],
-    "postgres://tester@127.0.0.1:5999/dispatch?password=not-a-secret%21&sslmode=disable",
-    "psql_quiet -c 'select 1'"
   );
   const { args, pgpassword } = handed();
   expect(args[0]).toBe("postgres://tester@127.0.0.1:5999/dispatch?sslmode=disable");

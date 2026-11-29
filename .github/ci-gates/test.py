@@ -36,12 +36,9 @@ GATE = gate("test", "test", runs=[
     # `scripts/e2e/lib/envoy-bridge.ts#natsAuthOptions` and `scripts/dispatch/ask-census.ts#DispatchClient` import
     # @legion/envoy-client/*.
     ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path"),
-    ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
-                                                    "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import it by path"),
-    ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` and "
-                                                  "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#keyedLayer` import it by path"),
-    ("packages/contracts/schemas/dispatch-openapi.json", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
-                                                         "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import "
+    ("packages/envoy-client/test/route-answers.ts", "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` imports it by path"),
+    ("packages/envoy-client/test/keyed-layer.ts", "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#keyedLayer` imports it by path"),
+    ("packages/contracts/schemas/dispatch-openapi.json", "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` imports "
                                                          "packages/envoy-client/test/route-answers.ts, whose `packages/envoy-client/test/route-answers.ts#document` reads it"),
     ("scripts/dispatch/**", at("test", "Test the Dispatch census script")),
     ("scripts/approval-eval/**", at("test", "Test the approval-eval statistics")),

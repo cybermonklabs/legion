@@ -1,3 +1,4 @@
+// legion: tool - decides whether the reserve of INFRA-2897's next final test holds one ask, read from Dispatch now, for a live scorer (the shadow run, the tester, the first reader) who may read only an ask the reserve does not hold; it exits 0 when the scorer may read it and 1 when the reserve holds it.
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { CannotRunError, recordOf, stringOf, UsageError } from "./corpus-io";

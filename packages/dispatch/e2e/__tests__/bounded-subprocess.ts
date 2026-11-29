@@ -30,13 +30,13 @@
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
- * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
- * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
- * psql would reach past `e2e/__tests__/`. Another is the `ps` that reads the process table on a
- * machine with no `/proc`, here (`processTable`) and in `bounded-subprocess.test.ts`, which runs
- * with no bound. Linux lists its processes under `/proc` and never runs that `ps`. The third is
- * the shell of two synchronous waits for a port, each ended by its own clock within 11 s: the one
- * `squat` of `outside-agent-acceptance.test.ts` waits for while it takes a port over, synchronous
+ * hooks of `psql-session.test.ts`), whose `sqlAt` `e2e/harness-postgres.ts` and
+ * `e2e/local-instance.ts` call too, so bounding that psql would reach past `e2e/__tests__/`.
+ * Another is the `ps` that reads the process table on a machine with no `/proc`, here
+ * (`processTable`) and in `bounded-subprocess.test.ts`, which runs with no bound. Linux lists its
+ * processes under `/proc` and never runs that `ps`. The third is the shell of two synchronous
+ * waits for a port, each ended by its own clock within 11 s: the one `squat` of
+ * `outside-agent-acceptance.test.ts` waits for while it takes a port over, synchronous
  * because the listener stop it follows is and the port must be taken before that stop returns,
  * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`.
  *
@@ -58,17 +58,15 @@
  * The readings behind `short`, `listing` and `generation` are the largest cost lines of the
  * five-run whole-lane checks recorded on the issue that set these bounds, at heads 32078f86 through
  * a691dbe5, each run `bun test --parallel --timeout 60000 e2e/__tests__` under nine busy loops,
- * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Three readings are older, and
- * each names the run it came from: the driver's 3.59 s and the listing's 76.20 s and 78.4 s. A
+ * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Two readings are older, and
+ * each names the run it came from: the listing's 76.20 s and 78.4 s. A
  * later run may read more: a bound holds while it stays at least three times the largest reading
  * of its kind, and that is what a reader of a new run checks. The reading behind `twoStackBuild`
  * was taken from cold, on a pod with four cores.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
- *   probes, and the harness and import children, read 7.39 s or less; so do the driver of
- *   `replace-blocks-guard.test.ts` and its psql and tail, at most 3.59 s (in the check at
- *   dc68da15 on 2026-11-15), 0.803 s and 0.19 s.
+ *   probes, and the harness and import children, read 7.39 s or less.
  * - `listing`, against 113.61 s, one of four listings started at once, in a whole-lane run under
  *   nine busy loops, three per CPU, on a pod of 3 CPUs, on 2026-11-16; against 76.20 s, the
  *   largest of the 22 listings of two such runs on 2026-11-15; and against 78.4 s, the spec's
@@ -1049,8 +1047,8 @@ const passwordParameter = new RegExp(
  *  percent-decoded and in any case; and the value of a `PGPASSWORD=value` assignment inside a
  *  word, in any case, as `env PGPASSWORD=… psql` and `bash -c "PGPASSWORD=… psql"` start a child
  *  (both `passwordParameter`). A variable libpq does not read, such as `DB_PASSWORD`, is not
- *  hidden. A child's command can hold a database URL with a password in it, as the `--dbname`
- *  `replace-blocks-guard.test.ts` hands psql. The cost line and the failure go to the run's
+ *  hidden. A child's command can hold a database URL with a password in it, as a `--dbname` a
+ *  caller hands psql does. The cost line and the failure go to the run's
  *  stderr, which CI keeps in a public log, so neither may print a password. Two forms still
  *  show: a value not opened with `'` that holds a raw `&`, quote or backslash shows what follows
  *  that character, as a shell's `PGPASSWORD="…"` does from its opening `"`, and a URL password
@@ -1184,15 +1182,14 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Eleven files of this directory run children that are
+ *  This never throws for an exit status. Ten files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
  *  `outside-agent-acceptance.test.ts`, `outside-agent-public.test.ts`,
  *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
- *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and
- *  `visual-run.test.ts` - so a helper that always threw
- *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
- *  builds its message from `named`.
+ *  `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and `visual-run.test.ts` - so a helper that
+ *  always threw would fail every row of theirs that reads a refusal. A caller that does refuse a
+ *  non-zero exit builds its message from `named`.
  *
  *  The bound covers the whole wait: the child's exit and the end of both pipes, so a process the
  *  child left holding a pipe is stuck as the child itself would be. It holds at any depth, since

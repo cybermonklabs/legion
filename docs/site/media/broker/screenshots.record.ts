@@ -1,11 +1,14 @@
-// docs/site/media/broker/screenshots.spec.ts
+// docs/site/media/broker/screenshots.record.ts
+//
+// legion: tool - reads the broker's approval pages and the Dispatch pages before them on the rig and writes their screenshots into docs/site/public/media/broker/; a person runs it through screenshots.sh when those pages change, to retake the images the docs site shows.
 //
 // The broker's screenshots: the Dispatch pages a person uses to log a machine in and find what an
 // agent asks the broker for, and the broker's own page where they approve it, taken against the
 // rig (docs/site/media/broker/rig.sh) and its example agent machine, along the flow flow.ts names.
 // Each shot is taken only once the state it shows is asserted, and the whole flow is checked end
 // to end: the machine login's command exits 0 once approved, and the approved request's command
-// runs with the secret.
+// runs with the secret. Its asserts wait for the pages it photographs; it holds no rule of the
+// product, so no CI job runs it.
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

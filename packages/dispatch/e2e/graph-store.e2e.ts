@@ -304,7 +304,8 @@ test("a supertag change leaves an open editor writing", async ({ browser }, test
  *   - the `alias_of` tuple that makes a session a person's. One credential leaves it - a token
  *     the secrets broker scoped to a person, which proves the session and the person together
  *     and presents a DPoP proof on every request - and no browser can present one, which is why
- *     `e2e/acceptance/graph-store.sh` carries that row to a Go test as well.
+ *     `TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn` (packages/envoy's
+ *     internal/dispatch/api) carries that row, through the server's own broker-token path.
  *
  * The fifth comment is written author-private the same way: no route offers that visibility yet,
  * so the node is stored as such a write would store it, and it is delivered to the same session,

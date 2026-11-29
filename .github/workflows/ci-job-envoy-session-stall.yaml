@@ -192,6 +192,12 @@ jobs:
       - name: Moved-approval advice of the real CLI against a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts bun test src/__tests__/moved-approval-advice.live.test.ts
         working-directory: packages/envoy-client
+      # The bytes a person's approval pins, over the same real CLI and real Dispatch: the approval
+      # names the SHA-256 of the approved version's UTF-8 bytes as a reader fetches them, keeps it
+      # after a new version, and `dispatch doc-read` prints the same hash a reader computes.
+      - name: Approved-version bytes of the real CLI against a real Dispatch
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/approved-version-bytes.live.test.ts bun test src/__tests__/approved-version-bytes.live.test.ts
+        working-directory: packages/envoy-client
       # The verdict on the suites the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # suite that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
