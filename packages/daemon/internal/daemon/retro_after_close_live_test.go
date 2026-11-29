@@ -2,10 +2,11 @@
 
 // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
-// check after a merge, and the retro of an open issue whose pull request merged sends its findings
-// to the tree's root architect the same way. Each retro's agent gets one task after the close,
-// whose text says the issue is closed, that the retro moves it nowhere and that the retro skill's
-// steps that move work back do not apply, and where a finding goes; it completes with a plan
+// check after a merge. The retro task of an open issue whose pull request merged names
+// report_defect for an unmet requirement and names no architect.
+// After the close, each retro's agent gets one task. The task says that the issue is closed,
+// that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
+// and where a finding goes. The retro completes with a plan
 // rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
 // issue's status stays as the close left it; and an issue whose last run had its retro, or that
 // Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
@@ -103,8 +104,9 @@ const (
 )
 
 // The retro task clauses as the daemon writes them. R2 sends unmet requirements to the tree's
-// root architect after the close. R11 sends them to report_defect while the issue is open and
-// its pull request has merged. Both leave requirements another open child carries pending.
+// root architect after the close. R11 of dispatch://INFRA-5581 sends them to report_defect while
+// the issue is open and its pull request has merged. Both leave requirements another open child
+// carries pending.
 const (
 	retroClosedClause  = "This issue is closed"
 	retroNowhereClause = "the retro moves it nowhere"
@@ -574,14 +576,11 @@ func (r *retroLive) mergedEarly() {
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	r.requireTaskHolds(c, retro.Message, "the open issue's retro clauses", retroDefectClause, retroPendingClause)
-	for _, unwanted := range []string{retroFindingClause, topic} {
+	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect", retroDefectClause, retroPendingClause)
+	for _, unwanted := range []string{retroFindingClause, topic, retroClosedClause} {
 		if strings.Contains(retro.Message, unwanted) {
 			r.fail("the retro task of the open issue %s says %q: %s", c, unwanted, firstLine(retro.Message))
 		}
-	}
-	if strings.Contains(retro.Message, retroClosedClause) {
-		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
 	}
 	r.note("read back: %s's retro task, while it is open, names report_defect and says one another open child carries is pending", c)
 	implementer.completeRetroInPhase(4)

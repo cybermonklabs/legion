@@ -1333,8 +1333,6 @@ const (
 //
 // The retro of an open issue whose pull request merged reports an unmet requirement as a defect
 // with report_defect, which starts the issue's next change (openMergedFindingsClause).
-// A requirement that another open child of the same parent carries stays pending.
-// Only the retro after the close uses findingsClause to send findings to the root architect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence

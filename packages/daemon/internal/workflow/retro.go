@@ -270,19 +270,23 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 	return notify.RoleTopicPrefix + string(token), nil
 }
 
+// pendingSiblingClause states the rule shared by R2 of dispatch://INFRA-5602 and R11 of
+// dispatch://INFRA-5581: a requirement another open child of the same parent carries stays pending
+// and goes to no one.
+const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
+
 // findingsClause is what the task of a retro after the close says of its findings (R2): an unmet
 // requirement goes to the tree's root architect on its role topic, which puts it to the person as
-// one decision. A requirement that another open child of the same parent carries is pending and
-// goes to no one.
+// one decision. The task also includes pendingSiblingClause.
 func findingsClause(topic string) string {
 	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
-		", and that architect puts it to the person as one decision. A requirement that another open child of the same parent carries is pending and goes to no one."
+		", and that architect puts it to the person as one decision." + pendingSiblingClause
 }
 
 // openMergedFindingsClause tells the retro of an open issue whose pull request merged how to
-// report an unmet requirement and what is pending (R11 of dispatch://INFRA-5581/spec@v24).
+// report an unmet requirement and what is pending (R11 of dispatch://INFRA-5581).
 const openMergedFindingsClause = " Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change." +
-	" A requirement that another open child of the same parent carries is pending and goes to no one."
+	pendingSiblingClause
 
 // retroAfterCloseTask is the task of the retro after the close of stood's issue: it opens as every
 // retro task does (taskOpening: the working copy line, which every send writes again for the

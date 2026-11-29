@@ -92,9 +92,10 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 }
 
 // The retro task of an open issue whose pull request already merged directs it to report an unmet
-// requirement as a defect and leaves requirements of other open children pending (R11). It names
-// neither architect's topic. The ordinary retro of an open pull request has none of those clauses
-// or topics. Both tasks retain their opening, steps and pull request number.
+// requirement as a defect and leaves requirements of other open children pending
+// (R11 of dispatch://INFRA-5581). It names neither architect's topic. The ordinary retro of an
+// open pull request has none of those clauses or topics. Both tasks retain their opening, steps
+// and pull request number.
 func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
