@@ -58,6 +58,7 @@ module merge_window_deep {
   action stepWithin1 = stepWithin(1)
   action stepWithin2 = stepWithin(2)
   action stepWithin3 = stepWithin(3)
+  action stepWithin4 = stepWithin(4)
 
   val entryRespectsCurrent = W::entryRespectsCurrent
   val holdersReady = W::holdersReady
@@ -112,15 +113,22 @@ module merge_window_deep {
     f.conflicts.subseteq(PAIRS), f.unreadConflicts.subseteq(PAIRS),
   }
   pure def absentPost(h: int): W::Posted = { present: false, head: h, facts: W::initialFacts, verdict: W::absentVerdict }
-  // Lemma: the posts are those of one evaluator pass, each the verdict that the definitions give for the facts of
-  // that pass. So a current post shows the verdict of the current facts.
+  // Lemma: the posts are those of one evaluator pass, each present post the verdict that the definitions give for
+  // the facts of that pass, and each absent one a head with no subject in them. So a current post shows the verdict
+  // of the current facts.
   pure def postsOfOnePass(posted: int -> W::Posted): bool = and {
     posted.keys() == W::HEADS,
     W::HEADS.forall(h => posted.get(h).present implies and {
-      factsTyped(posted.get(h).facts),
-      W::HEADS.forall(g => posted.get(g) == W::postAt(posted.get(h).facts, g, W::evaluateHead(posted.get(h).facts, g))),
+      factsTyped(posted.get(h).facts), posted.get(h).head == h,
+      posted.get(h).verdict == W::evaluateHead(posted.get(h).facts, h),
+      W::subjectsAt(posted.get(h).facts, h).size() > 0,
     }),
-    W::HEADS.exists(h => posted.get(h).present) or W::HEADS.forall(h => posted.get(h) == absentPost(h)),
+    W::HEADS.forall(h => W::HEADS.forall(g => posted.get(h).present and posted.get(g).present
+      implies posted.get(h).facts == posted.get(g).facts)),
+    W::HEADS.forall(h => not(posted.get(h).present) implies and {
+      posted.get(h) == absentPost(h),
+      W::HEADS.forall(g => posted.get(g).present implies W::subjectsAt(posted.get(g).facts, h).size() == 0),
+    }),
   }
   // Lemma: the queue holds distinct requests, exactly those GitHub marks queued, and the deep module builds no group.
   pure def queueConsistent(s: W::State): bool = and {
