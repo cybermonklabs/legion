@@ -7,6 +7,13 @@ in the matrix's `include` rows.
 In the text here, "the workflow" is `.github/workflows/dispatch-unit-repeat.yaml`, and "the tool"
 is `packages/dispatch/e2e/tools/unit-repeat.ts`, which `bun run test:repeat` runs.
 
+The workflow runs two lanes, web and harness. A third, web-cold (`bun run test:web:cold web/src`,
+once a leg), left the workflow and the tool when dispatch://INFRA-5796 made it a person's command
+(docs/testing.md); its readings below are history and set no budget. The harness lane's step that
+started the runner's PostgreSQL went with it: the lane leaves out the three files whose rows need
+a PostgreSQL, as packages/dispatch's `test` script does, and the recordings job of
+`.github/workflows/dispatch-browser.yaml` runs them (`bun run test:postgres`).
+
 ## The budgets measured from CI's own runs
 
 Each lane's budgets are a hang guard and nothing more: a leg's verdict is what its rows print, and
@@ -17,7 +24,7 @@ measurement beside the budgets:
 - `slowest_seconds`: the slowest test step of the lane's measured legs;
 - `other_steps_seconds`: the slowest the job's other steps took together in one leg (the job's
   time minus its test step's), the checkout, Bun, the install, and for the harness lane zsh's
-  install and PostgreSQL's start;
+  install and, in the runs measured here, PostgreSQL's start, which the lane no longer takes;
 - `deadline_seconds`: twice `slowest_seconds`, up to the next whole minute, the time at which the
   step's `timeout` stops the tool (the next section);
 - `step_minutes`: the deadline, the 60 s `timeout --kill-after` leaves the tool to report, and

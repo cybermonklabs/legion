@@ -34,12 +34,15 @@ jobs:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
     # through (LEGION_TEST_NATS_URL on the test step): the 2.10 image the envoy-client job pulls,
-    # pinned by digest as this file's other service images are.
+    # pinned by digest as this file's other service images are. Its container port 4222 is
+    # published on a host port the runner picks, never on the host's 4222: extensions/envoy.test.ts
+    # binds 127.0.0.1:4222 itself, to count what dials nats.js's default port, and fails on GitHub
+    # Actions where something else holds it.
     services:
       nats:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
-        ports: ["4222:4222"]
+        ports: ["4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +73,7 @@ jobs:
         # a NATS server with an authorization of its own from the image the nats service above
         # pulled (packages/envoy-client/test/nats-server.ts, NATS_IMAGE).
         env:
-          LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+          LEGION_TEST_NATS_URL: nats://127.0.0.1:${{ job.services.nats.ports['4222'] }}
           LEGION_E2E: "1"
       # The release's pack (release.yaml's pi_envoy_build job), which is also this job's build: the
       # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles

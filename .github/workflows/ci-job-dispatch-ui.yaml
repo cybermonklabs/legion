@@ -36,7 +36,7 @@ on:
 env:
   DISPATCH_TEST_BUILD: build:contracts
   DISPATCH_TEST_WEB: test:web web/src
-  DISPATCH_TEST_HARNESS: test:harness e2e/__tests__
+  DISPATCH_TEST_HARNESS: test:harness --path-ignore-patterns=e2e/__tests__/psql-session-postgres.test.ts --path-ignore-patterns=e2e/__tests__/harness-stacks-postgres.test.ts --path-ignore-patterns=e2e/__tests__/second-global-setup.test.ts e2e/__tests__
 
 jobs:
   dispatch-ui:
@@ -165,22 +165,20 @@ jobs:
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
-      # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
-      # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
-      # has no `postgres:` service. A container of the pinned image for
-      # this step alone was tried and taken out again, in the job these tests ran in before this
-      # one: it cost an image pull and a readiness wait, about 90 s, and the wait timed out on one
-      # runner in three. The case "psql reads its own stack's database" of harness-stacks.test.ts
-      # proves that a worker's psql reads its own stack's database and not the plain name. The
-      # database cases of psql-session.test.ts test psql's session protocol against a real server.
-      # Both are proven on any machine with psql on its PATH and LEGION_TEST_PG_DSN set, where
-      # psql-session makes a database of its own. A developer runs them with `bun run test` in
-      # packages/dispatch. In an issue pod, where README.md's Development section sends the
-      # whole-package run out of the pod, a role whose change touches what these two files cover
-      # runs the two files by name in packages/dispatch, with this command:
-      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts`
-      # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
-      # multi-worker run of the browser suite itself.
+      # The three files of e2e/__tests__ whose rows need a PostgreSQL - psql-session-postgres.test.ts,
+      # harness-stacks-postgres.test.ts and second-global-setup.test.ts - are packages/dispatch's
+      # `bun run test:postgres`, which the `test` script, and so DISPATCH_TEST_HARNESS, leaves out
+      # by `--path-ignore-patterns`: this job has no `postgres:` service, and each of them fails
+      # on GitHub Actions without one. A container of the pinned image for this step alone was
+      # tried and taken out again, in the job these tests ran in before this one: it cost an image
+      # pull and a readiness wait, about 90 s, and the wait timed out on one runner in three. They
+      # run in the recordings job of .github/workflows/dispatch-browser.yaml instead, on that
+      # image's own PostgreSQL (.github/scripts/dispatch-browser-postgres-rows.sh). The rows of
+      # psql-session.test.ts and harness-stacks.test.ts that need no database stay here. In an
+      # issue pod, where README.md's Development section sends the whole-package run out of the
+      # pod, a role whose change touches what the three files cover runs `bun run test:postgres`
+      # in packages/dispatch with psql on its PATH, LEGION_TEST_PG_DSN set and, for
+      # second-global-setup.test.ts, DISPATCH_E2E_PG_BIN or DISPATCH_E2E_PG_IMAGE naming a Postgres.
       #
       # This step runs the third command of packages/dispatch's `test` script (DISPATCH_TEST_HARNESS),
       # which dispatch-ui's "Test dispatch dashboard" holds the script to; the step "Build contracts

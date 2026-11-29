@@ -92,7 +92,6 @@ NOTICES_LOOPS = ".github/scripts/go-release-notices.sh"
 CI = ".github/workflows/ci.yaml"
 DOCS_SITE = ".github/workflows/docs-site.yaml"
 BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
-BROWSER_NIGHTLY = ".github/workflows/dispatch-browser-nightly.yaml"
 BUILD_TAGS = ".github/scripts/go_build_tags.py"
 
 
@@ -465,8 +464,8 @@ def at_docs(step):
     return at(DOCS_JOB, step, DOCS_SITE)
 
 
-# ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs and
-# dispatch-browser-nightly.yaml's own job all call dispatch-browser.yaml, which holds the steps.
+# ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs all call
+# dispatch-browser.yaml, which holds the steps.
 # ci.yaml's dispatch-browser and dispatch-browser-pr each keep a gate, whose filter its if: tests
 # (dispatch-references' filter is EXCLUDED, so its steps are read under those two), and every step
 # citation names the job of dispatch-browser.yaml that holds the step.
@@ -476,6 +475,7 @@ BROWSER_BINARIES, BROWSER_SHARD = "binaries", "shard"
 BROWSER_ALONE, BROWSER_MP, BROWSER_MERGE = "alone", "multiprocess", "merge"
 BROWSER_EMBEDDER = "embedder"
 BROWSER_VISUAL = "visual"
+BROWSER_RECORDINGS = "recordings"
 BROWSER_SITE_SELF = reads((BROWSER_SITE, "the browser suite reads the definition of the steps it runs"))
 
 
@@ -585,6 +585,9 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
         (".github/actions/install-claude-code/**", at("claude-envoy", "./.github/actions/install-claude-code")),
         (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release "
                              "`packages/claude-envoy/tests/answers-claude.test.ts#print` and `packages/claude-envoy/tests/answers-claude.test.ts#streamSession` runs"),
+        (".github/actions/install-codex/**", at("claude-envoy", "./.github/actions/install-codex")),
+        (".codex-pin", "`.github/actions/install-codex/action.yml#pin=$(<.codex-pin)`, the release whose native binary "
+                       "`packages/claude-envoy/tests/codex-real.test.ts#codex` names"),
         ("packages/envoy-client/test/**", "`packages/claude-envoy/tests/envoy-channel-stall.test.ts#@legion/envoy-client/test/envoy-stack` and tests/agent-stream-reply-grant.test.ts import modules of that directory, `packages/claude-envoy/tests/envoy-channel-server.test.ts#keyedLayer` imports keyed-layer.ts, and tsc puts them in the claude-envoy program"),
         ("packages/pi-shared/test/image-manifest.ts", "`packages/claude-envoy/tests/legion-tool.test.ts#withImageManifest` imports it from @legion/pi-shared/test/image-manifest"),
         (f"{FIX}/daemon-api/**", "`packages/claude-envoy/tests/legion-claim.test.ts#daemonFixture`, `packages/claude-envoy/tests/legion-pane-mcp.test.ts#daemonFixture` "
@@ -2775,7 +2778,7 @@ BROWSER_BLOBS_REFUSED_STEP = "Report a refused blob download as a refused read"
 BROWSER_PG_STEP = "Read the lanes' PostgreSQL and time its provider"
 BROWSER_WAIT_STORE_STEP = "Wait for the S3-compatible server"
 BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
-# One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
+# One name, three steps: the shard, alone and recordings jobs' second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
@@ -2785,14 +2788,24 @@ BROWSER_RECORD_STEP = "What the run left behind"
 # in the pinned container. That build compiles ./cmd/dispatch, which the multiprocess job's
 # pinned build step in the gate below names already, so this job adds no command of its own.
 BROWSER_VISUAL_SPECS = "Browser-test dispatch dashboard against its baselines"
-# The six steps that run the browser suite, named together wherever a Run or a read cites the
-# whole suite: one list, so a step renamed above reaches every citation of it. It is declared
-# here, below the six names, rather than beside the first of them.
+# The recordings job's three steps that run rows of packages/dispatch: the Bun rows that need a
+# PostgreSQL, through .github/scripts/dispatch-browser-postgres-rows.sh, the re-record of every
+# stubbed row against the real harness, and the comparison of what it recorded with the committed
+# set.
+BROWSER_PG_ROWS_STEP = "Test the dashboard's rows that need a PostgreSQL"
+BROWSER_RERECORD_STEP = "Re-record every stubbed row against the real harness"
+BROWSER_COMPARE_STEP = "Fail where a route no longer answers as its recording holds"
+# The nine steps that run the browser suite and the recordings job's rows, named together
+# wherever a Run or a read cites the whole suite: one list, so a step renamed above reaches every
+# citation of it. It is declared here, below the nine names, rather than beside the first of them.
 BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_SHARD_SPECS)}, {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}, "
     f"{at_browser(BROWSER_MP_SPECS, BROWSER_MP)}, {at_browser(BROWSER_MP_SIGNIN, BROWSER_MP)}, "
-    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
-    f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
+    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)}, "
+    f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}, "
+    f"{at_browser(BROWSER_PG_ROWS_STEP, BROWSER_RECORDINGS)}, "
+    f"{at_browser(BROWSER_RERECORD_STEP, BROWSER_RECORDINGS)} and "
+    f"{at_browser(BROWSER_COMPARE_STEP, BROWSER_RECORDINGS)}"
 )
 STALL = "envoy-session-stall"
 # The second job of envoy-session-stall's own called file, which runs the session-stall rig of the
@@ -2940,9 +2953,9 @@ def browser_gate(filter, job):
     of it, the jobs a lane skips by its `lane` input among them: which jobs run is a literal each
     caller passes, not a gate."""
     # The browser suite, every row of it: the binaries job, the shard legs, the three `-alone`
-    # projects, the two-process job, the visual job and the merge job, all in
+    # projects, the recordings job, the two-process job, the visual job and the merge job, all in
     # dispatch-browser.yaml, which ci.yaml's dispatch-browser, dispatch-browser-pr and
-    # dispatch-references jobs and the nightly call (at_browser cites their steps).
+    # dispatch-references jobs call (at_browser cites their steps).
     #
     # ci_filter_coverage.py's check_table reads a gate whose ci.yaml job calls a local workflow
     # over the jobs of that workflow, so dispatch-browser.yaml's go commands, `env:` blocks and
@@ -2957,10 +2970,10 @@ def browser_gate(filter, job):
     #
     # This gate lists no script Run, and cannot: a Run pinned to a script's text is reduced only
     # where nothing around the ci.yaml job can move what the script compiles, and around_job
-    # reads that over every job of the called workflow. The shard and alone jobs run in a
-    # container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so a
-    # script Run here would fall to reading every Go file of the repository. It costs this
-    # filter nothing. Those two jobs run no go command at all - run-server.sh and run-broker.sh
+    # reads that over every job of the called workflow. The shard, alone and recordings jobs run
+    # in a container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so
+    # a script Run here would fall to reading every Go file of the repository. It costs this
+    # filter nothing. Those three jobs run no go command at all - run-server.sh and run-broker.sh
     # execute the binaries the first entry below builds - and the scripts the multiprocess job
     # and the visual job still start compile closures this filter already carries:
     # run-server.sh, which both of them start, builds ./cmd/dispatch, which the multiprocess
@@ -3041,8 +3054,12 @@ def browser_gate(filter, job):
          "run it for the reading of the image's PostgreSQL their stacks start"),
         (".github/scripts/dispatch-browser-latest-blobs.sh", at_browser(BROWSER_SELECT_STEP, BROWSER_MERGE)),
         (".github/scripts/dispatch-browser-fetch-binaries.sh",
-         f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} run it "
+         f"{at_browser(BROWSER_FETCH_STEP)}, {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} and "
+         f"{at_browser(BROWSER_FETCH_STEP, BROWSER_RECORDINGS)} run it "
          "when actions/download-artifact's first read of the binaries did not complete"),
+        (".github/scripts/dispatch-browser-postgres-rows.sh",
+         f"{at_browser(BROWSER_PG_ROWS_STEP, BROWSER_RECORDINGS)} runs it to start the image's "
+         "PostgreSQL and run packages/dispatch's `bun run test:postgres` against it"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs its jobs mode over this run's "
          f"own attempt's jobs, and {at_browser(BROWSER_BLOBS_REFUSED_STEP, BROWSER_MERGE)} its "
@@ -3092,25 +3109,26 @@ def browser_gate(filter, job):
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),
-        # The container the shard and alone jobs run in, and what decides which bytes it is.
-        # No step reads these three: the `container:` key does, before the first step runs, so
-        # the citation is the two jobs that carry that key rather than a step of either.
+        # The container the shard, alone and recordings jobs run in, and what decides which bytes
+        # it is. No step reads these three: the `container:` key does, before the first step runs,
+        # so the citation is the three jobs that carry that key rather than a step of any.
         (".github/ci-images.yaml",
-         "dispatch-browser.yaml's shard and alone jobs run in the image at the digest the "
-         "one `built:` row of this file carries, so a row that moves moves what those two jobs "
-         "run inside"),
+         "dispatch-browser.yaml's shard, alone and recordings jobs run in the image at the digest "
+         "the one `built:` row of this file carries, so a row that moves moves what those three "
+         "jobs run inside"),
         (".github/docker/browser.Dockerfile",
          "the Dockerfile that image is built from: its bytes are the browsers, their host "
-         "packages and the PostgreSQL the lanes of dispatch-browser.yaml's shard and alone jobs "
-         "start"),
+         "packages and the PostgreSQL the lanes of dispatch-browser.yaml's shard, alone and "
+         "recordings jobs start"),
         (".github/workflows/browser-image.yaml",
          "the build that publishes that image: its labels, platforms and action pins decide the "
-         "bytes of the image dispatch-browser.yaml's shard and alone jobs pin"),
+         "bytes of the image dispatch-browser.yaml's shard, alone and recordings jobs pin"),
         ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),
     ) + envoy_client_dep("imported by packages/envoy-client/bin/dispatch.ts, which "
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
       + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)
+      + bun_test_run(BROWSER_RECORDINGS, BROWSER_PG_ROWS_STEP, BROWSER_SITE)
       + CI_SELF + BROWSER_SITE_SELF, workflow=CI)
     # Three package trees the suite's filter named by hand before the filters were computed,
     # beyond what the gate's reads above select: both callers' filters keep them, each tree's

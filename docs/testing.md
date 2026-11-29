@@ -231,12 +231,11 @@ itself, whose tests import its sources by relative path.
   either module: each fails the test in CI and skips it elsewhere, naming the prerequisite. A
   suite that needs a service gates on the variable that names it, and makes a database of its own
   rather than reading the one it finds (`LEGION_TEST_PG_DSN`,
-  `packages/dispatch/e2e/__tests__/psql-session.test.ts`). One that needs several such things, or
-  a program beside them, builds one list of what it lacks and hands it to `requireOrSkip` joined,
-  rather than calling `skipWithout` beside a gate of its own, so a host that lacks them all reads
-  one line naming each. `psql-session.test.ts` and `harness-stacks.test.ts` build that list,
-  `hostTool` beside the variable, but print the line themselves and so skip in CI, until their
-  entries in `.github/test-reach-unhomed.yaml` close.
+  `packages/dispatch/e2e/__tests__/psql-session-postgres.test.ts`). One that needs several such
+  things, or a program beside them, builds one list of what it lacks and hands it to
+  `requireOrSkip` joined, rather than calling `skipWithout` beside a gate of its own, so a host
+  that lacks them all reads one line naming each. `psql-session-postgres.test.ts` and
+  `harness-stacks-postgres.test.ts` build that list, `hostTool` beside the variable.
 
 - A test under `scripts/e2e/lib` gates on a host program with `hostGate` from the same module
   instead, declaring its gated rows with the gate's own `test` and `describe`: outside CI each
@@ -602,7 +601,7 @@ under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary
   (` --seed=<n>`): `bun run test:web web/src/<file> --seed=<n>`,
-  `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or
+  `bun run test:web:cold web/src/<file> --seed=<n>` for a row that failed under `test:web:cold`, or
   `bun run test:harness e2e/__tests__/<file> --seed=<n>`. Add `--rerun-each=<k>` for a row that
   first failed on run k, which the report of `bun run test:repeat` names. The order of the tests in
   a file depends only on the seed and on that file, so this repeats the order the row failed in. A
@@ -619,7 +618,7 @@ under `packages/dispatch`, and each command runs there.
 - Read the order a run used from its junit file (`--reporter=junit --reporter-outfile=<f>`), not
   from its console: Bun prints no `(pass)` lines where `CLAUDECODE` or `AGENT` is set.
 
-- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] --out <dir>` runs
+- `bun run test:repeat --lane <web|harness> [--reruns <k>] [--seed <n>] --out <dir>` runs
   one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes
   a report of every row that failed, with how many of its runs failed, its seed and the command
   that runs it again, and of every failure that belongs to no row. A SIGTERM or a SIGINT stops it:
@@ -629,7 +628,8 @@ under `packages/dispatch`, and each command runs there.
   as the out-of-memory killer kills one, is named the same way: each file it was in, with the run
   and the row. `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three
   seeds, under a deadline that sends it that SIGTERM; the step `exec`s `timeout`, so the SIGINT
-  that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
+  that GitHub's runner sends a cancelled step, or one at its budget, reaches it too. Its harness
+  lane leaves out the three files of `bun run test:postgres`, as the `test` script does.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache
   keeps what that run left in it. Where a row needs such state empty, the module exports a reset and
@@ -651,8 +651,9 @@ under `packages/dispatch`, and each command runs there.
   test file imports itself is loaded before its rows begin, unheld; a lazy load that the file's own
   `beforeAll` starts is held. A row that fails there and passes under `test:web` reads before it
   waits; a row that waits and still fails there ran out its wait behind a chain of holds, one lazy
-  module loading the next, which a smaller `DISPATCH_COLD_HOLD_MS` tells apart. The weekly
-  workflow runs it as the `web-cold` lane with `--reruns 1`: a rerun of a file keeps the modules
+  module loading the next, which a smaller `DISPATCH_COLD_HOLD_MS` tells apart. No workflow runs
+  it: it is a person's command, for a change to a row that reads a lazily loaded part and for a
+  search of that class. Run it once, not under `--rerun-each`: a rerun of a file keeps the modules
   its first run loaded, so only the first run is cold.
 
 - `bun run test:web:late-reads` is `test:web` with `web/src/__tests__/hold-read-answers.ts` added
@@ -690,8 +691,8 @@ under `packages/dispatch`, and each command runs there.
   that renders from a module that `import()` or `lazy()` loads, not the Markdown engine alone. A
   row whose wait can end before such a load does warms the module before it mounts: a `waitFor` or
   `findBy*` on a held clock (`jest.useFakeTimers()`) spends its budget in fake time, and a load can
-  outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`). The
-  web-cold lane holds each lazy load 1 s, and the engine's loads come one after another, 2 to 3 s
+  outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`).
+  `test:web:cold` holds each lazy load 1 s, and the engine's loads come one after another, 2 to 3 s
   in all: rows of `reference-titles.test.tsx` and `document-references.test.tsx` that waited 2 s,
   and rows of `SearchPalette.test.tsx` on a held clock, failed there. A test file whose rows mount
   a lazily loaded part that no row reads, such as the shell's margin, imports that module at its

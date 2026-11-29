@@ -30,7 +30,7 @@
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
- * hooks of `psql-session.test.ts`), whose `sqlAt` `e2e/harness-postgres.ts` and
+ * hooks of `psql-session-postgres.test.ts`), whose `sqlAt` `e2e/harness-postgres.ts` and
  * `e2e/local-instance.ts` call too, so bounding that psql would reach past `e2e/__tests__/`.
  * Another is the `ps` that reads the process table on a machine with no `/proc`, here
  * (`processTable`) and in `bounded-subprocess.test.ts`, which runs with no bound. Linux lists its
@@ -136,7 +136,8 @@
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
- * whose limit is 15 minutes. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
+ * whose limit is 15 minutes, all but the three files whose rows need a PostgreSQL (`bun run test`
+ * leaves them out, below). That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
  * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
  * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
  * check about 11: longer than any green run of the job, and inside its limit, so the job reports
@@ -147,9 +148,15 @@
  * two rows that start seven `short` children one after another state 450 000 ms (the first rows of
  * `harness-signin.test.ts` and of the `DISPATCH_E2E_PROCESSES` block of
  * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
- * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
- * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either.
+ * total): a hung child of either fails at its own 60 s bound.
+ *
+ * The two-stack row of `second-global-setup.test.ts` runs in no `bun run test`. It, the rows of
+ * `psql-session-postgres.test.ts` and that of `harness-stacks-postgres.test.ts` are
+ * `bun run test:postgres`, which the `recordings` job of `.github/workflows/dispatch-browser.yaml`
+ * runs, in its full lane, on the image's PostgreSQL 18, with the server and broker binaries its
+ * `binaries` job built, so the child there builds no Go. The row's 1 830 000 ms is the bound of a
+ * child that builds two stacks from cold, which that job's step budget is far below: a stuck child
+ * there fails at that budget, which names the step.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -1182,12 +1189,13 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Ten files of this directory run children that are
+ *  This never throws for an exit status. Eleven files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `outside-agent-acceptance.test.ts`, `outside-agent-public.test.ts`,
- *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
- *  `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and `visual-run.test.ts` - so a helper that
+ *  `harness-stacks-postgres.test.ts`, `outside-agent-acceptance.test.ts`,
+ *  `outside-agent-public.test.ts`, `outside-edge-refusals.test.ts` (through
+ *  `outside-edge-refusals-fixtures.ts`), `round-robin-proxy.test.ts`, `unit-repeat.test.ts` and
+ *  `visual-run.test.ts` - so a helper that
  *  always threw would fail every row of theirs that reads a refusal. A caller that does refuse a
  *  non-zero exit builds its message from `named`.
  *

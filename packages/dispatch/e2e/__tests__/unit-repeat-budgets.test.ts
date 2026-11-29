@@ -210,7 +210,7 @@ test(
       )
     ) as RepeatWorkflow | null;
     const { problems, legs } = budgetProblems(workflow);
-    expect(legs.map((leg) => leg.lane)).toEqual(["web", "web-cold", "harness"]);
+    expect(legs.map((leg) => leg.lane)).toEqual(["web", "harness"]);
     expect(problems).toEqual([]);
 
     // The controls. Each plants one fault in a parsed copy of the workflow, and reads its lane and

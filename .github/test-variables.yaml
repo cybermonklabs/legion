@@ -166,6 +166,10 @@ variables:
     class: set
     jobs: [claude-envoy, envoy-session-stall]
     why: The Claude Code binary install-claude-code puts in claude-envoy's environment, and in the environment of envoy-session-stall's hosts job, which runs the session-stall rig of the real hosts' own sessions.
+  LEGION_TEST_CODEX:
+    class: set
+    jobs: [claude-envoy]
+    why: The native Codex binary install-codex puts in claude-envoy's environment, which codex-real.test.ts runs; the test calls requireOrSkip on it.
   LEGION_TEST_NATS_URL:
     class: set
     jobs: [pi-envoy, pi-legion, pi-legion-build]
@@ -176,8 +180,8 @@ variables:
     why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests, and of envoy-session-stall's hosts job, which runs the session-stall rig of the real hosts' own sessions.
   LEGION_TEST_PG_DSN:
     class: set
-    jobs: [daemon-go, envoy-go]
-    why: The Postgres server the daemon's tests make their databases on, a service of daemon-go, and the server loadtest's loop seed tests make theirs on, the service of envoy-go's legs; the loop seed's helper calls testprereq.Require on it.
+    jobs: [daemon-go, dispatch-browser, envoy-go]
+    why: The Postgres server the daemon's tests make their databases on, a service of daemon-go; the server loadtest's loop seed tests make theirs on, the service of envoy-go's legs, whose helper calls testprereq.Require on it; and the image's PostgreSQL that dispatch-browser's recordings job starts for the Dispatch dashboard's rows that need one (.github/scripts/dispatch-browser-postgres-rows.sh), which call requireOrSkip on it.
   LEGION_TEST_ZSH:
     class: prerequisite
     why: The zsh the resend row of claude-envoy's send-arguments test runs under; the row skips without one only off GitHub Actions, and claude-envoy installs zsh.

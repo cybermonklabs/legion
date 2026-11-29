@@ -138,7 +138,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         throw new Error(
           `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
             "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+            "request and fails the next re-record run of the full lane's recordings job."
         );
       },
       { auto: true },
@@ -209,9 +209,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       // A row this project's own `test.skip` took out wrote nothing worth keeping: its scene
       // was seeded before the body ran, and its recording would hold the page's first requests
       // or nothing at all. Both go, and so does a `.har` already at that path (the committed one
-      // in a local re-record; in the nightly the path is the fresh directory, which holds none),
-      // so the set is exactly the rows that run - a `.har` left without its scene would fail the
-      // next replay on the scene's own ENOENT, which names neither the row nor the cause.
+      // in a re-record into the committed set; in the recordings job the path is the fresh
+      // directory, which holds none), so the set is exactly the rows that run - a `.har` left
+      // without its scene would fail the next replay on the scene's own ENOENT, which names
+      // neither the row nor the cause.
       if (test.status === "skipped") {
         rmSync(scene, { force: true });
         rmSync(recordingPath(test, ".har"), { force: true });

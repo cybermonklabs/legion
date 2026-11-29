@@ -20,7 +20,7 @@ import { withAlice } from "./users";
  *
  * The rows carry no `@pr`: the pull-request lane's real-stack share is full
  * (e2e/__tests__/pull-request-lane.test.ts), so they gate `main` on the full lane, at the merge
- * queue and on the nightly.
+ * queue.
  */
 
 /** When the expired rows' deadlines passed, as the broker wrote them: an hour before this run.

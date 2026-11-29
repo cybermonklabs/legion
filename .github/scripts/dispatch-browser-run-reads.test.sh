@@ -380,7 +380,8 @@ happy_page() {
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
     "19|dispatch-browser-pr / shard (1)|failure" \
-    "20|dispatch-browser-pr / merge|null"
+    "20|dispatch-browser-pr / merge|null" \
+    "21|dispatch-browser / recordings|failure"
 }
 
 # outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
@@ -488,7 +489,7 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow and none of the caller's" "$(is "$(entries)" 7)"
+check "writes every job of this workflow and none of the caller's" "$(is "$(entries)" 8)"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -506,6 +507,9 @@ check "and its conclusion, which is null while it runs" "$(is "$(field 15 .concl
 check "the visual job is kept, with a null leg" "$(is "$(field 18 .leg)" null)"
 check "and keeps its conclusion, so reading three can name it when it is red" \
   "$(is "$(field 18 .conclusion)" failure)"
+check "the recordings job is kept, with a null leg" "$(is "$(field 21 .leg)" null)"
+check "and keeps its conclusion, so reading three can name it when it is red" \
+  "$(is "$(field 21 .conclusion)" failure)"
 check "the binaries job is kept, with a null leg" "$(is "$(field 10 .leg)" null)"
 check "and keeps its conclusion, so reading three can name a build that failed" \
   "$(is "$(field 10 .conclusion)" success)"
@@ -876,7 +880,7 @@ retry_seconds=1
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "tried twice" "$(is "$(calls)" 2)"
-check "writes the attempt that answered" "$(is "$(entries)" 7)"
+check "writes the attempt that answered" "$(is "$(entries)" 8)"
 check "with its legs" "$(is "$(field 13 .leg)" alone-webkit-alone)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 check "and waited the ladder's first second" "$(is "$(sleeps)" 1)"
@@ -1005,7 +1009,7 @@ wait_asked=$(sleeps)
 check "exits 0" "$(is "$status" 0)"
 check "reads the reset from the rate_limit route once" "$(is "$(rate_calls)" 1)"
 check "calls the jobs route twice: refused, then answered" "$(is "$(calls)" 2)"
-check "writes the attempt that answered" "$(is "$(entries)" 7)"
+check "writes the attempt that answered" "$(is "$(entries)" 8)"
 check "logs the wait, naming the reset and the job's limit" \
   "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, within this job's limit at ")"
 check "asks sleep once, for the seconds to a second past the reset" \

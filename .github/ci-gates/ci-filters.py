@@ -48,8 +48,6 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (INFRA_TARGETS, "ci_job_reads.py expands the notices runs over it"),
     (DOCS_SITE, "ci_filter_coverage.py looks the docs gate's step citations up in it"),
     (BROWSER_SITE, "ci_filter_coverage.py looks the dispatch_browser gate's step citations up in it"),
-    (BROWSER_NIGHTLY, "dispatch-browser.yaml's other caller: a change to either must re-run this check, which "
-                      "holds the dispatch_browser filter to that gate"),
     (CACHE_WORKFLOW, "ci_workflow_rules.py holds its cache saves, and ci-caches-changes.yaml's, to every "
                      "workflow's restores"),
     (".github/workflows/**", "ci_workflow_rules.py reads every workflow of the directory: "

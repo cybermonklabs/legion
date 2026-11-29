@@ -655,16 +655,11 @@ reference rows' preview, dispatch-references, which gates nothing, names it in a
 own, whose patterns .github/ci-gates/dispatch-references.py keeps by hand. ci.yaml's
 dispatch-browser-pr job runs its pull-request lane on a pull request, the two
 projects a change is held to; its dispatch-browser job runs the full lane, every
-project and the two-process job, in the merge group, on a dispatched run and on a
-pull request carrying `lane:dispatch_browser` or `full-ci`, which is the lane the
-nightly (.github/workflows/dispatch-browser-nightly.yaml) calls. So a worker who needs the
+project, the two-process job and the recordings job, in the merge group, on a dispatched run
+and on a pull request carrying `lane:dispatch_browser` or `full-ci`. So a worker who needs the
 whole suite's result before the merge can put it on a pull request with
 `lane:dispatch_browser`, and the group is where a change to that file meets it before main
-anyway. The nightly itself is not in this list:
-no step of this suite reads it, which rule 9's second direction refuses, since
-the lane's shard machines and the merge job would start over a change no row sees. It
-is a read of the ci_filters gate instead, so a change to it re-runs this check,
-which holds this filter and that gate together.
+anyway. No workflow runs that file on a schedule.
 
 ## dispatch_browser: The memory and CPU sampler the shard and alone jobs'
 
@@ -2997,8 +2992,8 @@ the merge queue, where it costs under a second.
 
 The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
-the merge queue, the nightly and a pull request labelled `full-ci` or `lane:dispatch_browser`
-run - is a slow suite, while these checks must come back on every push.
+the merge queue and a pull request labelled `full-ci` or `lane:dispatch_browser` run - is a
+slow suite, while these checks must come back on every push.
 No Postgres service and no Go, but contracts is built
 before the suites: one case of the dashboard's harness lane spawns Playwright, whose own
 resolution reads contracts' built dist/ (the comment on the step "Build contracts for the
@@ -3014,22 +3009,20 @@ holds).
 
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
-shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
-call it.
+`-alone` projects a machine each, the recordings job, the two-process job, the fake-embedder job
+that runs on the pull-request and full lanes, the containerised visual review, and the merge job
+that joins the shard and alone reports into one and posts its caller's ci-ok report. Three jobs
+of this file call it.
 
 Two lanes, and which run pays for which. dispatch-browser-pr runs `pull-request` on a pull
 request: the two projects a change is held to (chromium and iphone) over the `@pr` rows, so such
 a run proves those rows and no more - it is not the run that proves the suite before main.
-dispatch-browser runs `full` - every project, the three `-alone` ones, the two-process job and
-the visual review - in the merge group, on a workflow_dispatch and on a pull request carrying
-`full-ci` or `lane:dispatch_browser`, where both jobs run. So the merge group is where a change
-meets the whole suite before it lands, and the nightly
-(.github/workflows/dispatch-browser-nightly.yaml, which calls the same file with the full
-lane, from main, under the job id dispatch-browser) runs it again on main's tip. A third lane,
-`references`, is dispatch-references', a preview of the reference rows on a pull request that
-gates nothing
+dispatch-browser runs `full` - every project, the three `-alone` ones, the recordings job, the
+two-process job and the visual review - in the merge group, on a workflow_dispatch and on a pull
+request carrying `full-ci` or `lane:dispatch_browser`, where both jobs run. So the merge group is
+where a change meets the whole suite before it lands; no workflow runs it on a schedule. A third
+lane, `references`, is dispatch-references', a preview of the reference rows on a pull request
+that gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 
 Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
@@ -3160,8 +3153,7 @@ Its `permissions:` block is its own, for the reason the dispatch-browser job's
 gives: a caller that declares no `permissions:` hands the called workflow the default
 GITHUB_TOKEN permissions rather than ci.yaml's block. `contents: read` is every job's checkout
 and `actions: read` the merge job's read of this run's jobs. No `checks: write`, which only that
-job's ci-ok report needs: this call passes no `ci-ok-changes`, so the report step skips, as it
-does in dispatch-browser-nightly.yaml's call, which declares these same two.
+job's ci-ok report needs: this call passes no `ci-ok-changes`, so the report step skips.
 
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
@@ -4500,8 +4492,8 @@ script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib
 and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
-ci-caches.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml and
-release.yaml, and those of the architecture-note and spec-file actions. The restores of
+ci-caches.yaml, dispatch-browser.yaml, docs-site.yaml and release.yaml, and those of the
+architecture-note and spec-file actions. The restores of
 release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and three setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.

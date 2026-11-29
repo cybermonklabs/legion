@@ -390,9 +390,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     them and the entry it reads is the same one; each refusal names the file the restore is in.
 
     The key and the paths are held for every other workflow of the directory too: a release
-    build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
-    browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
-    and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
+    build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra) and the fill
+    workflows' own restores read the entries they fill, and a restore there that drifts from the
+    save misses as silently as one of ci.yaml's. Only
     the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
     another workflow restores is still a fill ci.yaml does not read."""
     fills = {path: load_repository_yaml(REPO / path) or {} for path in CACHE_WORKFLOWS if (REPO / path).is_file()}

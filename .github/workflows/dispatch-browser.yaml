@@ -9,36 +9,36 @@ on:
         description: >-
           Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
           and the two stubbed projects, held to the rows tagged `@pr`; `full` for every
-          project, the `-alone` ones and the two-process job among them, over every row; or
-          `references` for `chromium` alone, over every row of the twenty-one spec files the
-          `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh names, with the
-          binaries, shard and merge jobs alone. Each caller passes it as a literal: ci.yaml's
-          dispatch-browser-pr job `pull-request`, its dispatch-browser job and the nightly's
-          `full`, and its dispatch-references job `references`. The shard job reads it for the
-          projects it runs; no job reads it for a browser to install any more, since the image
-          the shard and alone jobs run in carries all three engines. Any other value fails the
-          shard job's browser step by name, before it starts a row.
+          project, the `-alone` ones and the two-process job among them, over every row, and
+          the recordings job; or `references` for `chromium` alone, over every row of the
+          twenty-one spec files the `references)` arm of
+          .github/scripts/dispatch-browser-shard-suite.sh names, with the binaries, shard and
+          merge jobs alone. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr
+          job `pull-request`, its dispatch-browser job `full`, and its dispatch-references job
+          `references`. The shard job reads it for the projects it runs; no job reads it for a
+          browser to install any more, since the image the shard and alone jobs run in carries
+          all three engines. Any other value fails the shard job's browser step by name, before
+          it starts a row.
         type: string
         required: true
       job:
         description: >-
           The id of the job that calls this file: dispatch-browser, dispatch-browser-pr or
-          dispatch-references of ci.yaml, or dispatch-browser of the nightly. GitHub names each
-          job of this file `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is
-          itself called (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads
-          only the jobs under it; every artifact name starts with it, so ci.yaml's callers that
-          share a run - a pull request labelled full-ci runs dispatch-browser beside
-          dispatch-browser-pr, and one that changes what the reference rows test runs
-          dispatch-references beside it - upload and download none of each other's; and the merge
-          job's ci-ok report, where its caller asks for one, names it.
+          dispatch-references of ci.yaml. GitHub names each job of this file `<that id> / <job>`,
+          or `<outer> / <that id> / <job>` where ci.yaml is itself called
+          (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs
+          under it; every artifact name starts with it, so ci.yaml's callers that share a run - a
+          pull request labelled full-ci runs dispatch-browser beside dispatch-browser-pr, and one
+          that changes what the reference rows test runs dispatch-references beside it - upload
+          and download none of each other's; and the merge job's ci-ok report, where its caller
+          asks for one, names it.
         type: string
         required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls
-          this file. Empty for the nightly workflow and for ci.yaml's dispatch-references job,
-          neither of which reports a check.
+          this file. Empty for ci.yaml's dispatch-references job, which reports no check.
         type: string
         default: ""
 
@@ -315,6 +315,109 @@ jobs:
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
 
+  # why: .github/ci-notes/dispatch-browser.md#the-recordings-job-and-the-two-things-it-runs
+  recordings:
+    needs: binaries
+    if: inputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:398fb2e8a6c44a549a3b0a9c9bf562948c83a16917b2d3ce09190b2f663c3df3
+      options: --user 1001 --ipc=host --init
+    # why: .github/ci-notes/dispatch-browser.md#the-recordings-jobs-measured-steps-and-its-budget
+    # 120 + 1,140 + 120 + 120 + 442 = 1,942 s, 32 min 22 s, rounded up to the 33 minutes below.
+    timeout-minutes: 33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # why: .github/ci-notes/dispatch-browser.md#what-the-recordings-job-downloads-in-place-of-a-go-build
+      - id: binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          name: ${{ inputs.job }}-binaries
+          path: packages/envoy/out/dispatch-e2e-binaries-1
+      # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
+      - name: Download the binaries again, after a first attempt that did not complete
+        if: steps.binaries.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/dispatch-browser-fetch-binaries.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}"
+      - name: Place the binaries of the attempt that completed
+        env:
+          FIRST: ${{ steps.binaries.outcome }}
+        run: |
+          attempt=1
+          [ "$FIRST" = success ] || attempt=2
+          mkdir -p packages/envoy/out/dispatch-e2e-broker
+          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
+      - name: Make the downloaded binaries executable
+        run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      # The SPA the harness's server serves, which every stubbed row loads its page from while it
+      # records. The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose
+      # license cannot be determined; the listing shows the build shipped it.
+      - name: Build dispatch dashboard
+        id: dashboard
+        run: |
+          bun run build:web
+          ls -l web/dist/THIRD_PARTY_NOTICES.txt
+        working-directory: packages/dispatch
+      # why: .github/ci-notes/dispatch-browser.md#the-bun-rows-that-need-a-postgresql
+      - name: Test the dashboard's rows that need a PostgreSQL
+        id: postgres-rows
+        # 26.6 x 1.15 = 31 s -> the two-minute floor.
+        timeout-minutes: 2
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-postgres-rows.sh" \
+            "${{ needs.binaries.outputs.connections }}"
+        working-directory: packages/dispatch
+      # Only where the step above ran: the upload fails on an empty set, and a failed build skips
+      # that step (.github/ci-notes/dispatch-browser.md#the-bun-rows-that-need-a-postgresql).
+      - name: Keep the bun test reports
+        if: always() && steps.postgres-rows.outcome != 'skipped'
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      # why: .github/ci-notes/dispatch-browser.md#the-recordings-job-and-the-two-things-it-runs
+      - name: Re-record every stubbed row against the real harness
+        if: ${{ !cancelled() && steps.dashboard.outcome == 'success' }}
+        # why: .github/ci-notes/dispatch-browser.md#where-the-recording-step-writes-the-fresh-set-and-how-wide-it-runs
+        # 986 x 1.15 = 1,134 s -> 19 min, the one-worker reading this four-worker step stays under.
+        timeout-minutes: 19
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          # This image's own PostgreSQL 18 with pgvector, the binaries job's connection limit and
+          # the binaries job's server and broker, as the shard job's browser step exports them.
+          export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+          export DISPATCH_E2E_PG_CONNECTIONS=${{ needs.binaries.outputs.connections }}
+          export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+          export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+          export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
+          DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts \
+            --project=stub --project=stub-phone --workers=4
+        working-directory: packages/dispatch
+      # why: .github/ci-notes/dispatch-browser.md#why-the-comparison-runs-even-where-the-recording-failed
+      - name: Fail where a route no longer answers as its recording holds
+        if: ${{ !cancelled() && steps.dashboard.outcome == 'success' }}
+        run: bun e2e/tools/compare-recordings.ts "$RUNNER_TEMP/fresh"
+        working-directory: packages/dispatch
+      # why: .github/ci-notes/dispatch-browser.md#why-the-recordings-job-uploads-the-fresh-set-on-failure-alone
+      - name: Upload the re-recorded set
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-recordings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fresh
+          if-no-files-found: ignore
+
   # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs
   multiprocess:
     if: inputs.lane == 'full'
@@ -542,7 +645,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#what-the-merge-job-reports-and-why-it-is-never-skipped
   merge:
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-needs-the-binaries-job
-    needs: [binaries, shard, alone, multiprocess, embedder, visual]
+    needs: [binaries, shard, alone, recordings, multiprocess, embedder, visual]
     if: ${{ !cancelled() }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
@@ -615,6 +718,7 @@ jobs:
           .github/scripts/dispatch-browser-verdict.sh "${{ needs.binaries.result }}"
           "${{ needs.shard.result }}" "${{ needs.alone.result }}"
           "${{ needs.multiprocess.result }}" "${{ needs.visual.result }}"
+          "${{ needs.recordings.result }}"
       # why: .github/ci-notes/dispatch-browser.md#when-the-merge-job-posts-ci-ok
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''

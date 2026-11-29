@@ -9,8 +9,9 @@
  * whose report.json holds every row of every shard and alone leg with its time - a hundred to a
  * call, until it has <count> of main's, and downloads each report it reads: about <count> + 3
  * calls of the repository's shared hourly budget, and two more for each run `--run` names. It
- * keeps the reports of a merge group's run (branch `gh-readonly-queue/main/...`) and of main's
- * own (the nightly), which run the full lane; a pull request's run is passed over unless `--run`
+ * keeps the reports of a merge group's run (branch `gh-readonly-queue/main/...`) and of a run on
+ * main itself (a workflow_dispatch of ci.yaml), which run the full lane; a pull request's run is
+ * passed over unless `--run`
  * names it, since it times the pull request's code and not main's.
  * `--cache <dir>` keeps each extracted report as <dir>/<run id>.json and reads it from there next
  * time instead of downloading it again.

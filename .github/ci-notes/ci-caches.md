@@ -81,7 +81,7 @@ envoy-session-stall, and the embedder job of .github/workflows/dispatch-browser.
 (envoy-go,
 envoy-go-claim-model, which builds the API's test binary of that set, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
-lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
+lane ci.yaml's dispatch-browser job calls it with: those two
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
@@ -216,8 +216,8 @@ go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores 
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
-envoy-go-checks, the browser lane's embedder, the nightly browser re-record and ci-caches.yaml's
-darwin vet restore it on ubuntu-24.04.
+envoy-go-checks, the browser lane's embedder and ci-caches.yaml's darwin vet restore it on
+ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
@@ -552,7 +552,7 @@ them.
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
 builds (four binaries) of its "Build the binaries the browser suite runs" step and the `go run` of
 its connections step. The job runs for every caller of that file - ci.yaml's dispatch-browser,
-dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
+dispatch-browser-pr and dispatch-references jobs - and on
 every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
 with, in its directory, so the entry holds each object under the key that job asks for:
 ci_job_reads.py's BINARIES_FILLS gives the two texts, the binaries job's own Exact entries pin

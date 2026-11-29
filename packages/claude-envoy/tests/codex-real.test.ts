@@ -6,12 +6,14 @@
 // in the inbox reaches the model in the very next request of the running turn, and that a side
 // question runs in an ephemeral fork with the plugin off.
 //
-// `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
-// skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0.
+// `LEGION_TEST_CODEX` names the native binary (`~/.local/bin/codex` on a dev box). Without it the
+// file skips, naming it, and on GitHub Actions it fails instead: the claude-envoy job installs the
+// release `.codex-pin` pins (.github/actions/install-codex). Measured on Codex CLI 0.154.0.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { requireOrSkip } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
@@ -19,6 +21,10 @@ import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox
 import { codexSessionRecordFile, readCodexSessionRecord } from "../src/codex/codex-session-record"
 
 const codex = process.env["LEGION_TEST_CODEX"]
+const skipped = requireOrSkip(
+  "LEGION_TEST_CODEX, naming the native Codex binary",
+  codex !== undefined,
+)
 const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const WAIT_MS = 60_000
@@ -27,7 +33,7 @@ interface ModelRequest {
   readonly input: readonly Record<string, unknown>[]
 }
 
-describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary", () => {
+describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
   const requests: ModelRequest[] = []
   let model: Server<undefined> | undefined
   let codexHome = ""

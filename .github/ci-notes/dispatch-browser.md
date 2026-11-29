@@ -16,22 +16,21 @@ with a literal lane: dispatch-browser-pr with the pull-request lane on a pull re
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
 labelled `full-ci` or `lane:dispatch_browser`, and dispatch-references with the references lane
 on a pull request that changes what the reference rows test and whose run does not run that full
-lane; the nightly workflow calls it with
-the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
+lane. No workflow calls it on a schedule. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. The rows are spread
-over the shard job's machines, the three `-alone` projects get a machine each, the two-process job,
-the fake-embedder job and the containerised visual review take one each, and one merge job
-joins what the shard and alone legs wrote into a single report and publishes the run's flake
-rate.
+over the shard job's machines, the three `-alone` projects get a machine each, the recordings
+job, the two-process job, the fake-embedder job and the containerised visual review take one
+each, and one merge job joins what the shard and alone legs wrote into a single report and
+publishes the run's flake rate.
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to - `chromium`,
 `iphone` and the two stubbed ones - over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
-parallel project, the three `-alone` ones, the two-process job, the visual review and that
-same embedder job, over every row. So a pull request pays for the rows that answer it, and the
-merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
-each of which has the wall time for them. A third lane, `references`, is a preview of the
+parallel project, the three `-alone` ones, the recordings job, the two-process job, the visual
+review and that same embedder job, over every row. So a pull request pays for the rows that
+answer it, and the merge queue, a labelled pull request and a workflow_dispatch pay for the
+rest, each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).
 
@@ -79,9 +78,8 @@ reusable-workflow reference, "Supported keywords for jobs that call a reusable w
 ci.yaml's dispatch-browser and dispatch-browser-pr jobs each declare what these jobs need:
 `contents: read` for every job's checkout, and the merge job's `actions: read` (it reads the
 run's jobs through the API) and `checks: write` (the ci-ok report it ends with, which only
-those two calls turn on). ci.yaml's dispatch-references job and dispatch-browser-nightly.yaml's
-dispatch-browser job each declare the first two: neither call passes `ci-ok-changes`, so the
-report step skips there and no check is posted.
+those two calls turn on). ci.yaml's dispatch-references job declares the first two: that call
+passes no `ci-ok-changes`, so the report step skips there and no check is posted.
 
 ## The third lane, references
 
@@ -112,17 +110,17 @@ check.
 ## Why the binaries job builds what the suite runs
 
 The Go binaries the browser suite's stacks run: the Dispatch server and the real broker's
-three commands, built once here and handed to the shard and alone jobs in one
+three commands, built once here and handed to the shard, alone and recordings jobs in one
 artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
 inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser,
-dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml's
-dispatch-browser job. A build left in one caller would hand the others' runs nothing, and their
-shard and alone jobs would fail downloading an artifact their run never held. The artifact is
-`<job>-binaries`, named for the caller, so callers that share a run each download their own.
+dispatch-browser-pr and dispatch-references jobs. A build left in one caller would hand the
+others' runs nothing, and their shard, alone and recordings jobs would fail downloading an
+artifact their run never held. The artifact is `<job>-binaries`, named for the caller, so
+callers that share a run each download their own.
 
-Why those two jobs do not build the binaries themselves: they run in a container, and
+Why those three jobs do not build the binaries themselves: they run in a container, and
 .github/scripts/ci_filter_coverage.py's shell_reason counts a `container:` as something that
 can move what a go command compiles, so a go command there would fall out of
 check-ci-filters.sh's reduction and be counted as reading every Go file of the repository,
@@ -133,9 +131,8 @@ run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
-`dispatch_browser_pr` and `dispatch_references` outputs and the merge-group attempt term, and the
-nightly calls this file unconditionally, so a condition here could only hold back a run its
-caller had asked for.
+`dispatch_browser_pr` and `dispatch_references` outputs and the merge-group attempt term, so a
+condition here could only hold back a run its caller had asked for.
 
 ## The binaries job's budget
 
@@ -1055,6 +1052,143 @@ under the checkout, so this path needs no translation and stays as it was. A row
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
 
+## The recordings job, and the two things it runs
+
+The full lane alone, one machine, in the container the shard and alone jobs run in, with their
+steps up to the dashboard build. It runs two things that need the image's own PostgreSQL and
+the binaries job's server and broker and no browser row of the shard and alone legs' reports:
+
+- the Bun rows of packages/dispatch/e2e/__tests__ that need a PostgreSQL, `bun run
+  test:postgres`, which the dispatch-ui job, with no Postgres, leaves out (the next sections but
+  two say what they are);
+- the guard on the stubbed layer's recordings (dispatch://INFRA-1407's R3): every stubbed row is
+  recorded again against the real harness, and the job fails where a route no longer answers as
+  its committed recording holds.
+
+A recording is a snapshot of a server that keeps moving, so the stubbed rows the shard legs
+replay rest on this, and the full lane is where it runs: the merge group meets it on the tree a
+change lands as, and a pull request carrying `full-ci` or `lane:dispatch_browser` meets it
+before then. It stood as a job of a scheduled workflow of its own, dispatch-browser-nightly.yaml,
+until this lane took it, and that workflow is gone.
+
+The comparison reads the status of each route and nothing else - never a body's values and
+never its shape - which is the third of four guards, each watching what the others cannot: the
+generated contract holds client and server to one shape at compile time
+(dispatch://INFRA-1406), the contract test holds every committed recording's body to that
+shape on every pull request (packages/dispatch/e2e/__tests__/stub-recordings.test.ts), this
+watches the status of each route, and the rows that stayed on the real stack hold the server's
+behaviour. `packages/dispatch/e2e/stub/recording.ts#statusDrift` is the whole of the judgement
+and says why a comparison of values would be red on every run for nothing.
+
+The two are separate findings, so the re-record and the comparison run whether or not the
+PostgreSQL rows passed: their `if:` asks only that the run was not cancelled and that the
+dashboard build, which the recording serves, succeeded. The container, the `sh -e {0}` rule and
+the `env:` rule of the shard job's head hold here too, and so do their reasons: every name the
+two steps need is exported in the script or on the command line, not in an `env:`.
+
+It writes no blob report, as the multiprocess and visual jobs write none: its Bun rows print each
+row by name in the step's own log and in the bun test report the job keeps, and its stubbed rows
+are the `stub` and `stub-phone` rows the shard legs already report, run here in record mode
+against another origin, which the merge job's row accounting would count twice. It joins
+`merge`'s `needs:`, the verdict step's results (.github/scripts/dispatch-browser-verdict.sh) and
+the name filter of .github/scripts/dispatch-browser-run-reads.sh instead, which gives it a null
+leg. Its artifact is named so that no pattern of the merge job's download matches it.
+
+## The recordings job's measured steps and its budget
+
+The PostgreSQL step's budget is derived from the same command in an issue pod of 2 CPUs shared
+with five other agents, against the same binaries built as the binaries job builds them and the
+same PostgreSQL 18: its 18 rows passed in 26.6 s (cybermonklabs/legion#4397's branch, where they
+ran in a job of their own). 26.6 x 1.15 = 31 s, which this file's rule raises to the two-minute
+floor.
+
+The re-record step's is the reading of the scheduled job this one replaces, which ran the same
+Playwright command over the same two projects at one worker on the bare runner, building the
+broker's three commands inside the step where this one runs the binaries job's: its five runs on
+main from 2026-11-27 to 2026-11-29 took 732 to 986 s, the most in job 140949334999 of run
+46135358024, after the layout rows of dispatch://INFRA-5200 joined the layer. 986 x 1.15 =
+1,134 s -> 19 min. This step runs four workers, so that reading is an upper one: one worker would
+put the job past the 18 minutes a merge group's job is held to at its 90th percentile, and four is
+the stack count the shard job runs on the same runner in the same image. The first runs of this
+job replace the reading with one of their own, as this file's head requires.
+
+The job's budget is those two steps' 120 and 1,140 s, the two download attempts' 120 s each, and
+the steps without a budget at the alone job's 442 s, which hold the image pull at its busy-hour
+355 s: the PostgreSQL reading (3 s), the alone job's three uploads (5 s) and its record step
+(0 s) are not in this job, and the contracts build (1 s, the alone job's reading), the bun test
+report's upload (2 s), the comparison (1 s, read on the scheduled job) and the fresh set's upload
+(4 s) are, so the sum is the same. 120 + 1,140 + 120 + 120 + 442 = 1,942 s, 32 min 22 s, rounded
+up to 33 minutes.
+
+## What the recordings job downloads in place of a Go build
+
+The shard job's steps of these names say why each download attempt carries its own budget and
+directory and why there is a second, and why the binaries are placed and made executable
+(.github/ci-notes/dispatch-browser.md#what-the-shard-job-downloads-in-place-of-a-go-build and
+the sections after it); the four steps are the same here.
+
+## The Bun rows that need a PostgreSQL
+
+The Bun rows of packages/dispatch/e2e/__tests__ that need a PostgreSQL, which are no browser
+rows: psql-session-postgres.test.ts, whose rows read psql's answers to real statements on a
+database of their own; harness-stacks-postgres.test.ts, whose psql row reads which stack's
+database a worker's psql reaches; and second-global-setup.test.ts, whose one row starts two
+stacks' Postgres in one process, as Playwright's UI mode does. They are packages/dispatch's `bun
+run test:postgres`, which its `bun run test` leaves out, so the dispatch-ui-harness job of
+.github/workflows/ci-job-dispatch-ui.yaml, which has no Postgres, runs the rest of that directory
+and not these (that file says so beside its test step). The rows of psql-session.test.ts and
+harness-stacks.test.ts that need no PostgreSQL stay there, on every pull request.
+
+Here because this image carries a PostgreSQL 18 with pgvector (.github/docker/browser.Dockerfile):
+the step "Test the dashboard's rows that need a PostgreSQL", whose body is
+.github/scripts/dispatch-browser-postgres-rows.sh, starts a server of that PostgreSQL for the
+first two files, and the third starts its stacks' own through DISPATCH_E2E_PG_BIN. Those stacks
+run the binaries job's server and broker, which the step hands the third file's child
+(DISPATCH_E2E_SERVER_BIN, DISPATCH_E2E_BROKER_BIN_DIR and DISPATCH_E2E_PG_CONNECTIONS; the file
+says why each travels), so this job runs no go command. The hook the third file drives refuses
+a run whose Chromium is not downloaded, and this image carries it. Each of the three files
+fails on GitHub Actions where what it needs is missing (`requireOrSkip`), so a step that lost
+its server fails by name rather than passing with no row run.
+
+The script runs the rows under .github/scripts/bun_test_run.py, as every Bun test step of
+ci.yaml's run does, and the step "Keep the bun test reports" after it uploads the record. That
+upload fails on an empty set (.github/actions/bun-test-reports-upload), so it runs only where the
+PostgreSQL step ran, and not where a failed build skipped it.
+
+## Where the recording step writes the fresh set, and how wide it runs
+
+Into a directory of its own, never over the committed set: a recording compared with itself can
+never differ, so a committed recording that no row writes any more - a row deleted, or one that
+stopped reading what it read - would be found by nobody. DISPATCH_E2E_STUB_RECORDINGS is what
+moves it (packages/dispatch/e2e/stub/recordings.ts), and the comparison step, "Fail where a
+route no longer answers as its recording holds", refuses the committed directory. Every name is
+exported on the command line, not in an `env:`, for the reason the shard job's head gives, and
+the config's own reporters print each row by name.
+
+Four workers, so four stacks, each a Postgres of its own from DISPATCH_E2E_PG_BIN and the
+binaries job's server and broker, as a shard leg starts them; the step before this one says why
+four. Each worker records the rows it runs against its own stack's address, and every row's
+recording is a file of its own, named for its project and its titles
+(`packages/dispatch/e2e/stub/recordings.ts#recordingFor`), so no two workers write one file. No
+file store: the scheduled job ran with none, and `packages/dispatch/e2e/harness-pool.ts#stackBucket`
+makes no bucket where none is named.
+
+## Why the comparison runs even where the recording failed
+
+Run even where the recording step failed, which is the usual way drift arrives: a route that
+answers 404 where its recording holds 200 fails the row that reads it, so the recording run is
+red, and without this the job would name the failed row and never the route. `!cancelled()` and
+not `always()`, so a cancelled run stops here.
+
+## Why the recordings job uploads the fresh set on failure alone
+
+The fresh set, on a failure alone, which is when a person needs it: the comparison names each
+route that moved, and a person who agrees with the move replaces
+packages/dispatch/e2e/__recordings__ with this artifact (compare-recordings.ts prints how) or
+records the set again on their own machine (packages/dispatch/README.md). One path line, which
+is the one a `container:` job translates. `<job>-recordings-<attempt>` is no
+`<job>-blob-*`, which the merge job downloads every leg's report by.
+
 ## What the two-process job runs
 
 The browser suite's two-process mode (packages/dispatch/e2e/harness-processes.ts): two
@@ -1273,15 +1407,14 @@ of them again at a phone width. Eighteen pages and two, so forty comparisons, wh
 number of PNGs under `packages/dispatch/e2e/__screenshots__`.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
-or a layout regression is refused at the merge rather than found the next morning, and the
-nightly tells nobody but the default branch's last committer (that workflow's own head says
-so). The cost is that a flaky comparison would hold the queue too, which is why the tolerance
-is measured from zero rather than defaulted (packages/dispatch/e2e/visual.e2e.ts).
+or a layout regression is refused at the merge rather than found after it. The cost is that a
+flaky comparison would hold the queue too, which is why the tolerance is measured from zero
+rather than defaulted (packages/dispatch/e2e/visual.e2e.ts).
 
 Why a `docker run` inside a step and not a job-level `container:`. A `container:` on any job
 of this file drops every `go build` the suite starts out of check-ci-filters.sh's reduction
 (`.github/scripts/ci_filter_coverage.py#shell_reason`, "the job runs in a container:"), which then counts
-each as reading every Go file of the repository. The shard and alone jobs do take one,
+each as reading every Go file of the repository. The shard, alone and recordings jobs do take one,
 since the browsers they run are in it, and the `dispatch_browser` gate answers for them by
 listing no script Run at all and pinning the binaries job's build whole instead
 (.github/scripts/ci_job_reads.py's gate says why). This job needs no container of its own:
@@ -1468,7 +1601,7 @@ Delete it as unused and `test-results` moves to the top of the archive, off that
 What the legs together ran. It joins every shard's and every alone leg's blob report into one
 report, publishes four readings of it - the rows, the flake rate, the legs that did not
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
-and not seven.
+and not eight.
 
 This job must never be skipped: .github/scripts/ci-ok.sh fails a selected job whose result is
 `skipped`, and a shard leg that failed would otherwise skip it and take ci-ok with it. It
@@ -1677,6 +1810,5 @@ it posts nothing, the verdict being `.github/workflows/ci.yaml#ci-ok` job's own 
 input, so dispatch-browser and dispatch-browser-pr each report for themselves. This is the job
 that posts for that call: it needs every other job of this workflow, and the step is its last,
 which is the shape .github/scripts/ci_filter_coverage.py's check_ci_ok holds a called workflow
-to. The nightly workflow passes no `ci-ok-changes`, and the step skips; nor does ci.yaml's
-dispatch-references job, which is outside ci-ok on purpose (CI_OK_EXEMPT), and which
-check_ci_ok refuses to let report.
+to. ci.yaml's dispatch-references job passes no `ci-ok-changes`, and the step skips: it is
+outside ci-ok on purpose (CI_OK_EXEMPT), and check_ci_ok refuses to let it report.

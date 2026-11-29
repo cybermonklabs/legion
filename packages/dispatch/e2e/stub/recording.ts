@@ -3,8 +3,8 @@
  *  A HAR Playwright writes is never the same twice: it carries the moment of each request, every
  *  timing, the frame and page it came from, the connection's own details, the sizes the transport
  *  made and the `Date` the server stamped. None of that is the contract between the dashboard and
- *  its server, and all of it would make the re-record job
- *  (.github/workflows/dispatch-browser-nightly.yaml) red every night. So a recording is
+ *  its server, and all of it would make the re-record job (the `recordings` job of
+ *  .github/workflows/dispatch-browser.yaml) red on every run. So a recording is
  *  **normalised as it is written**, and the job compares normalised recordings.
  *
  *  Two forms, and the difference between them is the point:
@@ -13,7 +13,7 @@
  *    every credential, and it leaves every response body exactly as the server wrote it. A body
  *    with a token in place of its timestamps would make the page render an invalid date, so the
  *    committed body is never rewritten.
- *  - `statusDrift` is what the nightly's re-record job judges, built from two normalised
+ *  - `statusDrift` is what the recordings job judges, built from two normalised
  *    recordings and written nowhere. It compares the **status of each route** and nothing
  *    else: no body's values and no body's shape. Its own header says why, and names the four
  *    guards that divide this work between them.
@@ -303,7 +303,7 @@ export function statusesByRoute(har: Har): Map<string, string> {
   return byRoute;
 }
 
-/** How one recording and a fresh recording of the same row differ, as the nightly's re-record
+/** How one recording and a fresh recording of the same row differ, as the recordings
  *  job judges it: one line per route whose status changed, and nothing where they agree.
  *
  *  **It compares the status of each route and nothing else - never a body's values and never a

@@ -16,8 +16,8 @@
  *  of the lane is the stubbed layer, which pays none of that.
  *
  *  A row with no `@pr` tag is not lost: it runs on the full lane, which `ci.yaml` runs for every
- *  merge group and `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is
- *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
+ *  merge group its filter selects, so `main` is gated exactly as it was. What such a row loses is
+ *  feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
 
@@ -59,8 +59,7 @@ test(
       rows.length,
       `The pull-request lane schedules ${rows.length} rows, and its budget is ${laneBudget}, ` +
         "dispatch://INFRA-1407's R1. Take the `@pr` tag off the rows this lane " +
-        "answers least, which leaves them running on the full lane at the merge queue and the " +
-        "nightly."
+        "answers least, which leaves them running on the full lane at the merge queue."
     ).toBeLessThanOrEqual(laneBudget);
     expect(
       realStack.length,
