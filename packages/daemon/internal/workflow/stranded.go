@@ -297,9 +297,6 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 	if at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		return issue.Running[at], true, nil
 	}
-	if !record.HeldFor(issue, record.HoldTaskStopped) {
-		return record.RunningStep{}, false, nil
-	}
 	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
 	if err != nil || !ok || stopped.Role != role {
 		return record.RunningStep{}, false, err

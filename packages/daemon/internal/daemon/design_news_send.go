@@ -651,6 +651,8 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 			drafts = append(drafts, memberDraft{issue: member, memberTelling: memberTelling{state: untoldReason(reason)}})
 			continue
 		}
+		var back []phase.Phase
+		var backRead bool
 		for _, news := range owed.Members {
 			if news.Issue != member.Key {
 				continue
@@ -659,9 +661,13 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 			draft := memberDraft{memberTelling: told[key], issue: member, agent: news.Agent, owed: news.Items,
 				openingOwed: record.ToldRow(facts.Told, member.Key, record.AudienceHolder, news.Agent).OpeningOwed}
 			if draft.state == workflow.NewsYouAnswer {
-				if draft.back, err = moveBackOf(ctx, tx, records, member); err != nil {
-					return nil, err
+				if !backRead {
+					if back, err = moveBackOf(ctx, tx, records, member); err != nil {
+						return nil, err
+					}
+					backRead = true
 				}
+				draft.back = back
 			}
 			drafts = append(drafts, draft)
 		}

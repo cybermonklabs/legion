@@ -697,7 +697,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	}
 	armed := r.now().UTC()
 	due := armed.Add(r.backstop)
-	r.log.Info("wake: the release of an issue's pod arms its open phase's backstop",
+	r.log.Info("wake: the release of an issue's pod arms the backstop of an open step's worker",
 		"issue", issue.Key, "role", c.Role, "claim", c.Token, "due", due.Format(time.RFC3339))
 	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
 		Claim: c.Token, Role: c.Role, ArmedAt: armed, DueAt: due})

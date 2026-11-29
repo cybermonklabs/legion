@@ -256,19 +256,24 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				}
 				// The child's told row stays with it, as the gate copy does: the carry clears no
 				// generation, and the phase the promotion starts again inherits what its holder took
-				// rather than taking the carried gate's version as a new baseline. The new tree's
+				// rather than taking the carried gate's version as a new baseline. That phase's agent,
+				// the role the promotion starts, owns its own record (spec v8 R12 of
+				// dispatch://INFRA-4113), which its start writes by the fresh agent's rule from the
+				// issue's row, its task having run no step in the new generation. The new tree's
 				// architect takes the carried gate as its own baseline, at its approved version 2.
 				told, err := records.TreeTold(context.Background(), tx, child)
 				want := []record.DesignTold{
 					{Issue: child, Audience: record.AudienceArchitect, Versions: map[record.DesignStep]int{record.DesignStepSpec: 2}},
 					{Issue: child, Audience: record.AudienceHolder, Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}},
+					{Issue: child, Audience: record.AudienceHolder, Agent: claim.Agent(tc.role), Versions: map[record.DesignStep]int{record.DesignStepSpec: 1}},
 				}
 				if err != nil || len(told) != len(want) {
-					t.Fatalf("the told rows of the handed-over child = %#v, %v; want its holder's row kept at spec 1 and its architect's at spec 2", told, err)
+					t.Fatalf("the told rows of the handed-over child = %#v, %v; want its holder's row kept at spec 1, the %s's record started from it at spec 1, and its architect's at spec 2", told, err, tc.role)
 				}
 				for i := range want {
-					if told[i].Issue != want[i].Issue || told[i].Audience != want[i].Audience || !reflect.DeepEqual(told[i].Versions, want[i].Versions) {
-						t.Fatalf("the told rows of the handed-over child = %#v; want its holder's row kept at spec 1 and its architect's at spec 2", told)
+					if told[i].Issue != want[i].Issue || told[i].Audience != want[i].Audience || told[i].Agent != want[i].Agent ||
+						!reflect.DeepEqual(told[i].Versions, want[i].Versions) {
+						t.Fatalf("the told rows of the handed-over child = %#v; want its holder's row kept at spec 1, the %s's record started from it at spec 1, and its architect's at spec 2", told, tc.role)
 					}
 				}
 				// So the new tree's architect is owed no summary of versions it never saw, and its

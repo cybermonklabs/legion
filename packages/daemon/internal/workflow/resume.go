@@ -204,9 +204,13 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
 		// (IssueAtStep), and one claim that works two of them is answered once.
+		project, rows, err := e.workerRows(ctx, tx, issue)
+		if err != nil {
+			return phaseOwners{}, err
+		}
 		seen := map[claim.Token]bool{}
 		for _, step := range steps {
-			token, err := e.workerClaim(ctx, tx, issue, step.Role)
+			token, err := record.WorkerClaim(project, issue.Key, step.Role, rows)
 			if err != nil {
 				return phaseOwners{}, err
 			}

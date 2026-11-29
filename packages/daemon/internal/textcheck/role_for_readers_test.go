@@ -135,11 +135,8 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestTheRunningStepOfAnIssueOfOneTaskIsTheBasesOpenRoleInEveryPhase"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{
 		"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
-	// A parent's wait on its open children: the stop of a started parent, the start it finds
-	// undelivered, the exemption's entry, and the return, which reads the role of the phase on an
-	// issue with no plan rows and of the step at its place on a task with them.
-	{file: "internal/workflow/awaiting_children.go", fn: "standingRole"}: {calls: 1, tests: []string{
-		"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds", "TestParentWaitsHoldsEveryPhaseStart"}},
+	// A parent's wait on its open children: the return reads the role of the phase on an issue
+	// with no plan rows and of the step at its place on a task with them.
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {calls: 2, tests: []string{
 		"TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}: {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
@@ -194,11 +191,12 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// role of the issue's running step at the step's phase (workerAt), not the step's own role
 	// (standing.role), which names acceptance where the architect's claim runs accepting's step. No
 	// step stands at admitted (stepAt), so it is never asked there; at accepting it answers the
-	// architect, the role of the claim acceptingAgent names. Engine.startAgent and Engine.startStep
-	// read it.
+	// architect, the role of the claim acceptingAgent names. Engine.startAgent, Engine.startStep,
+	// TreeCatchUp and awaiting_children's R9 readers read it.
 	{file: "internal/workflow/steps.go", fn: "workerAt"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent",
-		"TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch"}},
+		"TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch",
+		"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds", "TestParentWaitsHoldsEveryPhaseStart"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
 	// The agent whose record of the approved design an entry writes (Engine.baselineTold, read by
@@ -209,7 +207,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// merge, which admitted never is: an entry the walk places nowhere names its role's agent instead,
 	// and no step stands at admitted (TestAnIssueAtAdmittedRunsNoStep). At accepting it answers the
 	// architect for an issue with no plan rows, the agent record.RunningOf names for that step.
-	{file: "internal/workflow/steps.go", fn: "agentOf"}: {calls: 3, tests: []string{
+	{file: "internal/workflow/steps.go", fn: "agentOf"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent", "TestAnIssueAtAdmittedRunsNoStep",
 		"TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote", "TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
 	// The role of a held claim's start that meets its phase waiting on it, read with the issue, so

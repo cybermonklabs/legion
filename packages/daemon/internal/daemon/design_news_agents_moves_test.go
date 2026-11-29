@@ -97,13 +97,13 @@ func (r *newsReconcileRig) endTask(task string) {
 }
 
 // enter writes agent's record of issue's holder audience as the entry of its step writes it
-// (record.Store.BaselineTold, the fresh agent's rule): its claim runs session, and before, where
-// prior says so, is the agent of the step of its task that ran last before it.
-func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent, prior bool) {
+// (record.Store.BaselineTold, the fresh agent's rule): its claim runs session, and before ("" where
+// the task ran none) is the agent of the step of its task that ran last before it.
+func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.BaselineTold(r.ctx, tx, issue, record.AudienceHolder,
-			record.ToldAgent{Name: agent, Session: session, Before: before, Prior: prior}, reconcileRoot, time.Now())
+			record.ToldAgent{Name: agent, Session: session, Before: before}, reconcileRoot, time.Now())
 	})
 }
 
@@ -175,8 +175,8 @@ func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	r.record(reconcilePair, "")
 	r.runStep("a", 1, "checker", tokens["p"], 1)
 	r.runStep("b", 1, "critic", tokens["q"], 2)
-	r.enter(reconcileRoot, "p", "ses-p", "", false)
-	r.enter(reconcileRoot, "q", "ses-q", "", false)
+	r.enter(reconcileRoot, "p", "ses-p", "")
+	r.enter(reconcileRoot, "q", "ses-q", "")
 	if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("q")}) {
 		t.Fatalf("q's start at task b carries %+v, want the spec from 4 to 5 on q's record: the case's premise", got)
 	}
@@ -184,7 +184,7 @@ func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	r.takes("p")
 	r.endTask("b")
 	r.runStep("a", 2, "critic", tokens["q"], 3)
-	r.enter(reconcileRoot, "q", "ses-q", "p", true)
+	r.enter(reconcileRoot, "q", "ses-q", "p")
 	if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("q")}) {
 		t.Fatalf("q's start at task a carries %+v, want the spec from 4 to 5 on q's record: q was never told it", got)
 	}
@@ -212,17 +212,17 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 		r.record(reconcilePair, "")
 		r.runStep("a", 1, "auditor", tokens["s"], 1)
 		r.runStep("b", 1, "critic", tokens["q"], 2)
-		r.enter(reconcileRoot, "s", "ses-s", "", false)
-		r.enter(reconcileRoot, "q", "ses-q", "", false)
+		r.enter(reconcileRoot, "s", "ses-s", "")
+		r.enter(reconcileRoot, "q", "ses-q", "")
 
 		r.runStep("b", 2, "checker", tokens["p"], 3)
-		r.enter(reconcileRoot, "p", "ses-p", "q", true)
+		r.enter(reconcileRoot, "p", "ses-p", "q")
 		if got := r.carries("checker", tokens["p"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("p")}) {
 			t.Fatalf("p's start at b's review carries %+v, want the spec from 4 to 5 on p's record: the case's premise", got)
 		}
 		r.takes("p")
 		r.runStep("b", 1, "critic", tokens["q"], 4)
-		r.enter(reconcileRoot, "q", "ses-q", "p", true)
+		r.enter(reconcileRoot, "q", "ses-q", "p")
 		if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("q")}) {
 			t.Fatalf("q's start back at b carries %+v, want the spec from 4 to 5 on q's record: q never took it", got)
 		}
@@ -313,13 +313,13 @@ func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	r.record(reconcilePair, "")
 	r.runStep("a", 1, "checker", tokens["n"], 1)
 	r.runStep("b", 1, "critic", tokens["m"], 2)
-	r.enter(reconcileRoot, "n", "ses-n", "", false)
-	r.enter(reconcileRoot, "m", "ses-m", "", false)
+	r.enter(reconcileRoot, "n", "ses-n", "")
+	r.enter(reconcileRoot, "m", "ses-m", "")
 	r.takes("n")
 
 	r.endTask("a")
 	r.runStep("b", 2, "checker", tokens["n"], 3)
-	r.enter(reconcileRoot, "n", "ses-n-again", "m", true)
+	r.enter(reconcileRoot, "n", "ses-n-again", "m")
 	if got := r.carries("checker", tokens["n"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("n")}) {
 		t.Fatalf("the new session's start as n carries %+v, want the spec from 4 to 5 on n's record: it starts from m's", got)
 	}
@@ -341,15 +341,15 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	tokens := r.twoTaskAgents()
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
-	r.enter(reconcileRoot, "p", "ses-p", "", false)
-	r.enter(reconcileRoot, "q", "ses-q", "", false)
+	r.enter(reconcileRoot, "p", "ses-p", "")
+	r.enter(reconcileRoot, "q", "ses-q", "")
 
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.StopTask(r.ctx, tx, reconcileRoot, 1, "a", "the owner stopped it")
 	})
 	r.takes("q")
 	r.runStep("a", 1, "checker", tokens["p"], 3)
-	r.enter(reconcileRoot, "p", "ses-p", "", false)
+	r.enter(reconcileRoot, "p", "ses-p", "")
 	if got := r.carries("checker", tokens["p"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("p")}) {
 		t.Fatalf("p's start once task a runs again carries %+v, want the spec from 4 to 5 on p's record: q took it, p did not", got)
 	}
@@ -370,8 +370,8 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.enter(reconcileRoot, "p", "ses-p", "", false)
-	r.enter(reconcileRoot, "q", "ses-q", "", false)
+	r.enter(reconcileRoot, "p", "ses-p", "")
+	r.enter(reconcileRoot, "q", "ses-q", "")
 	r.record(reconcilePair, "")
 
 	if err := r.reconcile(0); err != nil {
@@ -404,7 +404,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		t.Fatalf("confirm q's task and record that its turn ran: %v", err)
 	}
 
-	r.enter(reconcileRoot, "p", "ses-p", "", false)
+	r.enter(reconcileRoot, "p", "ses-p", "")
 	w := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
 		log: quietLogger()}
 	held := machines["p"].Claim()
@@ -435,8 +435,8 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	reviewer, accepting := claim.Agent(claim.RoleReviewer), claim.Agent(claim.RoleArchitect)
-	r.enter(reconcileChild, reviewer, "ses-reviewer", "", false)
-	r.enter(reconcileChild, accepting, "", reviewer, true)
+	r.enter(reconcileChild, reviewer, "ses-reviewer", "")
+	r.enter(reconcileChild, accepting, "", reviewer)
 	r.record(reconcilePair, "")
 	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
 

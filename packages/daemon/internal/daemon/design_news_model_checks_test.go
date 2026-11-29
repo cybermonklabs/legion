@@ -266,12 +266,13 @@ func (m *newsModel) replaced(a *newsModelAgent, pending *supervise.Delivery) boo
 // claim store as stored reads it; lagging says the claim store lags the machine of a claim that
 // credits row.
 //
-// After a re-admission of the tree nothing says what the child's reviewer stood on, and the issue's
-// own record it reads knows no version, until the reconcile reads the review history: the version
-// approved before the one that stands, which is the one below it (newNewsModel). The model takes
-// that as the run's start of the record at the reconcile that reads it (settled), and holds the
-// record to it from that step on. A record no entry wrote in the run, and no write for an agent
-// with no record of its own made, is not there, and is held to know no version and owe no opening.
+// After a re-admission of the tree nothing says what the child's reviewer stood on, and the record
+// of its own that its promotion's entry wrote knows no version (readmit), until the reconcile reads
+// the review history: the version approved before the one that stands, which is the one below it
+// (newNewsModel). The model takes that as the run's start of the record at the reconcile that reads
+// it (settled), and holds the record to it from that step on. A record no entry wrote in the run,
+// and no write for an agent with no record of its own made, is not there, and is held to know no
+// version and owe no opening.
 func (m *newsModel) checkRecord(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery, told record.DesignTold,
 	lagging bool) {
 	m.t.Helper()

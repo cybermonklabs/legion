@@ -242,7 +242,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			}}
 		for i, role := range roles {
 			c := pods.IdleClaim{Token: tokens(t, key, roles...)[i], Role: role, ServingGeneration: stored.Generation}
-			if got, want := idlePhaseOpen(view, c), slices.Contains(reached, role); got != want {
+			if got, want := idlePhaseOpen(view, idleOpenSteps(view), c), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
 			}
 		}

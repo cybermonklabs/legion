@@ -4014,9 +4014,8 @@ type PhaseReader interface {
 // ReadWorkerClaim is WorkerClaim over issue's phases rows as tx reads them: the claim of the agent
 // that works role's step of issue now, read in the caller's transaction. It is the one reader of
 // that claim for a caller that holds no rows of its own — the engine (Engine.workerClaim), the
-// open steps' workers (workflow.OpenWorkers), the operator's routes (internal/api's workerToken) and
-// the outbox's executors (internal/daemon's workerToken and lookBoundAfterPause) — so each reads
-// the rows and the rule the same way.
+// operator's routes (internal/api's workerToken) and the outbox's executors (internal/daemon's
+// workerToken and lookBoundAfterPause) — so each reads the rows and the rule the same way.
 func ReadWorkerClaim(ctx context.Context, phases PhaseReader, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
 	rows, err := phases.Phases(ctx, tx, issue)
 	if err != nil {

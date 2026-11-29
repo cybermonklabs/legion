@@ -447,20 +447,7 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	if step, ok := w.stepAt(place); ok {
 		return step.AgentName()
 	}
-	switch place.Kind {
-	case record.PlaceRetro:
-		return claim.Agent(phase.RoleFor(phase.Retro))
-	case record.PlaceMerge:
-		return claim.Agent(phase.RoleFor(phase.Merging))
-	}
-	role, _, ok := stepOfWalk(w, place)
-	if !ok {
-		return ""
-	}
-	if at := plan.RunsAs(string(role)); at != phase.Step {
-		return claim.Agent(phase.RoleFor(at))
-	}
-	return claim.Agent(role)
+	return claim.Agent(w.RoleAt(place))
 }
 
 // baselineTold writes, at the start of the step at place on w, the walk of issue's run, the
@@ -495,18 +482,22 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 			told.Session = session
 		}
 	}
-	runs, err := e.store.StepRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	var last time.Time
-	for _, run := range runs {
-		if run.Place.Task != w.Task || run.Generation != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
-			continue
+	told.BeforeOf = func() (claim.Agent, error) {
+		runs, err := e.store.StepRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return "", err
 		}
-		if ran := agentOf(w, record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}); ran != told.Name {
-			told.Before, told.Prior, last = ran, true, run.StartedAt
+		var before claim.Agent
+		var last time.Time
+		for _, run := range runs {
+			if run.Place.Task != w.Task || run.Generation != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
+				continue
+			}
+			if ran := agentOf(w, record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}); ran != told.Name {
+				before, last = ran, run.StartedAt
+			}
 		}
+		return before, nil
 	}
 	return e.store.BaselineTold(ctx, tx, issue.Key, record.AudienceHolder, told, issue.Tree, e.now())
 }

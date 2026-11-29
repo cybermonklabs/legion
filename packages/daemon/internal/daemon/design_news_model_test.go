@@ -90,9 +90,9 @@ import (
 //     the run the prompt was sent in;
 //   - a clear empties what the issue's agents took: the next run's records start from their entries
 //     — the first at the version approved when it started, each after it from the record of the
-//     agent before it, or, after a re-admission of the tree, the issue's own record at the version
-//     the review history names once the reconcile has read it — and count only what a prompt sent in
-//     that run told;
+//     agent before it, or, after a re-admission of the tree, the reviewer's own record its
+//     promotion's entry wrote knowing no version, at the version the review history names once the
+//     reconcile has read it — and count only what a prompt sent in that run told;
 //   - and, once the run quiesces, the reviewer has taken the approved version and owes no opening.
 //
 // A refused write leaves the claim store behind the machine until the machine's next write of the
@@ -372,9 +372,10 @@ type newsModelRecord struct {
 	written bool
 	// base is the version the record started the run from: for an agent's own record what its entry
 	// wrote (record.Store.BaselineTold), the version approved then for the first entry of a run and
-	// the record of the agent before it as every reader read it for each later one; for the
-	// architect's, the version it took at a registration; for the issue's own record, newsModelUnknown
-	// until the reconcile has read it from the review history after a re-admission of the tree, and
+	// the record of the agent before it as every reader read it for each later one, and, for the
+	// entry a re-admission's promotion made while the clear left no gate, newsModelUnknown until the
+	// reconcile has read it from the review history; for the architect's, the version it took at a
+	// registration; for the issue's own record, the version of the seed until the first clear; and
 	// for a record the run has not written, newsModelUnknown.
 	base int
 	// final is every credit of this run the record folded into it: each confirmed copy whose turn's

@@ -32,7 +32,7 @@ func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
 		{"the implementer at step", atStep, pods.IdleClaim{Token: implementerToken, Role: claim.RoleImplementer, ServingGeneration: 3}, false},
 		{"the tester at testing, serving the current run", atTesting, pods.IdleClaim{Token: testerToken, Role: claim.RoleTester, ServingGeneration: 3}, true},
 	} {
-		if got := idlePhaseOpen(c.view, c.claim); got != c.want {
+		if got := idlePhaseOpen(c.view, idleOpenSteps(c.view), c.claim); got != c.want {
 			t.Errorf("%s: idlePhaseOpen = %t, want %t", c.name, got, c.want)
 		}
 	}
@@ -65,7 +65,7 @@ func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 		{"key a's agent where its row runs no step", stepless, pods.IdleClaim{Token: keyed, Role: claim.RoleTester, ServingGeneration: 3}, false},
 		{"the tester's own claim where its row runs no step", stepless, pods.IdleClaim{Token: own, Role: claim.RoleTester, ServingGeneration: 3}, true},
 	} {
-		if got := idlePhaseOpen(c.view, c.claim); got != c.want {
+		if got := idlePhaseOpen(c.view, idleOpenSteps(c.view), c.claim); got != c.want {
 			t.Errorf("%s: idlePhaseOpen = %t, want %t", c.name, got, c.want)
 		}
 	}

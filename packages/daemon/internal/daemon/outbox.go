@@ -3461,7 +3461,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}); err != nil {
 					return fmt.Errorf("read the stopped step of %s for outbox row %d: %w", issue.Key, row.ID, err)
 				}
-				if stopped != "" && stopped == payload.Role {
+				if stopped == payload.Role {
 					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
 						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
 					return nil
@@ -4840,7 +4840,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
 // open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
 // is the idle release's own (outbox.backstop), the workers of the open steps are the claims the
-// record gives those steps (workflow.OpenWorkers, openWorkers), read in the cancel's transaction,
+// record gives those steps (workflow.OpenWorkers, pausedCancel), read in the cancel's transaction,
 // and whether such a worker gets a backstop is the rule a release's backstop reads
 // (outbox.getsBackstop, getsBackstop, its one statement), told the issue as the cancel reads it: a
 // worker that owes its phase nothing gets none, but for the two kinds of claim that rule keeps. A
@@ -4895,26 +4895,36 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 	})
 }
 
-// openWorkers is the claim of the worker of each of key's steps that take work
-// (workflow.OpenWorkers), read in tx, and none for an issue the record does not hold:
-// store.ReleaseCancelPause.OpenWorkers.
-func (r *outbox) openWorkers(ctx context.Context, tx pgx.Tx, key string) ([]claim.Token, error) {
-	issue, err := r.records.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	return workflow.OpenWorkers(ctx, r.records, tx, r.project, *issue)
-}
-
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
 // by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
-// open steps (openWorkers), the rule of who gets a backstop, and the workflow's words for the task
-// of a wake the cancel keeps.
-// Both build it here alone, so neither can leave a rule out.
+// open steps (workflow.OpenWorkers), the rule of who gets a backstop, and the workflow's words for
+// the task of a wake the cancel keeps. Both build it here alone, so neither can leave a rule out.
+// OpenWorkers and GetsBackstop share the issue OpenWorkers reads in tx, so GetsBackstop does not
+// read it again for each claim.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
-	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorkers: r.openWorkers, GetsBackstop: r.getsBackstop,
-		WakeTask: workflow.PausedWakeTask, TakenOverWakeTask: workflow.TakenOverWakeTask}
+	var read *record.Issue
+	return store.ReleaseCancelPause{
+		At:       r.now(),
+		Backstop: r.backstop,
+		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Token, error) {
+			issue, err := r.records.Issue(ctx, tx, key)
+			if err != nil || issue == nil {
+				return nil, err
+			}
+			read = issue
+			return workflow.OpenWorkers(ctx, r.records, tx, r.project, *issue)
+		},
+		GetsBackstop: func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+			if read != nil && read.Key == c.Issue {
+				_, gets, err := getsBackstop(ctx, r.records, tx, *read, c)
+				return gets, err
+			}
+			return r.getsBackstop(ctx, tx, c)
+		},
+		WakeTask:          workflow.PausedWakeTask,
+		TakenOverWakeTask: workflow.TakenOverWakeTask,
+	}
 }
 
 // releaseResume is the outbox row that brings one claim a cancelled release suspended back: the

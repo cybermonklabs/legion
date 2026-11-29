@@ -598,6 +598,16 @@ type PodKeep struct {
 	Running  []pods.RunningRow
 }
 
+var (
+	podKeepQuery = `select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
+		from issues i where i.key = $1 and lower(i.project) = $2`
+	idleViewQuery = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
+		root.phase, root.status, root.generation, root.linger_until,
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null,
+		` + pods.RunningColumn("i.key", "i.generation") + `
+		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
+)
+
 // PodKeepOf reads issue's PodKeep.
 func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, error) {
 	var keep PodKeep
@@ -607,8 +617,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, 
 		}
 		var issuePhase, heldFrom string
 		var running []byte
-		err = tx.QueryRow(ctx, `select i.phase, coalesce(i.held_from, ''), `+pods.RunningColumn("i.key", "i.generation")+`
-			from issues i where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(&issuePhase, &heldFrom, &running)
+		err = tx.QueryRow(ctx, podKeepQuery, issue, project).Scan(&issuePhase, &heldFrom, &running)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -895,11 +904,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, heldFrom string
 	var running []byte
-	err := tx.QueryRow(ctx, `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null,
-		`+pods.RunningColumn("i.key", "i.generation")+`
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
+	err := tx.QueryRow(ctx, idleViewQuery, issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
 		&view.Root.AwaitingPerson, &view.Root.Answered, &running)

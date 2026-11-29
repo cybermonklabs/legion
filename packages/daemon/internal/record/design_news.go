@@ -429,10 +429,18 @@ func OwedNews(facts NewsFacts) TreeNews {
 		return TreeNews{}
 	}
 	heldBack := lingers || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
+	type holderKey struct {
+		issue string
+		agent claim.Agent
+	}
+	holders := make(map[holderKey]DesignTold, len(facts.Told))
 	var architect DesignTold
 	for _, told := range facts.Told {
-		if told.Audience == AudienceArchitect && told.Issue == tree {
+		switch {
+		case told.Audience == AudienceArchitect && told.Issue == tree:
 			architect = told
+		case told.Audience == AudienceHolder:
+			holders[holderKey{told.Issue, told.Agent}] = told
 		}
 	}
 	steps := TreeSteps(facts.Steps, facts.Gates)
@@ -441,7 +449,12 @@ func OwedNews(facts NewsFacts) TreeNews {
 		var reason UntoldReason
 		owed := false
 		for _, agent := range newsAgents(member) {
-			told := ToldRow(facts.Told, member.Key, AudienceHolder, agent)
+			told, ok := holders[holderKey{member.Key, agent}]
+			if !ok {
+				if told, ok = holders[holderKey{member.Key, ""}]; !ok {
+					told = DesignTold{Issue: member.Key, Audience: AudienceHolder}
+				}
+			}
 			untaken := owedItems(steps, facts.Gates, told)
 			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
 			owedAll := len(untaken)

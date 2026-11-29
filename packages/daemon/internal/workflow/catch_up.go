@@ -353,12 +353,17 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// readyStep is the step of issue whose worker the ready of a claim of role gives its task
-// (readyWorkerTask): the issue's step that takes work whose role is role (OpenStepsOf), the first in
-// task id order, and false where none is. Each running step's worker is given its own, at the
-// phase its step runs as (IssueAtStep), whichever phase the issue stands in.
+// readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
+// and false where none is: the step whose worker the ready of a claim of role gives its task
+// (readyWorkerTask), and the one each other reader of a role's open step takes. Each running
+// step's worker is given its own, at the phase its step runs as (IssueAtStep), whichever phase
+// the issue stands in.
 func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
-	open := OpenStepsOf(issue)
+	return openStepIn(OpenStepsOf(issue), role)
+}
+
+// openStepIn is the first step of open whose role is role, and false where none is.
+func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep, bool) {
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		return open[at], true
 	}
@@ -453,8 +458,8 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
 		// The role of the running step at step, the first in task id order where several tasks
 		// run one there (record.CatchUpIssue.StepRole says why one).
-		if at := member.RunningAt(phase.Step); member.Phase == phase.Step && len(at) > 0 {
-			listed.StepRole = at[0].Role
+		if member.Phase == phase.Step {
+			listed.StepRole = workerAt(member, phase.Step)
 		}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent

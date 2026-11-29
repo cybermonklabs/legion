@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -113,15 +112,14 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if issue.Generation != generation {
 		return nil, nil
 	}
-	open := OpenStepsOf(*issue)
-	at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role })
-	if at < 0 {
+	step, ok := readyStep(*issue, role)
+	if !ok {
 		return nil, nil
 	}
 	// The root is the issue as recorded where the issue is its own root; the worker's step is read
 	// at the phase it runs as (IssueAtStep).
 	root := issue
-	standing := IssueAtStep(*issue, open[at])
+	standing := IssueAtStep(*issue, step)
 	issue = &standing
 	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
 	if err != nil || !owed {

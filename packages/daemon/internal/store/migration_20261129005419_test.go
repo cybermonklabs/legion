@@ -55,9 +55,11 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec("seed the issues", `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
-		('LEGION-1', 'LEGION-1', 'LEGION', 'in review', 'reviewing', 1, 'in_progress', 'A', 1),
-		('LEGION-2', 'LEGION-1', 'LEGION', 'waiting on its children', 'awaiting_children', 1, 'in_progress', 'B', 1)`)
+	exec("seed the issues", `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		children_wait_start, children_wait_task, children_wait_reason, children_wait_since) values
+		('LEGION-1', 'LEGION-1', 'LEGION', 'in review', 'reviewing', 1, 'in_progress', 'A', 1, null, null, null, null),
+		('LEGION-2', 'LEGION-1', 'LEGION', 'waiting on its children', 'awaiting_children', 1, 'in_progress', 'B', 1,
+			'implementing', 'the held task', 'a child is open', now())`)
 	for _, seed := range []struct{ token, role, session string }{
 		{string(reviewer), "reviewer", "ses-reviewer"}, {string(tester), "tester", "ses-tester"},
 	} {

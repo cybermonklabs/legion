@@ -612,9 +612,12 @@ func (m *newsModel) handover() {
 // went with the clear stands released until a row closes it (workflow's standingGateOpen), so that
 // registration opens nothing and owes the run no opening. The registration writes the architect's
 // row at the version it registers, which the architect took at that opening (workflow's
-// putGateTold). No entry of the child writes its agents' records again, so its reviewer reads and
-// credits the issue's own record, and nothing says yet what it stood on: that record knows no
-// version until the reconcile reads the review history.
+// putGateTold). The re-admission's promotion, in the todo's own pass and so before that
+// registration, starts the child's running step again at a new entry (admit's
+// startMidPhaseMembers), whose entry writes that step's agent's own record by the fresh agent's
+// rule (record.Store.BaselineTold): the clear left no record of it, of the agent before it or of
+// the issue, and no gate, so the record knows no version, and nothing says yet what the agent
+// stood on until the reconcile reads the review history. Its agent reads and credits that record.
 func (m *newsModel) readmit() {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -627,6 +630,11 @@ func (m *newsModel) readmit() {
 	}
 	m.rootGen++
 	m.clear(m.child)
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if child == nil || len(child.Running) == 0 {
+		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
+	}
+	m.entered(child.Running[0].Agent, newsModelUnknown)
 	m.clear(m.root)
 	m.root.record("").base = m.latest
 	m.r.marks++

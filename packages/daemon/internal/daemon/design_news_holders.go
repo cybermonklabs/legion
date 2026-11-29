@@ -43,13 +43,14 @@ type newsHolder struct {
 // accepting, which the owning architect holds (newsClaims.holderOf), and a token that cannot be
 // built name none, and read no rows.
 func phaseHolder(ctx context.Context, tx pgx.Tx, phases record.PhaseReader, project string, member record.Issue, agent claim.Agent) (newsHolder, bool, error) {
-	at := slices.IndexFunc(member.Running, func(step record.RunningStep) bool {
-		return step.Agent == agent && !step.Held && step.Role != claim.RoleArchitect
+	open := workflow.OpenStepsOf(member)
+	at := slices.IndexFunc(open, func(step record.RunningStep) bool {
+		return step.Agent == agent
 	})
 	if at < 0 {
 		return newsHolder{}, false, nil
 	}
-	role := member.Running[at].Role
+	role := open[at].Role
 	rows, err := phases.Phases(ctx, tx, member.Key)
 	if err != nil {
 		return newsHolder{}, false, fmt.Errorf("read the phases rows of %s: %w", member.Key, err)
