@@ -22,10 +22,10 @@ func stepSeen(who, file, steps string) string {
 		"\"${" + ghStepFileVar + "+, given " + ghStepFileVar + "}\" >>" + shellWord(steps) + "\n"
 }
 
-// stepLine is a line the step file holds: a step `legion gh` started and the milliseconds since
+// ghStepLine is a line the step file holds: a step `legion gh` started and the milliseconds since
 // the command started, as the stand-ins of TestLegionGhWritesTheStepItStarts record it after who
 // ran.
-var stepLine = regexp.MustCompile(`^([a-z-]+): (config|help|check|visibility|rules|gh) (0|[1-9][0-9]*)$`)
+var ghStepLine = regexp.MustCompile(`^([a-z-]+): (config|help|check|visibility|rules|gh) (0|[1-9][0-9]*)$`)
 
 // lastStep is what the step file of a call that ran its real gh holds at the end: that step's
 // line alone.
@@ -131,7 +131,7 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 			var got []string
 			last := int64(-1)
 			for _, line := range recorded {
-				match := stepLine.FindStringSubmatch(line)
+				match := ghStepLine.FindStringSubmatch(line)
 				if match == nil {
 					t.Fatalf("a run read %q, want `<who>: <step> <ms>` and no %s given", line, ghStepFileVar)
 				}
