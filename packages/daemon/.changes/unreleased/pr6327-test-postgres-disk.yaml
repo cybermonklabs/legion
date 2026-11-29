@@ -1,6 +1,6 @@
 kind: Added
 custom:
-  Issue: pr3831
+  Issue: pr6327
 body: |-
   A new setting, `runtime.kubernetes.test_postgres_disk`, takes a size and is off when absent; the
   loader refuses it without `test_postgres: true`. It also refuses a size under 4Gi, naming the
