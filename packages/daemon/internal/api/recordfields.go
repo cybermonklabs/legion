@@ -262,6 +262,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge snapshot (record.IssueBranchOf): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,
 		Reason: "the number of the merged pull request the newest next change started from, which tells that change's own pull request from the merge it follows once a person merges the change's pull request before the issue reaches merging: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
+	{Field: "BranchStartedGeneration", Column: ColumnWithheld,
+		Reason: "the mark of the newest generation whose start of the working copy at the issue's branch has run, which every start of a phase worker on a next change reads to name that branch until the mark stands at the issue's generation: it is the daemon's own record of a start it has made, and a reader acts on the work on the branch and never on the mark"},
 	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},
 		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for, and which the notice sent at each multiple of the review round cap names too"},
 	{Field: "MergerCompletionOwed", Column: ColumnWithheld,

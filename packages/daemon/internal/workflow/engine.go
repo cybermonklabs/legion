@@ -3222,9 +3222,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
 			return err
 		}
-	} else if err := e.startFrom(ctx, tx, issue, w, starting, func(at Standing) string {
+	} else if err := e.start(ctx, tx, issue, w, starting, func(at Standing) string {
 		return task(issue, at, handoff, pr, withChangeReasons(withCarried(reason, carried), changing))
-	}, from, movedBack, firstStartAt(trigger, issue)); err != nil {
+	}, from, movedBack); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

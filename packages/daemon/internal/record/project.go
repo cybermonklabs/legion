@@ -152,10 +152,11 @@ func RunsAgain(issue Issue) bool {
 // OnNextChange says whether the generation an issue stands on is a next change of it: one the
 // judge of its close started after its work merged (Issue.NextChange, workflow's
 // StartNextChange), still open. The branch row of such a generation starts at the merge snapshot
-// (IssueBranchOf), its first start moves the working copy to that branch (workflow's
-// firstStartAt), its first step takes no plan of an earlier generation (workflow's
-// planFirstStep), and neither the hold under an accepted ancestor nor another tree's release
-// takes it (acceptedAncestorHolding, workflow's closedTreesMember).
+// (IssueBranchOf), each start of a phase worker moves the working copy to that branch until a
+// start there has run (Issue.BranchStartedGeneration, workflow's started), its first step takes no
+// plan of an earlier generation (workflow's planFirstStep), and neither the hold under an accepted
+// ancestor nor another tree's release takes it (acceptedAncestorHolding, workflow's
+// closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }

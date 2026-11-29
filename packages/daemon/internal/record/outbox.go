@@ -1637,13 +1637,14 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt marks the start of a next change's first phase: before the task reaches its role,
-	// the machine asks the role's shim to start the working copy at the branch the merge moved
-	// (runtime's StartAtBranch). A start that replaces that start in the outbox before it runs
-	// carries it too (Store.EnqueueStart), and so does a start that hands that first entry again
-	// to a claim that was never given it (workflow's owedStartAt). Every other request carries
-	// none. A release before the field refuses a row that carries it (DisallowUnknownFields), so
-	// the way back of the done-by-checks migration deletes such rows.
+	// StartAt is where a phase worker's start of a next change starts the working copy before the
+	// task reaches its role: the machine asks the role's shim to start the working copy at the
+	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
+	// change carries it until the issue's mark says the start at the branch ran in that
+	// generation (Issue.BranchStartedGeneration, workflow's started), and a start that replaces a
+	// start carrying it in the outbox carries it too (Store.EnqueueStart). Every other request
+	// carries none. A release before the field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
 	// settlement came to, the role token or the session a message was sent to, or the backstop

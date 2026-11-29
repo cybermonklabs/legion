@@ -518,17 +518,6 @@ const testerVerdictLabel = "Tester's verdict"
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, told func(Standing) string,
 	from phase.Phase, movedBack bool,
 ) error {
-	return e.startFrom(ctx, tx, issue, w, role, told, from, movedBack, nil)
-}
-
-// startFrom is start whose phase worker's start names where the working copy starts
-// (record.SuperviseRequest.StartAt), nil for none: a next change's first start, which the gate's
-// opening makes (transition, firstStartAt), moves the working copy to the branch its merge moved
-// before the task reaches the worker. Every other transition's start names none; a start that
-// hands the role that first entry again names it of its own (owedStartAt).
-func (e *Engine) startFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, told func(Standing) string,
-	from phase.Phase, movedBack bool, startAt *record.StartAt,
-) error {
 	if role == "" {
 		return nil
 	}
@@ -546,7 +535,7 @@ func (e *Engine) startFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, issue, role, sent, entry, startMarks{stored: true, startAt: startAt})
+	return e.started(ctx, tx, issue, role, sent, entry, startMarks{stored: true})
 }
 
 // startStandingStep starts the step issue stands in on w, the walk of its run (standingStep),
@@ -683,12 +672,8 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
 //
-// Where the entry is the first worker entry of the issue's next change and the claim was never
-// given it, the start names the place the change's first start names for the working copy
-// (owedStartAt), read from the row before the retry writes its own given task on it. That first
-// start can be gone from the outbox without having run: an operator's stop of the worker while it
-// waited for a slot, and the admission pass that then ended it because the stop outlived it, leave
-// no row the retry's start could take that place over from (record.Store.EnqueueStart).
+// Where the start begins its worker's working copy is started's one rule, as for every start of a
+// phase worker: the branch of a next change until the start there has run in the generation.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, told func(Standing) string, freshSession bool) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
@@ -705,10 +690,6 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if err != nil {
 		return err
 	}
-	startAt, err := e.owedStartAt(ctx, tx, issue, role, row)
-	if err != nil {
-		return err
-	}
 	work := told(at)
 	row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
@@ -718,7 +699,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, issue, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession, startAt: startAt})
+	return e.started(ctx, tx, issue, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work the entry of its phases row names, at that entry, for a claim
@@ -771,22 +752,12 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 // measure would never reach the bound on the stop it most needs to see. It is set here, once,
 // rather than by each door, so no door can send an owed entry as news.
 //
-// Where the door names no place for the working copy, the start names the one the next change's
-// first start names when the entry is that change's first worker entry and the claim was never
-// given it (owedStartAt): a claim behind that entry was reached by no start that ran, so the
-// working copy it holds is the generation that merged. It is read here, once, as the rule for the
-// sends of an owed entry, so every door's start names it alike.
+// Where the start begins its worker's working copy is started's one rule, which no door names:
+// the branch of a next change until the start there has run in the generation.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, row record.PhaseRow,
 	marks startMarks) error {
 	marks.stored = row.EntryTask != ""
 	marks.reasserts = true
-	if marks.startAt == nil {
-		startAt, err := e.owedStartAt(ctx, tx, issue, role, row)
-		if err != nil {
-			return err
-		}
-		marks.startAt = startAt
-	}
 	work := row.EntryTask
 	if work == "" {
 		var err error
@@ -936,15 +907,6 @@ type startMarks struct {
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
 	reasserts bool
-	// startAt is where the working copy of a next change starts before the task reaches its
-	// worker (record.SuperviseRequest.StartAt), nil for a start that names no place. The change's
-	// first start carries it (startFrom, firstStartAt), and so do the two starts that hand a role
-	// an entry its row already names where that entry is still the change's first worker entry and
-	// the claim was never given it (owedStartAt): the held phase's retry (restart), and the send of
-	// an owed entry (sendOwedEntry), which names it only where its door named none. A start that
-	// replaces a start carrying it in the outbox before it runs takes it over there
-	// (record.Store.EnqueueStart).
-	startAt *record.StartAt
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -962,6 +924,22 @@ type startMarks struct {
 // start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
 // leaves unmarked.
 //
+// It is also the one rule of where a start of a phase worker begins its working copy
+// (record.SuperviseRequest.StartAt), read here so every start names it alike whichever door it
+// came through. A start of an issue on a next change names the issue's branch, which the change's
+// merge moved (nextChangeStartAt), until the issue's mark says the start at that branch has run
+// in the issue's generation (record.Issue.BranchStartedGeneration), and names none from then on.
+// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
+// writes it once the shim has started the working copy at the branch and before the task reaches
+// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
+// start, a retry or an owed send of an entry whose start never ran, the return out of
+// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
+// start written after it — a later entry of any role, on a working copy that holds the change's
+// work — names none. A copy of the issue read before the mark names the branch once more, which
+// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
+// has run, and the shim changes nothing where the working copy already stands at the branch's
+// commit (workspace.StartAtBranch).
+//
 // One of the six is called from outside the engine's own transitions: sendOwedEntry, which
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
@@ -977,10 +955,14 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if marks.reasserts {
 		move = reassertion
 	}
+	var at *record.StartAt
+	if issue.BranchStartedGeneration < issue.Generation {
+		at = nextChangeStartAt(issue)
+	}
 	return startOrOwe(ctx, tx, e.store, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task,
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.stored && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, StartAt: marks.startAt}, e.now(), move)
+		FreshSession: marks.freshSession, StartAt: at}, e.now(), move)
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
