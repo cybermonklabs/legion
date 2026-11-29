@@ -256,6 +256,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:gcp:Dispatch")
 	require.True(t, dispatch.IsComponent)
 	require.True(t, dispatch.InputProperties["tailnetAuthKey"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "tailnetAuthKey")
+	require.Contains(t, dispatch.InputProperties, "tailnetIdentity")
+	identity := dispatch.InputProperties["tailnetIdentity"]
+	require.Equal(t, "#/types/envoy-infra:gcp:TailnetIdentity", identity.Ref)
+	require.False(t, identity.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "tailnetIdentity")
 	require.True(t, dispatch.InputProperties["signInClientSecret"].Secret)
 	require.Contains(t, dispatch.InputProperties, "agentSecretsAudience")
 	require.False(t, dispatch.InputProperties["agentSecretsAudience"].Secret)

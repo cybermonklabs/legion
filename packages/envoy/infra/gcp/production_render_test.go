@@ -183,8 +183,8 @@ type prodRenderShape struct {
 // calls it, and again with oidcAudience, Dispatch's service-token verifier, which a consumer sets
 // once its pin carries the input; gcp:ClusteredNatsHub without its tailnet block, as production
 // runs it before the hub's cutover, and with the block, its listener and an auth key, as the
-// cutover writes it; gcp:NatsHub, the VM hub; and the same clustered hub with the tailnet block
-// and listener but with a federated identity in place of the auth key.
+// cutover writes it; gcp:NatsHub, the VM hub; then the tailnet hub and the first Dispatch call
+// again, each with a federated identity in place of its auth key.
 func prodRenderShapes() []prodRenderShape {
 	withAudience := prodRenderDispatchInputs()
 	withAudience["oidcAudience"] = prodRenderString("example-dispatch-audience")
@@ -203,8 +203,18 @@ func prodRenderShapes() []prodRenderShape {
 		"audience":             prodRenderString(clusteredTailnetAudience),
 		"googleServiceAccount": prodRenderString(clusteredTailnetGoogleAccount),
 	})
+	dispatchKey := prodRenderDispatch("dispatch", prodRenderDispatchInputs())
+	dispatchIdentity := dispatchKey
+	dispatchIdentity.shape = "dispatch-with-tailnet-identity"
+	dispatchIdentity.inputs = maps.Clone(dispatchKey.inputs)
+	delete(dispatchIdentity.inputs, "tailnetAuthKey")
+	dispatchIdentity.inputs["tailnetIdentity"] = prodRenderObject(map[string]property.Value{
+		"clientId":             prodRenderString(dispatchTailnetClientID),
+		"audience":             prodRenderString(dispatchTailnetAudience),
+		"googleServiceAccount": prodRenderString(dispatchTailnetGoogleAccount),
+	})
 	return []prodRenderShape{
-		prodRenderDispatch("dispatch", prodRenderDispatchInputs()),
+		dispatchKey,
 		prodRenderDispatch("dispatch-with-oidc-audience", withAudience),
 		{
 			shape: "clustered-hub", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
@@ -219,6 +229,7 @@ func prodRenderShapes() []prodRenderShape {
 			dependsOn: []resource.URN{prodRenderFromConsumer("gcp:secretmanager/secret:Secret", "example-nats-seed-example-hub")},
 		},
 		hubIdentity,
+		dispatchIdentity,
 	}
 }
 
