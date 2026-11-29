@@ -18,8 +18,10 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { LegionSetting } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -60,9 +62,11 @@ interface DaemonInput {
  *  refusal is the field's, so no Retry is offered for it - the URL has to change first. */
 type FailedAction = { readonly kind: "save" | "remove" | "input"; readonly message: string };
 
-/** What a project's entry held before a write changed it: its daemon, `null` for none, or
- *  `undefined` where the entry was never read. */
-type PreviousDaemon = { previous: LegionSetting | null | undefined };
+/** What a write of a project's daemon began with: what the project's entry held before the write
+ *  changed it - its daemon, `null` for none, or `undefined` where the entry was never read - and
+ *  the press the write began under (`pressOfWrite`), which the hold through the project's read
+ *  after the write keeps (`useReadBound`). */
+type DaemonWrite = { previous: LegionSetting | null | undefined; press: WritePress };
 
 /** The daemon base URL a setting may hold, trimmed, or the refusal that names what is wrong with
  *  it - the server's rule and the server's own words, so the field refuses what it would refuse
@@ -121,6 +125,12 @@ export function LegionDaemonsSection(): ReactNode {
   const [failedAction, setFailedAction] = useState<FailedAction>();
   const legion = useLegionDaemons();
   const daemonKey = (named: string) => legionDaemonQuery(named).queryKey;
+  // The project the newest press of either write wrote, set in the event of the press, so the
+  // write's callbacks are drawn over that project's read before it is answered. Each write holds
+  // through that read once it lands or is refused, and the section says why the read has not
+  // settled once the read bound has ended the hold (`useReadBound`).
+  const [written, setWritten] = useState("");
+  const [unsettled, holdThrough, readAgain, retrying] = useReadBound(daemonKey(written));
   // Both writes show their refusal under the form, with the row they changed put back. Neither
   // holds back the project's reads while it is out (`holds`): another browser names a project's
   // daemon as this one does, and no live event names it, so a hold would keep that change back
@@ -128,7 +138,7 @@ export function LegionDaemonsSection(): ReactNode {
   // step the press shows its row, so no second press reads the row from before it; one Dispatch
   // answers before it takes the write can still show the old row until the write settles and the
   // project is read again.
-  const saveDaemon = useKeyedWrite<LegionSetting, DaemonInput, PreviousDaemon>({
+  const saveDaemon = useKeyedWrite<LegionSetting, DaemonInput, DaemonWrite>({
     method: "PUT",
     write: ({ project: named, state_url: url }, bounds) => api.putLegionDaemon(named, url, bounds),
     inline: true,
@@ -160,7 +170,7 @@ export function LegionDaemonsSection(): ReactNode {
         updated_at: new Date().toISOString(),
       };
       queryClient.setQueryData(key, optimistic);
-      return { previous };
+      return { press: pressOfWrite(), previous };
     },
     // A landing with no answer keeps the optimistic row; `onSettled` reads the project again. An
     // answer goes over any read of the project still out, asked before it (`replaceQueryData`).
@@ -173,11 +183,22 @@ export function LegionDaemonsSection(): ReactNode {
       setStateUrl("");
     },
     // The answer is the row as the server saved it when it answered; reading the project again
-    // once the write settles leaves the page on the server's state.
-    onSettled: (_setting, _error, variables) =>
-      queryClient.invalidateQueries({ queryKey: daemonKey(variables.project) }),
+    // once the write settles leaves the page on the server's state. The write stays pending, and
+    // the section's controls held (`writing`), through that read, landed or refused alike. That
+    // read settles either way, and a failed one lets them go. A read that has not settled by the
+    // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
+    // them go then, and the section says why the project is not read yet, beside a refusal and its
+    // Retry, with a Retry that reads the project again and never writes again (`useReadBound`),
+    // until that read settles or the next press of either write makes another. The read waits on a
+    // fetch the network had already paused, which that deadline ends too. The hold is the press's
+    // the write began under (`pressOfWrite`).
+    onSettled: (_setting, _error, variables, context) =>
+      holdThrough(
+        invalidateWaitingForPaused(queryClient, daemonKey(variables.project)),
+        context?.press ?? null
+      ),
   });
-  const removeDaemon = useKeyedWrite<void, string, PreviousDaemon>({
+  const removeDaemon = useKeyedWrite<void, string, DaemonWrite>({
     method: "DELETE",
     write: (named: string, bounds) => api.deleteLegionDaemon(named, bounds),
     inline: true,
@@ -202,18 +223,22 @@ export function LegionDaemonsSection(): ReactNode {
       void queryClient.cancelQueries({ exact: true, queryKey: key });
       const previous = queryClient.getQueryData(key);
       queryClient.setQueryData(key, null);
-      return { previous };
+      return { press: pressOfWrite(), previous };
     },
     onSuccess: () => setFailedAction(undefined),
-    onSettled: (_answer, _error, named) =>
-      queryClient.invalidateQueries({ queryKey: daemonKey(named) }),
+    // Held through the project's read as a save is (`saveDaemon`'s `onSettled`).
+    onSettled: (_answer, _error, named, context) =>
+      holdThrough(
+        invalidateWaitingForPaused(queryClient, daemonKey(named)),
+        context?.press ?? null
+      ),
   });
 
   // The refusal on screen is the newest press of its write: a later press of either write that
-  // lands lets it go, and Retry waits while either is out. So Retry is that write's own (`retry`),
-  // which makes a press the reader stopped again as that press. Both are a `PUT` or a `DELETE`,
-  // which sends no key, so that is the same change sent again. The field's own refusal of a URL
-  // made no press, and offers no Retry.
+  // lands lets it go, and Retry waits while either is out, through the read after it up to the
+  // read bound. So Retry is that write's own (`retry`), which makes a press the reader stopped
+  // again as that press. Both are a `PUT` or a `DELETE`, which sends no key, so that is the same
+  // change sent again. The field's own refusal of a URL made no press, and offers no Retry.
   const retry = () => {
     if (failedAction?.kind === "save") {
       saveDaemon.retry();
@@ -223,10 +248,11 @@ export function LegionDaemonsSection(): ReactNode {
       removeDaemon.retry();
     }
   };
-  // While either write is out, Save Legion daemon and every row's Remove are held by
-  // `aria-disabled` (`heldPress`), and the address box by `aria-disabled` and read-only, never
-  // disabled: the control the reader pressed or submitted from keeps the focus, and a press or a
-  // submit then sends nothing.
+  // While either write is out, and through the project's read after it up to the read bound
+  // (`onSettled`), Save Legion daemon and every row's Remove are held by `aria-disabled`
+  // (`heldPress`), and the address box by `aria-disabled` and read-only, never disabled: the
+  // control the reader pressed or submitted from keeps the focus, and a press or a submit then
+  // sends nothing.
   const writing = saveDaemon.isPending || removeDaemon.isPending;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -241,6 +267,7 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({ kind: "input", message: refusal });
       return;
     }
+    setWritten(project);
     saveDaemon.mutate({ project, state_url: url });
   };
 
@@ -311,7 +338,10 @@ export function LegionDaemonsSection(): ReactNode {
                         <button
                           aria-label={`Remove the Legion daemon of ${setting.project}`}
                           className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                          {...heldPress(writing, () => removeDaemon.mutate(setting.project))}
+                          {...heldPress(writing, () => {
+                            setWritten(setting.project);
+                            removeDaemon.mutate(setting.project);
+                          })}
                           type="button"
                         >
                           Remove
@@ -371,6 +401,18 @@ export function LegionDaemonsSection(): ReactNode {
               />
             </div>
           ) : null}
+          {unsettled === undefined ? null : (
+            <div className="mt-4">
+              {/* The write was answered, and the read of its project has not settled: Retry
+                  reads the project again (`readAgain`), held while that read is out, and never
+                  writes again. */}
+              <QueryError
+                message={`Couldn't load ${written}'s Legion daemon. ${unsettled}.`}
+                onRetry={readAgain}
+                retrying={retrying}
+              />
+            </div>
+          )}
         </>
       ) : null}
     </section>
