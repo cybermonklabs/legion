@@ -3731,7 +3731,11 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       now: () => clock,
       dryRun: async (script, runOpts) => {
         runs += 1;
-        if (runs > 1) return core.spawnDryRun(script, runOpts);
+        // Only the first run is the budget's cut. The second is the real dry run under the row's
+        // time left (`dryRunToGuard`), so only the command's guard ends it, and `g.dryRuns` still
+        // records the 25 000 ms the gate asked. The row is measured at the rung where main's form
+        // of it fails, never below 96 (INFRA-6557's check `rows`).
+        if (runs > 1) return dryRunToGuard(script, runOpts);
         clock += runOpts.timeoutMs;
         return { exitCode: null, stdout: "", stderr: "", timedOut: true };
       },
