@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -97,12 +98,9 @@ func readsOf(shapes []readShape) []paintRead {
 	return reads
 }
 
-// movePierToQuay writes seedPierAndQuay's history with a logged eval of each project whose readings
-// of acme/web are rows of its cut of it, builds it whole, and moves PIER's default to acme/quay,
-// which a page alone publishes (pageAlone): its commit marks PIER's and QUAY's own cuts ("") and
-// their cuts of acme/quay stale, folds the first paint of each and leaves their refolds to begin
-// (expectMarks). It answers the evals each mark names, by cut.
-func movePierToQuay(t *testing.T, r *refresherRig) map[staleCut][]string {
+// buildPierAndQuay writes seedPierAndQuay's history with a logged eval of each project whose
+// readings of acme/web are rows of its cut of it, and builds it whole.
+func buildPierAndQuay(t *testing.T, r *refresherRig) {
 	t.Helper()
 	day := seedPierAndQuay(t, r)
 	for _, project := range []string{"PIER", "QUAY"} {
@@ -110,11 +108,23 @@ func movePierToQuay(t *testing.T, r *refresherRig) map[staleCut][]string {
 	}
 	r.settle(t)
 	r.expectBuilt(t, "the first whole build", refresherToday)
+}
+
+// pierMoveCuts is the cuts PIER's move to acme/quay marks over buildPierAndQuay's history
+// (movePierToQuay), in key order: PIER's and QUAY's own rows ("") and their cuts of acme/quay.
+var pierMoveCuts = []staleCut{{project: "PIER"}, {project: "PIER", repo: quayRepo}, {project: "QUAY"}, {project: "QUAY", repo: quayRepo}}
+
+// movePierToQuay writes buildPierAndQuay's history, and moves PIER's default to acme/quay, which a
+// page alone publishes (pageAlone): its commit marks PIER's and QUAY's own cuts ("") and their cuts
+// of acme/quay stale (pierMoveCuts), folds the first paint of each and leaves their refolds to
+// begin (expectMarks). It answers the evals each mark names, by cut.
+func movePierToQuay(t *testing.T, r *refresherRig) map[staleCut][]string {
+	t.Helper()
+	buildPierAndQuay(t, r)
 	r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, quayRepo)
 	r.pageAlone(t)
 	marked := markedEvals(r.staleMarks(t))
-	moves := []staleCut{{project: "PIER"}, {project: "PIER", repo: quayRepo}, {project: "QUAY"}, {project: "QUAY", repo: quayRepo}}
-	if cuts := slices.SortedFunc(maps.Keys(marked), compareStaleCuts); !slices.Equal(cuts, moves) {
+	if cuts := slices.SortedFunc(maps.Keys(marked), compareStaleCuts); !slices.Equal(cuts, pierMoveCuts) {
 		t.Fatalf("PIER's move to %s marked the cuts %v, and the check needs PIER's and QUAY's own rows and %s alone", quayRepo, cuts, quayRepo)
 	}
 	r.expectMarks(t, "the page that published PIER's move to "+quayRepo, marked)
@@ -157,12 +167,10 @@ func renameLegionDefault(t *testing.T, r *refresherRig) map[staleCut][]string {
 	return marked
 }
 
-// expectReads makes each of reads of each cut of marked, of its one repository or of none for the
-// project's own rows, and checks that each eval of the cut's mark is stated from the stored figures
-// where stored answers true for the cut, and from its day rows where it answers false, every eval
-// of each read the fold of its day rows. It reads each cut's state once, over every range of reads
-// (readListState), and makes each read of it as listValues makes one (listState.values).
-func (r *refresherRig) expectReads(t *testing.T, what string, marked map[staleCut][]string, reads []paintRead, stored func(staleCut) bool) {
+// readCutIn reads in q, the pool or a snapshot (snapshotNow), the state the eval list's read of cut
+// folds for every read of reads, read once over every window and compare range of them
+// (readListStateIn): of the cut's one repository, or of none for the project's own rows.
+func (r *refresherRig) readCutIn(t *testing.T, q delivery.Querier, cut staleCut, reads []paintRead) listState {
 	t.Helper()
 	ranges := make([]Range, 0, 2*len(reads))
 	for _, read := range reads {
@@ -171,13 +179,27 @@ func (r *refresherRig) expectReads(t *testing.T, what string, marked map[staleCu
 			ranges = append(ranges, *read.compare)
 		}
 	}
+	var repos []string
+	if cut.repo != "" {
+		repos = []string{cut.repo}
+	}
+	page, err := r.registry.Current(t.Context(), []string{cut.project}, "", 200, 0)
+	if err != nil {
+		t.Fatalf("read %s's evals: %v", cut.project, err)
+	}
+	return readListStateIn(t, q, cut.project, repos, page.Items, ranges...)
+}
+
+// expectReads makes each of reads of each cut of marked, of its one repository or of none for the
+// project's own rows, and checks that each eval of the cut's mark is stated from the stored figures
+// where stored answers true for the cut, and from its day rows where it answers false, every eval
+// of each read the fold of its day rows. It reads each cut's state once, over every range of reads
+// (readCutIn), and makes each read of it as listValues makes one (listState.values).
+func (r *refresherRig) expectReads(t *testing.T, what string, marked map[staleCut][]string, reads []paintRead, stored func(staleCut) bool) {
+	t.Helper()
 	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
 		fromStored := stored(cut)
-		var repos []string
-		if cut.repo != "" {
-			repos = []string{cut.repo}
-		}
-		state := r.readListState(t, cut.project, repos, ranges...)
+		state := r.readCutIn(t, r.database.Pool, cut, reads)
 		for _, read := range reads {
 			stated, folded, fromFigures := state.values(t, read.window, read.compare)
 			for _, id := range slices.Sorted(maps.Keys(folded)) {
@@ -986,6 +1008,502 @@ func TestARefoldGoesOnWithACutMarkedAgainBeforeItsLastBatchCommits(t *testing.T)
 			remark.cut.project, remark.cut.repo, left, marks)
 	}
 	expectTruth(t, "once the refold is done", r.storedFigures(t), r.truthFigures(t))
+}
+
+// markWrite is one write of a stale cut's mark (recordMarkWrites): the transaction that made it
+// (its id as xmin and pg_stat_activity's backend_xid name it), the cut, whether it marked the cut
+// (a new mark, or one at its next generation), and the mark it left, or gone where it deleted the
+// mark.
+type markWrite struct {
+	xid    string
+	cut    staleCut
+	marked bool
+	gone   bool
+	mark   cutMark
+}
+
+// String is a write of a mark as a failure names it.
+func (w markWrite) String() string {
+	if w.gone {
+		return fmt.Sprintf("transaction %s deleted the mark of %s's cut %q", w.xid, w.cut.project, w.cut.repo)
+	}
+	return fmt.Sprintf("transaction %s left %s's cut %q marked at %s", w.xid, w.cut.project, w.cut.repo, w.mark)
+}
+
+// recordMarkWrites makes every write of a stale cut's mark record itself: a row trigger on
+// eval_figure_cuts_stale notes, for each row a statement inserts, updates or deletes, the id of
+// the transaction that wrote it, the cut and the mark the write left, in the order the writes are
+// made, and a transaction that rolls back takes its notes with it. It answers the writes noted
+// since the last call, in that order. The table and the trigger are the test database's alone.
+func recordMarkWrites(t *testing.T, r *refresherRig) func() []markWrite {
+	t.Helper()
+	for _, statement := range []string{
+		`create table evals_test_mark_writes (at bigserial primary key, xid text not null, project_key text not null, repo text not null,
+			marked boolean not null, gone boolean not null, generation bigint, ready_through date, next_day date, evals text[])`,
+		`create function evals_test_mark_write() returns trigger language plpgsql as $$
+		begin
+			if tg_op = 'DELETE' then
+				insert into evals_test_mark_writes (xid, project_key, repo, marked, gone)
+				values (pg_current_xact_id()::xid::text, old.project_key, old.repo, false, true);
+			else
+				insert into evals_test_mark_writes (xid, project_key, repo, marked, gone, generation, ready_through, next_day, evals)
+				values (pg_current_xact_id()::xid::text, new.project_key, new.repo, tg_op = 'INSERT' or old.generation <> new.generation, false,
+					new.generation, new.ready_through, new.next_day, new.evals);
+			end if;
+			return null;
+		end $$`,
+		`create trigger evals_test_mark_write after insert or update or delete on eval_figure_cuts_stale
+			for each row execute function evals_test_mark_write()`,
+	} {
+		r.exec(t, "record the writes of the stale marks", statement)
+	}
+	return func() []markWrite {
+		t.Helper()
+		rows, err := r.database.Pool.Query(t.Context(), `
+			with taken as (delete from evals_test_mark_writes returning *)
+			select xid, project_key, repo, marked, gone, coalesce(generation, 0), ready_through, next_day, evals from taken order by at`)
+		if err != nil {
+			t.Fatalf("read the writes of the stale marks: %v", err)
+		}
+		var writes []markWrite
+		var write markWrite
+		if _, err := pgx.ForEachRow(rows, []any{&write.xid, &write.cut.project, &write.cut.repo, &write.marked, &write.gone,
+			&write.mark.generation, &write.mark.ready, &write.mark.next, &write.mark.evals}, func() error {
+			kept := write
+			if write.mark.ready != nil {
+				kept.mark.ready = new(measures.Midnight(*write.mark.ready))
+			}
+			if write.mark.next != nil {
+				kept.mark.next = new(measures.Midnight(*write.mark.next))
+			}
+			kept.mark.evals = slices.Clone(write.mark.evals)
+			writes = append(writes, kept)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the writes of the stale marks: %v", err)
+		}
+		return writes
+	}
+}
+
+// snapshotNow begins a snapshot of the stored rows as the list read begins one (BeginSnapshot) and
+// takes it at once with a first read: a repeatable-read transaction reads as of its first
+// statement, so every later read in it reads what a read begun now reads, whatever commits after.
+// The test ends it.
+func (r *refresherRig) snapshotNow(t *testing.T) pgx.Tx {
+	t.Helper()
+	snapshot, err := r.registry.BeginSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("begin a snapshot of the stored rows: %v", err)
+	}
+	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
+	var marks int
+	if err := snapshot.QueryRow(t.Context(), `select count(*) from eval_figure_cuts_stale`).Scan(&marks); err != nil {
+		t.Fatalf("take the snapshot of the stored rows: %v", err)
+	}
+	return snapshot
+}
+
+// markingWrite is one write holdMarkingWrites makes: its name, the write, the fewest cuts it
+// marks, which change of the change log is its own, and a statement, with its arguments, that
+// reads of the row the transaction that publishes the write writes whether it stands at the write
+// and the transaction that last wrote it (its xmin).
+type markingWrite struct {
+	name      string
+	least     int
+	write     func(t *testing.T)
+	own       func(delivery.Change) bool
+	published string
+	args      []any
+}
+
+// heldWrite is what holdMarkingWrites saw of one write: the write; the change log's head before
+// it; the moment it committed; how long after that a read of the change log first saw its own
+// change, seen false where none did by the time a write of a stored figure waited for the hold;
+// the backend that waited and the transaction id it held then ("" for none); every write of a
+// stale mark from the write on until the rig settled after it (recordMarkWrites); and two
+// snapshots of the stored rows (snapshotNow), one taken before the write and one while the
+// backend waited.
+type heldWrite struct {
+	markingWrite
+	seq            int64
+	committed      time.Time
+	seen           bool
+	seenAfter      time.Duration
+	waiter         uint32
+	waiterXid      string
+	marks          []markWrite
+	before, during pgx.Tx
+}
+
+// marked is, by cut, the evals each mark w's writes of the marks made names (markWrite.marked),
+// nil for every eval.
+func (w heldWrite) marked() map[staleCut][]string {
+	marked := map[staleCut][]string{}
+	for _, write := range w.marks {
+		if write.marked {
+			marked[write.cut] = write.mark.evals
+		}
+	}
+	return marked
+}
+
+// holdMarkingWrites writes buildPierAndQuay's history and makes three writes in turn, each of
+// which marks cuts and owes their first paints: PIER's default moved to acme/quay, then back to
+// acme/pier, and a save of the delivery settings that renames the production job, which
+// settings_rewrite.go rewrites and which moves the rows of yesterday's deploy, inside every first
+// paint's windows. Before each write the rig settles, so the page that publishes it carries that
+// write alone. For each write a second session holds eval_range_figures and eval_day_figures in
+// share mode, which blocks every write of a stored figure and no read, from before the write; the
+// write commits; a pass, as a wake runs it, publishes it on a goroutine of its own; and once a
+// backend waits for the hold (pg_blocking_pids), polling the change log for the write's own
+// change meanwhile, it takes a snapshot of that moment, lets go, waits for the pass, settles the
+// rig and gives check what it saw.
+func (r *refresherRig) holdMarkingWrites(t *testing.T, check func(held heldWrite)) {
+	t.Helper()
+	ctx, pool := t.Context(), r.database.Pool
+	buildPierAndQuay(t, r)
+	writes := recordMarkWrites(t, r)
+	renamed, err := delivery.GetSettings(ctx, pool)
+	if err != nil {
+		t.Fatalf("read the delivery settings: %v", err)
+	}
+	renamed.ProductionJobNames = []string{"production / release"}
+	move := func(repo string) markingWrite {
+		return markingWrite{
+			name: "PIER's default moved to " + repo, least: 3,
+			write: func(t *testing.T) {
+				t.Helper()
+				r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, repo)
+			},
+			own: func(change delivery.Change) bool {
+				return change.Kind == delivery.ChangeKindEvalDays && change.RunKind == delivery.EvalDaysWrittenByDefaults && change.Repo == "PIER"
+			},
+			published: `select repo = $1, xmin::text from eval_days_defaults where project_key = 'PIER'`, args: []any{repo},
+		}
+	}
+	for _, write := range []markingWrite{move(quayRepo), move(pierRepo), {
+		name: "the production job renamed " + renamed.ProductionJobNames[0], least: 1,
+		write: func(t *testing.T) {
+			t.Helper()
+			r.putSettings(t, renamed, alice)
+		},
+		own:       delivery.SettingsRecorded,
+		published: `select production_job_names = $1::text[], xmin::text from eval_days_settings where singleton`, args: []any{renamed.ProductionJobNames},
+	}} {
+		r.settle(t)
+		if marks := r.staleMarks(t); len(marks) != 0 {
+			t.Fatalf("%s: the rig settled with the cuts %v marked, and the check needs none before the write", write.name, marks)
+		}
+		writes()
+		held := heldWrite{markingWrite: write, seq: r.latestSeq(t), before: r.snapshotNow(t)}
+		holder, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin the hold of the stored figures: %v", write.name, err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, `lock table eval_range_figures, eval_day_figures in share mode`); err != nil {
+			t.Fatalf("%s: hold the stored figures: %v", write.name, err)
+		}
+		write.write(t)
+		held.committed = time.Now()
+		if _, err := r.horizon.Await(ctx); err != nil {
+			t.Fatalf("await the event log's safe horizon: %v", err)
+		}
+		passed := make(chan error, 1)
+		go func() {
+			_, _, err := r.registry.refresh(ctx, RefresherDeps{Horizon: r.horizon, Build: r.build},
+				refresherSchedule{gap: RefresherGap, page: refresherPage, batch: r.batch, now: func() time.Time { return r.now }}, r.seeds, nil)
+			passed <- err
+		}()
+		// The wait is read first and the change log after it, so the read that finds the waiter is
+		// followed by one of the change log as it stands once the waiter waits.
+		held.waiter = testwait.Until(t, write.name+": a write of a stored figure to wait for the hold", func() (uint32, bool) {
+			select {
+			case err := <-passed:
+				t.Fatalf("%s: the pass answered (%v) with no write of a stored figure waiting for the hold, and the check needs the fold of the write's first paints held", write.name, err)
+			default:
+			}
+			var waiter uint32
+			if err := holder.QueryRow(ctx, `
+				select coalesce((select pid from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)) limit 1), 0)
+			`).Scan(&waiter); err != nil {
+				t.Fatalf("%s: read the waits for the hold: %v", write.name, err)
+			}
+			if !held.seen {
+				changes, err := delivery.ChangesSince(ctx, pool, held.seq, 100000)
+				if err != nil {
+					t.Fatalf("%s: read the change log after %d: %v", write.name, held.seq, err)
+				}
+				if slices.ContainsFunc(changes, write.own) {
+					held.seen, held.seenAfter = true, time.Since(held.committed)
+				}
+			}
+			return waiter, waiter != 0
+		})
+		// pg_stat_activity is read through the pool: a transaction's first read of it freezes the
+		// view for the rest of it.
+		if err := pool.QueryRow(ctx, `select coalesce(backend_xid::text, '') from pg_stat_activity where pid = $1`, held.waiter).Scan(&held.waiterXid); err != nil {
+			t.Fatalf("%s: read the transaction id of backend %d: %v", write.name, held.waiter, err)
+		}
+		held.during = r.snapshotNow(t)
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("%s: let go of the stored figures: %v", write.name, err)
+		}
+		if err := testwait.Receive(t, write.name+": the pass", passed); err != nil {
+			t.Fatalf("%s: the pass: %v", write.name, err)
+		}
+		r.settle(t)
+		held.marks = writes()
+		marked := slices.SortedFunc(maps.Keys(held.marked()), compareStaleCuts)
+		t.Logf("%s: backend %d waited for the hold holding transaction id %q; the write marked the cuts %v", write.name, held.waiter, held.waiterXid, marked)
+		check(held)
+		_ = held.before.Rollback(ctx)
+		_ = held.during.Rollback(ctx)
+	}
+}
+
+// TestAMarkingWriteIsPublishedBeforeTheFoldOfItsFirstPaints: over buildPierAndQuay's history, each
+// of three writes that mark cuts and owe their first paints (holdMarkingWrites: PIER's default
+// moved to acme/quay, moved back, and a save of the delivery settings that renames the production
+// job, which settings_rewrite.go rewrites) is published before the fold of its first paints: while
+// a second session holds the stored figures in share mode and the pass that publishes the write
+// waits for it at its first write of a stored figure, the write's own change is in the change log
+// (a move's eval_days change of PIER, delivery.EvalDaysWrittenByDefaults; the rewrite's
+// delivery.SettingsRecorded), and, in a snapshot of that moment, the row the write publishes stands
+// at the write (PIER's published default; the settings the rows stand built under), the
+// transaction that wrote it marked at least three cuts for a move and one for the settings save
+// (the marks whose xmin it is) and wrote no stored figure, and the backend that waits holds no
+// transaction id that wrote a mark (its backend_xid is no mark's xmin then, and no transaction
+// that marked a cut is it). It logs, for each write, how long after its commit a read of the change
+// log first saw its change, and the counts of writes and marked cuts it compared, and fails where
+// it compared none. Red where the fold of the first paints runs inside the publishing transaction
+// (publishDefaults in the page's commit, rewriteSettings' transaction): the backend that waits is
+// that transaction, holding the id that wrote the marks, and neither the row it publishes nor its
+// change is there to read.
+func TestAMarkingWriteIsPublishedBeforeTheFoldOfItsFirstPaints(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx := t.Context()
+	writes, cuts := 0, 0
+	r.holdMarkingWrites(t, func(held heldWrite) {
+		writes++
+		if held.seen {
+			t.Logf("%s: a read of the change log saw the write's change %s after its commit", held.name, held.seenAfter)
+		} else {
+			t.Errorf("%s: no read of the change log saw the write's change before backend %d waited for the hold: its publication waits for the fold of its first paints",
+				held.name, held.waiter)
+		}
+		var xmins []string
+		if err := held.during.QueryRow(ctx, `select coalesce(array_agg(distinct xmin::text), '{}') from eval_figure_cuts_stale`).Scan(&xmins); err != nil {
+			t.Fatalf("%s: read the transactions that wrote the marks: %v", held.name, err)
+		}
+		for _, write := range held.marks {
+			if write.marked {
+				xmins = append(xmins, write.xid)
+			}
+		}
+		if held.waiterXid != "" && slices.Contains(xmins, held.waiterXid) {
+			t.Errorf("%s: backend %d waits for the hold holding transaction id %s, which wrote marks of the write's cuts: the fold of their first paints runs in the transaction that publishes the write",
+				held.name, held.waiter, held.waiterXid)
+		}
+		var stands bool
+		var xmin string
+		if err := held.during.QueryRow(ctx, held.published, held.args...).Scan(&stands, &xmin); err != nil {
+			t.Fatalf("%s: read the row the write publishes: %v", held.name, err)
+		}
+		if !stands {
+			t.Errorf("%s: while backend %d waited for the hold, the row the write publishes stood as before it: the transaction that publishes it waits for the fold of its first paints",
+				held.name, held.waiter)
+			return
+		}
+		var marks, figures int
+		if err := held.during.QueryRow(ctx, `
+			select (select count(*) from eval_figure_cuts_stale where xmin::text = $1),
+				(select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)
+		`, xmin).Scan(&marks, &figures); err != nil {
+			t.Fatalf("%s: read what transaction %s wrote: %v", held.name, xmin, err)
+		}
+		if marks < held.least {
+			t.Errorf("%s: the transaction that published the write, %s, marked %d cuts, and the check needs %d at least", held.name, xmin, marks, held.least)
+		}
+		if figures != 0 {
+			t.Errorf("%s: the transaction that published the write, %s, wrote %d stored figures: a fold of its first paints ran in it", held.name, xmin, figures)
+		}
+		cuts += marks
+		t.Logf("%s: transaction %s published it and marked %d cuts", held.name, xmin, marks)
+	})
+	t.Logf("%d writes compared, and the %d cuts their publications marked", writes, cuts)
+	if writes == 0 || cuts == 0 {
+		t.Errorf("the check compared %d writes and %d cuts their publications marked, and needs some of each", writes, cuts)
+	}
+}
+
+// TestAFirstPaintReadBetweenAWritesCommitAndItsFoldEqualsTheFoldOfTheDayRows: over the three
+// writes of holdMarkingWrites, each read of a first paint (firstPaintReads, and windowBackReads one
+// window back) of each cut a write marked (recordMarkWrites), made through the list read's path
+// (readCutIn, listState.values) in a snapshot taken while the fold of the write's first paints
+// waited for the hold, as a read begun at that moment reads, states each eval the mark names from
+// its day rows, and every eval, byte for byte, as the fold of the day rows states it once the pass
+// has folded and the rig has settled. The reads are made in that snapshot once the pass has ended,
+// when the marks the write made are known: a fold inside the publishing transaction leaves them
+// unseen while it waits. At least one value of each write that a read before it states from the
+// stored figures differs from that fold, so the check holds of a write that moved a first paint. It
+// logs how many writes, marked cuts and reads it compared, and fails where any is 0. Red where a
+// read takes a marked cut's stored figure without its mark (builtCut.serves true for a marked
+// eval): the reads during the hold state the figures from before the write. Red too where the fold
+// runs inside the publishing transaction: a read while it waits sees neither the write nor its
+// marks, and states the figures from before the write.
+func TestAFirstPaintReadBetweenAWritesCommitAndItsFoldEqualsTheFoldOfTheDayRows(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	through := refresherToday.AddDate(0, 0, FigureLead)
+	reads := append(firstPaintReads(through), windowBackReads(through)...)
+	writes, cuts, compared := 0, 0, 0
+	r.holdMarkingWrites(t, func(held heldWrite) {
+		marked := held.marked()
+		if len(marked) == 0 {
+			t.Errorf("%s: the write marked no cut, and the check needs the cuts it marked", held.name)
+			return
+		}
+		writes++
+		var wrong []string
+		values, moved := 0, 0
+		for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
+			cuts++
+			before, during, after := r.readCutIn(t, held.before, cut, reads), r.readCutIn(t, held.during, cut, reads), r.readCutIn(t, r.database.Pool, cut, reads)
+			for _, read := range reads {
+				compared++
+				was, _, wasStored := before.values(t, read.window, read.compare)
+				stated, _, fromFigures := during.values(t, read.window, read.compare)
+				_, folded, _ := after.values(t, read.window, read.compare)
+				for _, id := range slices.Sorted(maps.Keys(folded)) {
+					values++
+					switch {
+					case (marked[cut] == nil || slices.Contains(marked[cut], id)) && fromFigures[id]:
+						wrong = append(wrong, fmt.Sprintf("%s's cut %q over %s states %s, which the write's mark names, from the stored figures", cut.project, cut.repo, read.name, id))
+					case stated[id] != folded[id]:
+						wrong = append(wrong, fmt.Sprintf("%s's cut %q over %s states %s's values in %d bytes that differ from the fold of its day rows' %d after the fold, at byte %d",
+							cut.project, cut.repo, read.name, id, len(stated[id]), len(folded[id]), firstDiffering(stated[id], folded[id])))
+					}
+					if wasStored[id] && was[id] != folded[id] {
+						moved++
+					}
+				}
+			}
+		}
+		if len(wrong) > 0 {
+			t.Errorf("%s: %d of the %d values read while the fold of the write's first paints waited are not the fold of the day rows that stands after it, first ones:\n\t%s",
+				held.name, len(wrong), values, strings.Join(wrong[:min(len(wrong), 12)], "\n\t"))
+		}
+		if moved == 0 {
+			t.Errorf("%s: no value read from the stored figures before the write differs from the fold of the day rows after it, and the check needs a write that moved a first paint", held.name)
+		}
+		t.Logf("%s: %d reads of %d marked cuts compared, %d values, %d of them moved by the write", held.name, len(reads)*len(marked), len(marked), values, moved)
+	})
+	t.Logf("%d writes, %d marked cuts and %d reads compared", writes, cuts, compared)
+	if writes == 0 || cuts == 0 || compared == 0 {
+		t.Errorf("the check compared %d writes, %d marked cuts and %d reads, and needs some of each", writes, cuts, compared)
+	}
+}
+
+// TestTheFoldAfterAMoveStopsForAnOwedWakeAndThePassFoldsTheRestFirst: over buildPierAndQuay's
+// history, PIER's default moves to acme/quay and a page alone publishes it on a context that owes
+// a wake (pageAloneIn, duty.WithWake, the wake sent before the page), as the move's own change,
+// once drained, wakes the server's loop: the fold after the page's commit folds the first paint of
+// one of the four cuts the move marks (pierMoveCuts) and stops for the wake, leaving the other
+// three owed, counted right after the page. Every read of a first paint of each owed cut
+// (firstPaintReads, and windowBackReads one window back) states its marked evals from their day
+// rows, and every read of the folded cut from its stored figures, each the fold of its rows
+// (expectReads). A pass with no wake owed then folds the three owed first paints before any batch
+// of its refold (the order of the writes of the marks, recordMarkWrites), and leaves no mark and
+// the stored figures the fold of the rows that stand. Then the delivery walk is set back to
+// yesterday, so the walks have a day to build, PIER's default moves back to acme/pier, and a gap
+// pass on the same context publishes that move and still makes its walks' first write: its report
+// holds days of the delivery walk, which no page of a move writes, those of yesterday alone, as
+// yields' rule keeps (no wake stops the walks before their first write). Red where the fold
+// ignores the owed wake: the page folds all four first paints, as a fold inside the commit does.
+// Red where the page's folds count in walkBuilt: the gap pass's walks stop before their first
+// write.
+func TestTheFoldAfterAMoveStopsForAnOwedWakeAndThePassFoldsTheRestFirst(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx := t.Context()
+	buildPierAndQuay(t, r)
+	writes := recordMarkWrites(t, r)
+	through := refresherToday.AddDate(0, 0, FigureLead)
+	owed := make(chan struct{}, 1)
+	owed <- struct{}{}
+	woken := duty.WithWake(ctx, owed)
+	r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, quayRepo)
+	r.pageAloneIn(woken, t)
+	marks := r.staleMarks(t)
+	if cuts := slices.SortedFunc(maps.Keys(marks), compareStaleCuts); !slices.Equal(cuts, pierMoveCuts) {
+		t.Fatalf("PIER's move to %s marked the cuts %v, and the check needs %v", quayRepo, cuts, pierMoveCuts)
+	}
+	var folded, left []staleCut
+	for _, cut := range pierMoveCuts {
+		switch mark := marks[cut]; {
+		case mark.next != nil:
+			t.Fatalf("right after the page %s's cut %q is marked at %s, want its refold to begin", cut.project, cut.repo, mark)
+		case mark.ready == nil:
+			left = append(left, cut)
+		case mark.ready.Equal(through):
+			folded = append(folded, cut)
+		default:
+			t.Fatalf("right after the page %s's cut %q is marked at %s, want its first paint folded through %s or owed", cut.project, cut.repo, mark, through.Format(time.DateOnly))
+		}
+	}
+	if len(folded) != 1 || len(left) != 3 {
+		t.Fatalf("the page under an owed wake folded the first paints of %v and left those of %v owed, want one folded and the other three owed: the fold after its commit stops for the wake once it has folded one",
+			folded, left)
+	}
+	r.expectReads(t, "right after the page under an owed wake", markedEvals(marks), append(firstPaintReads(through), windowBackReads(through)...),
+		func(cut staleCut) bool { return cut == folded[0] })
+	writes()
+	r.wokenPass(t)
+	order := writes()
+	batch := slices.IndexFunc(order, func(write markWrite) bool { return write.gone || write.mark.next != nil })
+	if batch < 0 {
+		t.Fatalf("the pass with no wake owed made no batch of a refold, and the check needs its order: it wrote %v", order)
+	}
+	for _, cut := range left {
+		if !slices.ContainsFunc(order[:batch], func(write markWrite) bool {
+			return write.cut == cut && !write.gone && write.mark.ready != nil && write.mark.ready.Equal(through)
+		}) {
+			t.Errorf("the pass with no wake owed folded the first paint of %s's cut %q after the first batch of its refold (%s), or not at all: it wrote %v",
+				cut.project, cut.repo, order[batch], order)
+		}
+	}
+	if marks := r.staleMarks(t); len(marks) != 0 {
+		t.Errorf("the pass with no wake owed left the cuts %v marked, want every marked cut folded to its end", marks)
+	}
+	expectTruth(t, "once the pass with no wake owed folded the marked cuts", r.storedFigures(t), r.truthFigures(t))
+
+	yesterday := refresherToday.AddDate(0, 0, -1)
+	r.exec(t, "set the delivery walk back to yesterday", `update eval_days_walks set next_day = $1 where family = $2 and project_key = ''`, yesterday, walkDelivery)
+	r.exec(t, "move PIER's default repository back", `update projects set default_repo = $1 where key = 'PIER'`, pierRepo)
+	report, _ := r.refreshIn(woken, t, &gapBatch{})
+	if published, err := PublishedDefaultIn(ctx, r.database.Pool, "PIER"); err != nil || published != pierRepo {
+		t.Fatalf("after the gap pass PIER publishes %q as its default (%v), and the check needs the pass to have published %s", published, err, pierRepo)
+	}
+	walked := 0
+	for day := range report.days {
+		if day.family != walkDelivery {
+			continue
+		}
+		walked++
+		if !day.day.Equal(yesterday) {
+			t.Errorf("the gap pass under an owed wake wrote %s's delivery day %s, past the walk's first write, yesterday's", day.project, day.day.Format(time.DateOnly))
+		}
+	}
+	if walked == 0 {
+		t.Errorf("the gap pass that published PIER's move back to %s under an owed wake wrote the days %v, none of the delivery walk's: its walks stopped before their first write, as where its page's folds count as theirs",
+			pierRepo, report.sorted())
+	}
+	if !report.yielded {
+		t.Errorf("the gap pass under an owed wake wrote the days %v and did not stop for the wake", report.sorted())
+	}
 }
 
 // daysText is r's days as a message names them.
