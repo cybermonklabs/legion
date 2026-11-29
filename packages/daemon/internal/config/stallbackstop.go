@@ -377,7 +377,9 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 // back up is still recovering it, or while a call of its own declared deadline is still running,
 // and the daemon can see neither, so the floor is the whole of what keeps the two apart. The
 // message names which of the two numbers the floor was reckoned from, since neither is in the
-// file the operator is reading. 0 is the backstop off for that role and is refused nothing.
+// file the operator is reading. Each number made from the operator's is named by its key or its
+// variable where its text holds a token's run (keyWithDuration, durationShown), and the ladder by
+// `their sum`. 0 is the backstop off for that role and is refused nothing.
 func checkStallBackstops(cfg Config) error {
 	for _, role := range RoleConfigRoles {
 		bound, named := cfg.WorkerStallBackstops[role]
@@ -389,13 +391,17 @@ func checkStallBackstops(cfg Config) error {
 			continue
 		}
 		called := cfg.StallLimits.CallBoundFor(role)
-		from := fmt.Sprintf("the %s bound a call no deadline judges runs on", called)
+		calledShown := durationShown(called, "LEGION_STALL_CALL_BOUND_MS")
+		from := fmt.Sprintf("the %s bound a call no deadline judges runs on", calledShown)
 		if StallDeclaredDeadlineCap > called {
-			from = fmt.Sprintf("the hour the host clamps a call's own declared deadline to, longer here than the %s bound a call no deadline judges runs on", called)
+			from = fmt.Sprintf("the hour the host clamps a call's own declared deadline to, longer here than the %s bound a call no deadline judges runs on", calledShown)
 		}
-		return fmt.Errorf("%s.%s (%s) is below the whole stall ladder the %s's own plugin runs (%s + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
-			stallBackstopKey, role, bound, role,
-			max(called, StallDeclaredDeadlineCap), cfg.StallLimits.CallGrace, cfg.StallLimits.Step, ladder, from)
+		return fmt.Errorf("%s is below the whole stall ladder the %s's own plugin runs (%s + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
+			keyWithDuration(stallBackstopKey+"."+string(role), bound), role,
+			durationShown(max(called, StallDeclaredDeadlineCap), "LEGION_STALL_CALL_BOUND_MS"),
+			durationShown(cfg.StallLimits.CallGrace, "LEGION_STALL_CALL_GRACE_MS"),
+			durationShown(cfg.StallLimits.Step, "LEGION_STALL_STEP_MS"),
+			durationShown(ladder, "their sum"), from)
 	}
 	return nil
 }

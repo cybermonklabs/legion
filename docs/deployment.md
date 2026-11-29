@@ -1187,8 +1187,11 @@ provider_keys:
   `provider_keys entry <n>: its key (the variable OMP reads) must be an upper-case environment
   variable name …`, so rename it, and the `models.yml` or overlay that reads it, to upper case.
   A variable that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit,
-  read in any case, as an upper-case token pasted in its place does, is never printed: every
-  refusal of it names `the variable of entry <n>`, or `provider_keys entry <n>`, instead.
+  read in any case, as an upper-case token pasted in its place does, is never printed by the
+  loader: each of its refusals names `the variable of entry <n>`, or `provider_keys entry <n>`,
+  instead. The boot's key resolution names it as `provider_keys.<VAR>`: a refusal to read a key,
+  from its file or from secretsd, or to write the key's file, and the warning that a key is of
+  the human tier.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
   its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1` and
   an empty `LEGION_SLACK_CHANNELS`, and supervises it like a root architect. It needs

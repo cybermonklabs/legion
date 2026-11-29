@@ -1809,24 +1809,45 @@ func checkSlackChannels(cfg Config) error {
 	return nil
 }
 
+// durationShown is d, a duration made from an operator's number, as a refusal prints it: its text
+// where that holds no token's run (tokenShaped), and otherwise name, the key or the variable that
+// set it. The text of a number of many digits or of a decimal of many places can hold one
+// (36000000000 milliseconds is `10000h0m0s`, 15.123456789 minutes `15m7.40740734s`).
+func durationShown(d time.Duration, name string) string {
+	if text := d.String(); !tokenShaped(text) {
+		return text
+	}
+	return name
+}
+
+// keyWithDuration is key and d, the duration the operator's number for it reads as, as a refusal
+// names the two: `key (d)`, or key alone where d's text holds a token's run (durationShown).
+func keyWithDuration(key string, d time.Duration) string {
+	if text := d.String(); !tokenShaped(text) {
+		return key + " (" + text + ")"
+	}
+	return key
+}
+
 // checkWorkerSilence refuses a `worker_silence_minutes` under the floor every deployment shares
 // (minWorkerSilence, whose comment holds the wait the floor is reckoned from), in the
 // register checkStallBackstops refuses a backstop bound in: the key, the value it read and the
-// floor, since the operator's own number is the only one of the three in the file being read.
+// floor, since the operator's own number is the only one of the three in the file being read. The
+// value is left out where its text holds a token's run (keyWithDuration).
 // The default is above the floor, so a file that names the key nowhere is refused nothing, and a
 // value exactly at the floor is taken.
 func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_silence_minutes (%s) is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
-		cfg.WorkerSilence, minWorkerSilence)
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 
 // checkWorkerBackground refuses a `worker_background_hours` at or under `worker_silence_minutes`.
-// The floor is a relation rather than a number, so the refusal names both keys and both values:
-// which of the two the operator must move is theirs to choose, and neither number means anything
-// without the other.
+// The floor is a relation rather than a number, so the refusal names both keys and both values
+// (each value left out where its text holds a token's run, keyWithDuration): which of the two the
+// operator must move is theirs to choose, and neither number means anything without the other.
 //
 // Under the silence bound the telling would be about a background job that has barely begun, and
 // it would race the silence repair of the same worker: the one sweep reads both bounds over one
@@ -1838,8 +1859,8 @@ func checkWorkerBackground(cfg Config) error {
 	if cfg.WorkerBackground > cfg.WorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_background_hours (%s) is at or below worker_silence_minutes (%s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		cfg.WorkerBackground, cfg.WorkerSilence)
+	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
+		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
 }
 
 // resolveStage2 settles the keys Stage 2 models. Each is read from the file alone: the shipped

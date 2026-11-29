@@ -1157,9 +1157,10 @@ func TestLoadRefusesAPrivateKeyCommandASignalEndedNamingTheSignal(t *testing.T) 
 
 // A private_key_command's stderr is quoted by providerkeys.go's rule: a word of the command of 10
 // characters or more (here a made-up secretsd key name, which can be the key itself pasted in its
-// place) stands as `[a word of the command]`, and a stderr that still holds part of one, or a PEM
-// block's first line, is not quoted at all; the live lines it writes to the daemon's stderr keep the
-// same rule a line at a time.
+// place), and a shorter word that holds a token's run in any case (8 hex digits, of either case),
+// stands as `[a word of the command]`, and a stderr that still holds part of a word of 10 or more,
+// or a PEM block's first line, is not quoted at all; the live lines it writes to the daemon's
+// stderr keep the same rule a line at a time.
 func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	const name = "madeUp_App_Key_Name_0123456789"
 	for _, tc := range []struct{ name, command, want string }{
@@ -1208,6 +1209,22 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	_, _ = pastedLines.Write([]byte("sh: 1: " + pasted + ": not found\n"))
 	if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
 		t.Fatalf("the live line = %q, want %q", live.String(), want)
+	}
+	// A key of fewer than 10 characters pasted in the command's place holds no run of 10 for the
+	// rule above to find, but a token's run all the same, in either case: the refusal and the live
+	// line show it as a word of the command too.
+	for _, short := range []string{"dead" + "beef", "Dead" + "Beef1"} {
+		body := strings.Replace(minimalFile, "private_key: implement-test-key", "private_key_command: "+short, 1)
+		_, err := Load(writeConfigFile(t, body), noEnv)
+		if err == nil || !strings.Contains(err.Error(), "[a word of the command]: not found") || strings.Contains(err.Error(), short) {
+			t.Fatalf("Load error = %v, want the shell's refusal with %s as a word of the command", err, short)
+		}
+		live.Reset()
+		shortLines := &keyCommandLines{out: &live, field: "github_apps.implement.private_key_command", words: keyCommandWords(short)}
+		_, _ = shortLines.Write([]byte("sh: 1: " + short + ": not found\n"))
+		if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
+			t.Fatalf("the live line of %s = %q, want %q", short, live.String(), want)
+		}
 	}
 }
 

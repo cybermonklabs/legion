@@ -732,15 +732,18 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 // keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
-// keyCommandWords are the words of command, the first included, of redact.HeldRun characters or
-// more, with any quote around them taken off, each shown as keyCommandWordShown: where an operator
-// names the secret the command reads (a secretsd key, a variable), where the key itself lands when
-// it is pasted into the command in its name's place, and the whole command when the key is pasted
-// in the command's place (`sh: 1: <key>: not found`).
+// keyCommandWords are the words of command, the first included, with any quote around them taken
+// off, each shown as keyCommandWordShown: every word of redact.HeldRun characters or more, and
+// every shorter word that holds a token's run in any case (tokenShapedInAnyCase, since a command
+// takes capitals), such as 8 hex digits, which a run of redact.HeldRun characters never finds.
+// Those are where an operator names the secret the command reads (a secretsd key, a variable),
+// where the key itself lands when it is pasted into the command in its name's place, and the
+// whole command when the key is pasted in the command's place (`sh: 1: <key>: not found`). A
+// shorter word is replaced wherever a copy of it stands but withholds no text (redact.Withheld).
 func keyCommandWords(command string) []redact.Word {
 	var words []redact.Word
 	for _, field := range strings.Fields(command) {
-		if word := strings.Trim(field, `'"`); len(word) >= redact.HeldRun {
+		if word := strings.Trim(field, `'"`); len(word) >= redact.HeldRun || tokenShapedInAnyCase(word) {
 			words = append(words, redact.Word{Text: word, Shown: keyCommandWordShown})
 		}
 	}

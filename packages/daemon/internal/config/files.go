@@ -225,14 +225,16 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 	return nil
 }
 
-// writeFailure is a failed write under the state directory: `<what> <path>: <err>` where the path
-// has a path's shape (pathShape), what being `create state directory` or `write`, and otherwise
-// unshaped, which says what failed without its path, and err's cause alone (osCause), since an os
-// error's own text repeats the path. The path holds the state directory, a path the operator
-// writes, and a variant's copy's path its experiment's and its own name.
+// writeFailure is a failed write under the state directory: `<what> <path>: <cause>` where the
+// path has a path's shape (pathShape), what being `create state directory` or `write`, and
+// otherwise unshaped, which says what failed without its path, and the cause. The cause is err's
+// alone (osCause) in both, since an os error's own text repeats a path: the path, or the
+// temporary file writeAtomically renames onto it, `.<base>.<N>`, whose N is random digits that
+// can hold a token's run. The path holds the state directory, a path the operator writes, and a
+// variant's copy's path its experiment's and its own name.
 func writeFailure(what, path, unshaped string, err error) error {
 	if pathShape(path) {
-		return fmt.Errorf("%s %s: %w", what, path, err)
+		return fmt.Errorf("%s %s: %w", what, path, osCause(err))
 	}
 	return fmt.Errorf("%s: %w", unshaped, osCause(err))
 }
