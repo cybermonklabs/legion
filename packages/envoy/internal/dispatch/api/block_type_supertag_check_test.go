@@ -520,8 +520,8 @@ func TestTheTupleArmReadsABlocksTypeFromItsNode(t *testing.T) {
 
 	// The first database is migrated and seeded, and its newest announcement that names another
 	// commit lists no typed_block_supertags: a fleet whose build before moves nothing. The step
-	// leaves both functions as the release before has them, so a row that says check leaves both
-	// pointers hidden.
+	// leaves both functions as the release before has them, so both pointers are listed while the
+	// requirement's row says requirement, and a row that says check leaves both hidden.
 	t.Run("a fleet that does not list the capability", func(t *testing.T) {
 		database := storetest.Open(t)
 		handler, _, deps := newTestServer(t, testServerOptions{store: database})
@@ -545,6 +545,10 @@ func TestTheTupleArmReadsABlocksTypeFromItsNode(t *testing.T) {
 					name, blockTypeSupertagCapability, blockTypeSupertagFunction(t, database, name))
 			}
 		}
+		// With the row as the seed wrote it both functions list both pointers, so the update of the
+		// one row is what hides them below.
+		blockTypeSupertagRequireListed(t, handler, database, issue, true,
+			"the pointer from %s to %s: %s answers it %s, want %[5]s: the functions read the row, which says requirement as the seed wrote it")
 		blockTypeSupertagSetRow(t, database, issue.requirement, "check")
 		blockTypeSupertagRequireListed(t, handler, database, issue, false,
 			"the pointer from %s to %s: %s answers it %s, want %[5]s: the functions read the row, which says check")
@@ -670,19 +674,29 @@ func TestTheTupleArmReadsABlocksTypeFromItsNode(t *testing.T) {
 	})
 
 	// The fourth database is like the third, but one check's node carries block. Once the step has
-	// ended, it has left both functions as they are, and the server log names that block.
+	// ended, it has left both functions as they are, each text as the boot found it, and the server
+	// log names that block.
 	t.Run("a database where one check's node carries block", func(t *testing.T) {
 		database := storetest.Open(t)
 		handler, _, deps := newTestServer(t, testServerOptions{store: database})
 		issue := blockTypeSupertagSeed(t, handler, database, deps, "TYPED")
 		blockTypeSupertagSetNode(t, database, issue.check, "block")
 		blockTypeSupertagAnnounce(t, database, []string{blockTypeSupertagCapability})
+		names := []string{"block_pointer_targets", "block_node_listed"}
+		before := make([]string, len(names))
+		for index, name := range names {
+			before[index] = blockTypeSupertagFunction(t, database, name)
+		}
 		process := blockTypeSupertagBoot(t, database.Pool.Config().ConnString())
 		blockTypeSupertagWaitStep(t, process)
 		boot := blockTypeSupertagStop(t, process)
-		for _, name := range []string{"block_pointer_targets", "block_node_listed"} {
+		for index, name := range names {
 			if !blockTypeSupertagReadsRow(t, database, name) {
 				t.Errorf("the boot step restated %s over a database where the node of %s carries block", name, issue.check)
+			}
+			if after := blockTypeSupertagFunction(t, database, name); after != before[index] {
+				t.Errorf("the boot step rewrote %s over a database where the node of %s carries block, want its text as the boot found it:\n%s\nwas:\n%s\nserver log:\n%s",
+					name, issue.check, after, before[index], boot)
 			}
 		}
 		if !strings.Contains(boot, issue.check) {
@@ -703,35 +717,206 @@ var blockTypeSupertagReadPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`[Ss]upertag\s*(?:==|!=)\s*(?:(?:refs\.)?BlockSupertag\b|"block")`),
 }
 
-// blockTypeSupertagScan is the symbols of the Go source named name that hold a read comparing a
-// supertag with block, as `<name>: <symbol> selects block nodes by the supertag block`. The symbol
-// is the function holding the read, or the package level where none does.
-func blockTypeSupertagScan(t *testing.T, name string, source []byte) []string {
+// blockTypeSupertagBindCompare is SQL text that compares a supertag with a bind parameter,
+// `supertag = $n` or `supertag = any($n…)`, the parameter's number its second group. Its first
+// group is the `set` or the comma before it where the text assigns a supertag, which no read does.
+var blockTypeSupertagBindCompare = regexp.MustCompile(`(?i)(\bset\s+|,\s*)?\b(?:\w+\.)?supertag\s*(?:=|<>|!=)\s*(?:any\s*\(\s*)?\$(\d+)\b`)
+
+// blockTypeSupertagSource is one Go file the scan reads: its name, its bytes, and its parse, nil
+// where the bytes do not parse, with the error.
+type blockTypeSupertagSource struct {
+	name   string
+	source []byte
+	fset   *token.FileSet
+	file   *ast.File
+	err    error
+}
+
+// blockTypeSupertagParse parses source, the Go file name.
+func blockTypeSupertagParse(name string, source []byte) blockTypeSupertagSource {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, name, source, parser.SkipObjectResolution)
+	return blockTypeSupertagSource{name: name, source: source, fset: fset, file: file, err: err}
+}
+
+// blockTypeSupertagSQLText is the SQL text expression builds out of string literals: a literal, a
+// sum of literals and other terms, or the name of a package-level constant or variable that
+// statements holds, each other term standing as one placeholder.
+func blockTypeSupertagSQLText(expression ast.Expr, statements map[string]string) string {
+	var text strings.Builder
+	var walk func(ast.Expr)
+	walk = func(expression ast.Expr) {
+		switch expression := expression.(type) {
+		case *ast.BasicLit:
+			if value, err := strconv.Unquote(expression.Value); expression.Kind == token.STRING && err == nil {
+				text.WriteString(value)
+				return
+			}
+		case *ast.BinaryExpr:
+			if expression.Op == token.ADD {
+				walk(expression.X)
+				walk(expression.Y)
+				return
+			}
+		case *ast.ParenExpr:
+			walk(expression.X)
+			return
+		case *ast.Ident:
+			if value, held := statements[expression.Name]; held {
+				text.WriteString(value)
+				return
+			}
+		}
+		text.WriteString(" ? ")
+	}
+	walk(expression)
+	return text.String()
+}
+
+// blockTypeSupertagStatements is the SQL text (blockTypeSupertagSQLText) of each package-level
+// constant and variable of files, the files of one package, by name: a statement a call passes by
+// its name.
+func blockTypeSupertagStatements(files []blockTypeSupertagSource) map[string]string {
+	statements := map[string]string{}
+	for _, file := range files {
+		if file.file == nil {
+			continue
+		}
+		for _, declaration := range file.file.Decls {
+			general, ok := declaration.(*ast.GenDecl)
+			if !ok || general.Tok != token.CONST && general.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range general.Specs {
+				value := spec.(*ast.ValueSpec)
+				for index, name := range value.Names {
+					if index < len(value.Values) {
+						statements[name.Name] = blockTypeSupertagSQLText(value.Values[index], nil)
+					}
+				}
+			}
+		}
+	}
+	return statements
+}
+
+// blockTypeSupertagNamesBlock is whether expression names the supertag block anywhere inside it:
+// refs.BlockSupertag, or the literal "block", as in a slice a parameter of `any` takes.
+func blockTypeSupertagNamesBlock(expression ast.Expr) bool {
+	named := false
+	ast.Inspect(expression, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.Ident:
+			named = named || node.Name == "BlockSupertag"
+		case *ast.BasicLit:
+			named = named || blockTypeSupertagIsLiteral(node)
+		}
+		return !named
+	})
+	return named
+}
+
+// blockTypeSupertagIsBlock is whether expression is refs.BlockSupertag itself.
+func blockTypeSupertagIsBlock(expression ast.Expr) bool {
+	switch expression := expression.(type) {
+	case *ast.Ident:
+		return expression.Name == "BlockSupertag"
+	case *ast.SelectorExpr:
+		return expression.Sel.Name == "BlockSupertag"
+	}
+	return false
+}
+
+// blockTypeSupertagIsLiteral is whether expression is the literal "block".
+func blockTypeSupertagIsLiteral(expression ast.Expr) bool {
+	literal, ok := expression.(*ast.BasicLit)
+	return ok && literal.Kind == token.STRING && literal.Value == `"block"`
+}
+
+// blockTypeSupertagNamesSupertag is whether expression is a supertag by its name: a name, a field,
+// an element or a call whose name holds "supertag".
+func blockTypeSupertagNamesSupertag(expression ast.Expr) bool {
+	switch expression := expression.(type) {
+	case *ast.Ident:
+		return strings.Contains(strings.ToLower(expression.Name), "supertag")
+	case *ast.SelectorExpr:
+		return strings.Contains(strings.ToLower(expression.Sel.Name), "supertag")
+	case *ast.IndexExpr:
+		return blockTypeSupertagNamesSupertag(expression.X)
+	case *ast.CallExpr:
+		return blockTypeSupertagNamesSupertag(expression.Fun)
+	case *ast.ParenExpr:
+		return blockTypeSupertagNamesSupertag(expression.X)
+	}
+	return false
+}
+
+// blockTypeSupertagScan is the symbols of file, a Go file of a package whose package-level
+// statements statements holds (blockTypeSupertagStatements), that hold a read comparing a supertag
+// with block, as `<name>: <symbol> selects block nodes by the supertag block`: a form of
+// blockTypeSupertagReadPatterns in its text; a call whose SQL text compares a supertag with a bind
+// parameter (blockTypeSupertagBindCompare) that the call passes refs.BlockSupertag or "block" in;
+// a Go comparison of refs.BlockSupertag with anything, on either side, or of "block" with a
+// supertag; and a case of refs.BlockSupertag, or a case of "block" in a switch over a supertag.
+// The symbol is the function holding the read, or the package level where none does.
+func blockTypeSupertagScan(t *testing.T, file blockTypeSupertagSource, statements map[string]string) []string {
 	t.Helper()
 	var offsets []int
 	for _, pattern := range blockTypeSupertagReadPatterns {
-		for _, found := range pattern.FindAllIndex(source, -1) {
+		for _, found := range pattern.FindAllIndex(file.source, -1) {
 			offsets = append(offsets, found[0])
 		}
 	}
-	if len(offsets) == 0 {
+	if file.err != nil {
+		if len(offsets) > 0 {
+			t.Fatalf("parse %s: %v", file.name, file.err)
+		}
 		return nil
 	}
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, name, source, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse %s: %v", name, err)
+	at := func(node ast.Node) { offsets = append(offsets, file.fset.Position(node.Pos()).Offset) }
+	ast.Inspect(file.file, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CallExpr:
+			for index, argument := range node.Args {
+				for _, compare := range blockTypeSupertagBindCompare.FindAllStringSubmatch(blockTypeSupertagSQLText(argument, statements), -1) {
+					number, err := strconv.Atoi(compare[2])
+					if compare[1] == "" && err == nil && index+number < len(node.Args) && blockTypeSupertagNamesBlock(node.Args[index+number]) {
+						at(node)
+					}
+				}
+			}
+		case *ast.BinaryExpr:
+			if (node.Op == token.EQL || node.Op == token.NEQ) &&
+				(blockTypeSupertagIsBlock(node.X) || blockTypeSupertagIsBlock(node.Y) ||
+					blockTypeSupertagIsLiteral(node.X) && blockTypeSupertagNamesSupertag(node.Y) ||
+					blockTypeSupertagIsLiteral(node.Y) && blockTypeSupertagNamesSupertag(node.X)) {
+				at(node)
+			}
+		case *ast.SwitchStmt:
+			for _, statement := range node.Body.List {
+				for _, expression := range statement.(*ast.CaseClause).List {
+					if blockTypeSupertagIsBlock(expression) ||
+						node.Tag != nil && blockTypeSupertagIsLiteral(expression) && blockTypeSupertagNamesSupertag(node.Tag) {
+						at(expression)
+					}
+				}
+			}
+		}
+		return true
+	})
+	if len(offsets) == 0 {
+		return nil
 	}
 	var found []string
 	for _, offset := range offsets {
 		symbol := "(package level)"
-		for _, declaration := range file.Decls {
+		for _, declaration := range file.file.Decls {
 			if function, ok := declaration.(*ast.FuncDecl); ok &&
-				fset.Position(function.Pos()).Offset <= offset && offset < fset.Position(function.End()).Offset {
+				file.fset.Position(function.Pos()).Offset <= offset && offset < file.fset.Position(function.End()).Offset {
 				symbol = function.Name.Name
 			}
 		}
-		found = append(found, fmt.Sprintf("%s: %s selects block nodes by the supertag block", name, symbol))
+		found = append(found, fmt.Sprintf("%s: %s selects block nodes by the supertag block", file.name, symbol))
 	}
 	slices.Sort(found)
 	return slices.Compact(found)
@@ -741,10 +926,12 @@ func blockTypeSupertagScan(t *testing.T, name string, source []byte) []string {
 // block (R26 of the issue-tree spec): every read that finds block nodes selects them by their kind,
 // refs.BlockNodeKind. It scans the Go source of internal/dispatch for a read that compares a
 // supertag with block, through refs.BlockSupertag or the literal, and finds none; the same scan
-// over a copy of one file with such a read planted finds it, and both readings go into the log.
+// over a copy of one file with such a read planted finds it, and a copy with a read of each form
+// that names block in no SQL text - the supertag passed as a bind parameter, compared on the right,
+// and a case - finds each, and every reading goes into the log.
 func blockTypeSupertagRequireNoBlockRead(t *testing.T) {
-	var found []string
-	scanned := 0
+	packages := map[string][]blockTypeSupertagSource{}
+	var directories []string
 	if err := filepath.WalkDir("..", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -756,11 +943,24 @@ func blockTypeSupertagRequireNoBlockRead(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		scanned++
-		found = append(found, blockTypeSupertagScan(t, strings.TrimPrefix(filepath.ToSlash(path), "../"), source)...)
+		directory := filepath.Dir(path)
+		if _, held := packages[directory]; !held {
+			directories = append(directories, directory)
+		}
+		packages[directory] = append(packages[directory], blockTypeSupertagParse(strings.TrimPrefix(filepath.ToSlash(path), "../"), source))
 		return nil
 	}); err != nil {
 		t.Fatalf("walk internal/dispatch: %v", err)
+	}
+	var found []string
+	scanned := 0
+	for _, directory := range directories {
+		files := packages[directory]
+		statements := blockTypeSupertagStatements(files)
+		for _, file := range files {
+			scanned++
+			found = append(found, blockTypeSupertagScan(t, file, statements)...)
+		}
 	}
 	t.Logf("the scan read %d non-test files of internal/dispatch and found %d reads that select block nodes by the supertag block", scanned, len(found))
 	for _, finding := range found {
@@ -773,9 +973,25 @@ func blockTypeSupertagRequireNoBlockRead(t *testing.T) {
 	}
 	planted := append(slices.Clone(source), []byte("\n// plantedBlockRead selects block nodes by the supertag block.\n"+
 		"func plantedBlockRead() string {\n\treturn \"select id from graph_nodes where kind = 'x' and supertag = '\" + BlockSupertag + \"'\"\n}\n")...)
-	reading := blockTypeSupertagScan(t, "refs/block_nodes.go", planted)
+	reading := blockTypeSupertagScan(t, blockTypeSupertagParse("refs/block_nodes.go", planted), nil)
 	t.Logf("the scan over a copy of refs/block_nodes.go with a read planted finds: %v", reading)
 	if !slices.Contains(reading, "refs/block_nodes.go: plantedBlockRead selects block nodes by the supertag block") {
 		t.Errorf("the scan finds no read in a copy of refs/block_nodes.go with one planted: %v", reading)
+	}
+
+	forms := append(slices.Clone(source), []byte("\n// plantedBoundRead selects block nodes by the supertag block, passed as a bind parameter.\n"+
+		"func plantedBoundRead(ctx context.Context, q Queryer) (pgx.Rows, error) {\n"+
+		"\treturn q.Query(ctx, `select id from graph_nodes where kind = $1 and supertag = $2`, BlockNodeKind, BlockSupertag)\n}\n"+
+		"\n// plantedReversedRead keeps the nodes whose supertag is block.\n"+
+		"func plantedReversedRead(nodes []graphstore.Node) (kept []graphstore.Node) {\n"+
+		"\tfor _, node := range nodes {\n\t\tif BlockSupertag == node.Supertag {\n\t\t\tkept = append(kept, node)\n\t\t}\n\t}\n\treturn kept\n}\n"+
+		"\n// plantedCaseRead says whether the node's supertag is block.\n"+
+		"func plantedCaseRead(node graphstore.Node) bool {\n\tswitch node.Supertag {\n\tcase BlockSupertag:\n\t\treturn true\n\t}\n\treturn false\n}\n")...)
+	reading = blockTypeSupertagScan(t, blockTypeSupertagParse("refs/block_nodes.go", forms), nil)
+	t.Logf("the scan over a copy of refs/block_nodes.go with a bound, a reversed and a case read planted finds: %v", reading)
+	for _, symbol := range []string{"plantedBoundRead", "plantedReversedRead", "plantedCaseRead"} {
+		if want := "refs/block_nodes.go: " + symbol + " selects block nodes by the supertag block"; !slices.Contains(reading, want) {
+			t.Errorf("the scan finds no read %s in a copy of refs/block_nodes.go with it planted: %v", symbol, reading)
+		}
 	}
 }

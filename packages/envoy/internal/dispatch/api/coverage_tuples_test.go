@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,7 +165,9 @@ func TestTheCoverageAndResultsReadsAnswerFromTheTuples(t *testing.T) {
 // requirement but the parent's that the child's check serves. The child is still a view of the
 // parent, and a requirement written on it through
 // POST /api/v1/artifacts/{id}/edits after the paste is still refused, since the pasted requirement
-// does not end the view. The parent's coverage names no such gap.
+// does not end the view. The parent's coverage names no such gap, and the parent's record holds no
+// node of the child: the record of the parent's verification query names none, while the record of
+// the child's own verification query holds the child's check.
 func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
@@ -176,15 +179,15 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 		t.Fatalf("before the paste the tree read of %s answers view_of %v, want %s", child.Key, read.ViewOf, parent.Key)
 	}
 
-	const block = "pr1"
-	pasteRequirement(t, handler, documents, child, block, "The pasted work.")
+	const block, words = "pr1", "The pasted work."
+	pasteRequirement(t, handler, documents, child, block, words)
 	if !requirementIndexed(t, database, child.Key, block) {
 		t.Fatalf("the block index did not state the pasted requirement %s of %s after its settlement", block, child.Key)
 	}
 
 	read := treeRead(t, handler, child.Key, "", "alice", false)
 	if node, held := blockNodeOf(read, block); !held || node.Supertag != requirementBlockType || node.Issue != "" ||
-		node.Parent == nil || node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != child.Key {
+		node.Parent == nil || node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != child.Key || !strings.Contains(node.Text, words) {
 		typ := "no node"
 		if held {
 			typ = node.Supertag
@@ -196,10 +199,12 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 			} else {
 				typ += " under " + node.Parent.Kind + ":" + node.Parent.ID
 			}
+			typ += " holding the text " + strconv.Quote(node.Text)
 		}
 		t.Errorf("the tree read of %s answers the pasted block %s as %s, want requirement", child.Key, block, typ)
 	}
-	line := block + " " + viewRequirementReason
+	// The line as the words give it, written out, so a reworded gap fails here.
+	line := block + " is a requirement on a view"
 	coverage := readCoverage(t, handler, child.Key)
 	if !slices.Contains(coverage.Gaps, line) {
 		t.Errorf("the coverage of %s holds no gap for the pasted requirement %s: %q", child.Key, block, coverage.Gaps)
@@ -227,5 +232,41 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 		if strings.Contains(gap, viewRequirementReason) {
 			t.Errorf("the coverage of %s, which is no view, names the gap %q", parent.Key, gap)
 		}
+	}
+
+	// The parent's record holds no node of the child: the walk a record is built from enters no
+	// issue under the issue (docs.WalkIssueTree). The record of the child's own verification query
+	// holds its check c1, which serves the parent's r1, so the read finds checks; the record of the
+	// parent's verification query names no node of the child, c1 among them.
+	ctx := context.Background()
+	childRecord, err := docs.ReadQueryRecord(ctx, database.Pool, child.Key, graphstore.QueryVerification, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the verification record of %s: %v", child.Key, err)
+	}
+	check := ""
+	for _, node := range childRecord.Nodes {
+		if node.Kind == refs.BlockNodeKind && strings.HasSuffix(node.ID, "#c1") {
+			check = node.Address()
+		}
+	}
+	if check == "" {
+		t.Fatalf("the verification record of %s holds no node of its check c1: %+v", child.Key, childRecord.Nodes)
+	}
+	parentRecord, err := docs.ReadQueryRecord(ctx, database.Pool, parent.Key, graphstore.QueryVerification, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the verification record of %s: %v", parent.Key, err)
+	}
+	held := make([]string, len(parentRecord.Nodes))
+	for index, node := range parentRecord.Nodes {
+		held[index] = node.Address()
+	}
+	t.Logf("the verification record of %s holds the nodes %v; that of %s holds its check %s", parent.Key, held, child.Key, check)
+	for _, address := range held {
+		if strings.Contains(address, ":"+child.Key+"/") {
+			t.Errorf("the verification record of %s holds the node %s of its child %s (its nodes %v), want no node of the child", parent.Key, address, child.Key, held)
+		}
+	}
+	if strings.Contains(string(parentRecord.Record), check) {
+		t.Errorf("the verification record of %s names %s, the check of its child %s, want no node of the child", parent.Key, check, child.Key)
 	}
 }
