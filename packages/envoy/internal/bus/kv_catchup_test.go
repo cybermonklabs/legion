@@ -34,22 +34,6 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 	return conn, js
 }
 
-// clockedMemberJetStream connects to member zero with a bus client so the start runs its hang
-// guard and read limits on fake. The client closes when the row ends.
-func clockedMemberJetStream(t *testing.T, cluster *testnats.Cluster, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext) {
-	t.Helper()
-	client, err := Connect([]string{cluster.Servers[0].URL()}, WithName(t.Name()), WithClock(fake))
-	if err != nil {
-		t.Fatalf("connect to member %s: %v", cluster.Name(0), err)
-	}
-	t.Cleanup(func() { closeClient(t, client) })
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
-	if err != nil {
-		t.Fatalf("open JetStream on member %s: %v", cluster.Name(0), err)
-	}
-	return client.Conn, js
-}
-
 // behindMember is a JetStream context on a real cluster that answers as a member which has not
 // applied a create of the bucket yet, for its first misses reads of the bucket's stream, and
 // reaches the cluster for everything else:
@@ -188,7 +172,7 @@ func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) 
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	fake := clocktest.New(time.Unix(0, 0))
-	conn, js := clockedMemberJetStream(t, cluster, fake)
+	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	member := &behindMember{JetStreamContext: js}
 	ended := errorOf(func() error {
 		_, err := EnsureKeyValue(t.Context(), conn, member, &nats.KeyValueConfig{
@@ -393,7 +377,7 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	fake := clocktest.New(time.Unix(0, 0))
-	conn, js := clockedMemberJetStream(t, cluster, fake)
+	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
@@ -407,8 +391,7 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 		return err
 	})
 	testwait.Receive(t, "the start to read a copy as behind", lagged)
-	fake.AwaitArmedAt(t, "the start's hang guard", start.Add(guard))
-	fake.Advance(guard)
+	moveTo(t, fake, start.Add(guard), "the start's hang guard")
 	err := testwait.Receive(t, "the raise to end at the hang guard", ended)
 	if !errors.Is(err, errHangGuard) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the error = %v, want the start's hang guard, with context.DeadlineExceeded", err)

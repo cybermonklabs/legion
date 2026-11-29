@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,17 @@ func lookupOf(values map[string]string) func(string) (string, bool) {
 		value, set := values[name]
 		return value, set
 	}
+}
+
+// missingLines holds the lines a poll did not find. The wait prints them and the log only if it
+// gives up.
+type missingLines struct {
+	absent [][2]string
+	logs   *capturedLogs
+}
+
+func (m missingLines) String() string {
+	return fmt.Sprintf("missing lines %q; log:\n%s", m.absent, m.logs)
 }
 
 // TestTheBusCredentialPrintsNoSeedOrToken: the bus prints no part of the NATS credential its
@@ -365,28 +377,20 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		t.Cleanup(func() { refusalClock.Advance(time.Second) })
 
 		logs := captureLogs()
-		logged := func(name, message string) bool {
-			for _, record := range logs.records(t) {
-				if record["name"] == name && record["msg"] == message {
-					return true
-				}
-			}
-			return false
-		}
 		// requireLogged waits for every named line and reports the missing lines and log on failure.
 		requireLogged := func(what string, lines ...[2]string) {
 			t.Helper()
-			testwait.Until(t, what, func() (string, bool) {
+			testwait.Until(t, what, func() (missingLines, bool) {
+				records := logs.records(t)
 				var absent [][2]string
 				for _, line := range lines {
-					if !logged(line[0], line[1]) {
+					if !slices.ContainsFunc(records, func(record map[string]any) bool {
+						return record["name"] == line[0] && record["msg"] == line[1]
+					}) {
 						absent = append(absent, line)
 					}
 				}
-				if len(absent) == 0 {
-					return "", true
-				}
-				return fmt.Sprintf("missing lines %q; log:\n%s", absent, logs), false
+				return missingLines{absent: absent, logs: logs}, len(absent) == 0
 			})
 		}
 		withUser := func(t *testing.T, raw, user string) string {

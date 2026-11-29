@@ -16,12 +16,13 @@ import (
 // matches by code, proves nothing about a replicated bucket.
 var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
-// leadingMember waits for the stream's copies to settle and returns the member that leads it.
-// The tests connect there so writes reach the leader even when the routes are frozen. Moving
-// the leader instead can leave a StreamInfo request unanswered until its ten-second wait ends.
-func leadingMember(t *testing.T, cluster *testnats.Cluster, stream string) int {
+// leadingMember uses js to wait for the stream's copies to settle and returns the member that
+// leads it. The tests write through that member so writes reach the leader even when the routes
+// are frozen. Moving the leader instead can leave a StreamInfo request unanswered until its
+// ten-second wait ends.
+func leadingMember(t *testing.T, cluster *testnats.Cluster, js nats.JetStreamContext, stream string) int {
 	t.Helper()
-	info := testnats.AwaitSettledStream(t, cluster.JetStream(t), stream)
+	info := testnats.AwaitSettledStream(t, js, stream)
 	leader := cluster.Member(info.Cluster.Leader)
 	if leader < 0 {
 		t.Fatalf("stream %s is led by %q, which is not a cluster member", stream, info.Cluster.Leader)
@@ -45,8 +46,9 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	leader := leadingMember(t, cluster, "KV_"+bucket)
-	conn, _ = memberJetStream(t, cluster, leader)
+	if leader := leadingMember(t, cluster, js, "KV_"+bucket); leader != 0 {
+		conn, _ = memberJetStream(t, cluster, leader)
+	}
 	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the bucket: %v", err)
@@ -147,8 +149,9 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if _, err := js.UpdateStream(&undirected); err != nil {
 		t.Fatalf("take direct gets off the bucket's stream: %v", err)
 	}
-	leader := leadingMember(t, cluster, "KV_"+bucket)
-	conn, _ = memberJetStream(t, cluster, leader)
+	if leader := leadingMember(t, cluster, js, "KV_"+bucket); leader != 0 {
+		conn, _ = memberJetStream(t, cluster, leader)
+	}
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -220,7 +223,7 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	if leader := leadingMember(t, cluster, Stream); leader != 0 {
+	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
 		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, WithReplicas(3))
 		if err != nil {
 			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)

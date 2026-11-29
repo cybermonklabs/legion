@@ -29,12 +29,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, testInboxPrefix+".>"), []string{"-js"}, false)
-	lookup := func(name string) (string, bool) {
-		if name == "NATS_NKEY_SEED" {
-			return seed, true
-		}
-		return "", false
-	}
+	lookup := testnats.SeedOnly(seed)
 	// ask waits for JetStream's account info on the connection's reply inbox.
 	ask := func(ctx context.Context, conn *nats.Conn) error {
 		_, err := conn.RequestWithContext(ctx, "$JS.API.INFO", nil)

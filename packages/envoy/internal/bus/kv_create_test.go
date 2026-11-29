@@ -95,9 +95,7 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 				t.Fatalf("publish the marker after the creates: %v", err)
 			}
 			ctx := testwait.Context(t)
-			if _, err := markers.NextMsgWithContext(ctx); err != nil {
-				t.Fatalf("wait for the marker after the creates: %v", err)
-			}
+			nextRequest(t, ctx, markers, "the marker after the creates")
 
 			if natsFirst == nil {
 				// The stream is there, so both later creates are answered "stream name already in

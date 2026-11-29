@@ -21,32 +21,30 @@ import (
 // before then, and reads again at renewal. Its next poll is armed only after that read.
 func TestWithClockSetsTheServiceKeepersClock(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
 	for _, row := range []struct {
 		name    string
 		options []ServiceOption
-		want    clock.Clock
 	}{
-		{name: "without the option", want: clock.Real()},
-		{name: "with nil", options: []ServiceOption{WithClock(nil)}, want: clock.Real()},
-		{name: "with a fake", options: []ServiceOption{WithClock(fake)}, want: fake},
+		{name: "without the option"},
+		{name: "with nil", options: []ServiceOption{WithClock(nil)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if row.want == fake {
-				checkServiceRenewalOnClock(t, fake, row.options)
-				return
-			}
 			_, keeper := Service(nil, row.options...)
-			require.Equal(t, row.want, keeper.(*serviceCredential).clock)
+			require.Equal(t, clock.Real(), keeper.(*serviceCredential).clock)
 		})
 	}
+	t.Run("with a fake", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
+		checkServiceRenewalOnClock(t, fake)
+	})
 }
 
 // checkServiceRenewalOnClock connects to a server that requires the token as its password. The
 // server checks the CONNECT, not the expiry, so the fake can stand far from wall time. The reader
 // keeps answering the same token, making the keeper arm a poll once its first renewal read ends.
-func checkServiceRenewalOnClock(t *testing.T, fake *clocktest.Fake, options []ServiceOption) {
+func checkServiceRenewalOnClock(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	expiry := fake.Now().Add(time.Hour)
 	payload := fmt.Sprintf(`{"exp":%d}`, expiry.Unix())
@@ -56,7 +54,7 @@ func checkServiceRenewalOnClock(t *testing.T, fake *clocktest.Fake, options []Se
 	option, keeper := Service(serviceClockReader(func() (string, error) {
 		reads.Add(1)
 		return token, nil
-	}), options...)
+	}), WithClock(fake))
 	require.Same(t, fake, keeper.(*serviceCredential).clock)
 
 	ctx := testnats.Context(t)
