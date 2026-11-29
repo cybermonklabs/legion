@@ -25,7 +25,7 @@ The same migration creates `eval_rebuild_range_figures` and `eval_rebuild_day_fi
 The window reads read two of the refresher's tables: `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`, `BuiltSettingsIn`).
 
 Its writers are the seed, the day-row refresher and the boot's rename pass.
-`Store.WriteReadings` and `Store.Register` have no caller outside the package's tests: no route of this build writes a reading or a registration.
+`Store.WriteReadings` and `Store.Register` have no caller outside tests: no route of this build writes a reading or a registration.
 `Store.WriteReadings` (`readings.go`) stores one batch of readings in one transaction, registers a slug no eval holds as a logged eval, and keeps a logged eval's day rows in the same transaction, the zero rows its readings leave owed among them, and deletes a row a correction leaves with no value (`days.go`: `writeDays`, `writeLoggedZeros`, `dropEmptiedRows`).
 `Store.Register` (`register.go`) writes the next version of a definition and of the series it names, copying forward every field it leaves out, and refuses a field of a computed eval's computation (`computationField`).
 The seed writes the catalogue into a project (`seed.go`): in the transaction that creates the project (`api/projects.go`'s `createProject`, through `Store.EnsureTx`), and on the refresher's passes, the first pass of each process seeding every project (`Store.Ensure`, `UnseededProjects`).

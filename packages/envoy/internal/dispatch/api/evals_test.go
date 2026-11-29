@@ -79,16 +79,11 @@ func readingRows(t *testing.T, rows []any) []json.RawMessage {
 	return encoded
 }
 
-// currentEvals is the page of project's current evals (evals.CurrentIn, read in one snapshot),
-// every eval of the project in one page.
+// currentEvals is the page of project's current evals (evals.Store.Current, one snapshot), every
+// eval of the project in one page.
 func currentEvals(t *testing.T, database *store.Store, deps Deps, project string) evals.Page[evals.Entry] {
 	t.Helper()
-	tx, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).BeginSnapshot(t.Context())
-	if err != nil {
-		t.Fatalf("begin the read of the evals of %s: %v", project, err)
-	}
-	defer tx.Rollback(t.Context())
-	page, err := evals.CurrentIn(t.Context(), tx, []string{project}, "", evalPageMax, 0)
+	page, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).Current(t.Context(), []string{project}, "", evalPageMax, 0)
 	if err != nil {
 		t.Fatalf("read the evals of %s: %v", project, err)
 	}

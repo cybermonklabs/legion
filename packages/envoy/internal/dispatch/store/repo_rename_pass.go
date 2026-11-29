@@ -231,12 +231,13 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 		}
 		keep(keys...)
 	}
-	// Lock every pair's rows before the first write. A trigger for an earlier pair must not
-	// take the change log's lock ahead of a later pair's rows.
+	// Lock every pair's rows before the first write. A trigger for an earlier pair must not take
+	// the change log's lock ahead of a later pair's rows, and the eval line takes the published
+	// defaults of every pair in one key order, as a refresher's publish takes them.
 	if line.lockRows != nil {
 		for _, statement := range line.lockRows(renames) {
 			if _, err := tx.Exec(ctx, statement, args()...); err != nil {
-				return 0, 0, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
+				return 0, 0, fmt.Errorf("lock the line's rows before rewriting them: %w", err)
 			}
 		}
 	}
@@ -424,7 +425,9 @@ type repoRenameLine struct {
 	// under an old name after the line's locks stays there for the next pass, and no statement of
 	// the line waits on it.
 	hold func([]repoRename) string
-	// lockRows names the rows a delivery line writes, in the order intake takes them, after hold.
+	// lockRows names the rows a line writes, over every pair at once, locked after hold and before
+	// the line's first write: a delivery line's in the order intake takes them, and the eval line's
+	// published defaults in the byte order of their keys (lockRenamedDefaults).
 	lockRows func([]repoRename) []string
 	// copies, where a line has it, is the statement that writes the line's rows under their new
 	// key, over every pair at once (repoRenameCopies). It runs after lockRows and before the
@@ -685,19 +688,17 @@ func ownerCollisions(r repoRename, table, owner string, keys ...string) repoRena
 	}
 }
 
-// lockRenamedDefaults locks the published defaults (eval_days_defaults) that hold the old name,
-// in the byte order of their keys, before the line writes them: the order the eval tables' lock
-// order gives the defaults (evals/defaults.go) and evals.publishDefaults takes every published
-// row in. A refresher of another process that publishes a move beside the pass then waits for the
-// line, or the line for it, and the two never wait on each other in a cycle, however many
-// projects publish the old name. The write after it counts the rows it locks.
-func lockRenamedDefaults(r repoRename) repoRenameStep {
-	named := r.named("repo")
-	return repoRenameStep{
-		table: "eval_days_defaults",
-		where: named,
-		sql:   `select project_key from eval_days_defaults where ` + named + ` order by project_key collate "C" for update`,
-	}
+// lockRenamedDefaults locks the published defaults (eval_days_defaults) that hold any pair's old
+// name, all in one statement and in the byte order of their keys, before the line writes any of
+// them: the order the eval tables' lock order gives the defaults (evals/defaults.go) and
+// evals.publishDefaults takes every published row in. A refresher of another process that
+// publishes a move beside the pass then waits for the line, or the line for it, and the two never
+// wait on each other in a cycle, however many projects publish an old name and however many pairs
+// the pass renames. The line holds eval_days' own lock already, so no writer of the day rows,
+// owner keys or members it writes after this holds a row of them while it waits here.
+func lockRenamedDefaults(renames []repoRename) string {
+	named := anyRepoRename(renames, func(r repoRename) string { return r.named("repo") })
+	return `select project_key from eval_days_defaults where ` + named + ` order by project_key collate "C" for update`
 }
 
 // citedNamed is true where a delivery pull request cites an issue URL that names the old name.
@@ -764,10 +765,11 @@ var repoRenameLines = []repoRenameLine{
 	// the refresher sees no move of a default. A project's own Legion rows of an issue whose chain
 	// names no repository are stored under legionfacts.DefaultRepo (':default'), never under a
 	// name, and a read folds them into the cut of the default the project publishes, so no row of
-	// them moves and they read under the new name once the line commits. The line locks the default
-	// rows it moves before it writes them, in the byte order of their keys, as the eval tables' lock
-	// order has them and evals.publishDefaults takes them (lockRenamedDefaults), so a refresher of
-	// another process publishing beside it waits rather than deadlocks.
+	// them moves and they read under the new name once the line commits. Before its first write
+	// the line locks the default rows of every pair's old name in one statement, in the byte order
+	// of their keys, as the eval tables' lock order has them and evals.publishDefaults takes them
+	// (lockRenamedDefaults, lockRows), so a refresher of another process publishing beside it waits
+	// rather than deadlocks, however many pairs the pass renames.
 	{
 		fields: "eval_days.project_key, eval_day_members.project_key, eval_days_owed.project_key, eval_day_owners.owner, eval_days_defaults.repo",
 		lock:   `lock table eval_days in share row exclusive mode`,
@@ -796,8 +798,10 @@ var repoRenameLines = []repoRenameLine{
 					sql: `delete from eval_day_owners d where ` + ownerNamed(r, "d.owner") + `
 						and exists (select 1 from eval_day_owners t where t.owner = ` + ownerRenamed(r, "d.owner") + `)`,
 				},
-				lockRenamedDefaults(r),
 				nameWrite(r, "eval_days_defaults", "repo"))
+		},
+		lockRows: func(renames []repoRename) []string {
+			return []string{lockRenamedDefaults(renames)}
 		},
 	},
 	nameLine("check_results", "commit_repo"),

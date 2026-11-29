@@ -45,7 +45,11 @@ import (
 //     one pass at a time, and the rename pass, behind eval_days' lock, write them.
 //  5. eval_days_defaults, in the byte order of its keys, each row a transaction moves locked before
 //     it writes any: publishDefaults locks every published row (readPublishedDefaults), and the
-//     rename pass those of the old name (store's lockRenamedDefaults).
+//     rename pass those of every pair's old name in one statement (store's lockRenamedDefaults).
+//     The pass takes them right after eval_days' own lock, ahead of its owner and member writes:
+//     behind that lock no writer of day rows holds a row of steps 3 or 4, and a rebuild's stage,
+//     which writes owner rows with no day row, takes no default, so neither waits on the pass in a
+//     cycle.
 
 // defaultsMove is what a page publishes of the projects' default repositories (syncDefaults):
 // every project's default repository as it stands (live, by project), the projects whose published

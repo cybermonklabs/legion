@@ -719,26 +719,72 @@ const renamedDefaultsSeed = `
 // name for both. Red where the line locks the rows in the table's own order, which meets BRAVO's
 // first: it then waits for BRAVO's holding no lock of ALPHA's, the other way round from the
 // commit, and the two deadlock where the commit holds ALPHA's and waits for BRAVO's while the line
-// holds BRAVO's and waits for ALPHA's.
+// holds BRAVO's and waits for ALPHA's. The line takes the lock before its first write
+// (lockRenamedDefaults), so it waits under the pass's lock timeout, which the test's few
+// statements stay well inside.
 func TestTheRenamePassLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedDefaultsSeed)
-	holdTheEvalLine(t, store, "delete", "eval_day_owners", false)
+	expectDefaultsLockedInKeyOrder(t, store, pairs, "BRAVO", "ALPHA")
+	const query = `select string_agg(project_key || '=' || repo, ' ' order by project_key) from eval_days_defaults`
+	if got, want := readText(t, store, query), "ALPHA=cybermonklabs/legion BRAVO=cybermonklabs/legion"; got != want {
+		t.Errorf("%s\n= %s\nwant %s", query, got, want)
+	}
+}
+
+// renamedDefaultsOfTwoPairsSeed holds two rename pairs, acme/aaa to acme/new-aaa and acme/bbb to
+// acme/new-bbb, and two projects that publish one old name each: ZULU acme/aaa, the old name of
+// the first pair, and ALPHA acme/bbb, the old name of the second.
+const renamedDefaultsOfTwoPairsSeed = `
+	insert into projects (key, name, default_assignee, default_repo) values
+		('ALPHA', 'Alpha', 'alice', 'acme/bbb'),
+		('ZULU', 'Zulu', 'alice', 'acme/aaa');
+	insert into repo_projects (repo, project, created_by, renamed_to) values
+		('acme/aaa', 'ZULU', '{"kind":"user","id":"alice"}', 'acme/new-aaa'),
+		('acme/bbb', 'ALPHA', '{"kind":"user","id":"alice"}', 'acme/new-bbb');
+	insert into eval_days_defaults (project_key, repo) values ('ZULU', 'acme/aaa'), ('ALPHA', 'acme/bbb');
+`
+
+// The line locks the published defaults of every pair in one key order, not pair by pair. Over
+// renamedDefaultsOfTwoPairsSeed, a transaction holds ZULU's published default, as a refresher's
+// commit of a move would after it locked ALPHA's, and the pass runs: its line waits for ZULU's row
+// holding ALPHA's, and, once let on, publishes both new names. Red where the line locks each
+// pair's rows in the pair's own steps: the first pair's step then waits for ZULU's row holding no
+// lock of ALPHA's, which the second pair's step locks only after it, and the commit that holds
+// ALPHA's and waits for ZULU's deadlocks with it.
+func TestTheRenamePassLocksThePublishedDefaultsOfEveryPairInOneKeyOrder(t *testing.T) {
+	t.Parallel()
+	store, pairs := openRenamedRepositoriesStore(t, renamedDefaultsOfTwoPairsSeed)
+	if len(pairs) != 2 || pairs[0].From != "acme/aaa" {
+		t.Fatalf("the pairs = %+v, want acme/aaa's first and acme/bbb's second", pairs)
+	}
+	expectDefaultsLockedInKeyOrder(t, store, pairs, "ZULU", "ALPHA")
+	const query = `select string_agg(project_key || '=' || repo, ' ' order by project_key) from eval_days_defaults`
+	if got, want := readText(t, store, query), "ALPHA=acme/new-bbb ZULU=acme/new-aaa"; got != want {
+		t.Errorf("%s\n= %s\nwant %s", query, got, want)
+	}
+}
+
+// expectDefaultsLockedInKeyOrder holds held's published default and runs the pass over pairs: the
+// pass must wait for held's row while it holds earlier's, which a lock that takes them in key
+// order holds by then, and, once the hold is let go, end with no failure and nothing left.
+func expectDefaultsLockedInKeyOrder(t *testing.T, store *Store, pairs []RepoRename, held, earlier string) {
+	t.Helper()
+	ctx := context.Background()
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the hold of BRAVO's published default: %v", err)
+		t.Fatalf("begin the hold of %s's published default: %v", held, err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `select from eval_days_defaults where project_key = 'BRAVO' for update`); err != nil {
-		t.Fatalf("hold BRAVO's published default: %v", err)
+	if _, err := holder.Exec(ctx, `select from eval_days_defaults where project_key = $1 for update`, held); err != nil {
+		t.Fatalf("hold %s's published default: %v", held, err)
 	}
 	passed := make(chan RepoRenamePass, 1)
 	go func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) }()
-	testwait.Until(t, "the pass to wait for BRAVO's published default", func() (bool, bool) {
+	testwait.Until(t, "the pass to wait for "+held+"'s published default", func() (bool, bool) {
 		select {
 		case pass := <-passed:
-			t.Fatalf("the pass answered %+v while BRAVO's published default was held, want it to wait for it", pass)
+			t.Fatalf("the pass answered %+v while %s's published default was held, want it to wait for it", pass, held)
 		default:
 		}
 		var waiting bool
@@ -749,22 +795,18 @@ func TestTheRenamePassLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.
 	})
 	probe, err := store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the probe of ALPHA's published default: %v", err)
+		t.Fatalf("begin the probe of %s's published default: %v", earlier, err)
 	}
-	_, err = probe.Exec(ctx, `select from eval_days_defaults where project_key = 'ALPHA' for update nowait`)
+	_, err = probe.Exec(ctx, `select from eval_days_defaults where project_key = $1 for update nowait`, earlier)
 	_ = probe.Rollback(ctx)
 	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-		t.Errorf("while the line waited for BRAVO's published default, a lock of ALPHA's answered %v; want SQLSTATE 55P03, the line holding it", err)
+		t.Errorf("while the line waited for %s's published default, a lock of %s's answered %v; want SQLSTATE 55P03, the line holding it", held, earlier, err)
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the line on: %v", err)
 	}
 	if pass := testwait.Receive(t, "the rename pass", passed); pass.Failures != 0 || pass.Left != noneLeft {
 		t.Errorf("the pass = %+v (%v), want no failure and nothing left", pass, pass.Err())
-	}
-	const query = `select string_agg(project_key || '=' || repo, ' ' order by project_key) from eval_days_defaults`
-	if got, want := readText(t, store, query), "ALPHA=cybermonklabs/legion BRAVO=cybermonklabs/legion"; got != want {
-		t.Errorf("%s\n= %s\nwant %s", query, got, want)
 	}
 }
 
