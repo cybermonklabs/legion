@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -745,23 +744,6 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 	for _, token := range pasted {
 		if bytes.Contains(bytes.ToLower(encoded), []byte(strings.ToLower(token))) {
 			t.Errorf("the settings hold the variable pasted from a token: %s", encoded)
-		}
-	}
-}
-
-// The settings show no made-up access key id pasted where omp_launch_prefix's program goes, one
-// whose base32 suffix holds no digit included, bare or as a path's last part: it has no command's
-// shape (redact.TokenShaped), so it is omplaunch.ProgramNotShown. The id is joined so that no
-// scanner of this file reads one.
-func TestSettingsShowNoAccessKeyIdWhereTheLaunchProgramGoes(t *testing.T) {
-	for _, pasted := range []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"} {
-		for _, program := range []string{pasted, "/opt/bin/" + pasted} {
-			cfg := minimalSettingsConfig(t)
-			cfg.OmpLaunchPrefix = []string{program, "--flag"}
-			settings := SettingsOf(cfg)
-			if want := []string{omplaunch.ProgramNotShown, "(1 argument, not shown)"}; !slices.Equal(settings.OmpLaunchPrefix, want) {
-				t.Errorf("omp_launch_prefix of %d characters = %q, want %q", len(program), settings.OmpLaunchPrefix, want)
-			}
 		}
 	}
 }

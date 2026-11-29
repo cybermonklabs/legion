@@ -11,9 +11,6 @@ body: |-
     The settings answer lists it as `provider_keys entry <n>`. The pod checks name it
     `a variable that holds a token's run`, and the image probe and the pod events
     `a provider_keys variable that holds a token's run`. An ordinary variable is named as before.
-    The same rule now decides which unknown configuration key is named by its line alone, and
-    which launch prefix program is shown, so a run of 16 letters and digits there is withheld too,
-    such as an access key id pasted where the program goes.
 time: 2026-11-29T01:52:33Z
 custom:
     Issue: pr6177
