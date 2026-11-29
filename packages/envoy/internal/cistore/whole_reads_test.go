@@ -2,6 +2,8 @@ package cistore
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +14,43 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// A row whose record the bucket's MaxAge expired leaves the copy at the next pass and logs nothing:
+// the server removes the record with no delete or purge marker, so the watcher delivers nothing,
+// and a row kept for it would be filed, stuck, every pass until a whole read of the bucket.
+func TestARowWhoseRecordTheBucketsMaxAgeExpiredLeavesTheCacheAndLogsNothing(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(3*time.Second))
+	if err != nil {
+		t.Fatalf("open the store over a bucket of a 3 s MaxAge: %v", err)
+	}
+	t.Cleanup(s.StopWatch)
+	h := head{owner: "example-org", repo: "example-repo", number: "78", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "902", "https://example.test/902", "in_progress", "", "2026-11-22T00:05:00Z"); err != nil {
+		t.Fatalf("record the running check: %v", err)
+	}
+	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
+	setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, time.Now().Add(-heldAfter-time.Minute).UnixMilli())
+	testwait.Until(t, "the server to expire the record by the bucket's MaxAge", func() (string, bool) {
+		_, err := s.kv().Get(h.key())
+		return fmt.Sprint(err), errors.Is(err, natsgo.ErrKeyNotFound)
+	})
+	if _, cached := s.cached(h.key()); !cached {
+		t.Fatal("the copy dropped the row before a pass: the expiry delivered something, and this row tests nothing")
+	}
+
+	logs := &logtest.Buffer{}
+	runSummaryTick(s, &recPub{}, time.Second, logging.NewWithWriter("test", logs))
+	if lines := heldLines(logs); len(lines) != 0 {
+		t.Fatalf("a row whose record expired logged %d held lines, want none:\n%s", len(lines), logs.String())
+	}
+	if row, cached := s.cached(h.key()); cached {
+		t.Fatalf("the copy still holds the row of an expired record after a pass: %+v", row)
+	}
+}
 
 // revisionGoneKV is the CI bucket as a copy of a replicated bucket can answer a direct get by
 // revision: once armed, the next GetRevision of key answers that no record is there, after running

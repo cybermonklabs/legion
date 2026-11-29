@@ -14,7 +14,9 @@ body: |-
   at that count and at twice it, with at most 64 MiB of growth between them, and the process's
   resident memory to 1,024 MiB at each count, with at most 128 MiB of growth. The summary loop's
   observer (`cistore.SummaryObserver.SummaryScheduled`) now names the revision of the record each
-  decision was made on, in place of the record.
+  decision was made on, in place of the record. The copy also drops, at each summary pass, the row
+  of a record the bucket's MaxAge has expired, which the server removes with no marker, so no held
+  line, verify answer or settlement acts on it.
 time: 2026-11-29T01:32:12Z
 custom:
     Issue: ci-store-heap-bound

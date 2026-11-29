@@ -399,11 +399,13 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 	}
 }
 
-// pass runs one pass at now (wall-clock milliseconds). It looks at each verify wait whose record
-// changed or that is due (checkVerify), files each record the change feed names by its verdict,
-// takes every queued record due by now, and attempts the due ones in key order, queueing each
-// attempted record at now so the next pass looks at it again. Filing a record it holds past
-// heldAfter logs what holds it, once (oweHeldLocked), after the pass's verify waits and settlements
+// pass runs one pass at now (wall-clock milliseconds). It first drops the rows whose records the
+// bucket's MaxAge has expired (Store.pruneExpired), so nothing below acts on one. It looks at each
+// verify wait whose record changed or that is due (checkVerify), files each record the change feed
+// names by its verdict, takes every queued record due by now, and attempts the due ones in key
+// order, queueing each attempted record at now so the next pass looks at it again. Filing a record
+// it holds past heldAfter logs what holds it, once (oweHeldLocked), after the pass's verify waits
+// and settlements
 // (logOwed), since each line reads its record from the bucket. It returns how many records it holds
 // back (verdictHeld) and, when the queue or a verify wait is not empty, the earliest millisecond it
 // has to run again.
@@ -411,6 +413,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	if z.observer != nil {
 		defer z.observer.SummaryPassEnded()
 	}
+	z.store.pruneExpired()
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {

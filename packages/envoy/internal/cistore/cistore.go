@@ -420,6 +420,10 @@ type Store struct {
 	// observation is this old is given up for good (stopVerify). Zero, in a writer's store, which
 	// gives nothing up.
 	ttl time.Duration
+	// maxAge is the MaxAge of the bucket's stream as Open read it: the server removes a record that
+	// old with no marker, so the watcher delivers nothing for it, and the copy drops its row by this
+	// age itself (pruneExpired). Zero, in a writer's store, which keeps no copy.
+	maxAge time.Duration
 	// now is the clock a claim is stamped by (ClaimSettlement, refreshClaim); nil is time.Now. A
 	// test sets it to drive the summary loop, which is passed the same clock's time, through the
 	// verify timeouts and backoffs without waiting them out.
@@ -498,6 +502,12 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	if err != nil {
 		return nil, err
 	}
+	// One read, bounded by the JetStream context's MaxWait: a context with no deadline, as a test's
+	// is, is one nats.go's request refuses.
+	stream, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	if err != nil {
+		return nil, fmt.Errorf("cistore: read the CI bucket's stream for its MaxAge: %w", err)
+	}
 	s := &Store{
 		combiners:       map[string]*keyCombiner{},
 		rewatched:       make(chan struct{}),
@@ -506,6 +516,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
+		maxAge:          stream.Config.MaxAge,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -813,6 +824,29 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cache.Get(key)
+}
+
+// pruneExpired drops from the copy every row whose record the bucket's MaxAge has expired by the
+// wall clock, the clock the server expires records by, never a summary pass's own now, which a
+// test moves: the server removes such a record with no delete or purge marker, so the watcher
+// delivers nothing for it, and only a read of the whole bucket would sweep it. Each drop is a
+// change for the summary loop (markChangedLocked), which then finds no row of the key: no held
+// line, verify answer or settlement acts on it. Copy.Remove keeps the key's fence, as an expiry the
+// bucket never delivers asks; the next completed read of the bucket sweeps it. A row with no stored
+// time is kept.
+func (s *Store) pruneExpired() {
+	if s.maxAge <= 0 {
+		return
+	}
+	before := time.Now().Add(-s.maxAge).UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, row := range s.cache.All() {
+		if row.stored != 0 && row.stored <= before {
+			s.cache.Remove(key)
+			s.markChangedLocked(key)
+		}
+	}
 }
 
 // storedAt reads key's record as the bucket stored it at revision: the record a row of revision
@@ -1154,6 +1188,8 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 		revision, err := kv.Update(key, buf, entry.Revision())
 		if err == nil {
 			written := cachedOf(state, revision)
+			// Stored a moment ago: the update returns no time, so this clock's stands in for it.
+			written.stored = time.Now().UnixMilli()
 			s.mu.Lock()
 			moved := s.movedLocked(epoch, key, revision)
 			s.cache.Put(s.watcher, epoch, key, written, revision)

@@ -23,7 +23,11 @@ import (
 type cachedRecord struct {
 	contracts.CIHead
 	// Revision is the revision of the record the row was made from.
-	Revision       uint64
+	Revision uint64
+	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
+	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
+	// no marker, and the copy drops the row for it (Store.pruneExpired).
+	stored         int64
 	Generation     uint64
 	LastEventAt    int64
 	SettledEmitted bool
@@ -74,5 +78,9 @@ func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}
-	return cachedOf(st, entry.Revision), true, nil
+	row := cachedOf(st, entry.Revision)
+	if !entry.Created.IsZero() {
+		row.stored = entry.Created.UnixMilli()
+	}
+	return row, true, nil
 }
