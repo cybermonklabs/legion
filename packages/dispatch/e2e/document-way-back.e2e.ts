@@ -12,6 +12,7 @@ import {
 import { documentEditor, holdFirstRequest } from "./editor";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
+import { safariPress } from "./safari-press";
 import { resetDatabase } from "./seed";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
@@ -197,4 +198,59 @@ test("a correction that lands after a live update took away the control the read
   await expect(header.getByRole("heading", { name: "Launch notes" })).toBeVisible();
   await expect(form, "the correction landed and its form is still open").toHaveCount(0);
   await expectStillOnBody(page, offsets, before, "the correction landed");
+});
+
+// Safari focuses no button a pointer press lands on, and the press takes the focus out of the
+// Title box to no control at all, so the focus is on the page's body as the form closes under a
+// press of Cancel, or of Save whose correction then lands. Either press is still the reader's own
+// act, and the form hands the focus back to Correct title as it closes, as it does for a keyboard
+// press, in every engine (dispatch://INFRA-5611/comment/f8ba8a41-ea3b-47ea-8201-8559168702d5).
+// Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari makes
+// it (`safariPress`). `@webkit` because that ruling asks for a WebKit row: the press is the row's
+// own, so the row fails in every engine where the form hands on only a focus inside it.
+// SLOW(>=2s): the document's editor mounted on the live document, then two pressed rounds of the
+// title form, one of them a correction written and read back.
+test("a pointer press of the title form's Cancel, then of its Save, as Safari makes it, hands the focus back to Correct title @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "# Launch\n\nThe spec itself.\n",
+    title: "A title corrected by pointer",
+  });
+  const made = await createIssueArtifact(issue.key, {
+    content: "Written already.\n",
+    name: "Lauch notes",
+  });
+
+  await page.goto(`/issues/${issue.key}/artifacts/${made.artifact.slug}`);
+  const header = page.getByTestId("artifact-header");
+  await expect(documentEditor(page)).toBeAttached();
+  await expect(header.getByRole("heading", { name: "Lauch notes" })).toBeVisible();
+  const correct = header.getByRole("button", { name: "Correct title" });
+  const form = page.getByRole("form", { name: "Correct title" });
+  const title = form.getByRole("textbox", { name: "Title" });
+
+  // Cancel, pressed with the pointer.
+  await safariPress(correct);
+  await expect(title).toBeFocused();
+  await safariPress(form.getByRole("button", { exact: true, name: "Cancel" }));
+  await expect(form, "Cancel was pressed and the form is still open").toHaveCount(0);
+  await expect(
+    correct,
+    "a pointer press of Cancel closed the form and the focus did not go back to Correct title"
+  ).toBeFocused();
+
+  // Save, pressed with the pointer, whose correction lands.
+  await safariPress(correct);
+  await expect(title).toBeFocused();
+  await title.fill("Launch notes");
+  await safariPress(form.getByRole("button", { exact: true, name: "Save" }));
+  await expect(header.getByRole("heading", { name: "Launch notes" })).toBeVisible();
+  await expect(form, "the correction landed and its form is still open").toHaveCount(0);
+  await expect(
+    correct,
+    "a pointer press of Save closed the form as its correction landed and the focus did not go back to Correct title"
+  ).toBeFocused();
 });

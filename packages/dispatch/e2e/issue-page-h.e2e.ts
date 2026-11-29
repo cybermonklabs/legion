@@ -75,6 +75,7 @@ import {
 } from "./issue-page-h";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { safariPress } from "./safari-press";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -1878,6 +1879,55 @@ test("a blocked-by save that lands after a live update took away the control the
     await expect(box, "the save landed and its editor is still open").toHaveCount(0);
     await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
     await expectStillOnBody(page, offsets, before, "the save landed");
+  });
+});
+
+// Safari focuses no button a pointer press lands on, and the press takes the focus out of the
+// editor's box to no control at all, so the focus is on the page's body as the editor closes under
+// a press of Cancel, or of Save whose save then lands. Either press is still the reader's own act,
+// and the editor hands the focus back to the row's control as it closes, as it does for a keyboard
+// press, in every engine (dispatch://INFRA-5611/comment/f8ba8a41-ea3b-47ea-8201-8559168702d5).
+// Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari makes
+// it (`safariPress`). `@webkit` because that ruling asks for a WebKit row: the press is the row's
+// own, so the row fails in every engine where the editor hands on only a focus inside it.
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of TWO, and two pressed rounds
+// of the editor, one of them a save written and read back.
+test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Safari makes it, hands the focus back to the row's control @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { three, two } = seeded.keys;
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    const box = row.getByLabel(`Issues ${two} waits on`, { exact: true });
+    const control = row.getByRole("button", { name: blockedByControlName(two, 0) });
+
+    // Cancel, pressed with the pointer.
+    await safariPress(control);
+    await expect(box).toBeFocused();
+    await safariPress(row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }));
+    await expect(box, "Cancel was pressed and the editor is still open").toHaveCount(0);
+    await expect(
+      control,
+      "a pointer press of Cancel closed the editor and the focus did not go back to the row's control"
+    ).toBeFocused();
+
+    // Save, pressed with the pointer, whose save lands: TWO then waits on THREE, and the row's
+    // control is named for the one issue it waits on.
+    await safariPress(control);
+    await expect(box).toBeFocused();
+    await page.keyboard.type(three);
+    await safariPress(
+      row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by })
+    );
+    await expect(box, "the save landed and its editor is still open").toHaveCount(0);
+    await expect(row.getByRole("link", { exact: true, name: three })).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: blockedByControlName(two, 1) }),
+      "a pointer press of Save closed the editor as its save landed and the focus did not go back to the row's control"
+    ).toBeFocused();
   });
 });
 
