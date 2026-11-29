@@ -545,7 +545,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   Legion footer, and its review decides the round only when that head is the pull request's current
   head: GitHub rewrites a review's `commit_id` to the current head, so the footer is the review's
   own word for the code it read, and a person's review, which carries no footer, decides by its
-  webhook alone. An approval counts for the head it names and no
+  webhook alone. A person's approval ends the round only once the reviewer has completed its round:
+  an agent can approve on a person's account, so until the completion a review the reviewer
+  submits decides the round instead. An approval counts for the head it names and no
   other, since any push may change code, and a push on its way from that head leaves the approval
   undecided until the new head arrives; anything else sets it aside, and only an approval of the
   head itself or a request for changes ends the round. An approval does not end it on its own:
@@ -584,10 +586,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   workspace and push, with no handoff and no completion for it, and the tester or the reviewer
   holding the phase is told to stop writing the workspace and not to complete its phase at the old
   head, and keeps its turn, its background jobs, its process and its session. In `merging` the
-  merger is asked: the merge is its own, and it resolves the conflict itself. The architect is told
-  once with a `checks-red` notice naming the phase the issue stays in and the role asked. In
-  `implementing` only the implementer is told. A parent that waits in `awaiting_children` is asked
-  nothing, and once it is back in a phase this rule reads it as any other issue.
+  merger is asked: the merge is its own, and it resolves the conflict itself. Each launch of the
+  merger is told the merge forward it owes one time, a launch that comes up in `merging` and the
+  launch that is up when the issue moves back into `merging` after its message ended outside
+  `merging` alike. The architect is told once with a `checks-red` notice naming the phase the
+  issue stays in and the role asked. In `implementing` only the implementer is told. A parent
+  that waits in `awaiting_children` is asked nothing, and once it is back in a phase this rule
+  reads it as any other issue.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
@@ -729,7 +734,8 @@ work after the close, where your project asks for it: `projects.<KEY>.production
 production check as the issue closes, in its own session or, where the issue's plan had no tester
 step, a fresh one, and a project that sets `off` opens no
 check at all — a child's close retires every claim of the child and releases its pod, and a
-root's close suspends every claim of its tree for the linger, whose end retires them. The loader
+root's close suspends every claim of its tree for the linger, whose end retires them, but for the
+agent of a [retro after the close](#the-retro-after-a-close). The loader
 refuses any other value, naming the key and the value it read. The check's record carries the
 role, written when the check opened, so changing the setting leaves an open check with the role
 it started under, and only that role may report on it. Each look of the check reaches the deploy
@@ -778,16 +784,52 @@ days, by default): the look at that bound is the last, and a `pending` there clo
 as not run, which the agent writes on the pull request. `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
-A child's close deletes its pod, and the disk goes with it; a root's close releases any admission
+A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
+with it; a root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
-database; then its Sandboxes are deleted, once no member's check is open. Closing a root yourself
+database; then its Sandboxes are deleted, once no member's check or retro after a close is open.
+Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
 from that branch. Setting a done root back to `todo` runs it again as a new generation, starting
 from its architect.
+
+## The retro after a close
+
+An issue can close before its retro. An architect can end a child with `done`, and you can close
+an issue, also one that waited in `backlog`, `icebox` or `triage`. When an issue that Legion
+started closes and its last run had no retro, Legion runs that retro after the close. Legion runs
+the production check after a merge in the same way. An issue counts as started when its own first
+phase, or the first phase of an issue beneath it, started. An issue whose last run had its retro
+gets no other, and an issue that Legion never started gets none. A move to `backlog`, `icebox` or
+`triage` starts no retro: the close after it does.
+
+Legion gives the retro to the agent that does the issue's retro, as the `retro` row of the table in
+[Phase workers](#phase-workers) names it. That agent works in the session that Legion kept for it.
+Where that agent never started, Legion starts it for the retro. A retro that runs when the issue
+closes keeps its turn and counts as the run's retro. The close keeps the agent and its pod while
+the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
+its retro resumes the kept session in a new pod.
+
+The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
+of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
+of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
+root, which puts it to you as one decision. A requirement that another open child of the same
+parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
+sends its findings in the same way.
+
+The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
+starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
+as the close left it. `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro
+step.
+
+The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
+with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
+retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
+closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
 
 ## Supervision
 

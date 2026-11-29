@@ -69,6 +69,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
+import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
@@ -623,12 +624,15 @@ test("the header variant draws the person and the priority bars over the same se
       <PriorityEditor
         issueKey="CORE-1"
         variant="header"
-        write={{ ...idlePriorityWrite, shown: level }}
+        write={{ ...idlePriorityWrite, shown: issuePriority({ priority: level }) }}
       />,
       "inside"
     );
     const badge = draw(
-      <PriorityEditor issueKey="CORE-1" write={{ ...idlePriorityWrite, shown: level }} />,
+      <PriorityEditor
+        issueKey="CORE-1"
+        write={{ ...idlePriorityWrite, shown: issuePriority({ priority: level }) }}
+      />,
       "inside"
     );
     try {
@@ -2186,9 +2190,9 @@ test("the default shapes keep their recorded class strings", async () => {
     "ConnectionDot notice": "text-xs text-slate-500 dark:text-slate-400",
 
     "MultiSelect trigger":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "rounded-lg border text-sm font-semibold min-h-11 px-3 py-2 border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     "MultiSelect panel":
-      "z-50 max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
+      "max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
     "MultiSelect search's host":
       "sticky top-0 border-b p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
     "MultiSelect search":
@@ -2339,13 +2343,16 @@ test("the default shapes keep their recorded class strings", async () => {
         <AssigneeControl assignee={null} issueKey="CORE-2" />
       </div>
       <div data-case="P0">
-        <PriorityControl issueKey="CORE-1" priority={0} />
+        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
       </div>
       <div data-case="P1">
-        <PriorityEditor issueKey="CORE-2" write={{ ...idlePriorityWrite, shown: 1 }} />
+        <PriorityEditor
+          issueKey="CORE-2"
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
+        />
       </div>
       <div data-case="no priority">
-        <PriorityControl issueKey="CORE-3" priority={null} />
+        <PriorityControl issueKey="CORE-3" priority={issuePriority({ priority: null })} />
       </div>
       <div data-case="held">
         <ClaimChip claim={sessionClaim(LIVE_SESSION)} />

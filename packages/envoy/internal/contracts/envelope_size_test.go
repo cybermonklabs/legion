@@ -64,10 +64,10 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				event: "pull_request",
 				body: object{"action": over, "repository": repository, "pull_request": object{
 					"number": 42, "title": over, "body": over, "html_url": over, "user": object{"login": over},
-					"head": object{"sha": over, "ref": over}, "base": object{"ref": over},
+					"state": over, "head": object{"sha": over, "ref": over}, "base": object{"ref": over},
 					"merged": true, "merge_commit_sha": over, "merged_at": over, "merged_by": object{"login": over}, "updated_at": over,
 				}},
-				capped: []string{"action", "title", "body", "author", "url", "head_sha", "head_ref", "base_ref", "merge_commit_sha", "merged_at", "merged_by", "updated_at"},
+				capped: []string{"action", "title", "body", "author", "url", "state", "head_sha", "head_ref", "base_ref", "merge_commit_sha", "merged_at", "merged_by", "updated_at"},
 			},
 			{
 				event: "pull_request_review",
@@ -93,12 +93,12 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 			{
 				event: "workflow_run",
 				body: object{"action": "completed", "repository": repository, "workflow_run": object{
-					"id": 900, "run_attempt": 1, "name": over,
+					"id": 900, "run_attempt": 1, "name": over, "event": over,
 					"path":        ".github/workflows/" + strings.Repeat(filler.rune, (255-len(".yml"))/len(filler.rune)) + ".yml",
 					"head_branch": over, "status": over, "conclusion": over, "head_sha": over,
 					"run_started_at": over, "updated_at": over, "html_url": over, "pull_requests": []any{},
 				}},
-				capped: []string{"workflow", "branch", "head_branch", "status", "conclusion", "head_sha", "run_started_at", "updated_at", "url"},
+				capped: []string{"workflow", "event", "branch", "head_branch", "status", "conclusion", "head_sha", "run_started_at", "updated_at", "url"},
 			},
 		} {
 			t.Run(filler.name+"/"+tc.event, func(t *testing.T) {
