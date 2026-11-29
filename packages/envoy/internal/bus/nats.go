@@ -426,8 +426,10 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // (PublishReportingDuplicate, Publish) and of a core publish (PublishCoreContext), each through
 // clock.WithShownTimeout, so nats.go's flush still sees a deadline; the back-off between two
 // attempts of a recovery (recoverUntilHealthy); the re-read of a connection a send waits for
-// (reconnectRecheck); Drain's deadline and its deliveries' share of it; and the period of each
-// connection's life check (lifeCheckEvery). A stored publish (publishStoredEnvelope,
+// (reconnectRecheck); Drain's deadline and its deliveries' share of it; the period of each
+// connection's life check (lifeCheckEvery); and, with WithConnectInBackground, the second between
+// two reads of the first connection's refusals of the credential (reportRefusalsUntilConnected), in
+// the constructor's client and in Dial. A stored publish (publishStoredEnvelope,
 // publishStoredRaw) keeps its bound on WithPublishAcknowledgementClock's clock, the credential
 // wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish
 // window's on WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which
@@ -800,7 +802,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 		return connect(opts.logger, name, dialled, allOf(settings, first), dialer, opts.clock, nil, nil, nil, nil, opts.reconnectErrClock)
 	}
 	if opts.background {
-		return connectFirstInBackground(opts.logger, name, dialled, opts.reconnectErrClock, dial, nil, nil)
+		return connectFirstInBackground(opts.logger, name, dialled, opts.reconnectErrClock, opts.clock, dial, nil, nil)
 	}
 	return dial(nil)
 }
@@ -1021,7 +1023,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 			}
 			return nil
 		}
-		if _, err := connectFirstInBackground(c.log(), c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
+		if _, err := connectFirstInBackground(c.log(), c.name, urls, c.reconnectErrClock, c.ownClock(), dial, c.onConnect, install); err != nil {
 			return nil, stepInstall, err
 		}
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
