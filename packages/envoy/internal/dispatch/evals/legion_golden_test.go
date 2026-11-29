@@ -49,9 +49,9 @@ type goldenReports struct {
 }
 
 // goldenReport is one scope's report in the shape the base head's route wrote it, in the fields
-// a comparison of the Legion folds with those reports reads (#3976's, which Slice 6 brings): the
-// issues that finished, the work time with its table of issues, the seven bars and the idle
-// share, the rework figures with their table, and the splitting weeks, table and root figures.
+// a comparison of the Legion folds with those reports reads: the issues that finished, the work
+// time with its table of issues, the seven bars and the idle share, the rework figures with their
+// table, and the splitting weeks, table and root figures.
 // No test of this head reads them: the seed reads the files' spec and window alone.
 type goldenReport struct {
 	Finished int `json:"finished"`

@@ -39,7 +39,9 @@ A caller can read several of them in one read-only snapshot, which `Store.BeginS
 `BuiltIn` reads how far the stored rows of each family are whole through, `Built.Withhold` makes a range that holds a day before today that those rows are not whole through answer no value, and `ItemsIn` reads the rows behind a number.
 `delivery_targets.go` judges delivery numbers by the targets of evals: `Store.DeployRepoEvals` reads the delivery evals of the project whose published default repository is the deploy repository, and `VerdictOf` judges a window by an eval's target.
 
-Every writer takes its eval locks first (`lockEval`, `lockEvals`, in the order of their keys, before any row lock), and a write of a section takes the owner lock of the project's `evals-md` after its eval locks (`lockDocument`).
+The register write, the readings write and the seed take their eval locks first (`lockEval`, `lockEvals`, in the order of their keys, before any row lock), and a write of a section takes the owner lock of the project's `evals-md` after its eval locks (`lockDocument`).
+The computed day-row writes take no eval lock: `writeDays` under `writeProjectDays` (`day_rows.go`) and `WriteUnownedP0Day` (`delivery_days.go`).
+Their caller must run them one at a time.
 A logged eval's day rows are written under its eval's lock.
 No eval write takes the change log's lock: its change rows wait in the outbox, and a batch of the outbox is moved into the log after it commits (`store.go`'s `inWrite` and `drainChanges`).
 `lock_order_test.go` runs two writers at once in the orders that once deadlocked.

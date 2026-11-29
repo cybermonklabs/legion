@@ -7,10 +7,6 @@
  *  starts from (`resetDatabase`, the `freshDatabase` fixture of e2e/test.ts), and reads the table
  *  back empty, because the reset emptied a table no one had written down.
  *
- *  Against the list this replaced, the last read fails: that list named its tables by hand and
- *  widened itself by a recursive walk over the foreign keys out of them, the control table
- *  carries no foreign key, and so the marker row stood until the stack went away.
- *
  *  The write and the read are one row, and the reset between them is called here rather than
  *  left to the fixture between two rows. Two rows would have to run in order and on one stack,
  *  and the browser legs place each row of this suite on its own (`groupOf`,
@@ -31,9 +27,9 @@ import { sql } from "./psql";
 import { resetDatabase } from "./seed";
 import { expect, test } from "./test";
 
-/** The control table: no foreign key, no trigger, and no reader but this row. A foreign key is
- *  what the old list widened itself by, so the one thing this table must not carry is a column
- *  that points at another table. */
+/** The control table: no foreign key, no trigger, and no reader but this row. A table a foreign
+ *  key of a named table reaches can be emptied by a walk over those keys; this table must be
+ *  emptied with nobody naming it, so it carries no column that points at another table. */
 const createControlTable = `CREATE TABLE IF NOT EXISTS reset_control_marker (
   id bigserial PRIMARY KEY,
   written_by text NOT NULL

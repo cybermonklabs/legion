@@ -45,14 +45,16 @@
  * fields, `id` among them (`api/events.go` reads it). The comments name no node, as that release's
  * do; the server's block index gives them their nodes and their blocks from those events
  * (`docs/block_index_roll.go`), and the seed waits for it (`awaitBlockIndexDrained`). The block
- * index reads only the events after its own cursor (`readEventsAfterCursor`), which it writes on
- * its first tick whose horizon has proven an event, at that horizon, and which never moves back. So
- * the seed waits for that cursor before its first comment (`awaitBlockIndexCursor`), else the
- * cursor would start past the events, and each transaction moves `events_id_seq` past the cursor
- * before it inserts, as the release before lands its events after the index's cursor: a row's
- * reset (`resetDatabase`, `e2e/seed.ts`) empties the events and restarts their ids, but keeps the
- * cursor where the last row left it, so the ids a row after the first draws are behind it. After
- * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
+ * index reads only the events after its own cursor (`readEventsAfterCursor`), and the cursor never
+ * moves back. A row's reset (`resetDatabase`, `e2e/seed.ts`) empties the cursor with the events
+ * and restarts their ids. The block index writes the cursor again on a later tick whose horizon
+ * has proven an event, at that horizon. So the seed waits for that cursor before its first comment
+ * (`awaitBlockIndexCursor`), else the cursor would start past the comments' events. That horizon
+ * is the block index's own (`blockIndexHorizon`), held in the server's memory, and nothing lowers
+ * it when the reset restarts the ids. So after an earlier row the cursor can stand past every id
+ * this row has drawn, and each transaction moves `events_id_seq` past the cursor before it
+ * inserts, as the release before lands its events after the index's cursor. After each
+ * transaction the seed reads back through the API what it wrote, and it stops where a count, a
  * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
  */
 

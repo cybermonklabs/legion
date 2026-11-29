@@ -23,9 +23,8 @@ const runsPerWindowBound = 50_000
 // rows written together leave eval_days holding no pr-ci row of the repository on the first day,
 // every row of the second, and nothing else. Red where readDeliveryDays drops any one of its three
 // steps for a refused CI day: naming the window in the day's read, refusing the repository's day by
-// it, and marking that day ciRefused (dispatch://INFRA-6227's tester measured each; no other test
-// of this package fails without it, since TestARefusedCIDayReadsNoDataForTheEvalsItsRunsCount
-// builds its DeliveryDay by hand).
+// it, and marking that day ciRefused (no other test of this package fails without it, since
+// TestARefusedCIDayReadsNoDataForTheEvalsItsRunsCount builds its DeliveryDay by hand).
 func TestARefusedCIReadOfADayWritesNoRowOfItsCIEvalsAndEveryRowOfTheNextDay(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
