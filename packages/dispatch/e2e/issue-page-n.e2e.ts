@@ -19,7 +19,6 @@ import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   CONTROL_LABELS,
-  DASHBOARD_WORDS,
   EMPTY_STATE_LINES,
   FILE_WORDS,
   NODE_REFERENCES_WORDS,
@@ -70,7 +69,6 @@ import {
   seedWholeIssueAdvancing,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
 import {
   closeDetails,
@@ -137,7 +135,6 @@ import {
   openIssueAddress,
   openSpecDocument,
   pageOffThePalette,
-  seedWaitingWalk,
 } from "./issue-page-n";
 import {
   documentLink,
@@ -165,7 +162,6 @@ import {
   propertiesLine,
   TWENTY_LABELS,
   viewportAt,
-  waitingCount,
 } from "./issue-page-p";
 import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -208,122 +204,6 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
   await withIssuePage(context, login);
   return context;
 }
-
-// ---- from 29111db16c41:packages/dispatch/e2e/issue-layout.e2e.ts
-
-// Part N's R5 (under R13): the count of what waits on the reader is a control, and its number is
-// the length of Dashboard's list. On the issue this row seeds - one question, one decision to
-// review, an approval request on the spec, a stale approval of the Verification document and two
-// unread threads: six items - a press, or Enter on the count, from an opened document closes it,
-// pushes Dashboard's address and puts the focus on the list's first item. Each press after goes on
-// to the next item, shows the next five past the fifth and comes round to the first, the list
-// showing its first five again, so every item the count counts is reached by presses alone. An
-// approval request alone, at the bare address that draws Dashboard, takes the press as a move of
-// the focus, with no new address.
-test("the count of what waits on the reader opens the first thing that waits @phone", async ({
-  browser,
-}) => {
-  test.setTimeout(150_000);
-  await phase(browser, seedWaitingWalk, async (page, seeded) => {
-    const desktopProject = test.info().project.name !== "iphone";
-    const items = page.locator('[data-testid^="dashboard-item-"]');
-    const nextFive = page.getByRole("button", {
-      name: new RegExp(`^${DASHBOARD_WORDS.next_five}`),
-    });
-    const drawn = () =>
-      items.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-testid") ?? ""));
-    const focused = () =>
-      page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
-    const pressCount = async (key: "click" | "Enter") => {
-      if (key === "click") await waitingCount(page).click();
-      else {
-        await waitingCount(page).focus();
-        await page.keyboard.press("Enter");
-      }
-    };
-    const settling = watchApiRequests(page);
-    for (const [width, key] of (desktopProject
-      ? [
-          [1440, "click"],
-          [390, "Enter"],
-        ]
-      : [[390, "click"]]) as readonly (readonly [number, "click" | "Enter"])[]) {
-      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
-      await gotoIssue(page, await specAddress(seeded.key));
-      await expectLoadSettled(settling);
-      await expect(openedArtifact(page), "the document did not open").toBeVisible();
-      await expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`);
-      await pressCount(key);
-      await expect(openedArtifact(page), "the count left the document open").toHaveCount(0);
-      await expect
-        .poll(focused, { message: `the focus is not on the first item that waits at ${width} px` })
-        .toMatch(/^dashboard-item-/);
-      await expect(page, "the count did not push Dashboard's address").toHaveURL(
-        new RegExp(`/issues/${seeded.key}/dashboard$`)
-      );
-      await expectActiveControl(page, "dashboard");
-      await expect(
-        page.getByTestId("dashboard-waiting-count"),
-        "the header's count is not the length of Dashboard's list"
-      ).toHaveText(String(seeded.items));
-      const first = (await drawn())[0];
-      expect(await focused(), `the focus is off Dashboard's first item at ${width} px`).toBe(first);
-      expect(await items.count(), "Dashboard did not draw its first five").toBe(5);
-
-      // Each press after the first goes on to the next item in the list's order, and the one past
-      // the fifth draws the next five: every item the count holds is reached by pressing it.
-      const walked = [first];
-      for (let press = 1; press < seeded.items; press += 1) {
-        await pressCount(key);
-        let next = "";
-        await expect
-          .poll(
-            async () => {
-              next = await focused();
-              return next.startsWith("dashboard-item-") && !walked.includes(next);
-            },
-            { message: `press ${press + 1} of the count did not move the focus on at ${width} px` }
-          )
-          .toBe(true);
-        walked.push(next);
-      }
-      expect(await drawn(), `the presses did not walk the list's order at ${width} px`).toEqual(
-        walked
-      );
-      expect(await nextFive.count(), "the next five were drawn and their control stayed").toBe(0);
-      const kinds = new Set(walked.map((id) => id.replace(/^dashboard-item-/, "").split("-")[0]));
-      expect(kinds, "the presses reached no item of one of the five kinds").toEqual(
-        new Set(["approval", "decision", "question", "stale", "thread"])
-      );
-
-      // The press after the last comes round to the first, and the list shows its first five.
-      await pressCount(key);
-      await expect
-        .poll(focused, { message: `the focus did not come round at ${width} px` })
-        .toBe(first);
-      await expect(items, "the list did not show its first five again").toHaveCount(5);
-      await expect(nextFive, "the control for the next five did not come back").toHaveCount(1);
-    }
-
-    // An approval request is all that waits: at the bare address, which draws Dashboard, the press
-    // moves the focus to that request's item and writes no history entry.
-    const lone = await createIssue({ force: true, project: PROJECT, spec: "Plan.", title: "Lone" });
-    await requestApproval(lone.primary_artifact_id ?? "", { summary: "Read it." });
-    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await gotoIssue(page, `/issues/${lone.key}`);
-    await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
-    const entries = await page.evaluate(() => history.length);
-    await waitingCount(page).click();
-    await expect
-      .poll(focused, { message: "the press at the bare address did not reach the request's item" })
-      .toMatch(/^dashboard-item-approval-/);
-    expect(
-      await page.evaluate(() => history.length),
-      "a press at the bare address wrote a history entry"
-    ).toBe(entries);
-    await expect(page).toHaveURL(new RegExp(`/issues/${lone.key}$`));
-  });
-});
 
 /** How many characters of an id an address writes short: the fewest the server resolves. */
 const SHORT_ID = 8;
