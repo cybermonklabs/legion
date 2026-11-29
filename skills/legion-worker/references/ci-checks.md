@@ -60,7 +60,11 @@ When the head's checks have settled and no run of the name answers:
 2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow, as each held-back job on cybermonklabs/legion does (`test / test`, `dispatch-browser / merge`): the calling job concludes `skipped` under its bare name, and no job of the called file starts.
    The check's words are right: the implementer adds the label and pushes, and each other role sends the issue back to the implementer for it, as for any check with no pass.
 
-3. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
+3. On cybermonklabs/legion, `dispatch-browser-pr / <job>` is absent when the full browser lane is selected, including under `full-ci`.
+   The architect names `dispatch-browser / <job>` for all of the issue's browser checks, including its `@pr` rows, so the issue names one browser lane, not both.
+   Send this to the architect as the name correction in 4, not a missing-label finding.
+
+4. Otherwise the check's words are wrong, as a called workflow's job named without its caller is (`test` for `test / test`).
    Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
    No role fails the round or requests changes for it.
 

@@ -143,11 +143,10 @@ merged() {
     '{stats: {expected: $e, unexpected: $u, flaky: $f, skipped: $s}}' > "$1/temp/report.json"
 }
 
-# two_callers <root>: the jobs of a run that runs two of ci.yaml's three callers of
-# dispatch-browser.yaml, the full and the pull-request lanes, as one of a pull request labelled
-# full-ci does. dispatch-browser-pr, the pull-request lane, has the fixture's legs under its own
-# name, its alone leg skipped; the full lane's alone leg ran, so dispatch-browser's jobs owe its
-# blob report.
+# two_callers <root>: a fixture holding the full and pull-request caller names together, so a
+# shared prefix cannot make the read confuse their jobs. dispatch-browser-pr has the fixture's
+# legs under its own name, its alone leg skipped. The full caller's alone leg ran, so those
+# jobs owe its blob report.
 two_callers() {
   local scripts="$1/.github/scripts"
   jq 'map(.name |= sub("^dispatch-browser / "; "dispatch-browser-pr / "))' \

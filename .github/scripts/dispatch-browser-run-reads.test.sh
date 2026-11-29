@@ -551,9 +551,9 @@ check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatc
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: the other caller's merge job reads its own jobs alone"
-# ci.yaml's dispatch-browser-pr job calls the same workflow, and on a pull request labelled
-# full-ci it runs in the same run as dispatch-browser: its merge job must read its own legs and
-# none of the full lane's, or it would name a red leg of that lane as its own.
+# This fixture holds both caller names together. The pull-request caller's merge job must
+# read its own legs and none of the full caller's, or it would name that caller's red leg
+# as its own. The shared prefix does not make them the same caller.
 fixture 0
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"

@@ -39,6 +39,9 @@ whole suite is the CI job that runs it.
    the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
    ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
    that it did not run.
+   On cybermonklabs/legion, when any check of the issue needs the full browser lane, or its PR
+   already carries `full-ci`, name `dispatch-browser / <job>` for its `@pr` rows too. The full
+   lane replaces the subset. Name only one browser lane's checks per issue.
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
 

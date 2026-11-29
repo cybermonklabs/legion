@@ -1939,14 +1939,16 @@ every one of those rows and the same embedder check, so a second invocation adds
 The condition checks the full lane's paths as well as `full-ci` or `lane:dispatch_browser`.
 With no full-lane selection, the pull-request lane still runs. ci-ok requires the selected full
 lane to succeed and explains the subset's skip as coverage on this head, not work deferred to
-the merge queue. If changes fails, both browser jobs skip and ci-ok fails. If filter generation
-falls back to selecting every path, a labelled pull request selects the full lane alone, and
-lint fails the run for that fallback. Neither a failed full lane nor missing results permit a pass.
+the merge queue. If changes fails, both browser jobs skip and ci-ok fails. If generation widens
+every filter to every path, a labelled pull request selects the full lane alone. `FAIL-OPEN`
+fails lint; `FORCED` only warns. Either way, ci-ok requires the selected full lane to succeed.
+Neither a failed full lane nor missing results permit a pass.
 dispatch_browser selects the dispatch-browser job, which runs the full lane, a slow suite held
 back as the others are, with its own label `lane:dispatch_browser`. A job runs whole or not at
 all, so the two lanes are two jobs, and their checks carry the caller's id:
-`dispatch-browser-pr / shard (1)` on a pull request, `dispatch-browser / shard (1)` in the merge
-queue. .github/ci-notes/ci.md#what-the-lane-input-reads says what each lane runs. The third
+`dispatch-browser-pr / shard (1)` on an ordinary pull request; `dispatch-browser / shard (1)`
+when the full lane is selected, on a labelled pull request or in the merge queue.
+.github/ci-notes/ci.md#what-the-lane-input-reads says what each lane runs. The third
 caller, dispatch-references, runs the `references` lane behind an output and a narrower filter
 of its own, and gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
@@ -3005,11 +3007,12 @@ more: the shard and alone jobs run in the image this repository builds, which ca
 engines (dispatch://INFRA-1443), and the two-process job installs Chromium whatever the lane.
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
-`.github/workflows/large-pr-lanes.yaml#approval`. So a pull request's browser checks are
-`dispatch-browser-pr / shard (1)` and the like, an approval-time run's are
-`approval / dispatch-browser / shard (1)`, and a `ci_check` naming `dispatch-browser / merge`
-finds no run of that name on a pull request without the label: the dispatch-browser job's own
-run concludes `skipped`, and no job of
+`.github/workflows/large-pr-lanes.yaml#approval`. An ordinary pull request's browser checks are
+`dispatch-browser-pr / shard (1)` and the like. Under `lane:dispatch_browser` or `full-ci`, the
+full lane supplies `dispatch-browser / shard (1)` instead. An approval-time run's checks are
+`approval / dispatch-browser / shard (1)`. A `ci_check` naming `dispatch-browser / merge`
+finds no run on a pull request without the label: the dispatch-browser job's own run concludes
+`skipped`, and no job of
 dispatch-browser.yaml starts under it. The merge job reads only the jobs named under its own
 caller, every artifact name starts with the id so callers that share a run share none, and
 the merge job's ci-ok report names it.
