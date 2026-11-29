@@ -91,13 +91,12 @@ jobs:
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
         working-directory: packages/dispatch
       # The script reads the manifest and the maps, prints the chunks today's pages load and the
-      # chunks the Dashboard tab loads, and exits 1 naming each module of the new issue page a
-      # chunk holds against the rules its header lists.
+      # chunks the Dashboard tab loads, and exits 1 naming each rule of its header the build breaks.
       - name: Check Dispatch chunk rules
         run: bun web/scripts/today-chunks.ts dist
         working-directory: packages/dispatch
-      # This step leaves the files a build without the flags writes, so the class and size checks
-      # below read what they read before: a source map can pass the 8 MiB the size check holds each
+      # This step deletes what the two flags added, so the class and size checks below read the
+      # files of a build without them: a source map can pass the 8 MiB the size check holds each
       # file of `dist/assets` to.
       - name: Remove the manifest and source maps of the chunk check
         run: |
