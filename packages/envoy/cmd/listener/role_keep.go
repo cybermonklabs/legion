@@ -714,12 +714,31 @@ func keepsNothing(cfg listenerDeliveryHandlerConfig, role string) error {
 // recorded subject_not_deployed (requestRecord.refuseBusUnavailable), with no wake reported and no
 // charge to the sender. A narrowing the stream takes after this question and before the keep's
 // publish is refused by the publish itself, on a read of its own, which each give-up answers with
-// the same 503 and no charge, though its wake has gone out.
+// the same 503 and no charge, though its wake has gone out. A narrowing no read made for the
+// request confirms - the subjects the client holds still capture the lane, or the read cannot be
+// made - refuses nothing, and the keep's publish goes through JetStream, where no stream answers
+// it (keepUnanswered): each give-up answers that with the 503 with Retry-After: 1 that says the
+// message bus did not answer, since only such a read may say that no subject captures the lane,
+// and with no charge either, its wake included.
 func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	if keepsNothing(cfg, role) != nil {
 		return nil
 	}
 	return cfg.client.UndeployedRefusal(ctx, bus.KeptRoleSubject(role))
+}
+
+// keepUnanswered reports whether a keep that failed with err (keepForNextHolder) stored nothing
+// because no JetStream answered its publish (nats.ErrNoStreamResponse, nats.go's answer to a
+// JetStream publish no stream takes, after its retries of the no-responders status): the deployed
+// stream does not capture the role's kept lane and no read of its subjects made for the keep
+// confirmed that (keptLaneRefusal), so the publish went through JetStream. No send of it went out
+// unanswered (mayHaveStored) and no earlier publish under its message id was in process
+// (earlierAttemptInProcess), so the lane holds nothing of it. The two give-up paths that answer a
+// sender, the publish route's (roleSend.noHolder) and a role-marked send's (keepRoleSend), answer
+// it with the bus-unavailable 503 with Retry-After: 1 (requestRecord.refuseBusUnavailable) and
+// charge nothing for it, the wake reported before it included.
+func keepUnanswered(err error) bool {
+	return errors.Is(err, nats.ErrNoStreamResponse) && !mayHaveStored(err) && !earlierAttemptInProcess(err)
 }
 
 // errRoleNotKeepable is keepForNextHolder's answer for a role no claim can be keyed by

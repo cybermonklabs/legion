@@ -283,10 +283,12 @@ listener takes that field from Dispatch's own verified principal alone (`ENVOY_D
 and refuses it `403` from every other caller. That copy gets no dead letter, since the listener
 stores an expiry notice for Dispatch instead (below). The one failed keep that is not a `404` is a
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
-as a read of its subjects made for the request confirms, as during a hub move's quiesce: the
+as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
 listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
-sent and may be sent again later, which costs the sender nothing. It asks before it raises the
-role's wake report,
+sent and may be sent again later; when no such read confirms it, no JetStream answers the keep,
+and the listener answers the `503` with `Retry-After: 1` that says the message bus did not answer.
+Neither costs the sender anything or raises an exception. It asks before it raises the role's wake
+report,
 so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
 would keep, is answered the same way. The same message sent again is kept once the stream captures
 the kept lane again. A dead letter refused so is sent

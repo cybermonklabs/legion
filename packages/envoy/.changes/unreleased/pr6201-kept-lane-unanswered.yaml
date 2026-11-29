@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A role message the listener would keep for the role's next holder, whose keep no JetStream
+  answers, gets the `503` with `Retry-After: 1` whose `error` starts `envoy: the message bus did
+  not answer: `, and the request line records `bus_unavailable`. That happens while the deployed
+  `ENVOY_NOTIFICATIONS` stream does not capture the role's kept lane
+  `notifications.envoy.kept.role.<role>` and no read of its subjects made for the request confirms
+  that, so the keep's publish goes through JetStream and no stream answers it. It costs the sender
+  limit nothing, the role's wake report included, and publishes no refusal exception. Before, the
+  role publish got the `404` that says nothing was kept and a refusal exception went out, and a
+  send marked with a `role` was charged for its wake.
+time: 2026-11-29T09:08:11.000000000Z
+custom:
+    Issue: pr6201

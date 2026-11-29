@@ -198,11 +198,17 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // deployed stream does not capture the role's kept lane, as a read of its subjects made for the
 // keep's publish confirms (bus.ErrSubjectNotDeployed), is the not-sent 503 recorded
 // subject_not_deployed, and costs nothing, the wake reported before it included
-// (senderCharge.published).
+// (senderCharge.published). A keep whose publish no JetStream answered, because the stream does
+// not capture the lane and no such read confirmed it (keepUnanswered), stored nothing either: it
+// is the bus-unavailable 503 with Retry-After: 1, never a text that says the stream does not
+// capture the lane, and costs nothing, the wake included.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage) {
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item)
 	if err != nil {
 		charge.published(bus.StoredAck{}, err)
+		if keepUnanswered(err) {
+			charge.forgive()
+		}
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))
 		return
 	}
