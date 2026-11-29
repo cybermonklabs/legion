@@ -424,35 +424,81 @@ func drawnBlocks(text string) []drawnBlock {
 			}
 			at += line + 1
 		}
-		ran := -1
-		for at < len(text) && text[at] == '<' {
-			opened := strings.IndexByte(text[at:], '\n')
-			if opened < 0 {
-				break
-			}
-			match := drawnOpening.FindStringSubmatch(text[at : at+opened])
-			if match == nil {
-				break
-			}
-			wordsAt := at + opened + 1
-			closing := "\n</" + match[1] + ">"
-			closed := strings.Index(text[wordsAt:], closing)
-			if closed < 0 {
-				break
-			}
-			end := wordsAt + closed + len(closing)
-			if end < len(text) && text[end] != '\n' {
-				break
-			}
-			blocks = append(blocks, drawnBlock{start: at, end: end, tag: match[1], attributes: match[2], words: text[wordsAt : wordsAt+closed]})
-			at, ran = end+1, end
-		}
+		run, ran := blockRun(text, at)
+		blocks = append(blocks, run...)
 		if ran < 0 || !strings.HasPrefix(text[ran:], "\n\n") {
 			break
 		}
 		record = ran + 2
 	}
 	return blocks
+}
+
+// blockRun is the run of blocks of text whose first opening line starts at at, in their order, and
+// where the last of them ends (ran), -1 where the line at at opens no block: each block closes on
+// the first line after its opening that is its closing tag, the next opens on the line after, and
+// the run ends at the first line that opens no block or at a block that never closes.
+func blockRun(text string, at int) (blocks []drawnBlock, ran int) {
+	ran = -1
+	for at < len(text) && text[at] == '<' {
+		opened := strings.IndexByte(text[at:], '\n')
+		if opened < 0 {
+			break
+		}
+		match := drawnOpening.FindStringSubmatch(text[at : at+opened])
+		if match == nil {
+			break
+		}
+		wordsAt := at + opened + 1
+		closing := "\n</" + match[1] + ">"
+		closed := strings.Index(text[wordsAt:], closing)
+		if closed < 0 {
+			break
+		}
+		end := wordsAt + closed + len(closing)
+		if end < len(text) && text[end] != '\n' {
+			break
+		}
+		blocks = append(blocks, drawnBlock{start: at, end: end, tag: match[1], attributes: match[2], words: text[wordsAt : wordsAt+closed]})
+		at, ran = end+1, end
+	}
+	return blocks, ran
+}
+
+// Span is one block of a text Render drew, as FirstRecord reads it: where its opening line starts
+// and where its closing tag ends in the text, its tag and its words.
+type Span struct {
+	Start, End int
+	Tag, Words string
+}
+
+// Name is the name of the field whose words the span holds: its tag without the -n that a step
+// past held tags added.
+func (s Span) Name() string {
+	return drawnBlock{tag: s.Tag}.name()
+}
+
+// FirstRecord reads the first record of text, a text Render drew (Drawn), the way drawnBlocks reads
+// each record of a text: fields is where the record's fields end, the line break after the last
+// field line, and blocks is the record's run of blocks in their order, none where it has none. A
+// record's fields are the lines before its first line that starts with <, or before the first
+// blank line where no block comes first, since Render joins one record to the next by a blank line
+// and ends a record with its last block. The run ends at the first line that opens no block, so
+// what follows it, a reviewer's round line or another record, is not the record's.
+func FirstRecord(text string) (fields int, blocks []Span) {
+	fields = len(text)
+	if blank := strings.Index(text, "\n\n"); blank >= 0 {
+		fields = blank
+	}
+	at := strings.Index(text, "\n<")
+	if at < 0 || at >= fields {
+		return fields, nil
+	}
+	run, _ := blockRun(text, at+1)
+	for _, d := range run {
+		blocks = append(blocks, Span{Start: d.start, End: d.end, Tag: d.tag, Words: d.words})
+	}
+	return at, blocks
 }
 
 // drawBlock draws w under tag.

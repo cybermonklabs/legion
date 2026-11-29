@@ -31,6 +31,7 @@ import (
 // of one Hangul syllable, and a Thai letter and its sara am. Only where one character alone runs
 // past the bound does the cut stay where the bound put it, since backing off would quote nothing.
 func TestTheBeginsBlockQuotesTheFirstLineAsTheAskerWroteIt(t *testing.T) {
+	t.Parallel()
 	moved := func(words string) record.StatusWrite {
 		return record.OrdinaryStatusWrite("in_progress", "testing", moveSentence(phase.Testing, phase.Implementing)+": "+words)
 	}

@@ -31,6 +31,7 @@ import (
 // not already name them". The daemon's words of a retry are no summary of the checking role's,
 // written at no report's time, and the look is no wake it named.
 func TestARetryRowAnEarlierReleaseQueuedStaysARetryAfterALateReportOfItsLook(t *testing.T) {
+	t.Parallel()
 	rig := childCheckRig(t)
 	const issue = "LEGION-209"
 	ended := checkOpened.Add(CheckLookBound)

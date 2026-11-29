@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -77,8 +78,8 @@ type Ledger struct {
 	// author capture - still stores its tree.
 	versionTexts []ledgerVersionText
 	// seeds holds, per document this transaction seeded (SeedText), the actor that wrote its
-	// first text and the tree it wrote, which credit records and registers as that actor's ask
-	// blocks once the transaction has committed.
+	// first text, the tree it wrote and whether the seed owes the document no settlement, which
+	// credit records and registers as that actor's ask blocks once the transaction has committed.
 	seeds map[string]ledgerSeed
 	// rebuilds are the documents this transaction rebuilds (RebuildDocument), whose rooms refuse
 	// loads until it ends, committed or not.
@@ -125,7 +126,7 @@ type Ledger struct {
 	// PendingMarkdown, queueFor), and Discard drops it: each entry holds its version's whole
 	// markdown.
 	numbers map[string]int
-	latest  map[string]pendingVersion
+	latest  map[string]latestVersionRow
 	now     *time.Time
 	// anchors holds, per document, the anchored ask and comment rows this transaction writes, as
 	// they will stand (RegisterPendingAnchor), in the order they were first registered.
@@ -179,6 +180,23 @@ type Ledger struct {
 	// mark (MarkReopenOwedAskDocuments), and its follow's request and carry (openApprovalAsk,
 	// reopenRestoredSince).
 	restored []string
+}
+
+// logger is the logger of the service this ledger belongs to as that service holds it
+// (Service.logger), for a write that logs later and resolves it at its line (logTo): nil for a
+// ledger of no service (queueWrites) and for no ledger, either of which writes where the default
+// points.
+func (l *Ledger) logger() *slog.Logger {
+	if l == nil || l.service == nil {
+		return nil
+	}
+	return l.service.logger
+}
+
+// log is the logger a line written for this ledger goes to: its service's (Service.log), which
+// for a ledger of no service is where the default points.
+func (l *Ledger) log() *slog.Logger {
+	return l.service.log()
 }
 
 // WriteStep is one step of a transaction's write phase: it puts the statements of one write on the
@@ -412,14 +430,6 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 	return number, *l.now, nil
 }
 
-// pendingVersion is a version this transaction has queued and not yet written, as latestVersion
-// reads a stored one.
-type pendingVersion struct {
-	version          model.Version
-	markdown         string
-	docUpdateVersion int64
-}
-
 // PendingVersionMarkdown is the markdown of version number of artifactID when it is the version
 // this transaction last numbered and queued (writeVersionTx) and has not written yet: a route that
 // reads the version it just made - the diff a named version's event carries - takes it from here,
@@ -430,10 +440,25 @@ func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, 
 		return "", false
 	}
 	pending, queued := l.latest[artifactID]
-	if !queued || pending.version.Number != number {
+	if !queued || pending.Number != number {
 		return "", false
 	}
 	return pending.markdown, true
+}
+
+// QueuedVersionMarkdown is PendingVersionMarkdown for a reader that holds tx and the context its
+// reads run under rather than the ledger: the markdown of version number of artifactID when the
+// ledger that queues tx's writes (queueFor) numbered and queued that version and has not written
+// it yet. False when no ledger queues tx's writes or it queued no such version; the table then
+// answers for the version. A judgment that a version write asks before its write phase - the form
+// gate of a carry (FormGate), which judges the version the carry would approve - reads that
+// version here, since no read of artifact_versions sees it until the write phase has run.
+func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return "", false
+	}
+	return ledger.PendingVersionMarkdown(artifactID, number)
 }
 
 // PendingVersionNumber is the number of the version of artifactID this transaction last numbered
@@ -447,14 +472,14 @@ func (l *Ledger) PendingVersionNumber(artifactID string) (int, bool) {
 		return 0, false
 	}
 	pending, queued := l.latest[artifactID]
-	return pending.version.Number, queued
+	return pending.Number, queued
 }
 
 // queuedVersion records pending as the latest version of artifactID, which this transaction has
 // queued and not yet written (latestVersion, PendingVersionMarkdown).
-func (l *Ledger) queuedVersion(artifactID string, pending pendingVersion) {
+func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	if l.latest == nil {
-		l.latest = make(map[string]pendingVersion)
+		l.latest = make(map[string]latestVersionRow)
 	}
 	l.latest[artifactID] = pending
 }
@@ -730,12 +755,18 @@ func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
 // already stored, whose row the reader reads for itself (refs.ScopeOf). It is read only if a
 // part holds a `#` candidate, and a route that reconciles the ask's question too hands the same
 // one to both readers, so the two of them read it once.
+//
+// questionReconciled says the route queued the reconciliation of the ask's question before this
+// call, so the parts' statements settle the ask's row of the forms queue; a route that writes the
+// parts alone - an answer, a resolution, a restoration - passes false, and the parts' step
+// reconciles the question's references after them and settles it there (planAskPartsCounted).
 func (l *Ledger) QueueAskParts(
 	ctx context.Context,
 	ask model.Ask,
-	serverURL string,
+	origins text.Origins,
 	document *refs.PendingDocument,
 	at time.Time,
+	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, error) {
 	if l.writer == nil {
@@ -752,8 +783,8 @@ func (l *Ledger) QueueAskParts(
 	// The parts are the only text of the ask this call holds, so the reader is its own: a route
 	// that reconciles the question too builds one and reconciles through it
 	// (refs.NewReaderInScope).
-	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, serverURL, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, beside)
+	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
+	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -912,10 +943,13 @@ type ledgerVersionText struct {
 // text, and the tree it wrote with that tree's rendering and its blocks' byte ranges. Credit
 // registers the actor against every ask block the tree introduced (registerAskAuthors) once the
 // transaction has committed, and the seed's version cuts its mentions' excerpts from the
-// rendering.
+// rendering. owesNothing marks a seed that owes its document no settlement (SeedText,
+// seedOwesSettlement): its commit records no latest edit source for it and leaves its room no
+// record (recordSettlementCredit, creditRooms), so nothing it commits says a settlement is owed.
 type ledgerSeed struct {
-	actor    model.Actor
-	rendered renderedTree
+	actor       model.Actor
+	rendered    renderedTree
+	owesNothing bool
 }
 
 type ledgerContextKey struct{}
@@ -1055,7 +1089,7 @@ func (l *Ledger) storeVersionTrees(ctx context.Context) {
 		for _, one := range written {
 			documents = append(documents, one.artifactID)
 		}
-		slog.Warn("dispatch: store document version display trees failed", "documents", documents, "error", err)
+		l.log().Warn("dispatch: store document version display trees failed", "documents", documents, "error", err)
 	}
 }
 
@@ -1081,9 +1115,17 @@ func (l *Ledger) commit(ctx context.Context) error {
 		captures = append(captures, flushCapture(flush))
 	}
 	// Each write leaves its room a shadow (roomShadow), installed by the commit under its state's
-	// lock, after the flushes' classes are marked stored.
+	// lock, after the flushes' classes are marked stored. The shadow's document is the write's
+	// fork, so here is the last point the fork is the write's own, where its rendering is checked
+	// (checkRendering): once the commit drops the document's advisory lock, the room's worker
+	// stores the browser updates that lock held back and measures each on the shadow
+	// (roomShadow.measure), before the publish or after it. A write that has finished released its
+	// fork, so it has none to check.
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
+		if l.service.checkRendering != nil && !write.finished {
+			l.service.checkRendering("commit", write)
+		}
 		if shadow := write.newShadow(); shadow != nil {
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
@@ -1433,9 +1475,11 @@ func (l *Ledger) commitWrites(ctx context.Context) error {
 // once the transaction has committed, so a settlement on any process finds it. All of it commits
 // or rolls back with the content, before the request context can be canceled after commit. A
 // transaction whose every write was a server lifecycle write (withLifecycleWrite) credited no
-// one, so it records nothing here. Commit runs it as its write phase's last part (commitWrites,
-// runQueue), so its statements join that batch after every queued write: everything they write
-// is known in memory by then.
+// one, so it records nothing here, and a seed that owes no settlement (ledgerSeed.owesNothing)
+// records no edit source: the row that source goes on is the one its append left unwritten
+// (SeedText), and recording it would write that row. Commit runs it as its write phase's last
+// part (commitWrites, runQueue), so its statements join that batch after every queued write:
+// everything they write is known in memory by then.
 func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	for _, written := range l.versions {
 		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {
@@ -1446,6 +1490,9 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	for artifactID, seed := range l.seeds {
 		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
 			return err
+		}
+		if seed.owesNothing {
+			continue
 		}
 		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
 			continue
@@ -1518,9 +1565,15 @@ func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 // introduced to its author. The authors themselves, the latest edit sources and the ask blocks'
 // authors are already recorded in the database (recordSettlementCredit), which is where a
 // settlement on any process reads the edit source its events name (settlementAuthors) and, for a
-// block its room did not register, the ask block's author (askBlockSources.author).
+// block its room did not register, the ask block's author (askBlockSources.author). A seed that
+// owes no settlement (ledgerSeed.owesNothing) is left out: it introduced no ask block, and a
+// source recorded for it would mark its room unsettled, a record that only a settlement clears
+// (unusedLocked), so the record would outlast the room for a settlement nothing owes.
 func (l *Ledger) creditRooms() {
 	for artifactID, seed := range l.seeds {
+		if seed.owesNothing {
+			continue
+		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
 		state.lastActor = new(seed.actor)
@@ -1551,12 +1604,19 @@ func (l *Ledger) creditRooms() {
 
 // seeded records that this transaction seeded artifactID's first text as actor (SeedText), with
 // the rendering of the tree it wrote, whose ask blocks credit registers to actor once the
-// transaction commits.
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor) {
+// transaction commits, and whether the seed owes the document a settlement.
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+}
+
+// seedOwes is whether the seed this transaction wrote of artifactID (SeedText) left the document
+// owing a settlement: every seed does but one recorded as owing nothing, and a document this
+// ledger records no seed of is answered as owing one, as every other write leaves it.
+func (l *Ledger) seedOwes(artifactID string) bool {
+	return !l.seeds[artifactID].owesNothing
 }
 
 // writtenRendering is the rendering of the tree this transaction last wrote to artifactID: the one

@@ -61,9 +61,11 @@ var schemaNames = map[reflect.Type]string{
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
 	// names say that this package shaped them; the names here are the TypeScript names a client
-	// imports. The eleven `WithTrees` names are new with this change, which
-	// packages/contracts/.changes/unreleased/pr2712-Added-20261104-000317.yaml announces; the last
-	// two below are names main already exports. Declared under their Go names, every one of these
+	// imports. The eleven `WithTrees` names from AskWithTrees to ArtifactApprovalWithTrees are
+	// announced by packages/contracts/.changes/unreleased/pr2712-Added-20261104-000317.yaml, and
+	// the two after them, a backlink's excerpt and its edge, by
+	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
+	// them are names main already exports. Declared under their Go names, every one of these
 	// shapes would reach a client under two exported names at once.
 	reflect.TypeOf(shapedAsk{}):               "AskWithTrees",
 	reflect.TypeOf(askOptionRead{}):           "AskOptionWithTrees",
@@ -76,11 +78,20 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyBlockRead{}):          "ReplyBlockWithTrees",
 	reflect.TypeOf(artifactRead{}):            "ArtifactWithTrees",
 	reflect.TypeOf(artifactApprovalRead{}):    "ArtifactApprovalWithTrees",
-	// The two whose published name is the model's own rather than a `WithTrees` of it: the
-	// shaping is the whole body either route answers, so a client that reads an architecture
-	// tree or a node's references reads one of these and never the model behind it.
+	reflect.TypeOf(graphExcerptRead{}):        "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):           "GraphEdgeWithTrees",
+	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
+	// shaping is the whole body each route answers, so a client that reads an architecture tree,
+	// a node's references, an issue's references or a handoff with its body reads one of these
+	// and never the model behind it. An architecture tree's components and Not architectural rows
+	// are published under their Go names (ArchitectureComponentRead, ArchitectureTreeNoneRead)
+	// beside the model's own, which the tree still embeds (architectureTreeRead). An issue's
+	// references row is published as the model's ReferenceLink, which no other shape names.
 	reflect.TypeOf(architectureTreeRead{}): "ArchitectureTree",
 	reflect.TypeOf(graphReferencesRead{}):  "GraphReferences",
+	reflect.TypeOf(handoffRead{}):          "Handoff",
+	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
+	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports
@@ -215,11 +226,15 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 			"key is the Idempotency-Key header and never a body member",
 	}},
 	// GET /api/v1/issues/{key}/legion's waiting_on (legion_issue.go): null is an issue that waits
-	// on nothing, and an object is the daemon's own as the sampler stored it, which the answer
+	// on nothing, and an object is the daemon's own as the intake stored it, which the answer
 	// sends unparsed so that a field a later daemon adds reaches the page. The fragment names the
 	// fields the daemon writes today and leaves the object open, so the generated type has them.
 	// The answer always carries the field, which its `required:"true"` says.
 	{reflect.TypeOf(legionIssueState{}), "waiting_on"}: rawField{Fragment: openAPILegionWaitingOn, Nullable: true},
+	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
+	// the value the edit began from, and a list the values the write may go over.
+	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(patchPriorityExpected{}), "description"}: rawField{Fragment: openAPIExpectedValues, Nullable: true},
 }
 
 // The schemas rawFieldSchemas writes out, where no Go type names what a field's bytes hold.
@@ -243,6 +258,13 @@ var (
 	openAPIRepository = map[string]any{
 		"type":        "string",
 		"description": `a GitHub repository as "owner/name"`,
+	}
+	openAPIExpectedValues = map[string]any{
+		"anyOf": []any{
+			map[string]any{"type": "string"},
+			map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
+		},
+		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
 	// The daemon's api.WaitingOnView (packages/daemon/internal/api/state.go), what a root in
 	// awaiting_person waits on from a person: kind is `ask`, with the ask's id, or `gate`, with the

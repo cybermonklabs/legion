@@ -38,8 +38,11 @@ func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result 
 // A6. A parent is accepted after its children: sign_off is refused while any issue beneath the
 // one being accepted is still in the workflow, naming each of them, and is taken once the last
 // of them leaves, since a parent is accepted only once no issue beneath it is still in the
-// workflow.
+// workflow. A parent is accepted once its checks pass on a base commit that carries its
+// children's merges, so accepting it first would send a head to the merge queue that no check ran
+// with that work.
 func TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Implementing, "in_progress")
@@ -87,6 +90,7 @@ func leave(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status 
 // be accepted or closed while the child is in the workflow. Decided by this tree's architect on
 // dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
 func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	// The root's own pull request has merged, and the root stands in merging, waiting for the
 	// rest of its tree. LEGION-209 is in accepting beneath it, and LEGION-300, a person's todo
@@ -136,6 +140,7 @@ func treeByKey(t *testing.T, pool *pgxpool.Pool, tree string) map[string]record.
 // A6. close_root is refused the same way and with the same code: the close lingers the whole
 // tree, which would stop every issue beneath mid-turn.
 func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -168,6 +173,7 @@ func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 // parent already done, so a grandchild under a done parent is held by whichever issue above it
 // is still merging.
 func TestAPersonsTodoUnderAnAcceptedAncestorIsHeldAtAdmitted(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"})
@@ -204,6 +210,7 @@ func TestAPersonsTodoUnderAnAcceptedAncestorIsHeldAtAdmitted(t *testing.T) {
 // architect's prompt says what that change means. The ancestor walks today's line in one case and
 // the plan `implementer tester`, which has no reviewer step, in the other; the notice is one.
 func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testing.T) {
+	t.Parallel()
 	var first string
 	for _, tc := range []struct {
 		name  string
@@ -262,6 +269,7 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 // as fields of its own, as R8 keeps INFRA-3178's R6 (the architect's ruling), so their rows read
 // the notice as the outbox carries it.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		lag  bool
@@ -311,7 +319,11 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			return notice.EndChildRule
 		}},
 		{"retro-held", true, func(*testing.T) string {
-			held := retroHeldNotice("LEGION-208", []string{"LEGION-209"})
+			held := retroHeldNotice("LEGION-208", heldBy(signOffChildInWorkflow, []string{"LEGION-209"}), false)
+			return held.StatusNotTakenYet + " " + held.EndChildRule
+		}},
+		{"retro-held over an open Dispatch child", true, func(*testing.T) string {
+			held := retroHeldNotice("LEGION-208", heldBy(signOffChildOpen, []string{"LEGION-209 (backlog)"}), true)
 			return held.StatusNotTakenYet + " " + held.EndChildRule
 		}},
 	} {

@@ -65,9 +65,7 @@ body: |-
   each claim that left the round's pod
   (`left_round: true`), whose suspension holds no pod; a phase-finished notice of a role's own move
   back says so whether or not the role gave words (`moved_back: true`), a let-go notice says of
-  each child whether Dispatch's listing still holds it (`listed`), an unslotted notice names why an
-  awaiting root cannot resume by a word (`unresumable: label-removed`, `left-workflow` or
-  `claimed`) with the holder of its Dispatch claim (`claimed_by`), an architect-stalled notice
+  each child whether Dispatch's listing still holds it (`listed`), an architect-stalled notice
   names its arm in the words the controller's skill quotes (`reason`) and, where it counted from a
   confirmation of its entry, that entry (`entry`), a pr-blocked notice names its conflict rounds
   not counted, 0 included (`conflict_rounds`), a merge-queue-removal message says that the event
@@ -87,7 +85,7 @@ body: |-
   document's own registration in the store, else from Dispatch when the daemon queues the start
   task, writes it again (where a decision it named left the tree, or a newer decision replaced one
   it named), publishes the catch-up or sends the news, else give the document's bare artifact
-  reference (`/api/v1/artifacts/<id>`); and a parked decision's
+  reference (`/api/v1/artifacts/<id>`); and a kept decision's
   notice names when the person made it (`at`). A relaunch note and a catch-up's `relaunch` of a
   cut turn say that its tool calls in flight were never answered and that the subagents and
   background jobs of that turn are gone (`in_flight_tool_calls: never_answered`,
@@ -109,7 +107,7 @@ body: |-
   and of the worker-died's own `detail`, `death` and `pod_end`, as Go writes them in a string
   (`\n`, `\\`) rather than joining lines with ` / `, so every character is kept; and a
   tree-stalled notice tells the controller to read the tree first (`first: read_tree`) and names
-  what it decides among (`decide: ask_role_what_it_waits_on,park_tree`). A
+  what it decides among (`decide: ask_role_what_it_waits_on,move_root_to_backlog`). A
   `memory-guard-kill` notice of one of the controller's own processes is a record of its own kind
   on the list, which names what stopped the process (`cause: guard`, `kernel` or
   `kernel-protected`), the process by its executable (`process`), its `pid`, its `size`, the pod's
@@ -155,7 +153,7 @@ body: |-
   and the pause's two notices to the controller (`project-paused`, `project-resumed`) are records on
   the list. So is the controller's `intake-gave-up` notice, which names the project key as its
   `issue` beside its `count` and its `giveUps`, and a `parked-decision` of a person's approval that
-  a later change of its parked root's status kept from queuing the root names, in place of a
+  a later change of its root's status kept from queuing the root names, in place of a
   reason, the approval's Dispatch event (`approval_seq`), the event that changed the root's status
   (`status_change_seq`), the status the root stood at (`status`), that it queued nothing
   (`not_queued: true`) and the issue whose `todo` brings the root back (`set_todo`). The update ask

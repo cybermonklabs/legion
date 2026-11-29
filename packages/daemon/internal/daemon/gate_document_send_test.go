@@ -42,6 +42,7 @@ func (d *documentHolders) Approval(_ context.Context, artifact string) (dispatch
 // or the daemon has no Dispatch client, both send the bare reference, never another issue's
 // document (INFRA-3686 R8 and R2, the architect's ruling on test handoff v13's failures 1 and 2).
 func TestTheOutboxNamesAGatesDocumentTheRecordCannotFromDispatchWhereItSendsTheText(t *testing.T) {
+	t.Parallel()
 	const artifact, oldRoot = "5b0c9d1e-7a3f-4e26-9c8b-1f2d3e4a5b6c", "LEGION-208"
 	bare := texts.ArtifactReference(artifact)
 	for _, tc := range []struct {

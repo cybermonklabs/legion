@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { gapNoticeText, inboundUnavailableNoticeText } from "../consumer-delivery";
+import { gapNoticeText } from "../consumer-delivery";
 import { failureNoticeText } from "../delivery-ledger";
+import { inboundUnavailableNoticeText } from "../inbound-outage";
 
 // R2 of dispatch://INFRA-3686: "Each daemon text, and each plugin notice that the Design names, is
 // built from a record of its kind ... No field holds a sentence that is the same in every text of
@@ -25,8 +26,11 @@ test("no field of Envoy's own notices holds the same sentence in every notice of
       }),
     ],
     "inbound unavailable": [
-      inboundUnavailableNoticeText("the listener answered 503: consumer limit reached"),
-      inboundUnavailableNoticeText("fetch failed: connection refused"),
+      inboundUnavailableNoticeText({
+        kind: "refused",
+        why: "the listener answered 503: consumer limit reached",
+      }),
+      inboundUnavailableNoticeText({ kind: "no_relay", why: "fetch failed: connection refused" }),
     ],
     "message not shown": [
       failureNoticeText({

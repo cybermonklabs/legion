@@ -3,15 +3,17 @@ package api
 // going_catalogue.go holds the catalogue of operations an agent may propose on Dispatch's
 // graph, and serves it at GET /api/v1/going/catalogue.
 //
-// The catalogue is the dispatch tools that write, all but one: the specs in
+// The catalogue is the dispatch tools that write, all but two: the specs in
 // packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all day,
 // each carried whole through contracts.DispatchTools — its own curated description, which is
 // what a model chooses on, and its own argument schema. The catalogue holds every tool that
-// writes but dispatch_review, and that many actions is under the count where a model's choice
-// measurably falls apart, so the list is read whole: nothing searches it, and no
-// second schema is authored per route. It leaves dispatch_review out on purpose: a review
-// records an approval or a changes request in a person's name, and the loop that proposes
-// operations on Dispatch's graph must never propose one, so goingToolRoutes names no row for it.
+// writes but dispatch_review and dispatch_project_update, and that many actions is under the
+// count where a model's choice measurably falls apart, so the list is read whole: nothing
+// searches it, and no second schema is authored per route. It leaves the two out on purpose: a
+// review records an approval or a changes request in a person's name, dispatch_project_update
+// turns a check of a project on or off (its proven-sessions setting), and the loop that proposes
+// operations on Dispatch's graph must never propose either, so goingToolRoutes names no row for
+// them.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -20,8 +22,9 @@ package api
 // or a relation in neither edge family refuses to mount (register). The other direction is a
 // report rather than a refusal, since a write no tool in the catalogue performs is not an error:
 // most are work still to do, and the two review routes, the document header's and the one
-// dispatch_review performs, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames names
-// every one of them.
+// dispatch_review performs, and the two routes of the proven-sessions setting, which
+// dispatch_project_update performs, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames
+// names every one of them.
 //
 // Nothing here decides anything: the catalogue says what an action is and what it takes, and
 // GoingCaller performs one an agent already chose. The loop that chooses is not in this package.
@@ -63,8 +66,8 @@ type goingToolRoute struct {
 	// buildGoingCatalogue holds the table to.
 	Path map[string]string
 	// WhenArgument and WhenValue pick this row among the tool's: a claim and its release are
-	// one tool and two rows, told apart by `release`, as a follow and its unfollow are by
-	// `action`. An empty WhenArgument is a row nothing guards.
+	// one tool and two rows, told apart by `release`. An empty WhenArgument is a row nothing
+	// guards.
 	WhenArgument string
 	WhenValue    any
 	// Relations are the graph relations this row's write makes, each a structural edge kind
@@ -75,10 +78,11 @@ type goingToolRoute struct {
 // goingToolRoutes is the rows of the server's table each dispatch tool writes, by the tool's own
 // name, and so the tools the catalogue holds. A tool this map does not name is not in the
 // catalogue: the read tools; `dispatch_related`, whose POST row writes nothing (it runs the
-// related-item check and records none of it); and `dispatch_review`, which writes and is left
-// out on purpose. A review records an approval or a changes request in a person's name, and the
-// loop that proposes operations on Dispatch's graph must never propose one, so it gets no row
-// here.
+// related-item check and records none of it); and `dispatch_review` and
+// `dispatch_project_update`, which write and are left out on purpose. A review records an
+// approval or a changes request in a person's name, and dispatch_project_update turns a check of
+// a project on or off; the loop that proposes operations on Dispatch's graph must never propose
+// either, so neither gets a row here.
 //
 // The rows of one tool are tried in order, so the row a call performs is the first whose guard
 // it satisfies and whose placeholders it fills: a document write names its issue, else its
@@ -148,17 +152,30 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
 		Path: map[string]string{"id": "comment"},
 	}},
+	// A follow and an unfollow each name an ask or a comment, never both and never neither
+	// (goingOneOfArguments, which Do checks before it chooses a row), so the row of the one it
+	// names is the one whose placeholders fill. A comment thread's follow records the session's
+	// choice on the thread and makes no edge of the graph.
 	"dispatch_follow": {
-		{
-			Method: http.MethodDelete, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
-			Path:         map[string]string{"id": "ask", "session_id": goingCallerSession},
-			WhenArgument: "action", WhenValue: "unfollow",
-			Relations: []string{"followed_by"},
-		},
 		{
 			Method: http.MethodPut, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
 			Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
 			Relations: []string{"followed_by"},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/api/v1/comments/{id}/followers/{session_id}",
+			Path: map[string]string{"id": "comment", "session_id": goingCallerSession},
+		},
+	},
+	"dispatch_unfollow": {
+		{
+			Method: http.MethodDelete, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
+			Relations: []string{"followed_by"},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}/followers/{session_id}",
+			Path: map[string]string{"id": "comment", "session_id": goingCallerSession},
 		},
 	},
 	"dispatch_comment": {
@@ -264,6 +281,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"key": "issue"},
 		},
 	},
+	"dispatch_deploy": {{Method: http.MethodPost, Pattern: "/api/v1/deploys"}},
 	"dispatch_artifact": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/artifacts",
@@ -350,7 +368,7 @@ func (c GoingCatalogue) Lookup(name string) (GoingAction, bool) {
 
 // mutatingRoutes is every row of the table that changes something, in the shape
 // TestEveryMutatingRouteIsClassed reads the table in: a row whose method is not GET, each of
-// which writeClasses must class (undecidableWrites). It is the one classification of a write the
+// whose declaration must state a WriteClass (undecidableWrites). It is the one classification of a write the
 // server has, and the catalogue is held to it.
 func mutatingRoutes(routes []apiRoute) map[string]bool {
 	mutating := make(map[string]bool, len(routes))
@@ -557,6 +575,9 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
 	}
+	if reason := checkGoingOneOf(action, arguments); reason != "" {
+		return nil, GoingArgumentError{Action: action, Reason: reason}
+	}
 	route, path, chosen := chooseGoingRoute(entry, arguments, c.Session)
 	if !chosen {
 		return nil, GoingArgumentError{Action: action, Reason: goingNoRouteReason(entry)}
@@ -582,6 +603,35 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	}
 	request.Header.Set("Content-Type", "application/json")
 	return c.Doer.Do(request)
+}
+
+// goingOneOfArguments names, for a tool whose spec refuses a call that names more or fewer than
+// one of a set of its arguments, that set. The rule is the tool spec's own cross-field check
+// (packages/contracts/src/dispatch-tools.ts), which the generated schema does not carry, so the
+// caller states it here: without it a follow naming both an ask and a comment would take the
+// first row that fills, the ask's, and send it.
+var goingOneOfArguments = map[string][]string{
+	"dispatch_follow":   {"ask", "comment"},
+	"dispatch_unfollow": {"ask", "comment"},
+}
+
+// checkGoingOneOf answers the refusal of a call of action that names more or fewer than one of
+// the arguments goingOneOfArguments sets for it, empty for any other call.
+func checkGoingOneOf(action string, arguments map[string]any) string {
+	set, ruled := goingOneOfArguments[action]
+	if !ruled {
+		return ""
+	}
+	named := 0
+	for _, argument := range set {
+		if _, held := arguments[argument]; held {
+			named++
+		}
+	}
+	if named == 1 {
+		return ""
+	}
+	return fmt.Sprintf("name exactly one of %s; this call names %d", strings.Join(set, " and "), named)
 }
 
 // chooseGoingRoute is the row a call performs and the path it performs it on: the action's first

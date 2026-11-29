@@ -28,6 +28,7 @@ import (
 // each of Unicode 14, and the combining left parenthesis above left U+1AC1. The block under the
 // tester's name ends with the letter and leaves out the mark the tester put on it.
 func TestTheBeginsBlockKeepsEveryCombiningMarkWithItsLetter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		letter, mark rune

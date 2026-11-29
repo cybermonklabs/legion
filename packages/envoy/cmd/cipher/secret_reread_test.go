@@ -22,11 +22,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,7 +36,8 @@ import (
 // identity, here a launcher's key directory, signs its reread with that session's proof, and
 // reads the broker's whole answer: `broker: serving` and exit 0.
 func TestASecretFormSignsItsRereadAsThisProcesssSession(t *testing.T) {
-	local := secrets.NewLocal()
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
+	local := awstest.NewLocal()
 	broker := startSecretBroker(t, servedBy(local))
 	useAWS(t, local, testAccount, adaSignIn)
 	useStdin(t, "v1")
@@ -56,8 +58,9 @@ func TestASecretFormSignsItsRereadAsThisProcesssSession(t *testing.T) {
 // secret's write reads its type tag back from the store, finds it, and exits 0 too, the one line
 // naming the retag to run where the command has an identity before any key is stored.
 func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	t.Run("a stored secret", func(t *testing.T) {
-		local := secrets.NewLocal()
+		local := awstest.NewLocal()
 		broker := startSecretBroker(t, servedBy(local))
 		withNoBrokerIdentity(t)
 		useAWS(t, local, testAccount, adaSignIn)
@@ -75,7 +78,7 @@ func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
 		}
 	})
 	t.Run("a type secret whose tag the store kept", func(t *testing.T) {
-		local := secrets.NewLocal()
+		local := awstest.NewLocal()
 		broker := startSecretBroker(t, servedBy(local))
 		withNoBrokerIdentity(t)
 		useAWS(t, local, testAccount, adaSignIn)
@@ -109,7 +112,7 @@ func requireTypeUnchecked(t *testing.T, form, stdout, stderr string, code int, b
 // CreateSecret, a set's PutSecretValue or a retag's TagResource, whichever the form writes with,
 // and counts each plant, so a row that planted nothing fails rather than passing on nothing.
 type plantingStore struct {
-	*secrets.Local
+	*awstest.Local
 	t       *testing.T
 	found   string // the type tag to leave: a type, tagNone for none, or "" to plant nothing
 	planted *int
@@ -158,7 +161,7 @@ func (p plantingStore) TagResource(ctx context.Context, in *secretsmanager.TagRe
 // typedWrite sets local and the stdin up for form's typed write of LOGIN_KEY as google-login and
 // answers the form's arguments: a create of a new secret, a set of a google-login secret's value,
 // or a retag of a stored secret that holds a login to google-login.
-func typedWrite(t *testing.T, local *secrets.Local, form string) []string {
+func typedWrite(t *testing.T, local *awstest.Local, form string) []string {
 	t.Helper()
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
 	switch form {
@@ -166,13 +169,13 @@ func typedWrite(t *testing.T, local *secrets.Local, form string) []string {
 		useStdin(t, login)
 		return []string{"create", "LOGIN_KEY", "--owner", "me", "--tier", "agent", "--type", policy.TypeGoogleLogin}
 	case "set":
-		local.Put(secrets.LocalSecret{Name: policytest.ID("LOGIN_KEY"), KmsKeyID: policytest.KeyARN,
-			Tags: policytest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, "").Tags, Value: "old"})
+		local.Put(awstest.LocalSecret{Name: policytest.ID("LOGIN_KEY"), KmsKeyID: awstest.KeyARN,
+			Tags: awstest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, "").Tags, Value: "old"})
 		useStdin(t, login+"\n")
 		return []string{"set", "LOGIN_KEY"}
 	default:
-		local.Put(secrets.LocalSecret{Name: policytest.ID("LOGIN_KEY"), KmsKeyID: policytest.KeyARN,
-			Tags: policytest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, "").Tags, Value: login})
+		local.Put(awstest.LocalSecret{Name: policytest.ID("LOGIN_KEY"), KmsKeyID: awstest.KeyARN,
+			Tags: awstest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, "").Tags, Value: login})
 		return []string{"retag", "LOGIN_KEY", "--type", policy.TypeGoogleLogin}
 	}
 }
@@ -184,6 +187,7 @@ func typedWrite(t *testing.T, local *secrets.Local, form string) []string {
 // with a broker identity reads the broker serving the secret as its type and exits 0, and one with
 // none exits 0 on the tag alone, with the one line that says the broker's view was not checked.
 func TestATypedWriteReadsItsTypeTagBack(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	for _, form := range []string{"create", "set", "retag"} {
 		for _, found := range []string{policy.TypeAzureLogin, tagNone, ""} {
 			for _, identity := range []string{"a broker identity", "no broker identity"} {
@@ -192,7 +196,7 @@ func TestATypedWriteReadsItsTypeTagBack(t *testing.T) {
 					kept = "the right tag"
 				}
 				t.Run(form+" leaving "+kept+" with "+identity, func(t *testing.T) {
-					local := secrets.NewLocal()
+					local := awstest.NewLocal()
 					broker := startSecretBroker(t, servedBy(local))
 					if identity == "no broker identity" {
 						withNoBrokerIdentity(t)
@@ -249,6 +253,7 @@ func signOnceHelper(t *testing.T) string {
 // as main's form said of such a reread. Only a failed proof (TestATypedWriteExitsOnItsTagWhen
 // TheBrokersViewCannotBeChecked) is sent again unsigned.
 func TestARereadThatRanAndFailedIsNotSentAgainUnsigned(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	for _, row := range []struct {
 		status int
 		code   string
@@ -259,7 +264,7 @@ func TestARereadThatRanAndFailedIsNotSentAgainUnsigned(t *testing.T) {
 		{http.StatusBadRequest, "SECRET_NAME_INVALID"},
 	} {
 		t.Run(fmt.Sprintf("%d %s", row.status, row.code), func(t *testing.T) {
-			local := secrets.NewLocal()
+			local := awstest.NewLocal()
 			broker := startSecretBroker(t, servedBy(local))
 			broker.failSignedRereads(row.status, row.code)
 			useAWS(t, local, testAccount, adaSignIn)
@@ -282,10 +287,11 @@ func TestARereadThatRanAndFailedIsNotSentAgainUnsigned(t *testing.T) {
 // and the reason is never empty: before, the line printed "(<nil>)". A stored secret's write and a
 // type secret's both exit 0, the type secret's on its tag.
 func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_reread_test.go:307); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	because := errSignedRereadMissingProof.Error()
 	for _, form := range []string{"a stored secret's create", "a type secret's create"} {
 		t.Run(form, func(t *testing.T) {
-			local := secrets.NewLocal()
+			local := awstest.NewLocal()
 			broker := startSecretBroker(t, servedBy(local))
 			upstream, err := url.Parse(os.Getenv("AGENT_SECRETS_URL"))
 			if err != nil {
@@ -325,7 +331,8 @@ func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 // shared wait, which would fail naming it; and a form that waited for it a while and then gave up
 // is late against a deadline of 0, beyond the time this process was held up (requireOnTime).
 func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
-	local := secrets.NewLocal()
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	local := awstest.NewLocal()
 	broker := startSecretBroker(t, servedBy(local))
 	withNoBrokerIdentity(t)
 	dir := seedMachineCache(t)
@@ -373,7 +380,8 @@ func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 // machine identity, even after the broker refuses the cached session. It falls back to the
 // unsigned reread and tells the operator to renew the machine's session with agent-secrets self.
 func TestASecretWriteWithALapsedMachineCacheSessionNamesTheMachineCure(t *testing.T) {
-	local := secrets.NewLocal()
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
+	local := awstest.NewLocal()
 	broker := startSecretBroker(t, servedBy(local))
 	broker.lapseSignedRereads()
 	withNoBrokerIdentity(t)
@@ -426,6 +434,7 @@ func seedMachineCache(t *testing.T) string {
 // (a helper that refuses the sign), a broker that cannot check the proof (503), and one that does
 // not accept it (401). Before, each but the first exited 1 with no reread sent at all.
 func TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_reread_test.go:445); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	for _, row := range []struct {
 		name    string
 		setup   func(t *testing.T, broker *secretBroker)
@@ -449,7 +458,7 @@ func TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked(t *testing.T)
 				name = row.name + ", another tag"
 			}
 			t.Run(name, func(t *testing.T) {
-				local := secrets.NewLocal()
+				local := awstest.NewLocal()
 				broker := startSecretBroker(t, servedBy(local))
 				row.setup(t, broker)
 				planted := 0
@@ -477,19 +486,27 @@ func TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked(t *testing.T)
 // broker would trade for a session is traded for nothing: the broker is asked for its settings and
 // the reread and nothing else, and the metadata server is asked nothing. The row decides "not
 // waited on" by events, never by a span: it fails as soon as the form says that it waits on the
-// launcher, which a wait says before it reads its deadline (awaitEnrollment), and the enrollment
-// wait is a day, so a form that waited without saying so would not come back within the shared
-// wait, which would fail naming it.
+// launcher, which a wait says before it reads its deadline (awaitEnrollment). The marker's mtime
+// is a day ahead, so it stays fresh (freshMarker) for the whole row, as a launcher that renews it
+// keeps it, and the enrollment wait is a day: a form that waited without saying so would not come
+// back within the shared wait, which would fail naming it. A marker written now would go stale
+// after pendingMarkerLife (160 s), and such a wait would then end and pass the row.
 func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_reread_test.go:511); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	for _, row := range []string{"a launcher still enrolling", "a machine with no session yet"} {
 		t.Run(row, func(t *testing.T) {
-			local := secrets.NewLocal()
-			startSecretBrokerWith(t, Settings{SecretsPrefix: policytest.Prefix, KMSKeyARN: policytest.KeyARN, AWSAccountID: testAccount,
+			local := awstest.NewLocal()
+			startSecretBrokerWith(t, Settings{SecretsPrefix: policytest.Prefix, KMSKeyARN: awstest.KeyARN, AWSAccountID: testAccount,
 				AWSRegion: "us-east-1", SecretTypeTag: true, GoogleExchangeAudience: "agent-secrets-vm"}, servedBy(local))
 			withNoBrokerIdentity(t)
 			metadata := startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 			if row == "a launcher still enrolling" {
-				if err := os.WriteFile(filepath.Join(os.Getenv("AGENT_SECRETS_KEY_DIR"), pendingMarker), nil, 0o600); err != nil {
+				marker := filepath.Join(os.Getenv("AGENT_SECRETS_KEY_DIR"), pendingMarker)
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ahead := time.Now().Add(24 * time.Hour)
+				if err := os.Chtimes(marker, ahead, ahead); err != nil {
 					t.Fatal(err)
 				}
 				t.Setenv("AGENT_SECRETS_ENROLL_WAIT", "24h")
@@ -535,20 +552,21 @@ func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) 
 // the store, names a tag the store did not keep beside the broker's own line, and exits 1: the
 // broker's answer says nothing of what the store holds, which the broker serves from its next read.
 func TestATypedWriteReadsItsTypeTagBackWhenTheBrokerFailsItsReread(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	for _, row := range []struct {
 		name   string
-		broker func(t *testing.T, local *secrets.Local)
+		broker func(t *testing.T, local *awstest.Local)
 		says   string
 	}{
-		{"a reread the broker could not be asked for", func(t *testing.T, local *secrets.Local) {
+		{"a reread the broker could not be asked for", func(t *testing.T, local *awstest.Local) {
 			startSecretBroker(t, servedBy(local)).failRereads(http.StatusServiceUnavailable)
 		}, "could not be asked to reread LOGIN_KEY"},
-		{"a reread the broker answers with the secret refused", func(t *testing.T, _ *secrets.Local) {
+		{"a reread the broker answers with the secret refused", func(t *testing.T, _ *awstest.Local) {
 			startSecretBroker(t, func(name string) Reread { return Reread{Name: name, Reason: policy.ReasonOwnerTagMissing} })
 		}, "refuses LOGIN_KEY after the write"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := secrets.NewLocal()
+			local := awstest.NewLocal()
 			row.broker(t, local)
 			planted := 0
 			useAWS(t, plantingStore{Local: local, t: t, found: policy.TypeGitHubApp, planted: &planted}, testAccount, adaSignIn)

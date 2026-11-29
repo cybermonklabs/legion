@@ -69,7 +69,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// F's pod was released earlier, with its backstop due twenty minutes after the pause.
 	r.seed(r.root(U, phase.Implementing), r.released(U, claim.RoleImplementer))
 	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: r.project, Issue: U, Role: claim.RoleImplementer,
-		DueAt: now.Add(20 * time.Minute)}); err != nil {
+		ArmedAt: now, DueAt: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatalf("arm F's backstop: %v", err)
 	}
 	// D is ready, and the daemon's boot hands it its phase's task once its shim says hello.
@@ -889,7 +889,7 @@ func (r *pauseDaemonRig) ready(token claim.Token) {
 	c := r.claim(token)
 	r.handle(token, supervise.StreamHello{Claim: token, Generation: c.Generation})
 	r.handle(token, supervise.RequestRegister{Claim: token, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile,
-		PluginContract: api.DaemonAPIVersion})
+		PluginContract: api.DaemonAPIVersion()})
 	r.handle(token, supervise.RequestReady{Claim: token, Generation: c.Generation, Session: c.Session})
 	r.awaitState(token, supervise.StateReady, "the woken role is ready")
 }

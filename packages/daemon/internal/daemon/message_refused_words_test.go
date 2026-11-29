@@ -36,6 +36,7 @@ func refusedDispatchAnswer() error {
 // card draws them among the notice's fields and not in a block. The same holds for the message
 // post of a move that writes no status, which posts the reason as a message of its own.
 func TestAMessageRefusedNoticePutsAWorkersWordsInABlock(t *testing.T) {
+	t.Parallel()
 	for name, rec := range map[string]texts.MessageRefusedRecord{
 		"status":  statusWriteRefused("LEGION-2", record.OrdinaryStatusWrite("in_progress", "testing", refusedBackwardReason), refusedDispatchAnswer(), statusWrites{status: true}),
 		"message": messagePostRefused("LEGION-2", record.MessagePost{Body: refusedBackwardReason}, refusedDispatchAnswer()),

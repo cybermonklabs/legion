@@ -15,6 +15,7 @@ import (
 // silence, is in the checking role's prompt alone. Main's last-look task said it ("This last look's
 // pending carries no wake_at and closes the check as not run").
 func TestTheLastLooksTaskSaysAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range checkTaskWakes {
 		_, task := checkTaskFor(tc.cause, tc.detail, true)
 		lower := strings.ToLower(task)

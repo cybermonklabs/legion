@@ -8,9 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
@@ -18,12 +20,12 @@ import (
 // task places apart. Its facts are the daemon's (texts.Standing): the working copy for every
 // start, and for an issue with plan rows the task, the worker's step in it, the task's steps and
 // the report of each earlier step, which a task states as its fields. Its text is a step worker's
-// alone: the text of the task's block, which the owner of the issue wrote in a version of the plan
-// document, and which a task carries last, in a block of its own after its fields, by the architect
-// claim that gave that version (texts.PhaseAssignmentRecord.TaskText), so no line of that text is
-// read as the daemon's. It has a type of its own, so a caller of task passes the one reader's part
-// and no other value in its place. A package outside this one gets a value of it from WorkingCopy
-// or StandingOf alone.
+// and the retro's: the text of the task's block, which the owner of the issue wrote in a version
+// of the plan document, and which a task carries last, in a block of its own after its fields, by
+// the architect claim that gave that version (texts.PhaseAssignmentRecord.TaskText), so no line of
+// that text is read as the daemon's. It has a type of its own, so a caller of task passes the one
+// reader's part and no other value in its place. A package outside this one gets a value of it
+// from WorkingCopy or StandingOf alone.
 type Standing struct {
 	facts texts.Standing
 	text  *texts.Words
@@ -35,43 +37,504 @@ func (s Standing) Facts() texts.Standing { return s.facts }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy alone:
 // the issue's branch (claim.IssueBranch), which its workspace's bookmark names, and the directory
-// dir gives the issue (Config.WorkspaceDir), none where dir is nil or gives none.
-func WorkingCopy(issue record.Issue, dir func(record.Issue) string) Standing {
-	at := texts.Standing{Branch: claim.IssueBranch(issue.Key)}
-	if dir != nil {
-		at.Directory = dir(issue)
+// dir gives the issue's key on the repository its record holds (Config.WorkspaceDir), none where
+// dir is nil or gives none, or the record holds no repository or one that does not parse: no
+// launch of such a record reaches the runtime (the daemon's workerSpawnSpec refuses it), so it has
+// no directory to name.
+//
+// The working copy a task is composed with is the record's at the composing, and the task is kept
+// as composed (record.PhaseRow.EntryTask, the claim's pending delivery) and sent later. So every
+// send writes the working copy again for the process the task goes to (Engine.WorkingCopyAtSend),
+// from the repository that process was launched on (supervise's Claim.WorkingRepository), and the
+// two are the one writer's words (workingCopyAt): a correction of the issue's repository
+// (record.Store.CorrectIssueRepository) moves the record at once and the process only at its next
+// launch, so the role is told the workspace it is in, and its next launch moves the directory.
+func WorkingCopy(issue record.Issue, dir func(key string, repo ghrepo.Repository) string) Standing {
+	repo, err := issue.Repository()
+	if err != nil {
+		return Standing{facts: workingCopyAt(issue.Key, ghrepo.Repository{}, nil)}
 	}
-	return Standing{facts: at}
+	return Standing{facts: workingCopyAt(issue.Key, repo, dir)}
 }
 
-// ownersText is the text part of a step's standing (Standing), the text of its task's block as the
-// owner of the issue wrote it in a version of its plan, carried whole in a block of its own by the
-// architect claim that gave that version, at the time it gave it (w.Version). Legion writes the
-// text of the task default itself (record.PlanSourceDefault), the same words for every such task,
-// which names its task (defaultTask) and its steps in its fields, so a run on the default steps
-// carries no text.
+// workingCopyAt is the working copy of the issue key under the directory dir gives that key on
+// repo, and the branch alone where dir is nil or gives none: the one writer of the working copy,
+// for a composing (WorkingCopy) and for a send (Engine.WorkingCopyAtSend).
+func workingCopyAt(key string, repo ghrepo.Repository, dir func(key string, repo ghrepo.Repository) string) texts.Standing {
+	at := texts.Standing{Branch: claim.IssueBranch(key)}
+	if dir != nil {
+		at.Directory = dir(key, repo)
+	}
+	return at
+}
+
+// WorkingCopyAtSend is task, a worker's task as this package composed it (task, PhaseResume) and
+// as it is kept until its send, with the working copy of the issue key written again from repo,
+// the repository the process the task goes to works (the daemon's workingCopy), the zero
+// Repository for a launch that named none: the working copy under the directory this engine names
+// (Config.WorkspaceDir) for that key on that repository, the zero one included, in the place of
+// the one the task holds. Every other byte of the task is sent as it was kept. It is the one place
+// a kept task's working copy is found and replaced, and the daemon asks it at every send of a
+// worker's task (supervise's Deps.WorkingCopy). A task a record drew (texts.Drawn) holds the
+// working copy as its branch and directory fields (workingCopyFields); a task an earlier release
+// composed holds it as a line of prose (workingCopyLine). A task in which neither is found is
+// answered as it is: a task a release before that line composed holds none, and so is a task whose
+// working copy is already the one repo gives.
+func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
+	at := workingCopyAt(key, repo, e.cfg.WorkspaceDir)
+	if texts.Drawn(task) {
+		return workingCopyFields(task, at)
+	}
+	line := proseWorkingCopy(key, at)
+	start, end, ok := workingCopyLine(task, key, line)
+	if !ok || task[start:end] == line {
+		return task
+	}
+	return task[:start] + line + task[end:]
+}
+
+// directoryField is how a task record's directory field opens (texts.Standing.Directory).
+const directoryField = "directory: "
+
+// workingCopyFields is task, a task a record drew, with its working copy fields written as at
+// gives them: its branch field, and the directory field right after it where at names a
+// directory, as Render writes the two (texts.Standing). The branch field is the first line of the
+// task that is the field of at's branch: every field stands on one line of its own ahead of the
+// blocks, the issue's title among them, and the working copy follows the kind, the issue, the
+// title and the phase, so no earlier line is that field. The directory field, where the task holds
+// one, is the line right after it, and is replaced, written or taken away as at says. Render chose
+// the tags of the task's blocks against the fields it wrote, so a directory that holds a < is not
+// written, and the task is sent as it was kept, as the earlier prose shape leaves a line it cannot
+// end (earlierLine).
+func workingCopyFields(task string, at texts.Standing) string {
+	fields, err := texts.Render(texts.Standing{Branch: at.Branch, Directory: at.Directory})
+	if err != nil || strings.Contains(fields, "<") {
+		return task
+	}
+	branch, _, _ := strings.Cut(fields, "\n")
+	start := lineAt(task, branch)
+	if start < 0 {
+		return task
+	}
+	end := start + len(branch)
+	if strings.HasPrefix(task[end:], "\n"+directoryField) {
+		next := strings.IndexByte(task[end+1:], '\n')
+		if next < 0 {
+			end = len(task)
+		} else {
+			end += 1 + next
+		}
+	}
+	if task[start:end] == fields {
+		return task
+	}
+	return task[:start] + fields + task[end:]
+}
+
+// The words of the prose a task an earlier release composed holds: such tasks
+// (record.PhaseRow.EntryTask, a claim's pending delivery, an outbox start row) are kept across the
+// upgrade, and their send still writes their working copy line (WorkingCopyAtSend) and the text of
+// their task's block (WithTaskText).
+const (
+	// workingCopyLabel opens the working copy line (workingCopyOpening).
+	workingCopyLabel = "Working copy"
+	// workingCopyDirectory is what stands between the branch and the directory in a working copy
+	// line that names one.
+	workingCopyDirectory = ", directory "
+	// workingCopyEnd is what ended the working copy line of a task the release before this one
+	// composed, which opened the task with that line: the line could hold no other, so the line's
+	// end is found without reading the directory or the title after it.
+	workingCopyEnd = "\n"
+	// continueOpening is how the continue line began, and so how a task a release before that
+	// opened with it began (earlierWorkingCopy).
+	continueOpening = "Continue "
+	// taskTextLabel labels the owners part of a step's task (ownersPart).
+	taskTextLabel = "Task text"
+)
+
+// proseWorkingCopy is the working copy line at gives the issue key, in the prose of a task an
+// earlier release composed: `Working copy: branch legion/<KEY>, directory <dir>.`, or
+// `Working copy: branch legion/<KEY>.` where at names no directory.
+func proseWorkingCopy(key string, at texts.Standing) string {
+	if at.Directory == "" {
+		return workingCopyOpening(key) + "."
+	}
+	return workingCopyOpening(key) + workingCopyDirectory + at.Directory + "."
+}
+
+// workingCopyOpening is how the working copy line of the issue key begins, up to its branch: the
+// part proseWorkingCopy writes and workingCopyLine finds the same way, whatever the directory.
+func workingCopyOpening(key string) string {
+	return workingCopyLabel + ": branch " + claim.IssueBranch(key)
+}
+
+// continueEnding is what the continue line of the issue key held between its title and its phase,
+// in a task a release before the working copy line opened tasks composed (earlierWorkingCopy).
+func continueEnding(key string) string {
+	return ". Issue: " + key + ". Phase: "
+}
+
+// workingCopyLine returns the byte range of the working copy line of the issue key in task, a task
+// an earlier release composed in prose, including its full stop, for a send that writes line, the
+// line of the process the task goes to, in its place (WorkingCopyAtSend).
+//
+// The release before this one opened every task with that line and ended it with workingCopyEnd,
+// so the line runs from byte 0 up to the task's first workingCopyEnd, which the line cannot hold.
+// No words a person wrote stand before it, so no title can move it or be read in its place, and
+// neither a title nor a directory decides where it ends. The opening of the line
+// (workingCopyOpening) must be followed by the full stop of a line that names the branch alone, or
+// by `, directory `, so the line of a longer key that begins with key, such as LEGION-2080's for
+// LEGION-208, is not read as key's. A task that opens with the line but holds no line break has
+// no line here, and a send leaves it as it was kept.
+//
+// A task a release before that composed is read too (earlierLine). The two shapes cannot be
+// confused: one opens with `Working copy:`, the other with `Continue `, and no title stands at
+// byte 0 of either. A task that opens with neither stays as it was composed, as one a release
+// before the line existed holds none.
+func workingCopyLine(task, key, line string) (start, end int, ok bool) {
+	opening := workingCopyOpening(key)
+	if !strings.HasPrefix(task, opening) {
+		return earlierLine(task, key, opening, line)
+	}
+	end = strings.Index(task, workingCopyEnd)
+	if end < 0 {
+		return 0, 0, false
+	}
+	if rest := task[len(opening):end]; rest != "." && !strings.HasPrefix(rest, workingCopyDirectory) {
+		return 0, 0, false
+	}
+	return 0, end, true
+}
+
+// earlierLine is workingCopyLine for a task that opened with the continue line and held the
+// working copy line of the issue key after it, with a space after the line rather than a line
+// break. The line starts where earlierWorkingCopy finds it, and nothing but its words marks where
+// it ends, so it ends at the full stop right after the branch, or, where it names a directory, at
+// the first full stop after `, directory ` that is followed by a space, a line end or the end of
+// the task.
+//
+// A directory that holds a full stop followed by a space breaks that rule: the line would end
+// inside the directory, and a send would write the new line in front of the rest of the kept
+// directory. So a task has no line here when the directory of line, the line the send would
+// write, holds a full stop followed by a space, and a send leaves it as it was kept. A kept line
+// whose own directory holds the two bytes, sent where the directory of line does not, is still cut
+// where they first stand: in this shape nothing marks where such a line ends but its directory.
+func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
+	start, ok = earlierWorkingCopy(task, key, opening)
+	if !ok {
+		return 0, 0, false
+	}
+	if strings.Contains(line[len(opening):], ". ") {
+		return 0, 0, false
+	}
+	rest := start + len(opening)
+	if strings.HasPrefix(task[rest:], ".") {
+		return start, rest + 1, true
+	}
+	if !strings.HasPrefix(task[rest:], workingCopyDirectory) {
+		return 0, 0, false
+	}
+	for at := rest + len(workingCopyDirectory); at < len(task); at++ {
+		if task[at] == '.' && endsEarlierLine(task, at+1) {
+			return start, at + 1, true
+		}
+	}
+	return 0, 0, false
+}
+
+// endsEarlierLine reports whether a working copy line of an earlier release's task (earlierLine)
+// can end right before byte at of task: at the end of the task, or before a space or a line end.
+func endsEarlierLine(task string, at int) bool {
+	return at == len(task) || task[at] == ' ' || task[at] == '\n'
+}
+
+// earlierWorkingCopy is where the working copy line of the issue key, which opens with opening
+// (workingCopyOpening), starts in a task that opened with the continue line and held the line right
+// after it, after a space, and earlierLine reads where the line ends. It reads from the first place
+// the continue line's ending (continueEnding) stands, which is where the title ends unless the
+// title holds those words too: a title that does can still hide the line, in such a task only. A
+// task that does not open with the continue line, or holds no line of key's branch right after the
+// first such ending's phase, has none here.
+func earlierWorkingCopy(task, key, opening string) (int, bool) {
+	if !strings.HasPrefix(task, continueOpening) {
+		return 0, false
+	}
+	ending := continueEnding(key)
+	phaseAt := strings.Index(task, ending)
+	if phaseAt < 0 {
+		return 0, false
+	}
+	phaseAt += len(ending)
+	stop := strings.IndexByte(task[phaseAt:], '.')
+	if stop < 0 {
+		return 0, false
+	}
+	start := phaseAt + stop + 1
+	if !strings.HasPrefix(task[start:], " ") || !strings.HasPrefix(task[start+1:], opening) {
+		return 0, false
+	}
+	return start + 1, true
+}
+
+// CarriedTaskText is the text of its task's block that a task carries, as the version of the plan
+// gives it: the text of a version an owner gave (record.PlanVersion.Givers), trimmed, and none for
+// a version no owner gave. Version 0 of a default plan holds Legion's text, the same words for
+// every such task, which names its task (defaultTask) and its steps in its fields and is given by
+// no owner, so a run on it carries no text; a later version the owner gave an issue of a group that
+// runs the default steps holds the owner's, which it carries.
+func CarriedTaskText(version record.PlanVersion, text string) string {
+	if len(version.Givers()) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+// ownersText is the text part of a step's or the retro's standing (Standing): CarriedTaskText of
+// the version in force, carried whole in a block of its own by the giver the store added last
+// (record.PlanVersion.Givers), at the time that giver first gave the version (w.Version).
 func ownersText(w Walk) *texts.Words {
-	text := strings.TrimSpace(w.Text)
-	if w.Version.Source != record.PlanSourceOwner || text == "" {
+	text := CarriedTaskText(w.Version, w.Text)
+	if text == "" {
 		return nil
 	}
-	words := texts.Words{Text: text, By: string(w.Version.GivenBy)}
+	words := texts.Words{Text: text, By: string(w.Version.Givers()[0])}
 	if !w.Version.GivenAt.IsZero() {
 		words.At = w.Version.GivenAt.UTC()
 	}
 	return &words
 }
 
-// standingPart is where the work of a worker started in issue's phase stands, the part of its
-// task after the phase (Standing). Every start names its working copy (WorkingCopy). An issue
-// with no plan rows names nothing else, so it is told today's task with that one field, and the
-// prompts read a task with no task field as such an issue's. An issue with plan rows names its one
-// task: a step's worker is told the task, its step's place in it, the task's steps (stepsOf) and
-// the report of each step before its own (reportsBefore), and, last of its task, the text of the
-// task's block (ownersText). The retro and the merge run no step of the task, so their worker is
-// told the task and its steps alone: the merger reads from them whether the task has a review
-// step, and each reads the runs of the steps and their reports from Dispatch (`dispatch steps`),
-// which keeps every run, the failed ones too.
+// WithTaskText is task, a start's task as a store keeps it, with the text of its task's block
+// holding text, the text of the task's block as the plan in force gives it now, in place of the
+// text it was composed with. It is the one rewrite of a start's task whose task's text a later
+// version of the plan changed while the task ran (plan.RunningChange takes such a version): a task
+// a claim holds, rewritten at its send (the daemon's send-time read of a held task, supervise's
+// Deps.TaskText), which every start task sent after the version passes, the stored task of an owed
+// entry (record.PhaseRow.EntryTask) among them. A task a record drew carries the text in its
+// task_text block (taskTextBlock), added after its last block where the task was composed on text
+// no owner gave (CarriedTaskText) and holds none, as every task of a phase worker's plan task
+// does (carriesTaskText); a task an earlier release composed in prose carries it in its owners
+// part (ownersPart), which is written again with today's opening sentence. A task that holds the
+// text already, as a task composed after the version does, and a task that holds no such block or
+// part and carries none (HoldsTaskText), are answered as they are, with no copy made.
+func WithTaskText(task, text string) string {
+	text = strings.TrimSpace(text)
+	if texts.Drawn(task) {
+		return withTaskTextBlock(task, text)
+	}
+	before, held, round, ok := ownersPart(task)
+	if !ok || text == held {
+		return task
+	}
+	return before + proseOwnersText(text) + round
+}
+
+// HoldsTaskText says whether task carries, or can carry, the text of its task's block, the text
+// WithTaskText rewrites: a task_text block in a task a record drew (taskTextBlock), or a task a
+// record drew that names a task of the plan with no such block yet (carriesTaskText), or an owners
+// part at the end of a task an earlier release composed in prose (ownersPart). It is false for a
+// task that names no task's text, which a later version of the plan never changes: the task of an
+// issue with no plan rows, of the merge, of an architect, and every task an operator wrote.
+func HoldsTaskText(task string) bool {
+	if texts.Drawn(task) {
+		_, ok := taskTextBlock(task)
+		return ok || carriesTaskText(task)
+	}
+	_, _, _, ok := ownersPart(task)
+	return ok
+}
+
+// taskTextName is the name of the block that carries the text of a task's block in a task a
+// record drew: the json name of texts.PhaseAssignmentRecord.TaskText and
+// texts.PhaseResumeRecord.TaskText.
+const taskTextName = "task_text"
+
+// taskTextBlock finds the task_text block of task, a start's own task a record drew, among the
+// blocks of its record (texts.FirstRecord). It is the last block of a phase worker's task
+// (texts.PhaseAssignmentRecord, texts.PhaseResumeRecord).
+func taskTextBlock(task string) (texts.Span, bool) {
+	_, blocks := texts.FirstRecord(task)
+	for _, block := range blocks {
+		if block.Name() == taskTextName {
+			return block, true
+		}
+	}
+	return texts.Span{}, false
+}
+
+// carriesTaskText says whether task, a task a record drew, is a phase worker's of a task of the
+// plan, which can carry the text of that task's block: its record names its `task` field, and is
+// not the merge's, which runs no step of the task and carries no text.
+func carriesTaskText(task string) bool {
+	fields, _ := texts.FirstRecord(task)
+	named, merging := false, false
+	for line := range strings.SplitSeq(task[:fields], "\n") {
+		named = named || strings.HasPrefix(line, "task: ")
+		merging = merging || line == "phase: "+string(phase.Merging)
+	}
+	return named && !merging
+}
+
+// withTaskTextBlock is WithTaskText for a task a record drew: its task_text block holding text, or
+// task as it is where it holds text already or carries none. The block is drawn again with no
+// attribute: its by and at named the version that gave the text it was composed with, and the
+// rewrite knows neither the giver nor the time of the version that gives text. A version whose text
+// is empty takes the block away, as a composing carries none (ownersText). A task that holds no
+// block gets one on a line of its own after the last block of its record, or after its fields where
+// it has none, and ahead of the two sentences that end a reviewer's task (reviewround.Split).
+func withTaskTextBlock(task, text string) string {
+	if block, held := taskTextBlock(task); held {
+		switch {
+		case block.Words == text:
+			return task
+		case text == "":
+			return task[:block.Start-1] + task[block.End:]
+		}
+		tag := textTag(text, task[:block.Start], task[block.End:])
+		return task[:block.Start] + drawnTaskText(tag, text) + task[block.End:]
+	}
+	if text == "" || !carriesTaskText(task) {
+		return task
+	}
+	body, ending, _ := reviewround.Split(task)
+	at := recordEnd(body)
+	return body[:at] + "\n" + drawnTaskText(textTag(text, task), text) + body[at:] + ending
+}
+
+// recordEnd is where the first record of task, a task a record drew, ends: after its last block,
+// or after its fields where it has no block.
+func recordEnd(task string) int {
+	fields, blocks := texts.FirstRecord(task)
+	if len(blocks) == 0 {
+		return fields
+	}
+	return blocks[len(blocks)-1].End
+}
+
+// drawnTaskText is the task_text block under tag holding text, as texts draws a block that names
+// no attribute.
+func drawnTaskText(tag, text string) string {
+	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
+}
+
+// textTag is the first of task_text, task_text-1, task_text-2 and on that neither text nor any of
+// rest, the parts of the task the block joins, holds as <tag or </tag, as texts chooses a block's
+// tag, so no line of text closes the block.
+func textTag(text string, rest ...string) string {
+	clash := func(tag string) bool {
+		if holdsTag(text, tag) {
+			return true
+		}
+		for _, part := range rest {
+			if holdsTag(part, tag) {
+				return true
+			}
+		}
+		return false
+	}
+	tag := taskTextName
+	for n := 1; clash(tag); n++ {
+		tag = fmt.Sprintf("%s-%d", taskTextName, n)
+	}
+	return tag
+}
+
+// holdsTag says whether text holds <tag or </tag.
+func holdsTag(text, tag string) bool {
+	return strings.Contains(text, "<"+tag) || strings.Contains(text, "</"+tag)
+}
+
+// ownersOpening is how the owners part of a step's task an earlier release composed in prose
+// begins (proseOwnersText).
+const ownersOpening = " " + taskTextLabel + ": the text of the task's block, which the owner of the issue wrote in its plan"
+
+// proseOwnersText is the owners part of a step's task an earlier release composed in prose, as
+// WithTaskText writes it again: ownersSentence, which says the owner of the issue wrote it, or
+// Legion wrote it for the task default where its owner gave none (the sentence names both), then
+// the text between two fence lines, and a line end after the closing one. A fence is a line of
+// backticks one longer than the longest run of backticks the text holds, and three at the least,
+// so no line of the text closes it and stands after it as a line of the daemon's. The line end
+// puts what a task adds after the owner's part, the reviewer's round (namingTheReviewRound), on a
+// line of its own, since a line that holds more than backticks closes no fence.
+func proseOwnersText(text string) string {
+	fence := strings.Repeat("`", fenceLength(text))
+	return ownersSentence + fence + "\n" + text + "\n" + fence + "\n"
+}
+
+// fenceLength is the length of the fence proseOwnersText writes around text: one longer than the
+// longest run of backticks text holds, and three at the least.
+func fenceLength(text string) int {
+	longest, run := 0, 0
+	for _, r := range text {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	return max(3, longest+1)
+}
+
+// ownersSentence is the sentence the owners part of a prose task opens with (proseOwnersText), the
+// daemon's own words before the opening fence line: ownersOpening, which starts with the label
+// ` Task text: `, then the rest of the sentence. ownersPart finds the part by the label and the
+// fence, not by these words, so a release may change them and still read every task a release
+// before stored.
+const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defaultTask +
+	" where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n"
+
+// ownersPart reads the owners part task, a task an earlier release composed in prose, ends with
+// (proseOwnersText): what stands before it, the owner's text inside its fence, and the two
+// sentences of a reviewer's round after it, which only follow it (namingTheReviewRound,
+// reviewround.Split). The owners part was the last of what such a task composed, so it is read
+// from the end, by its fence and its label alone and never by the words of its opening sentence,
+// which a release may change: the closing fence is the last line of the task before those
+// sentences, a line of three backticks or more and nothing else; the opening fence is the last
+// line before it that is that same fence; and the part starts at the last label ` Task text: ` of
+// the line before the opening fence. The text between the fences must be one proseOwnersText
+// fences with that fence (fenceLength), so it holds no run of backticks as long as the fence and
+// no line of it is that fence. A task that does not end so holds no owners part: the task of an
+// issue with no plan rows, of the merge, of an architect, and every task an operator wrote, a
+// fenced text of its own among them.
+func ownersPart(task string) (before, text, round string, ok bool) {
+	body, round, _ := reviewround.Split(task)
+	closed, ok := strings.CutSuffix(body, "\n")
+	end := strings.LastIndexByte(closed, '\n')
+	if !ok || end < 0 {
+		return "", "", "", false
+	}
+	fence := closed[end+1:]
+	if len(fence) < 3 || strings.Trim(fence, "`") != "" {
+		return "", "", "", false
+	}
+	open := strings.LastIndex(closed[:end+1], "\n"+fence+"\n")
+	if start := open + len(fence) + 2; open < 0 || start > end {
+		return "", "", "", false
+	}
+	line := strings.LastIndexByte(closed[:open], '\n') + 1
+	label := strings.LastIndex(closed[line:open], " "+taskTextLabel+": ")
+	if label < 0 {
+		return "", "", "", false
+	}
+	if text = closed[open+len(fence)+2 : end]; fenceLength(text) != len(fence) {
+		return "", "", "", false
+	}
+	return body[:line+label], text, round, true
+}
+
+// standingPart is where the work of a worker started in issue's phase stands (Standing). Every
+// start names its working copy (WorkingCopy). An issue with no plan rows names nothing else, so it
+// is told today's task with that one field, and the prompts read a task with no task field as such
+// an issue's. An issue with plan rows names its one task: a step's worker is told the task, its
+// step's place in it, the task's steps and the report of each step before its own
+// (reportsBefore), and, last of its task, the text of the task's block (ownersText). The retro and
+// the merge run no step of the task, so their worker is told the task and its steps: the merger
+// reads from them whether the task has a review step, and each reads the runs of the steps and
+// their reports from Dispatch (`dispatch steps`), which keeps every run, the failed ones too. The
+// retro is the last start of the task that acts on what its owner decided, such as a learning to
+// record, so it is told the text of the task's block last, as a step is. The merge acts on
+// GitHub's state and on Legion's rules, and is told no text.
 //
 // The phase the worker starts in is issue.Phase, the phase each caller has put the issue in
 // before it composes the task, and w is the walk of its run as the caller read it, after any move
@@ -92,7 +555,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 // standingText is standingPart's standing for the worker of issue's phase, from the walk w of its
 // run, the directory dir gives its working copy, and its phases rows, which only a step's standing
 // reads.
-func standingText(issue record.Issue, dir func(record.Issue) string, w Walk, rows []record.PhaseRow) (Standing, error) {
+func standingText(issue record.Issue, dir func(key string, repo ghrepo.Repository) string, w Walk, rows []record.PhaseRow) (Standing, error) {
 	at := WorkingCopy(issue, dir)
 	if !w.Stored {
 		return at, nil
@@ -101,9 +564,13 @@ func standingText(issue record.Issue, dir func(record.Issue) string, w Walk, row
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}
-	words := plan.Words(namedSteps(w.Steps))
+	words := plan.Words(record.NamedSteps(w.Steps))
 	at.facts.Task, at.facts.Steps = w.Task, words
-	if place.Kind != record.PlaceStep {
+	switch place.Kind {
+	case record.PlaceMerge:
+		return at, nil
+	case record.PlaceRetro:
+		at.text = ownersText(w)
 		return at, nil
 	}
 	at.facts.Step = place.Position
@@ -115,7 +582,7 @@ func standingText(issue record.Issue, dir func(record.Issue) string, w Walk, row
 // StandingOf is standingText for a reader outside this package that holds a walk and its phases
 // rows itself: internal/daemon's golden samples of a step's, a retro's and a merge's task, which
 // compose the standing the way standingPart does without a store.
-func StandingOf(issue record.Issue, dir func(record.Issue) string, w Walk, rows []record.PhaseRow) (Standing, error) {
+func StandingOf(issue record.Issue, dir func(key string, repo ghrepo.Repository) string, w Walk, rows []record.PhaseRow) (Standing, error) {
 	return standingText(issue, dir, w, rows)
 }
 

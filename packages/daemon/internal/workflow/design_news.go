@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -41,8 +43,8 @@ import (
 // Items is what the audience is told, each with its recorded change set, or with the review
 // history that could not say which version the audience took: the holder's items for Issue, or the
 // architect row's own items for the tree. The send has already dropped every item that no longer
-// stands (classify.DesignApprovalStands) and every item the record cannot tell yet, so each one
-// here is said as given.
+// stands (the daemon's itemStands, which asks StepApprovalStands) and every item the record cannot
+// tell yet, so each one here is said as given.
 type News struct {
 	Audience    record.DesignAudience
 	Tree        string
@@ -53,6 +55,10 @@ type News struct {
 	Documents   map[record.DesignStep]string
 	OpeningOwed bool
 	Items       []NewsChange
+	// Back is the phases a move back of Issue reaches where Issue stands in accepting
+	// (MoveBackTargets), which its record names (texts.DesignNewsRecord.Back); nil elsewhere,
+	// where nothing reads it.
+	Back []phase.Phase
 	// Members is every member of the tree, the root among them, in the order the architect's
 	// summary names them. The holder's form reads none.
 	Members []NewsMember
@@ -110,7 +116,9 @@ func (c NewsChange) to() int {
 // names. A member owed news is owed at least one of the three. Architect is the key of the issue
 // whose architect holds the member in accepting, where that is an architect other than the tree
 // root's: the member's own, or one between it and the root (the owner walk, record.OwningIssue).
-// The summary names that architect as the one told. Every other member has none.
+// The summary names that architect as the one told. Every other member has none. Back is the
+// phases a move back of the member reaches where the root architect answers it in accepting
+// (NewsYouAnswer), as News.Back is the holder's.
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
@@ -119,6 +127,7 @@ type NewsMember struct {
 	Opening   bool
 	Unnamed   int
 	Architect string
+	Back      []phase.Phase
 }
 
 // NewsState is what one member of a tree is told of an approved version, as its root architect's
@@ -166,10 +175,15 @@ const (
 	// NewsAwaitingPerson is a member told nothing while it waits on a person, since no phase
 	// holder works it.
 	NewsAwaitingPerson NewsState = "awaiting-person"
-	// NewsStopped is a member told nothing while it stands in held, whatever holds it (its stopped
-	// task, the issues beneath it or its failed worker): the release that moves it back into a
-	// phase carries what it is owed then.
+	// NewsStopped is a member told nothing while it stands in held (record.UntoldHeld), whatever
+	// holds it (its stopped task, the issues beneath it or its failed worker): the release that
+	// moves it back into a phase carries what it is owed then.
 	NewsStopped NewsState = "stopped"
+	// NewsAwaitingChildren is a parent told nothing while it stands in awaiting_children, a
+	// Dispatch child of it open (record.UntoldAwaitingChildren): no restart moves it back, and the
+	// admission pass's return once no child of it is open (ReturnFromChildren) carries what it is
+	// owed then.
+	NewsAwaitingChildren NewsState = "awaiting-children"
 	// NewsDone is a member told nothing because its work is done.
 	NewsDone NewsState = "done"
 	// NewsOutOfWorkflow is a member told nothing because its Dispatch status takes it out of the
@@ -208,12 +222,15 @@ func RenderNews(news News) string {
 // a merger's release reads the fields its prompt names, and news sent after the gate closed again
 // says so.
 //
-// To a holder it names the issue, the phase the holder holds it in, and each of its items (Items),
-// the version its phase took as the item's taken. To the root architect it names each pair of
-// versions this news tells of once (distinctPairs), the architect's own marked as yours, then every
-// member of the tree with its phase and how it is told, and each item a member is owed by its
-// index. Each item says what changed (newsItems.add): the sections and the typed blocks of its
-// change set as rows of their own, or why none are named.
+// To a holder it names the issue, the phase the holder holds it in, the phases a move back of an
+// issue it holds in accepting reaches (News.Back), and each of its items (Items), the version its
+// phase took as the item's taken. To the root architect it names each pair of versions this news
+// tells of once (distinctPairs), the architect's own marked as yours, then every member of the
+// tree with its phase and how it is told, each item a member is owed by its index, and each phase
+// a move back of a member it answers itself in accepting reaches (NewsMember.Back). Each item says
+// what changed (newsItems.add): the sections and the typed blocks of its change set as rows of
+// their own, or why none are named. Both forms name the steps that stand open on an ancestor's
+// approval that the gate or an item speaks of (newsBases).
 func NewsRecord(news News) texts.DesignNewsRecord {
 	rec := texts.DesignNewsRecord{TaskHead: texts.TaskHead{Kind: texts.DesignNews, Issue: news.Issue}, Tree: news.Tree,
 		Audience: texts.NewsToHolder}
@@ -225,10 +242,11 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 	}
 	items := newsItems{news: news, rec: &rec}
 	if news.Audience != record.AudienceArchitect {
-		rec.Phase = string(news.Phase)
+		rec.Phase, rec.Back = string(news.Phase), phaseWords(news.Back)
 		for _, item := range news.Items {
 			items.add(item, nil)
 		}
+		rec.Bases = newsBases(news, rec)
 		return rec
 	}
 	rec.Issue, rec.Audience = news.Tree, texts.NewsToRootArchitect
@@ -242,6 +260,7 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 		index[item.key()] = len(rec.Items)
 		items.add(item, &yours)
 	}
+	rec.Bases = newsBases(news, rec)
 	for _, member := range news.Members {
 		told, why := memberTold(member.State)
 		row := texts.DesignNewsMember{Issue: member.Issue, Phase: string(member.Phase), Told: told, Why: why, Opening: member.Opening,
@@ -257,8 +276,39 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 		for _, item := range member.Items {
 			rec.Owed = append(rec.Owed, texts.DesignNewsOwed{Issue: member.Issue, Item: index[item.key()]})
 		}
+		if member.State == NewsYouAnswer {
+			for _, back := range member.Back {
+				rec.MemberBack = append(rec.MemberBack, texts.DesignNewsBack{Issue: member.Issue, Phase: string(back)})
+			}
+		}
 	}
 	return rec
+}
+
+// phaseWords is each of phases as a record names it, and none where phases is empty.
+func phaseWords(phases []phase.Phase) []string {
+	if len(phases) == 0 {
+		return nil
+	}
+	words := make([]string, len(phases))
+	for i, p := range phases {
+		words[i] = string(p)
+	}
+	return words
+}
+
+// newsBases is each step of news's tree that stands open on an ancestor's approval (basisStepsOf)
+// that rec, its record, speaks of, as a text names it (basisRows), each with its document as the
+// send names it (News.Documents): every one where rec says the gate open, as the opened message
+// names them, and otherwise each whose version the basis holds open is the version an item of rec
+// names, a version no person approved. None where rec speaks of no such step.
+func newsBases(news News, rec texts.DesignNewsRecord) []texts.BasisStep {
+	onBasis := slices.DeleteFunc(basisStepsOf(news.Steps, news.Gates), func(gate record.DesignGate) bool {
+		return rec.Gate != texts.GateOpened && !slices.ContainsFunc(rec.Items, func(item texts.DesignNewsItem) bool {
+			return record.DesignStep(item.Step).OrSpec() == gate.Step.OrSpec() && gate.ApprovedVersion != nil && item.Version == *gate.ApprovedVersion
+		})
+	})
+	return basisRows(onBasis, func(gate record.DesignGate) string { return news.Documents[gate.Step.OrSpec()] })
 }
 
 // gateAtSend is the gate-moved record of news's tree as its gates stand now. The standing gate is
@@ -277,7 +327,7 @@ func gateAtSend(news News) (texts.GateMovedRecord, bool) {
 	}
 	var opened record.DesignGate
 	var openedStep record.DesignStep
-	for _, step := range classify.RequiredSteps(classify.TreeSteps(steps, gates)) {
+	for _, step := range (record.TreeGate{Steps: steps, Rows: gates}).Required() {
 		row, ok := gates[step]
 		if !ok || row.ApprovedVersion == nil {
 			continue
@@ -290,6 +340,22 @@ func gateAtSend(news News) (texts.GateMovedRecord, bool) {
 		return texts.GateMovedRecord{}, false
 	}
 	return gateMovedOn(tree, news.Documents[openedStep], openedStep, opened.ArtifactID, *opened.ApprovedVersion, true), true
+}
+
+// MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
+// the phases its task walks (Walk.Line, LineOf): each phase before accepting, the phases of the
+// steps of the task before the acceptance, as the walk's backward rows reach them (backwardRows).
+// So the news names (texts.DesignNewsRecord.Back and MemberBack) no phase a move would be refused
+// for, where the task has no step for it, and leaves out none a move reaches. A line that holds no
+// accepting, or no step before it, is an error: an issue stands in accepting only on a task with
+// an acceptance after its implementer step (plan.Supported), so such a line is a record the news
+// cannot answer.
+func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
+	at := slices.Index(line, phase.Accepting)
+	if at < 1 {
+		return nil, fmt.Errorf("the line %v holds no step before an acceptance", line)
+	}
+	return slices.Clone(line[:at]), nil
 }
 
 // distinctPairs is each step's pair of versions the architect's summary tells of, and each
@@ -330,15 +396,16 @@ func memberTold(state NewsState) (told, why string) {
 		return texts.NewsToldNothingYet, texts.NewsWhyGateClosed
 	}
 	return texts.NewsToldNothing, map[NewsState]string{
-		NewsWorkUnchanged:  texts.NewsWhyWorkUnchanged,
-		NewsNotConcerned:   texts.NewsWhyRootChecksOnly,
-		NewsAlreadyTaken:   texts.NewsWhyAlreadyTaken,
-		NewsAdmitted:       texts.NewsWhyNotStarted,
-		NewsAwaitingPerson: texts.NewsWhyWaitsOnPerson,
-		NewsStopped:        texts.NewsWhyStopped,
-		NewsDone:           texts.NewsWhyDone,
-		NewsOutOfWorkflow:  texts.NewsWhyOutOfWorkflow,
-		NewsMerged:         texts.NewsWhyMerged,
+		NewsWorkUnchanged:    texts.NewsWhyWorkUnchanged,
+		NewsNotConcerned:     texts.NewsWhyRootChecksOnly,
+		NewsAlreadyTaken:     texts.NewsWhyAlreadyTaken,
+		NewsAdmitted:         texts.NewsWhyNotStarted,
+		NewsAwaitingPerson:   texts.NewsWhyWaitsOnPerson,
+		NewsStopped:          texts.NewsWhyStopped,
+		NewsAwaitingChildren: texts.NewsWhyAwaitingChildren,
+		NewsDone:             texts.NewsWhyDone,
+		NewsOutOfWorkflow:    texts.NewsWhyOutOfWorkflow,
+		NewsMerged:           texts.NewsWhyMerged,
 	}[state]
 }
 

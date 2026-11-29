@@ -10,6 +10,8 @@ run must still say something. `go test` buffers a package's output until the pac
 neither: the log stops mid-step with no output at all, which is how this job failed. This script
 writes a line every 5 s as the run goes, naming the tests running at that moment and the largest
 process of the tree, so the last lines before a kill name what was running and how big it was.
+A paused parallel test is not running, and a line names at most NAMES_BYTES of tests, counting
+the rest, so every line stays one a log reader can take.
 
 The number is one process, the largest of the tree, and not a sum over it: one race binary is
 what grows, and a total over `go test`, the compiler's children and that binary would hide which
@@ -28,17 +30,22 @@ It has no options of its own: everything after the script name is the command. R
 sets the limit in kB, 8388608 (8 GiB) when it is unset or empty. The command's stdout is read
 line by line, so a `go test -json` stream is unwrapped back into the test log it carries and the
 running tests are known; the command's stderr is not touched and goes straight to this script's.
+The same test2json lines are kept as they arrive in
+$RUNNER_TEMP/go-test-events/race-memory-*.jsonl for the job's artifact, or in a temporary
+file removed on exit. Lines that are not test2json events go only to the log.
 """
 
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 # Half of a 16 GiB runner, so a run that grows past it but still fits on the runner turns the
 # step red after it ends, with the peak and the tests named, rather than passing unnoticed.
@@ -46,9 +53,24 @@ DEFAULT_LIMIT_KB = 8388608
 
 SAMPLE_SECONDS = 5.0
 
-# The -json actions that end a test. "cont" and "pause" leave it running; "output" carries the
-# text and changes nothing.
-DONE_ACTIONS = frozenset({"pass", "fail", "skip"})
+# The -json actions after which a test is not running: "pass", "fail" and "skip" end it, and a
+# parallel test reports "pause" at its t.Parallel call and "cont" when go test lets it go on, running
+# nothing in between. In a package whose tests are parallel most of them sit paused while a few
+# run, so a paused test is not named as running. "output" carries the text and changes nothing.
+# "Running" is what the events say: a test that started or went on and has not paused or ended
+# since. A parent waiting for its parallel subtests stays named, since no event says it waits.
+NOT_RUNNING_ACTIONS = frozenset({"pass", "fail", "skip", "pause"})
+RUN_ACTIONS = frozenset({"run", "cont"})
+
+# A line names at most this many bytes of test names, then says how many more run. A log reader
+# must be able to take every line: `gh run view --log` and `--log-failed` up to gh 2.105 read the
+# log with Go's bufio.Scanner, which stops at the first line over 64 KiB, prints nothing after it
+# and exits 0. A sample that named every paused test of envoy-go-race-docs grew to 193,662 bytes
+# and hid the rest of that job's log, its failing test and the step's own end, from such a reader
+# (job 140239891619). That job's own events, replayed with paused tests left out, never had more
+# than 17 tests running at once, 1,201 bytes of names, so the cap drops no name of a run like it;
+# what passes the cap is counted, not named.
+NAMES_BYTES = 2048
 
 
 def status_field(text: str, field: str) -> str | None:
@@ -87,7 +109,9 @@ def tree_statuses(root_pid: int) -> list[str]:
     One pass over /proc reads each process's status once: the text carries the parent pid the tree
     is built from (`PPid:`) along with the sizes. A process that exits between the walk and the
     read is skipped, which is the common case under `go test`: the compiler's children come and go
-    while the sampler walks.
+    while the sampler walks. The walk reads every process on the machine, and a process's `Name:`
+    is whatever bytes it set (prctl PR_SET_NAME), so the text is decoded with replacement: a
+    strict decode ended the whole step on another process's name that was no UTF-8.
     """
     texts: dict[int, str] = {}
     children: dict[int, list[int]] = {}
@@ -95,7 +119,7 @@ def tree_statuses(root_pid: int) -> list[str]:
         if not entry.name.isdigit():
             continue
         try:
-            text = (entry / "status").read_text()
+            text = (entry / "status").read_text(errors="replace")
         except OSError:
             continue
         parent = status_field(text, "PPid")
@@ -171,34 +195,87 @@ class RunningTests:
             return
         action = event.get("Action")
         with self._lock:
-            if action == "run":
+            if action in RUN_ACTIONS:
                 self._running.add(name)
-            elif action in DONE_ACTIONS:
+            elif action in NOT_RUNNING_ACTIONS:
                 self._running.discard(name)
 
     def names(self) -> str:
-        """The running tests, sorted, or `none`."""
+        """The running tests, sorted, as named() writes them."""
         with self._lock:
             running = sorted(self._running)
-        return ", ".join(running) if running else "none"
+        return named(running)
+
+
+def named(tests: list[str]) -> str:
+    """`none`, or the tests in their order, as many as NAMES_BYTES holds, then how many more run.
+
+    The count is whole whatever the cap drops, so a line still says how many tests ran at once.
+    """
+    if not tests:
+        return "none"
+    shown: list[str] = []
+    size = 0
+    for name in tests:
+        cost = len(name.encode()) + (2 if shown else 0)
+        if size + cost > NAMES_BYTES:
+            break
+        shown.append(name)
+        size += cost
+    rest = len(tests) - len(shown)
+    if not rest:
+        return ", ".join(shown)
+    if not shown:
+        return f"{rest} running; the first name alone passes the line's {NAMES_BYTES}-byte cap"
+    return f"{', '.join(shown)}, and {rest} more ({len(tests)} in all)"
 
 
 class Log:
-    """stdout, written by the reader thread and the sampler both, one whole write at a time."""
+    """stdout, written by the reader thread and the sampler both, one whole write at a time.
+
+    A line of the script's own starts a line of the log: the command's output can end a write
+    mid-line (a -json Output fragment, a print with no newline), and a sample written straight
+    after it would make one line of both, as long as the two together.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._mid_line = False
 
     def write(self, text: str) -> None:
         with self._lock:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            self._write(text)
 
     def line(self, text: str) -> None:
-        self.write(text + "\n")
+        with self._lock:
+            self._write(("\n" if self._mid_line else "") + text + "\n")
+
+    def _write(self, text: str) -> None:
+        if not text:
+            return
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        self._mid_line = not text.endswith("\n")
 
 
-def pump(stream: Iterable[str], tests: RunningTests, log: Log) -> None:
+class Events:
+    """Keep the test events and remember the first write error."""
+
+    def __init__(self, file: TextIO) -> None:
+        self._file = file
+        self.error: OSError | None = None
+
+    def write(self, line: str) -> None:
+        if self.error is not None:
+            return
+        try:
+            self._file.write(line if line.endswith("\n") else line + "\n")
+        except OSError as error:
+            # Keep draining stdout so a failed artifact write cannot stall the command.
+            self.error = error
+
+
+def pump(stream: Iterable[str], tests: RunningTests, log: Log, events: Events) -> None:
     """Pass the command's stdout through, unwrapping a `go test -json` stream as it goes.
 
     A line that parses as a JSON object with an `Action` key is a -json event: its `Output`, when
@@ -217,6 +294,7 @@ def pump(stream: Iterable[str], tests: RunningTests, log: Log) -> None:
         if event is None:
             log.write(line)
             continue
+        events.write(line)
         tests.record(event)
         output = event.get("Output")
         if output:
@@ -226,8 +304,8 @@ def pump(stream: Iterable[str], tests: RunningTests, log: Log) -> None:
 def limit_from_env(environ: Mapping[str, str]) -> tuple[int, str]:
     """The limit in kB and where it came from, for the first line of the log.
 
-    A value that is not a number of kB raises ValueError naming that value, which is the message
-    the caller prints.
+    A value that is not a number of kB raises ValueError naming that value, at most its first 64
+    characters as every line of this script is bounded, which is the message the caller prints.
     """
     raw = environ.get("RACE_MEM_LIMIT_KB", "")
     if not raw.strip():
@@ -235,7 +313,8 @@ def limit_from_env(environ: Mapping[str, str]) -> tuple[int, str]:
     try:
         return int(raw), "RACE_MEM_LIMIT_KB"
     except ValueError:
-        raise ValueError(f"RACE_MEM_LIMIT_KB is {raw!r}, not a number of kB") from None
+        shown = repr(raw[:64]) + (f" and {len(raw) - 64} more characters" if len(raw) > 64 else "")
+        raise ValueError(f"RACE_MEM_LIMIT_KB is {shown}, not a number of kB") from None
 
 
 def decision_line(peak_kb: int, field: str, limit_kb: int, highest: Sample | None) -> str:
@@ -273,6 +352,24 @@ def main(argv: list[str]) -> int:
         print(f"race memory: {problem}", file=sys.stderr)
         return 2
 
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    directory = Path(runner_temp) / "go-test-events" if runner_temp else None
+    try:
+        if directory is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+        event_file = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", buffering=1, dir=directory,
+            prefix="race-memory-", suffix=".jsonl", delete=directory is None,
+        )
+    except OSError as error:
+        print(f"race memory: cannot keep the test events: {error}", file=sys.stderr)
+        return 1
+
+    with event_file:
+        return run(argv, limit_kb, source, Events(event_file))
+
+
+def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
     log = Log()
     log.line(f"race memory: the limit is {limit_kb} kB ({source})")
 
@@ -283,7 +380,7 @@ def main(argv: list[str]) -> int:
         return 127
 
     tests = RunningTests()
-    reader = threading.Thread(target=pump, args=(process.stdout, tests, log), daemon=True)
+    reader = threading.Thread(target=pump, args=(process.stdout, tests, log, events), daemon=True)
     reader.start()
 
     # The peak and the highest sample are folded in walk by walk rather than kept as every text
@@ -324,6 +421,8 @@ def main(argv: list[str]) -> int:
 
     if peak_kb > limit_kb:
         log.line(decision_line(peak_kb, field, limit_kb, highest))
+    if events.error is not None:
+        print(f"race memory: cannot keep the test events: {events.error}", file=sys.stderr)
 
     # The exit rule, decided here and not before, because the command has ended by now: a
     # command that failed on its own keeps its status, since the tests' own failure is what the
@@ -332,7 +431,7 @@ def main(argv: list[str]) -> int:
     if status != 0:
         # A signalled command has a negative returncode; report it as a shell does.
         return status if status > 0 else 128 - status
-    if peak_kb > limit_kb:
+    if peak_kb > limit_kb or events.error is not None:
         return 1
     return 0
 

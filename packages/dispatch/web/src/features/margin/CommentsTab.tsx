@@ -18,8 +18,6 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
-import { textSourceOf } from "../refs/text-references";
-import { Unfurl } from "../refs/Unfurl";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -50,6 +48,9 @@ export interface MarginComposer {
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
   answeredAsksPending: boolean;
+  /** The margin has not yet arrived on the document (`MarginSheetModel`'s `arriving`): the card
+   *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
+  arriving: boolean;
   artifactSlug: string;
   asksPending: boolean;
   commentsError: boolean;
@@ -150,6 +151,7 @@ export function MarginComposerSlot({
         anchor={composer.anchor}
         anchorRefusal={anchorRefusal}
         autoFocus={onScreen}
+        box="margin-composer"
         closed={isClosed}
         frame="pt-3"
         kind={composer.kind}
@@ -192,7 +194,9 @@ export function MarginKeptDrafts({
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
+          // The words each draft was written for, as the document has them: `anchor-quote`.
           key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
+          // Those words again, named in the line over the draft: `anchor-quote`.
           lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
           replacement={away.draft.replacement}
         />
@@ -230,7 +234,6 @@ export function MarginAskCard({
         owner={owner.kind === "document" ? owner : undefined}
         variant="compact"
       />
-      <Unfurl body={ask.question} source={textSourceOf("ask", ask.id)} />
     </div>
   );
 }
@@ -238,6 +241,7 @@ export function MarginAskCard({
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
+  arriving,
   artifactSlug,
   asksPending,
   commentsError,
@@ -308,7 +312,11 @@ export function CommentsTab({
   }
   return (
     <div className="space-y-3 pt-3">
-      <section aria-label="Margin review items" className="space-y-3">
+      <section
+        aria-busy={arriving || undefined}
+        aria-label="Margin review items"
+        className="space-y-3"
+      >
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
           <QueryError
@@ -351,13 +359,18 @@ export function CommentsTab({
               threads={threads}
               viewerLogin={viewerLogin}
             />
-            <DecisionList
-              blockPlacements={blockPlacements}
-              decisions={decisions}
-              hoveredItemId={hoveredItemId}
-              onSelect={onSelectCard}
-              selectedItemId={selectedItemId}
-            />
+            {/* Decisions stand beside an issue's spec alone (`useMarginItems`). */}
+            {owner.kind === "issue" ? (
+              <DecisionList
+                blockPlacements={blockPlacements}
+                decisions={decisions}
+                hoveredItemId={hoveredItemId}
+                isClosed={isClosed}
+                issueKey={owner.key}
+                onSelect={onSelectCard}
+                selectedItemId={selectedItemId}
+              />
+            ) : null}
             {threads.length === 0 &&
             resolvedThreads.length === 0 &&
             historicalAsks.length === 0 &&

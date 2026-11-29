@@ -20,6 +20,7 @@ const updateDriftItemsVersion = 20261118101218
 // notice name the text. Items written after it read back whole for the round they were written
 // for, and items of any other round, which an older daemon's write leaves in place, read as none.
 func TestTheUpdateDriftMigrationLeavesAnOlderRoundWithItsTextAndTheItemsRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, updateDriftItemsVersion-1)

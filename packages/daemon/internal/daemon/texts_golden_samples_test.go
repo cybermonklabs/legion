@@ -138,6 +138,7 @@ func goldenSamples(t *testing.T) []goldenSample {
 		b.notices(r)
 		b.controllerNotices(r)
 		b.roleMessages(r)
+		b.newKinds(r)
 	}
 	order := map[texts.Kind]int{}
 	for i, entry := range texts.Entries() {
@@ -270,9 +271,9 @@ func (b *goldenBuild) published(r goldenRendering, kind texts.Kind, variant stri
 		Urgency: urgency, Issue: issue, Summary: noticeSummary(kind, issue), Payload: encoded, want: want})
 }
 
-// queuedRow is row as a builder queues it, read back from its outbox row into a fresh value of its
-// type, which the outbox's executor decodes.
-func queuedRow[P record.OutboxPayload](t *testing.T, issue string, row P) P {
+// queuedPayload is row as a builder queues it, read back from its outbox row into a fresh value of
+// its type, which the outbox's executor decodes.
+func queuedPayload[P record.OutboxPayload](t *testing.T, issue string, row P) P {
 	t.Helper()
 	encoded, err := record.NewOutboxRow(issue, row, time.Now())
 	if err != nil {
@@ -554,9 +555,15 @@ func (b *goldenBuild) rootResumes(r goldenRendering) {
 		return want
 	}
 	at := r.at(15)
+	gatesOf := func(gate *record.DesignGate) map[record.DesignStep]record.DesignGate {
+		if gate == nil {
+			return nil
+		}
+		return map[record.DesignStep]record.DesignGate{gate.Step: *gate}
+	}
 	add := func(variant string, waiting record.Awaiting, gate *record.DesignGate, asks []record.RootAsk, want map[string]string) {
 		waiting.AnsweredAt = &at
-		b.task(r, variant, claim.RoleArchitect, key, workflow.RootResume(key, waiting, record.DesignStepSpec, gate, []string{art}, asks, true),
+		b.task(r, variant, claim.RoleArchitect, key, workflow.RootResume(key, waiting, record.DesignStepSpec, gatesOf(gate), asks, true),
 			base(want, gate))
 	}
 
@@ -572,7 +579,7 @@ func (b *goldenBuild) rootResumes(r goldenRendering) {
 		armed := r.n == 1
 		waiting := record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByApproval,
 			AnsweredDetail: fmt.Sprintf("version %d", version), AnsweredAt: &at}
-		b.task(r, "approved-no-gate", claim.RoleArchitect, key, workflow.RootResume(key, waiting, record.DesignStepSpec, nil, []string{art}, nil, armed),
+		b.task(r, "approved-no-gate", claim.RoleArchitect, key, workflow.RootResume(key, waiting, record.DesignStepSpec, nil, nil, armed),
 			goldenWant("issue", key, "act", texts.ActApproved, "document", spec, "version", version, "gate_armed", armed))
 	}
 	// A changes request, with its reason by the person who asked.
@@ -764,16 +771,20 @@ func (b *goldenBuild) keptDecisions(r goldenRendering) {
 			Issue: r.key(41 + i), Decision: decision, Actor: person, Options: []string{"keep " + r.words(fmt.Sprintf("kept/%d/option", i), 5)},
 			Answer: r.words(fmt.Sprintf("kept/%d/answer", i), n) + " " + goldenHostile[r.n-1][i%len(goldenHostile[0])], AnswerAt: r.at(40 + i)}
 	}
+	keptTask := func(kept record.KeptDecisions) string {
+		task, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, []record.DesignStep{record.DesignStepSpec}, root, kept)
+		return task
+	}
 	one := record.KeptDecisions{Decisions: []record.DecisionMark{mark(0, record.DecisionAskAnswered, 4500)}}
 	answer, _ := texts.Bound(one.Decisions[0].Answer, texts.OneAct)
-	b.taskText(r, texts.KeptDecisions, "one", claim.RoleArchitect, root, workflow.KeptDecisionsTask(root, one),
+	b.taskText(r, texts.KeptDecisions, "one", claim.RoleArchitect, root, keptTask(one),
 		goldenWant("issue", root, "kept[0].ref", one.Decisions[0].Ref, "kept[0].issue", one.Decisions[0].Issue,
 			"kept[0].decision", string(record.DecisionAskAnswered), "kept[0].by", person, "kept[0].at", r.at(40),
 			"kept[0].answer", answer))
 	several := record.KeptDecisions{Decisions: []record.DecisionMark{mark(1, record.DecisionAskReply, 300), mark(2, record.DecisionAskResolved, 1500)},
 		KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2 + r.n, Latest: 4 + r.n}}
 	second, _ := texts.Bound(several.Decisions[1].Answer, texts.EachOfSeveral)
-	b.taskText(r, texts.KeptDecisions, "several", claim.RoleArchitect, root, workflow.KeptDecisionsTask(root, several),
+	b.taskText(r, texts.KeptDecisions, "several", claim.RoleArchitect, root, keptTask(several),
 		goldenWant("issue", root, "kept[0].ref", several.Decisions[0].Ref, "kept[0].issue", several.Decisions[0].Issue,
 			"kept[0].decision", string(record.DecisionAskReply), "kept[1].ref", several.Decisions[1].Ref,
 			"kept[1].decision", string(record.DecisionAskResolved), "kept[1].answer", second,
@@ -958,6 +969,6 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 		goldenWant("issue", issue, "reason", texts.OutOfMemoryReason))
 
 	status := []int{529, 503}[r.n-1]
-	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status), goldenWant("issue", issue, "http_status", status))
-	b.task(r, "no-status", claim.RoleMerger, r.key(62), supervise.ProviderErrorNote(r.key(62), 0), goldenWant("issue", r.key(62)))
+	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status, ""), goldenWant("issue", issue, "http_status", status))
+	b.task(r, "no-status", claim.RoleMerger, r.key(62), supervise.ProviderErrorNote(r.key(62), 0, ""), goldenWant("issue", r.key(62)))
 }

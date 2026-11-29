@@ -29,6 +29,7 @@ import (
 // The urgency is read as the daemon's publish reads it (daemon's noticeUrgency): texts.UrgencyOf
 // with the notice's role, phase, to, change and hold.
 func TestAMoveIntoAcceptingIsMedForTheArchitect(t *testing.T) {
+	t.Parallel()
 	type later struct {
 		trigger TriggerKind
 		target  phase.Phase

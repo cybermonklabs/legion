@@ -28,6 +28,7 @@ import (
 // suspended: the wake is the tester's release's, its task says stopped_by: release, and the
 // resume pairs with that release.
 func TestAWakeOfARoleThePauseStoppedSaysThePauseAfterAReleaseOfAnotherRole(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)

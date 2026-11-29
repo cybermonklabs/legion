@@ -83,6 +83,7 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 // current one. A child that is out of the workflow or done, and a child of a lingering tree, is
 // told nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
+	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 done= accepting="
 	t.Run("a live child", func(t *testing.T) {
 		ctx := context.Background()
@@ -168,6 +169,7 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 // does list a child directly under it whose architect has failed, retired or been suspended, or
 // never started, since that child's acceptance then walks up to the root's.
 func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
+	t.Parallel()
 	accepting := func(child *record.Issue) { child.Phase, child.Status = phase.Accepting, "needs_review" }
 	for _, tc := range []struct {
 		name           string

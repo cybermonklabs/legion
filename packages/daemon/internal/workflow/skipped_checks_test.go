@@ -170,6 +170,7 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 // checks that passed and, apart from them, the 27 statuses that passed, names gh pr checks with
 // the pull request and its repository, and the settlement and the wake name the phase.
 func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
+	t.Parallel()
 	_, skipped, conclusion := sixtyChecks()
 	for _, got := range sixtyCheckTexts(t) {
 		if !slices.Equal(got.skipped, skipped) {
@@ -209,6 +210,7 @@ func TestEveryTextOfASixtyCheckHeadNamesItsSkippedChecksSkipped(t *testing.T) {
 // (workflow/review.go's skippedRanNothing, "a skipped check ran nothing on this head"). Here each
 // text of a head with a skipped check carries it as a field.
 func TestEachTextOfAHeadWithASkippedCheckSaysOnceThatItRanNothing(t *testing.T) {
+	t.Parallel()
 	for _, got := range sixtyCheckTexts(t) {
 		if got.text == "phase-assignment" {
 			continue // INFRA-4135 R1 names the CI settled line, the notice of the head, and the wake task

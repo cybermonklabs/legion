@@ -39,6 +39,7 @@ import (
 // not already name them". The daemon's words of a retry are no summary of the tester's, written at
 // no report's time, and the look is no wake the tester named.
 func TestAnEarlierReleasesRetryRowRunAfterTheLateReportsWakeStaysARetry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()

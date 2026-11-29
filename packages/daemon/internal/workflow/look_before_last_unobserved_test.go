@@ -14,6 +14,7 @@ import (
 // check, and one not met there, or still not observed at the last look, fails that check." The
 // branch's task of a look before the last says only not_met_requirement: fail.
 func TestALookBeforeTheLastStatesTheLastLooksFailOfAnUnobservedRequirement(t *testing.T) {
+	t.Parallel()
 	for _, tc := range checkTaskWakes {
 		_, task := checkTaskFor(tc.cause, tc.detail, false)
 		if !strings.Contains(task, "unobserved") {

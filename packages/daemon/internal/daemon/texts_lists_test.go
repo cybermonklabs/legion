@@ -36,6 +36,7 @@ import (
 //   - An update round ask, and an update-stalled notice of that round, name the image by a short
 //     digest and each of the 30 settings by its key, with no value.
 func TestEveryListNamesWhatNeedsAction(t *testing.T) {
+	t.Parallel()
 	samples := goldenSamples(t)
 	fieldsOf := func(kind texts.Kind, variant string, n int) goldenFields {
 		t.Helper()

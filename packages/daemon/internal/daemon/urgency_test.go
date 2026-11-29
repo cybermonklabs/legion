@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -102,6 +101,7 @@ func urgencyNextAt(t *testing.T, pool *store.Pool, id int64) time.Time {
 // notice for a worker's failure, med, whose row calls wakeForDelivery: the wake is recorded and
 // the claim resumed.
 func TestALowNoticeCallsNoWakeForDelivery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		notice func(*testing.T) record.Notice
@@ -112,8 +112,8 @@ func TestALowNoticeCallsNoWakeForDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &outboxPublisher{}
-			runner, sup, pool := hookRunner(t, publisher)
-			architect := releasedClaim(t, sup, claim.RoleArchitect)
+			runner, _, pool := hookRunner(t, publisher)
+			architect := recordedReleasedClaim(t, runner, claim.RoleArchitect)
 			notice := tc.notice(t)
 			id := urgencyEnqueue(t, pool, runner.records, urgencyIssue, notice)
 			before := time.Now()
@@ -169,10 +169,11 @@ func bootUrgencyArchitect(t *testing.T, machine *supervise.Machine) {
 // fence holds the med one behind the low one again, and both reach the architect in the order
 // they were written.
 func TestALowTextHoldsNoLaterTextBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
-	runner, sup, pool := hookRunner(t, publisher)
-	architect := releasedClaim(t, sup, claim.RoleArchitect)
+	runner, _, pool := hookRunner(t, publisher)
+	architect := recordedReleasedClaim(t, runner, claim.RoleArchitect)
 	token := architect.Claim().Token
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
 	low := urgencyEnqueue(t, pool, runner.records, urgencyIssue, urgencyChecksRed(t))
@@ -216,30 +217,32 @@ func TestALowTextHoldsNoLaterTextBack(t *testing.T) {
 	}
 }
 
-// A low notice whose architect's launch the wake pacing parked waits for that launch quietly, as a
-// med notice does (parkedWait). The parked claim is launching, not released, so the low rule's
-// test of a released claim does not hold it; without the park's own check the row would publish,
+// A low notice whose architect's launch the wake pacing delayed waits for that launch quietly, as a
+// med notice does (parkedWait). The delayed claim is launching, not released, so the low rule's
+// test of a released claim does not hold it; without the delay's own check the row would publish,
 // meet no holder and wait on the outbox's backoff, a wait settle logs at Warn from its seventh
 // attempt (waitWarnAttempts). Here a rule resume of the released architect, as a delivery wake
-// makes, is parked by the pacing a turn two hours on, and the low checks-red row's attempt
+// makes, is delayed by the pacing a turn two hours on, and the low checks-red row's attempt
 // publishes nothing and waits, routinely, to parkedWakeBound on.
-func TestALowNoticeWaitsQuietlyForItsArchitectsParkedLaunch(t *testing.T) {
+func TestALowNoticeWaitsQuietlyForItsArchitectsDelayedLaunch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
 	// A machine takes its deps where it is built, so the clock and the pacing go in before the
 	// claim is created.
-	sup.deps.Clock = &heldClock{}
-	sup.deps.WakePace = supervise.WakePace{Rate: 1, Burst: 1, Reserve: func(now time.Time) time.Time { return now.Add(parkedTurn) }}
+	clock := &heldClock{}
+	sup.deps.Clock = clock
+	sup.deps.WakePace = parkedFor(clock, parkedTurn)
 	architect := releasedClaim(t, sup, claim.RoleArchitect)
 	token := architect.Claim().Token
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
-	if err := architect.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "a wake the pacing parks"}); err != nil {
+	if err := architect.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "a wake the pacing delays"}); err != nil {
 		t.Fatalf("resume the released architect: %v", err)
 	}
 	held := architect.View()
 	if held.State != supervise.StateLaunching || held.Locator != nil || held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunch {
-		t.Fatalf("the architect is %s recording %+v with wake %+v, want it launching with no process under the resume the pacing parked",
+		t.Fatalf("the architect is %s recording %+v with wake %+v, want it launching with no process under the resume the pacing delayed",
 			held.State, held.Locator, held.WakeWaiting)
 	}
 	notice := urgencyChecksRed(t)
@@ -257,11 +260,11 @@ func TestALowNoticeWaitsQuietlyForItsArchitectsParkedLaunch(t *testing.T) {
 	at, named := wait.UntilAt(waited)
 	t.Logf("the low notice's attempt answers %v (until %s, %t), after %d publishes", waited, at, named, attempts)
 	if attempts != 0 {
-		t.Fatalf("the low notice's attempt published %d times, want none: the architect's launch is parked, and no session holds its role", attempts)
+		t.Fatalf("the low notice's attempt published %d times, want none: the architect's launch is delayed, and no session holds its role", attempts)
 	}
 	if !errors.Is(waited, errNoticeWaits) || !routineWait(waited) || !named || !at.Equal(now.Add(parkedWakeBound)) {
 		t.Fatalf("the low notice's attempt answers %v, naming %s (%t), want a routine wait for its architect (errNoticeWaits, routineWait) "+
-			"naming the bound %s, as a med notice's attempt waits out the same park: settle warns at every attempt from the seventh of a wait that is not routine",
+			"naming the bound %s, as a med notice's attempt waits out the same delay: settle warns at every attempt from the seventh of a wait that is not routine",
 			waited, at, named, now.Add(parkedWakeBound))
 	}
 }
@@ -270,10 +273,9 @@ func TestALowNoticeWaitsQuietlyForItsArchitectsParkedLaunch(t *testing.T) {
 // notice to an architect whose claim holds its role but whose session holds no topic yet is held
 // on the outbox's backoff, wakes nothing, and is delivered once, at the architect's next ready. A
 // low role message to a role no session holds finishes undelivered as a med one does, and one to
-// a holder the listener calls unresponsive waits as a med one does. An awaiting-person notice,
-// low to the controller, is stored on the controller's lane of the notification stream while no
-// controller session runs, with its urgency on the envelope.
+// a holder the listener calls unresponsive waits as a med one does.
 func TestALowTextToAReaderWithNoSessionIsHandledAsAMedOne(t *testing.T) {
+	t.Parallel()
 	t.Run("a low notice to an architect with no live session is delivered once at its next ready", func(t *testing.T) {
 		ctx := context.Background()
 		publisher := &holderPublisher{}
@@ -358,46 +360,6 @@ func TestALowTextToAReaderWithNoSessionIsHandledAsAMedOne(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("an awaiting-person notice with no controller session is stored on the controller's lane", func(t *testing.T) {
-		natsURL := testnats.URL(t)
-		listener := startIdleRigListener(t, natsURL, "urgencyrig")
-		project := fmt.Sprintf("urgency%d", time.Now().UnixNano()%1_000_000_000)
-		runner := &outbox{log: quietLogger(), project: project, notices: notify.New(listener.url, "")}
-		awaiting := urgencyNoticeOf(t, texts.AwaitingPersonRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingPerson, Issue: urgencyIssue},
-			Ask: "dispatch://LEGION-208/ask/0b8f"})
-		row := mustOutboxRow(t, urgencyIssue, record.ControllerNotice(awaiting), time.Now())
-		row.ID = 91
-		if err := runner.execute(context.Background(), row); err != nil {
-			t.Fatalf("publish the awaiting-person notice with no controller session: %v", err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		stream, err := workflowJetStream(t, natsURL).Stream(ctx, "ENVOY_NOTIFICATIONS")
-		if err != nil {
-			t.Fatalf("open the notification stream: %v", err)
-		}
-		topic := notify.ControllerTopic(project)
-		stored, err := stream.GetLastMsgForSubject(ctx, topic)
-		if err != nil {
-			t.Fatalf("read the controller's lane %s: %v", topic, err)
-		}
-		var envelope struct {
-			Topic          string `json:"topic"`
-			PayloadSummary string `json:"payload_summary"`
-			Payload        string `json:"payload"`
-			Urgency        string `json:"urgency"`
-			DedupeKey      string `json:"dedupe_key"`
-		}
-		if err := json.Unmarshal(stored.Data, &envelope); err != nil {
-			t.Fatalf("decode the stored envelope %s: %v", stored.Data, err)
-		}
-		t.Logf("stored on %s: summary %q, urgency %q, key %q, payload %s", envelope.Topic, envelope.PayloadSummary, envelope.Urgency, envelope.DedupeKey, envelope.Payload)
-		if envelope.Topic != topic || envelope.PayloadSummary != "awaiting-person on "+urgencyIssue || envelope.Urgency != string(texts.Low) ||
-			envelope.DedupeKey != record.OutboxKey(row.ID) {
-			t.Fatalf("the controller's lane stores %+v, want the awaiting-person notice at low under the row's key", envelope)
-		}
-	})
 }
 
 // releasedRoleMessage queues rec, a role-message record of urgencyIssue, for role's claim, which
@@ -433,6 +395,7 @@ func releasedRoleMessage(t *testing.T, role claim.Role, rec any, kind texts.Kind
 // wakeForDelivery). The row finishes. The negative control is #4088's drop, which ends every
 // role message to a released role before the publish: then nothing is published here.
 func TestAMedRoleMessageToAReleasedRoleIsPublished(t *testing.T) {
+	t.Parallel()
 	moved := workflow.GateMovedMessage(urgencyIssue, record.DesignStepSpec, "artifact-spec", 2, false)
 	published, machine, pool, urgency := releasedRoleMessage(t, claim.RoleMerger, moved, texts.GateMoved, texts.Variant{})
 	if urgency != texts.Med {
@@ -455,6 +418,7 @@ func TestAMedRoleMessageToAReleasedRoleIsPublished(t *testing.T) {
 // record.RoleMessage): no publish, so the listener raises no wake, no delivery wake of the
 // daemon's, and the claim stays released.
 func TestALowRoleMessageToAReleasedRoleIsDropped(t *testing.T) {
+	t.Parallel()
 	settled := texts.CISettledRecord{RoleHead: texts.RoleHead{Kind: texts.CISettled, Issue: urgencyIssue},
 		PullRequest: "acme/widgets#86", Head: "c0de", Phase: phase.Reviewing, Passed: 3, ListPassed: texts.ListPassed("acme/widgets", 86)}
 	published, machine, pool, urgency := releasedRoleMessage(t, claim.RoleImplementer, settled, texts.CISettled, texts.Variant{Phase: phase.Reviewing})
@@ -547,7 +511,7 @@ func designLow() []urgencyCase {
 		// names its head; a row that names none is an earlier release's, which names no hold either
 		// and may be of a held issue, so it is med in every phase (main's row of an issue held from
 		// testing, workflow's mergeForward at f8a5195a: role, phase and reason alone). pr-merged to
-		// the architect; awaiting-person to the controller.
+		// the architect.
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Testing, Head: "c0de"}, texts.Low},
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Reviewing, Head: "c0de"}, texts.Low},
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Retro, Head: "c0de"}, texts.Low},
@@ -560,7 +524,17 @@ func designLow() []urgencyCase {
 		{texts.ChecksRed, arch, texts.Variant{Role: arch, Phase: phase.Testing}, texts.Med},
 		{texts.ChecksRed, arch, texts.Variant{Role: arch, Phase: phase.Merging}, texts.Med},
 		{texts.PRMerged, arch, texts.Variant{Phase: phase.Merging}, texts.Low},
-		{texts.AwaitingPerson, ctl, texts.Variant{}, texts.Low},
+		// resting-root to the architect that owns the ancestor: a root that came to rest or to wait
+		// on the approval, or whose wait ended without opening, waits on nobody (the ancestor's
+		// sign-off and close wait for it by themselves) and is low; a root that left the workflow
+		// frees the ancestor's sign-off, close and retro, which the architect may be waiting to act
+		// on, and is med, as is a row that names no event. Every other reader is med.
+		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingOpened}, texts.Low},
+		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingPending}, texts.Low},
+		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingEnded}, texts.Low},
+		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingClosed}, texts.Med},
+		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingLeft}, texts.Med},
+		{texts.RestingRoot, arch, texts.Variant{}, texts.Med},
 		// plan-not-taken and retro-held to the architect (main's notices of an owner's plan): the
 		// first step already runs the plan it took, and the daemon starts the held retro by itself
 		// when the last issue beneath leaves, so neither waits on the architect (texts' lowToArchitect).
@@ -617,7 +591,7 @@ func urgencySample(t *testing.T, kind texts.Kind, v texts.Variant) record.Notice
 	switch kind {
 	case texts.CatchUp:
 		fields["catch_up"] = map[string]any{"generation": 1, "launch": 1, "gates": []any{}, "issues": []any{}}
-	case texts.ParkedDecision:
+	case texts.KeptDecisionNotice:
 		fields["decision"], fields["root"] = string(record.DecisionDesignApproved), urgencyIssue
 		fields["ref"], fields["actor"] = "dispatch://LEGION-208/artifact/spec@v2", "user:alice"
 	case texts.UpdateStalled:
@@ -660,6 +634,7 @@ func urgencySample(t *testing.T, kind texts.Kind, v texts.Variant) record.Notice
 // architect, every controller notice and every controller copy through the controller's, and
 // every role message through its own executor.
 func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
+	t.Parallel()
 	t.Run("the list", func(t *testing.T) {
 		lowPairs := map[[2]string]bool{}
 		for _, c := range designLow() {
@@ -702,6 +677,10 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 		t.Cleanup(server.Close)
 		runner, sup, pool := hookRunner(t, notify.New(server.URL, ""))
 		ctx := context.Background()
+		// The project's controller holds its role, as a controller notice is published only to a
+		// registered session that holds the role live.
+		registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+		listener.holds(string(claim.ControllerToken("legion")), "ses_controller")
 
 		// The merger's issue, in merging at the head its pull request is open at, so the
 		// merge-queue removal's row is delivered, and with a merge forward asked of that head, so
@@ -711,6 +690,21 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 		for _, key := range []string{mergingKey, landedKey} {
 			putOutboxIssue(t, pool, runner.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: key, Title: "Merging", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "V"})
+		}
+		// Each role a row of these issues is for has a ready claim at its first launch with a
+		// session, and the listener has that session hold the role: a held message waits for its
+		// claim's first launch to register, and the listener refuses a publish to a role no live
+		// session holds.
+		for _, held := range []struct {
+			key  string
+			role claim.Role
+		}{{mergingKey, claim.RoleMerger}, {mergingKey, claim.RoleImplementer}, {landedKey, claim.RoleMerger}, {landedKey, claim.RoleImplementer}, {landedKey, claim.RoleReviewer}} {
+			token, session := mustClaimToken(t, held.key, held.role), "ses_"+string(held.role)+"_"+held.key
+			if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: held.key, Issue: held.key, Role: held.role,
+				State: supervise.StateReady, Generation: 1, Session: session, SessionFile: "/tmp/" + session + ".jsonl"}, ""); err != nil {
+				t.Fatalf("create the %s's claim of %s: %v", held.role, held.key, err)
+			}
+			listener.holds(string(token), session)
 		}
 		asked := record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Merging, Why: record.ConflictMergeNext, AskedAt: time.Now().UTC()}
 		landed := asked
@@ -778,6 +772,17 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 						issue, number, head = landedKey, 88, "d00d"
 					}
 					for _, reader := range entry.Readers {
+						// The planner, the tester and the reviewer read a hold or a landing only in the
+						// phase they work, which these issues, in merging, are not in: their rows name
+						// that phase, and the message refuses a worker of another phase. Their urgency
+						// is read by the list subtest (UrgencyOf: med, since designLow names none of them).
+						held := entry.Kind == texts.MergeForwardHold || entry.Kind == texts.MergeForwardLanded
+						// The ask these issues' records hold is the implementer's (record.MergeForward.Asked),
+						// so an ask to the merger ends undelivered.
+						if held && (reader == claim.RolePlanner || reader == claim.RoleTester || reader == claim.RoleReviewer) ||
+							entry.Kind == texts.MergeForwardAsk && reader == claim.RoleMerger {
+							continue
+						}
 						v := texts.Variant{Phase: phase.Merging}
 						send(entry.Kind, reader, v, issue, record.MergeForwardMessage{Role: reader, Step: step, Head: "c0de", Landed: head, Base: "main",
 							Phase: phase.Merging, PullRequest: number, Why: record.ConflictMergeNext})

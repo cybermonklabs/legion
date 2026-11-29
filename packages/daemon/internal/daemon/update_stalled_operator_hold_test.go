@@ -22,6 +22,7 @@ import (
 // tester the operator suspended and an architect an idle release suspended lists both as
 // `suspended`, and nothing says which one the operator must resume.
 func TestAnOperatorsHoldNamesTheClaimsTheOperatorSuspended(t *testing.T) {
+	t.Parallel()
 	const round = "pod:round-1"
 	opened := time.Date(2026, 11, 21, 6, 0, 0, 0, time.UTC)
 	claimOf := func(role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) supervise.Claim {
@@ -34,7 +35,7 @@ func TestAnOperatorsHoldNamesTheClaimsTheOperatorSuspended(t *testing.T) {
 		claimOf(claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased),
 	}
 	stalled := updateStalledNotice(updateStall{issue: "LEGION-2", round: round, pod: "pod-1", holds: texts.HoldsOperator,
-		waiting: waitingOf(round, noticeClaims(group))})
+		waiting: waitingOf(round, noticeClaims(group, round))}, "")
 	notice, err := record.ControllerNoticeOf(stalled)
 	if err != nil {
 		t.Fatal(err)

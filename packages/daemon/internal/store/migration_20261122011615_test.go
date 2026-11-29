@@ -24,6 +24,7 @@ const productionCheckReportedAtVersion = 20261122011615
 // reads back as written, and a write of the record with none, as a look nobody reported makes,
 // clears it.
 func TestAProductionCheckRecordedBefore20261122011615HasNoReportTime(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, productionCheckReportedAtVersion-1)

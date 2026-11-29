@@ -160,7 +160,7 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, fmt.Errorf("commit restoring decided asks' wordings: %w", err)
 	}
-	logRestoredWordings(wordings)
+	logRestoredWordings(s.logger, wordings)
 	for _, document := range owed {
 		s.scheduleSettle(document)
 	}
@@ -246,7 +246,7 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 		}
 		asks = append(asks, ask)
 	}
-	logRestoredWordings(restored)
+	logRestoredWordings(s.logger, restored)
 	return asks, nil
 }
 
@@ -318,7 +318,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		// The question and the parts of the restored ask through one reader, which holds what
 		// the database answered for the first of them and resolves their short ids for the ask's
 		// author.
-		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.serverURL)
+		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.origins)
 		_, step, err := planAskReferences(ctx, tx, reader, wording.ask, wording.wording.Question)
 		if err != nil {
 			return nil, fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
@@ -327,17 +327,20 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		// The restored ask's parts are its question, its restored options and the answer the
 		// decision was given on, which the restore leaves on the row. Their write is queued
 		// after the restore's, so the trigger that marks the ask's parts owed on that update has
-		// already run when this index clears it.
+		// already run when this index clears it, and after the question's, so the statement that
+		// ends the parts' index settles the ask's row of the forms queue after both deletes
+		// (refs.ItemIndexing.SettlingForms).
 		ask := model.Ask{
 			ID:       wording.ask,
 			Question: wording.wording.Question,
 			Options:  wording.wording.Options,
 			Answer:   wording.answer,
 		}
-		indexing, err := planAskPartIndex(ctx, tx, reader, ask, at)
+		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, at)
 		if err != nil {
 			return nil, fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)
 		}
+		indexing = indexing.SettlingForms()
 		steps = append(steps, func(b *store.WriteBatch) error {
 			indexing.Queue(b)
 			return nil
@@ -368,14 +371,14 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 }
 
 // logRestoredWordings logs each restored ask with its document and the question it asks again,
-// and nothing of the wording it no longer asks.
-func logRestoredWordings(restored []restoredWording) {
+// and nothing of the wording it no longer asks, to logger, the restoring service's (logTo).
+func logRestoredWordings(logger *slog.Logger, restored []restoredWording) {
 	for _, wording := range restored {
 		document := ""
 		if wording.document != nil {
 			document = *wording.document
 		}
-		slog.Info("dispatch: restored a decided ask's wording",
+		logTo(logger).Info("dispatch: restored a decided ask's wording",
 			"ask", wording.ask, "artifact", document, "question", wording.wording.Question)
 	}
 }

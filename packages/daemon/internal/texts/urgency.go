@@ -27,7 +27,8 @@ type Variant struct {
 	Phase phase.Phase `json:"phase,omitempty"`
 	// To is the phase that a phase-finished notice's move went to.
 	To phase.Phase `json:"to,omitempty"`
-	// Change is the variant word of a child-status notice (ChangeTodo and the others).
+	// Change is the variant word of a child-status notice (ChangeTodo and the others) and of a
+	// resting-root notice (RestingOpened and the others).
 	Change string `json:"change,omitempty"`
 	// Hold is the variant word of a held notice (HoldFailure and the others), and what holds the
 	// held issue a checks-red notice is of.

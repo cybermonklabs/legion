@@ -7,7 +7,6 @@ import {
   renderInbound,
 } from "./delivery";
 import type { DeliveryLedger } from "./delivery-ledger";
-import { messageFor } from "./errors";
 import { noticeKind, noticeText } from "./notice-text";
 import { subjectsOverlap } from "./stream-topics";
 import {
@@ -881,85 +880,4 @@ export function gapNoticeText(notice: ConsumerGapNotice): string {
     previous_stream: recreated ? notice.previousStream : undefined,
     retention_hours: recreated ? undefined : notice.retentionHours,
   });
-}
-
-/**
- * The notice a session gets when the listener can give it no consumer: its registration was
- * refused, by one of the reasons `ErrorWireSchema.reason` lists (`transport.ts`), or it failed, so
- * nothing reaches it until a later registration is accepted. `error` is the listener's own
- * message, which carries its machine-readable reason. The step its reader takes is in
- * `envoy_inbox`'s description (`tool-contract.ts`), which its kind names.
- */
-export const INBOUND_UNAVAILABLE_NOTICE = noticeKind(
-  "envoy",
-  "Envoy inbound unavailable (envoy_inbox)",
-  ["error"]
-);
-
-/**
- * The inbound-unavailable notice for `why`, the listener's own message, built once for every host.
- * Each host shows it where it shows a gap notice, once per outage.
- */
-export function inboundUnavailableNoticeText(why: string): string {
-  return noticeText(INBOUND_UNAVAILABLE_NOTICE, { error: why });
-}
-
-/**
- * The notice a session that was told its inbound is unavailable gets once a registration is
- * accepted again: without it the outage notice is the last word the session has, and a session
- * that recovered a few seconds later reads itself as deaf for its life. The event has no fact
- * beyond its kind, so the notice states only its kind. The step its reader takes is in
- * `envoy_inbox`'s description (`tool-contract.ts`), which its kind names.
- */
-export const INBOUND_RESTORED_NOTICE = noticeKind(
-  "envoy",
-  "Envoy inbound restored (envoy_inbox)",
-  []
-);
-
-/** The inbound-restored notice, built once for every host. Each host shows it where it shows a
- *  gap notice. */
-export function inboundRestoredNoticeText(): string {
-  return noticeText(INBOUND_RESTORED_NOTICE, {});
-}
-
-/** One session's outage report (`inboundUnavailable`). */
-export interface InboundUnavailable {
-  /**
-   * A registration was refused or failed: tells the session, through the host's `tell`, unless
-   * this outage already told it.
-   */
-  refused(error: unknown): void;
-  /** A registration was accepted: ends the outage, telling the session so through the host's
-   *  `restored` when it was told of the outage, and the next outage tells the session again. */
-  accepted(): void;
-}
-
-/**
- * Says once per outage that the session receives nothing, and that it receives again once a
- * registration is accepted. The listener refuses a registration it can give no consumer, and the
- * host registers again at every heartbeat, so a host that told the session each time would tell
- * it every tick for as long as the outage lasts; one that never told it again would leave a second
- * outage silent; and one that never said the outage ended would leave the session believing it
- * deaf after it recovered. `tell` takes the listener's own message (`messageFor`), which each host
- * words with `inboundUnavailableNoticeText`, and `restored` is worded with
- * `inboundRestoredNoticeText`; each host shows both where it shows a gap notice.
- */
-export function inboundUnavailable(
-  tell: (why: string) => void,
-  restored: () => void
-): InboundUnavailable {
-  let told = false;
-  return {
-    refused(error) {
-      if (told) return;
-      told = true;
-      tell(messageFor(error));
-    },
-    accepted() {
-      if (!told) return;
-      told = false;
-      restored();
-    },
-  };
 }

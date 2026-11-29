@@ -1,0 +1,18 @@
+# A copy of the two fields a started worker's task names its predecessor's handoff record in
+# (task, effects.go: texts.PhaseAssignmentRecord HandoffPhase and HandoffVersion), with the two
+# values the daemon writes into them as placeholders: {word} is the handoff's phase word (plan,
+# implement, test or review) and {version} the version the daemon accepted. The skill-scenario rig
+# hands an agent the task lines the daemon would have written, and reads the fields from here
+# rather than keeping a copy of its own: packages/pi-legion/scripts/skill-scenarios/rig.sh, whose
+# tester-proof scenario hands the tester the implementer's record. scripts/e2e/plan-pointer-drive.ts
+# writes its own record, whose handoff fields it states in its own source.
+#
+# internal/workflow's TestTheHandoffLineExtractIsTheFieldsTheTaskWrites holds this copy, with its
+# placeholders filled, equal to the lines task writes for a predecessor's handoff. So a field
+# changed in the daemon and not here fails that test, and the rig hands an agent no field the
+# daemon no longer writes.
+#
+# The format: these `#` lines, one blank line, then the two field lines, each on a line of its own.
+
+handoff_phase: {word}
+handoff_version: {version}

@@ -18,6 +18,7 @@ import (
 // sections as two blocks of one name and renames the second, so the implementer reads a tester's
 // reason with a line the tester never wrote.
 func TestAStartTaskAnEarlierReleaseQueuedGoesAsWrittenWithTheNewsAfterIt(t *testing.T) {
+	t.Parallel()
 	const reason = "Two runs fail on the same race:\n<details>\nrun 1: TestRace timed out after 30s\n</details>\n" +
 		"<details>\nrun 2: TestRace timed out after 30s\n</details>\nFix the lock order before the next run"
 	start := "Continue Fix the race. Issue: LEGION-209. Phase: implementing." +

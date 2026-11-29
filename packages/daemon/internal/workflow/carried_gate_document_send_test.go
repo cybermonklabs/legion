@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,14 +57,23 @@ func (d *dispatchRead) issueOf(artifact string) (string, bool) {
 }
 
 // startDocuments is the document of each gate step a sent architect-start task gives, by step,
-// read from the task's gates rows.
+// read from the task's gates rows by the cell names of the header (the step and the document,
+// beside the cells of the version, the state and the basis a row also names).
 func startDocuments(t *testing.T, task string) map[string]string {
 	t.Helper()
 	documents := map[string]string{}
 	lines := strings.Split(task, "\n")
 	for i, line := range lines {
-		if !strings.HasPrefix(line, "gates[") || !strings.HasSuffix(line, "]{step,document,version,state}:") {
+		rest, found := strings.CutPrefix(line, "gates[")
+		_, names, hasNames := strings.Cut(rest, "]{")
+		names, closed := strings.CutSuffix(names, "}:")
+		if !found || !hasNames || !closed {
 			continue
+		}
+		header := strings.Split(names, ",")
+		step, document := slices.Index(header, "step"), slices.Index(header, "document")
+		if step < 0 || document < 0 {
+			t.Fatalf("the start task's gates header %q names no step and document cells", line)
 		}
 		for _, row := range lines[i+1:] {
 			cells, indented := strings.CutPrefix(row, "  ")
@@ -71,14 +81,14 @@ func startDocuments(t *testing.T, task string) map[string]string {
 				break
 			}
 			fields := strings.Split(cells, ",")
-			if len(fields) != 4 {
-				t.Fatalf("the start task's gates row %q is not four cells", row)
+			if len(fields) != len(header) {
+				t.Fatalf("the start task's gates row %q is not the %d cells of its header %q", row, len(header), line)
 			}
-			document := fields[1]
-			if unquoted, err := strconv.Unquote(document); err == nil {
-				document = unquoted
+			value := fields[document]
+			if unquoted, err := strconv.Unquote(value); err == nil {
+				value = unquoted
 			}
-			documents[fields[0]] = document
+			documents[fields[step]] = value
 		}
 	}
 	return documents
@@ -138,6 +148,7 @@ func sentDocuments(t *testing.T, pool *pgxpool.Pool, key string, read *dispatchR
 // step on the first old root's document and one on a document the middle root registered itself
 // while it was carried in, which the store cannot tell from a copy.
 func TestACarriedGatesDocumentIsNamedAlikeInTheStartTaskAndTheCatchUpWhateverWroteItsRow(t *testing.T) {
+	t.Parallel()
 	criteria, spec := string(record.DesignStepCriteria), string(record.DesignStepSpec)
 	const ownCriteria = "artifact-criteria-209"
 	for _, tc := range []struct {
@@ -210,7 +221,7 @@ func TestACarriedGatesDocumentIsNamedAlikeInTheStartTaskAndTheCatchUpWhateverWro
 			}
 			if tc.cleared {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().ClearTreeGeneration(t.Context(), tx, gatedRoot, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+					return stepsEngine(twoSteps(), nil).ClearTreeGeneration(t.Context(), tx, gatedRoot, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 				})
 			}
 

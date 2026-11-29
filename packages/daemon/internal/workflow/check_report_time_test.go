@@ -17,6 +17,7 @@ import (
 // reported names its retry and no summary, and the record keeps no report's time for it; the next
 // pending report's look names that report's own time, never an earlier one.
 func TestANamedLooksSummaryBlockNamesWhenThePendingReportWasRecorded(t *testing.T) {
+	t.Parallel()
 	rig := childCheckRig(t)
 	const issue = "LEGION-209"
 	// newestWake is the check_wake row the latest end of a look wrote: no outbox runs here, so the

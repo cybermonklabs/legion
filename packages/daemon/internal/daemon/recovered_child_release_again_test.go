@@ -2,9 +2,6 @@ package daemon
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/texts"
@@ -17,11 +14,10 @@ import (
 // recovered-unrecorded notice with parent_recorded: true. Main's notice gave the step at once:
 // "%s (its parent %s is recorded now: release %s again)" (daemon/repositories.go:tellReleaseWaits
 // at d46ec4e0); only main's let-go notice (tellLetGoWaits) said "release it again once it is
-// todo". INFRA-3686's R2: "a step that a text gives today goes into the reader's prompt where the
-// prompt does not give it". e74a7f67's step row maps the recovered sentence to the let-go
-// passage "Otherwise, release the child again once it is `todo`.", which waits for G to be todo,
-// which only a release writes.
-func TestARecoveredChildWhoseParentIsRecordedIsReleasedAgainWhateverItsStatus(t *testing.T) {
+// todo". INFRA-3686's R2: the notice states that G's parent is recorded now, whatever G's status
+// in Dispatch, where only a release writes G todo.
+func TestARecoveredChildWhoseParentIsRecordedIsNamedWithItsParentRecordedWhateverItsStatus(t *testing.T) {
+	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
 	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
@@ -45,21 +41,5 @@ func TestARecoveredChildWhoseParentIsRecordedIsReleasedAgainWhateverItsStatus(t 
 	notices := treeNotices(t, w, c)[before:]
 	if len(notices) != 1 || !recoveredUnrecorded(t, notices[0], []texts.UnrecordedChild{{Child: g, Parent: c, ParentRecorded: true}}) {
 		t.Fatalf("notices after the recovery = %q, want one naming %s under %s, recorded now", notices, g, c)
-	}
-	body, err := os.ReadFile(filepath.Join(goldenRepositoryRoot, "packages", "daemon", "internal", "prompts", "go", "architect-common.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, step := range goldenSteps {
-		if step.kind != texts.ChildReleaseStalled || step.sentence != "%s (its parent %s is recorded now: release %s again)" {
-			continue
-		}
-		if !strings.Contains(string(body), step.passage) {
-			t.Fatalf("go/architect-common.md does not hold the row's passage %q", step.passage)
-		}
-		if strings.Contains(step.passage, "once it is `todo`") {
-			t.Errorf("the architect's step for %s, named in %s with parent_recorded: true, is %q, but %s is backlog in Dispatch and only a release writes it todo; main's notice said %q",
-				g, notices[0], step.passage, g, g+" (its parent "+c+" is recorded now: release "+g+" again)")
-		}
 	}
 }

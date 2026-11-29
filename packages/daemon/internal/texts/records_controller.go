@@ -84,47 +84,25 @@ type SilentIssue struct {
 	BackgroundSince time.Time  `json:"backgroundSince,omitzero"`
 }
 
-// The words of why a root that awaits a person cannot resume (UnslottedRecord.Unresumable,
-// workflow's Unresumable): its legion label was removed, it left the workflow, or a person or a
-// session outside its tree holds its Dispatch claim, which ClaimedBy names.
+// The words of why a root that awaits a person cannot resume (workflow's Unresumable, which
+// admission logs): its legion label was removed, it left the workflow, or a person or a session
+// outside its tree holds its Dispatch claim.
 const (
 	UnresumableLabelRemoved = "label-removed"
 	UnresumableLeftWorkflow = "left-workflow"
 	UnresumableClaimed      = "claimed"
 )
 
-// UnslottedRecord is the notice that admission found a root with neither a slot nor a place in
-// the waiting line and set its phase to done (admit's releaseUnslotted): the status the root stood
-// at, its phase, and, for a root that awaits a person, why it cannot resume (an Unresumable word)
-// with, for a Dispatch claim, who holds it as Dispatch names the holder (`<kind>:<id>`).
-type UnslottedRecord struct {
-	NoticeHead
-	Status      string      `json:"status"`
-	Phase       phase.Phase `json:"phase,omitempty"`
-	Unresumable string      `json:"unresumable,omitempty"`
-	ClaimedBy   string      `json:"claimed_by,omitempty"`
-}
-
-// AwaitingPersonRecord is the notice that a root waits on a person and keeps its slot (workflow's
-// enterAwaiting): the ask it waits on (a dispatch:// link), or the document whose version waits
-// on a person's review (a dispatch:// link) and that version.
-type AwaitingPersonRecord struct {
-	NoticeHead
-	Ask      string `json:"ask,omitempty"`
-	Document string `json:"document,omitempty"`
-	Version  int    `json:"version,omitempty"`
-}
-
-// ParkedDecisionRecord is the notice of a person's decision on a tree Legion is not running
+// KeptDecisionRecord is the notice of a person's decision on a tree Legion is not running
 // (record's RelayParkedDecision, the daemon's parkDecision): what the person did (a
 // record.DecisionKind word), the tree's root, the decision's reference, who and when, the version
 // of a spec decision, the reason of a changes request (words), the answer of an ask (words) with
 // the options it chose. Each words field is bounded at OneAct.
 //
-// A person's approval of a parked root's primary document that Legion did not queue as their
-// handover of the root, because the root's status changed after the approval (record's
-// RelayRefusedHandover, workflow's refuseHandover), says so as fields: the Dispatch event of the
-// approval (ApprovalSeq), the first later event that changed the root's status
+// A person's approval of the primary document of a root that Legion is not running, which Legion
+// did not queue as their handover of the root, because the root's status changed after the
+// approval (record's RelayRefusedHandover, workflow's refuseHandover), says so as fields: the
+// Dispatch event of the approval (ApprovalSeq), the first later event that changed the root's status
 // (StatusChangedSeq), the status Dispatch showed the root at when the daemon read the approval,
 // after that change (Status), that the approval queued nothing (NotQueued), and the issue whose
 // todo brings the root back (SetTodo). Main's notice (40b01992) said each in its reason ("the
@@ -133,7 +111,7 @@ type AwaitingPersonRecord struct {
 // to bring it back"), and R8 of dispatch://INFRA-3686 keeps each as a field; the step of setting
 // the root to todo is the controller's prompt's (roles/controller-root.md), and the status is a
 // fact the daemon read that main's sentence did not name.
-type ParkedDecisionRecord struct {
+type KeptDecisionRecord struct {
 	NoticeHead
 	Decision         string               `json:"decision,omitempty"`
 	Root             string               `json:"root,omitempty"`
@@ -157,11 +135,14 @@ type ParkedDecisionRecord struct {
 // no pod by issue (runtime.IssuePodReplacer): where it does, the daemon replaces the pod once the
 // bound has come, and only a refusal of that replacement is told (HoldsRuntimeRefused). A pod the
 // runtime cannot read (HoldsPodUnread) decides nothing, so the round waits for a read of it that
-// succeeds.
+// succeeds. An operator's suspension of an agent of the round (HoldsOperator) holds it until the
+// operator resumes; a round only the controller's own suspension holds (HoldsController) is one
+// the controller lifts itself.
 const (
 	HoldsNoProcess      = "no-process"
 	HoldsTwoPods        = "two-pods"
 	HoldsOperator       = "operator"
+	HoldsController     = "controller"
 	HoldsRuntimeRefused = "runtime-refused"
 	HoldsNoPod          = "no-pod"
 	HoldsPodUnread      = "pod-unread"
@@ -239,37 +220,15 @@ type UpdateWaiting struct {
 	LeftRound   bool       `json:"left_round,omitempty"`
 }
 
-// ProviderErrorsRecord is the notice that a role ended turns in a row in a provider error
-// (supervise's tellControllerOfProviderErrors): the role, the count of those turns, the model, the
-// HTTP status the provider answered, and what the daemon does about the last of those turns.
-// Where that turn ran a prompt of the daemon's, the daemon keeps its task and sends it again, and
-// RetryEvery names how often at most. Where it ran none — a phase reminder, an Envoy message or a
-// background job's result — LastTurnUnprompted says so, and the notice names no RetryEvery: the
-// daemon has no task to send again for that turn. Main's notice (1e54a54b) said each in its reason
-// ("%d turns in a row%s ended in %s; %s", the last part either "the daemon keeps the task and sends
-// it again every %s at most" or "the last of them ran no prompt of the daemon's (a phase reminder,
-// an Envoy message or a background job's result), so the daemon sends no task again for it"), and
-// R8 of dispatch://INFRA-3686 keeps each fact as a field; what the daemon does for each is the
-// controller's prompt's (roles/controller-root.md).
-type ProviderErrorsRecord struct {
-	NoticeHead
-	Role               claim.Role `json:"role,omitempty"`
-	Turns              int        `json:"turns"`
-	Model              string     `json:"model,omitempty"`
-	HTTPStatus         int        `json:"http_status,omitempty"`
-	RetryEvery         string     `json:"retry_every,omitempty"`
-	LastTurnUnprompted bool       `json:"last_turn_unprompted,omitempty"`
-}
-
 // TreeStalledRecord is the notice that a tree has stopped (admit's tellStalledTrees): how long the
 // tree has been quiet, each issue the workflow still runs, the step the controller takes first
 // (First, TreeStalledFirst: read the tree) and what it decides among once it has read the tree
-// (Decide, TreeStalledChoices): ask a role what it waits on, or park the tree. dispatch://INFRA-2560's
-// R5 has the notice tell the controller to read the tree and decide, and main's notice says it
-// ("Read the tree and decide what it needs. You can ask a role what it waits on. You can park the
-// tree."), which since cybermonklabs/legion#4622 names no move of an issue back a phase: no operation
-// of the controller's `legion` tool makes that move. R8 of dispatch://INFRA-3686 keeps that step as
-// fields: the read in First, the decision in Decide.
+// (Decide, TreeStalledChoices): ask a role what it waits on, or move the tree's root to backlog.
+// dispatch://INFRA-2560's R5 has the notice tell the controller to read the tree and decide, and
+// main's notice says it ("Read the tree and decide what it needs. You can ask a role what it waits
+// on. You can park the tree."), which since cybermonklabs/legion#4622 names no move of an issue
+// back a phase: no operation of the controller's `legion` tool makes that move. R8 of
+// dispatch://INFRA-3686 keeps that step as fields: the read in First, the decision in Decide.
 type TreeStalledRecord struct {
 	NoticeHead
 	QuietFor string       `json:"quiet_for"`
@@ -286,13 +245,13 @@ const TreeStalledFirst = "read_tree"
 // (TreeStalledRecord.Decide).
 const (
 	DecideAskRole = "ask_role_what_it_waits_on"
-	DecidePark    = "park_tree"
+	DecideBacklog = "move_root_to_backlog"
 )
 
 // TreeStalledChoices is what a tree-stalled notice decides among, in main's order: ask a role what
-// it waits on, park the tree. Each call is a list of its own, so no notice holds a list another can
-// write.
-func TreeStalledChoices() []string { return []string{DecideAskRole, DecidePark} }
+// it waits on, move the tree's root to backlog. Each call is a list of its own, so no notice
+// holds a list another can write.
+func TreeStalledChoices() []string { return []string{DecideAskRole, DecideBacklog} }
 
 // TreeMember is one issue of a stopped tree: its key, its phase, the role whose turn it is (empty
 // where no role works the phase), and its pull request with that pull request's state (each empty

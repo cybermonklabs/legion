@@ -50,6 +50,7 @@ func seedRootCarriedOnOldDocuments(t *testing.T, pool *pgxpool.Pool) {
 // (a `dispatch://` link for each Dispatch item), the versions and the state that the reader acts
 // on"; a field that states a fact wrongly is the change's own defect.
 func TestACarriedRootsCatchUpNamesTheOldRootsDocumentOfEachCarriedStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedRootCarriedOnOldDocuments(t, pool)
 	claimReady(t, pool, stepsEngine(twoSteps(), nil), "LEGION-209", claim.RoleArchitect, 1)
@@ -79,6 +80,7 @@ func TestACarriedRootsCatchUpNamesTheOldRootsDocumentOfEachCarriedStep(t *testin
 // the references (a `dispatch://` link for each Dispatch item), the versions and the state that
 // the reader acts on"; a field that states a fact wrongly is the change's own defect.
 func TestTheGateMovedMessageOfACarriedStepsOpeningNamesTheDocumentAPersonApproved(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedRootCarriedOnOldDocuments(t, pool)
 	apply := applyFacts(t, pool, stepsEngine(twoSteps(), nil))

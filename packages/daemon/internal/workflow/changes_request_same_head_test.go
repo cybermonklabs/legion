@@ -18,6 +18,7 @@ import (
 // time of its review, so the two are not the same request (INFRA-3686 tester red test, round 23,
 // class of PRRT_kwDORFy7ds67UiZ5).
 func TestAnOlderChangesRequestWhoseReasonSharesTheToldReasonsHeadIsReplaced(t *testing.T) {
+	t.Parallel()
 	const issue = "LEGION-208"
 	head := strings.Repeat("r", texts.OneAct)
 	first, second := time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC), time.Date(2026, 11, 24, 9, 45, 0, 0, time.UTC)

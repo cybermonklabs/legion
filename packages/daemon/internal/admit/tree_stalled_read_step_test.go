@@ -29,8 +29,8 @@ func TestATreeStalledNoticeTellsTheControllerToReadTheTreeAsAField(t *testing.T)
 		{Key: "LEGION-1231", Tree: "LEGION-1230", Phase: phase.Testing},
 	}
 	notice := TreeStalledNotice("LEGION-1230", record.TreeQuiet{Quiet: 6 * time.Hour}, members, nil)
-	if !slices.Equal(notice.Decide, []string{texts.DecideAskRole, texts.DecidePark}) {
-		t.Fatalf("the tree-stalled notice decides among %q; want the two choices main keeps since #4622: ask a role what it waits on, park the tree", notice.Decide)
+	if !slices.Equal(notice.Decide, []string{texts.DecideAskRole, texts.DecideBacklog}) {
+		t.Fatalf("the tree-stalled notice decides among %q; want the two choices main keeps since #4622: ask a role what it waits on, move the tree's root to backlog", notice.Decide)
 	}
 	encoded, err := json.Marshal(notice)
 	if err != nil {

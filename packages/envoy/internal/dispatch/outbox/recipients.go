@@ -59,6 +59,13 @@ const sessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 // issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states, and on an issue
 // nobody routes or claims where a member of the thread is live or unresponsive (takesThreadRule,
 // creditFilter). The members are also the sessions whose state that rule reads (threadSessions).
+//
+// A session that follows the thread (comment_thread_follows, the PUT of
+// /api/v1/comments/{id}/followers/{session_id}) is a member of it whether or not it wrote there,
+// and one the read finds by nothing but its follow ranks after every other, in the order the
+// follows were made. A session that left the thread is still read here: who left is the batch's
+// read of the thread's leaves (loadThreadLeaves), which every route of a reply asks (threadLeave),
+// and the thread rule too (threadSessions).
 const commentRecipientsQuery = `
 	with recursive
 	up as (
@@ -92,24 +99,39 @@ const commentRecipientsQuery = `
 	documents as (
 		select key, artifact_id from roots where artifact_id is not null
 	),
+	credits as (
+		` + documentCreditsSQL + `
+	),
 	credited as (
 		select m.key, c.author,
 			array[0, row_number() over (partition by m.key order by c.reply_to is null desc, c.created_at, c.id), 0]::bigint[] as rank
 		from members m
 		join comments c on c.id = m.id
 		union all
-		` + documentCreditsSQL + `
+		select key, author, rank from credits
+	),
+	found as (
+		select key, author->>'id' as session_id, min(rank) as rank
+		from credited
+		where ` + sessionCreditSQL + `
+		group by key, author->>'id'
+	),
+	followed as (
+		select r.key, f.session_id, f.since
+		from roots r
+		join comment_thread_follows f on f.comment_id = r.id and f.follows
 	)
-	select key::text, author->>'id', (min(rank))[1] = 0 as from_thread
-	from credited
-	where ` + sessionCreditSQL + `
-	group by key, author->>'id'
-	order by key, min(rank)
+	select coalesce(found.key, followed.key)::text,
+		coalesce(found.session_id, followed.session_id),
+		followed.session_id is not null or coalesce((found.rank)[1] = 0, false) as from_thread
+	from found
+	full join followed on followed.key = found.key and followed.session_id = found.session_id
+	order by 1, found.rank nulls last, followed.since, 2
 `
 
 // threadRecipient is one session a person's reply under a comment reaches, and where the read
-// found it: fromThread for a session that wrote a comment in the thread, false for one the
-// thread's document credits alone (commentRecipientsQuery, addAuthorRoutes).
+// found it: fromThread for a session that wrote a comment in the thread or follows it, false for
+// one the thread's document credits alone (commentRecipientsQuery, addAuthorRoutes).
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
@@ -122,14 +144,15 @@ type threadRecipient struct {
 // session that wrote a comment in the comment's thread (its root first, then each reply in the
 // order it was written), marked fromThread, then every session the thread's document credits
 // (documentCreditsSQL; none when the thread is on no document), each once and marked fromThread
-// only where the thread names it too. A session the thread's document credits alone is left out
-// by the caller where the comment is a person's on an issue a session claims (addAuthorRoutes),
-// by the rule takesClaimantRoute states, and where the comment is a person's reply on an issue
-// nobody routes or claims whose thread has a live or unresponsive member (takesThreadRule,
-// creditFilter); the members marked fromThread are the sessions that rule reads the state of
-// (threadSessions). People are left out, since a person has no Envoy topic. A comment that has no
-// row has no entry. The actor and the sessions the reply's mentions reach are skipped by the
-// caller too.
+// only where the thread names it too, then every session that follows the thread and is neither.
+// A session that left the thread is read all the same and left out by the caller (threadLeave). A
+// session the thread's document credits alone is left out by the caller where the comment is a
+// person's on an issue a session claims (addAuthorRoutes), by the rule takesClaimantRoute states,
+// and where the comment is a person's reply on an issue nobody routes or claims whose thread has a
+// live or unresponsive member (takesThreadRule, creditFilter); the members marked fromThread that
+// did not leave the thread are the sessions that rule reads the state of (threadSessions). People
+// are left out, since a person has no Envoy topic. A comment that has no row has no entry. The
+// actor and the sessions the reply's mentions reach are skipped by the caller too.
 func loadCommentRecipients(ctx context.Context, db queryer, commentIDs []string) (map[string][]threadRecipient, error) {
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
@@ -239,10 +262,12 @@ func takesThreadRule(event model.Event, routing routing) bool {
 // threadSessions is the sessions of the thread event is in, where the thread rule may apply
 // (takesThreadRule): for a comment in an ask's thread the ask's followers, which are the sessions
 // addFollowerRoutes reaches, and otherwise the sessions that wrote a comment in the thread it
-// replies under (threadRecipient.fromThread), which addAuthorRoutes reaches. The actor is left
-// out. These are the sessions the follower and author rules reach and no other, so an asker that
-// stopped following its ask is not one. A read that failed names none: the event's destinations
-// end at that read all the same.
+// replies under or follow it (threadRecipient.fromThread) and did not leave it (threadLeaves),
+// which addAuthorRoutes reaches as the thread's. The actor is left out. These are the sessions the
+// follower and author rules reach as the thread's and no other, so an asker that stopped following
+// its ask is not one, and neither is a session that left the thread, which a mention of the reply
+// may reach but the thread does not (threadLeave). A read that failed names none: the event's
+// destinations end at that read all the same.
 func threadSessions(event model.Event, routing routing, look lookup) []string {
 	if !takesThreadRule(event, routing) {
 		return nil
@@ -255,12 +280,17 @@ func threadSessions(event model.Event, routing routing, look lookup) []string {
 		}
 		members = followers
 	} else {
-		recipients, err := look.commentRecipients(payloadString(event.Payload, "reply_to"))
+		replyTo := payloadString(event.Payload, "reply_to")
+		recipients, err := look.commentRecipients(replyTo)
+		if err != nil {
+			return nil
+		}
+		left, err := look.threadLeaves(replyTo)
 		if err != nil {
 			return nil
 		}
 		for _, recipient := range recipients {
-			if recipient.fromThread {
+			if recipient.fromThread && !slices.Contains(left, recipient.sessionID) {
 				members = append(members, recipient.sessionID)
 			}
 		}
@@ -489,8 +519,8 @@ func countedSessions(ctx context.Context, registry RegistryReader, sessionIDs []
 // registryUnanswered reports whether err, a failed read of Envoy's registry, is the registry not
 // answering rather than its answer about one session: envoy.ErrUnreachable (no connection, a
 // connection lost, the client's timeout, an answer whose body stopped after its headers or was cut
-// short of its length, or a 502, 503 or 504 from in front of a listener that is gone or starting),
-// envoy.ErrAccountToken (a read the client did not make, Dispatch's identity token not to be
+// short of its length, or a listener outage status (listenerwire.Outage: a 408, a 429, a 5xx but
+// 500), envoy.ErrAccountToken (a read the client did not make, Dispatch's identity token not to be
 // presented within the client's window - a metadata server that hangs, or a token file that
 // cannot be read - which the read of every other session would repeat), or a deadline that ended
 // the read. Any other failure is a status the listener chose for that session's record, or a

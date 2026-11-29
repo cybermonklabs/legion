@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,7 @@ import (
 // it, and that nothing has registered it yet, so the architect knows what to register and
 // whether to ask for approval.
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		policy config.DesignGate
@@ -90,6 +93,7 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 // is said to be carried as well when its old root's gate came with it, so the architect registers
 // no spec. The same root at a later generation (closed and reopened) is a root like any other.
 func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
+	t.Parallel()
 	for _, at := range []phase.Phase{phase.Planning, phase.Reviewing, phase.Accepting} {
 		for _, gateCarried := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, gate carried %t", at, gateCarried), func(t *testing.T) {
@@ -126,6 +130,7 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 // whose ready drops it names it again, and only the forget of what a delivered catch-up named (the
 // outbox's notice) leaves nothing for the launch after.
 func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	seedAdmittedTree(t, pool, 1)
@@ -168,6 +173,83 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	}
 }
 
+// INFRA-3136 R2 at the moment a catch-up is composed: a decision kept for a running tree is named
+// only while it is still the person's word (classify.ReviewSuperseded), asked of the gate as it
+// stands. Nothing clears this tree's gate, so the catch-up itself is what asks. A changes request
+// the person's approval came after is dropped, and its row deleted. A changes request made after
+// that approval is named. Dispatch's order decides: the sequences when both marks carry one, even
+// where the two times say the other thing, and a kept approval that is the gate's own approval
+// stands.
+func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testing.T) {
+	t.Parallel()
+	approvedAt := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+	approved := record.EventMark{Seq: 10, At: approvedAt}
+	for _, tc := range []struct {
+		name     string
+		decision record.DecisionKind
+		mark     record.EventMark
+		named    bool
+	}{
+		{"a changes request the approval came after", record.DecisionDesignChangesRequested,
+			record.EventMark{Seq: 8, At: approvedAt.Add(-time.Hour)}, false},
+		{"a changes request made after the approval", record.DecisionDesignChangesRequested,
+			record.EventMark{Seq: 12, At: approvedAt.Add(time.Hour)}, true},
+		{"a changes request Dispatch's sequence puts before the approval its time is after", record.DecisionDesignChangesRequested,
+			record.EventMark{Seq: 8, At: approvedAt.Add(time.Hour)}, false},
+		{"the kept approval the gate holds", record.DecisionDesignApproved, approved, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := migratedPool(t)
+			seedAdmittedTree(t, pool, 1)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			records := record.NewStore()
+			version := 3
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approved, EverOpened: true}); err != nil {
+					return err
+				}
+				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
+					Decision: tc.decision, Actor: "user:alice", At: tc.mark.At, Seq: tc.mark.Seq})
+			}); err != nil {
+				t.Fatalf("keep the person's decision beside the gate's approval: %v", err)
+			}
+			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
+			got := lastCatchUp(t, pool)
+			var kept []record.ParkedDecision
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				var err error
+				kept, err = records.ParkedDecisions(ctx, tx, "LEGION-1")
+				return err
+			}); err != nil {
+				t.Fatalf("read what is kept: %v", err)
+			}
+			if !tc.named {
+				if got.Decided != "" || got.Kept != nil {
+					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, approved, tc.mark)
+				}
+				if len(kept) != 0 {
+					t.Fatalf("kept %#v after the catch-up dropped it: a decision a later approval superseded is deleted, not asked again", kept)
+				}
+				return
+			}
+			if got.Kept == nil || len(got.Kept.Decisions) != 1 || got.Kept.Decisions[0].Seq != tc.mark.Seq {
+				t.Fatalf("the catch-up's kept record %#v, want the decision with Dispatch's sequence %d", got.Kept, tc.mark.Seq)
+			}
+			// A person decided on the tree while nobody in it could hear it: the catch-up names the
+			// decision by its reference, what the person did and who they are, as facts of its kept
+			// record.
+			if named := got.Kept.Decisions[0]; named.Ref != "dispatch://LEGION-1/spec" || named.Decision != tc.decision || named.Actor != "user:alice" {
+				t.Fatalf("the catch-up names the decision %#v, want dispatch://LEGION-1/spec, %s by user:alice", named, tc.decision)
+			}
+			if len(kept) != 1 || kept[0].Seq != tc.mark.Seq || !kept[0].At.Equal(tc.mark.At) {
+				t.Fatalf("kept %#v, want the decision at Dispatch's mark %#v, claimed by the catch-up", kept, tc.mark)
+			}
+		})
+	}
+}
+
 func lastCatchUp(t *testing.T, pool *pgxpool.Pool) record.CatchUp {
 	t.Helper()
 	var got *record.CatchUp
@@ -186,6 +268,7 @@ func lastCatchUp(t *testing.T, pool *pgxpool.Pool) record.CatchUp {
 // daemon kept recorded no step, and it is the spec's, the step every deployment requires
 // (record.DesignStep.OrSpec). A catch-up that keeps no approval names no step.
 func TestACatchUpNamesTheStepOfAnApprovalKeptWithNone(t *testing.T) {
+	t.Parallel()
 	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Approved: 3, Latest: 5}}
 	facts, _ := keptFacts(kept)
 	if want := (texts.KeptApproval{Step: "spec", Approved: 3, Latest: 5}); facts.KeptApproval != want {
@@ -210,6 +293,7 @@ func TestACatchUpNamesTheStepOfAnApprovalKeptWithNone(t *testing.T) {
 // workflow (signOff), and the catch-up is what tells the architect the issue is there to be
 // decided.
 func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                    string
 		root, child             phase.Phase
@@ -219,7 +303,7 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 		issues, done, accepting string
 	}{
 		{"the root accepting, its child done", phase.Accepting, phase.Done, "needs_review", "done", "LEGION-1", "LEGION-2", "LEGION-1"},
-		{"the root accepting, its child parked in backlog", phase.Accepting, phase.Done, "needs_review", "backlog", "LEGION-1,LEGION-2", "", "LEGION-1"},
+		{"the root accepting, its child in backlog", phase.Accepting, phase.Done, "needs_review", "backlog", "LEGION-1,LEGION-2", "", "LEGION-1"},
 		{"the root accepting, its child still implementing", phase.Accepting, phase.Implementing, "needs_review", "in_progress", "LEGION-1,LEGION-2", "", "LEGION-1"},
 		{"a child accepting while the root implements", phase.Implementing, phase.Accepting, "in_progress", "needs_review", "LEGION-1,LEGION-2", "", "LEGION-2"},
 		{"the root and its child both accepting", phase.Accepting, phase.Accepting, "needs_review", "needs_review", "LEGION-1,LEGION-2", "", "LEGION-1,LEGION-2"},
@@ -249,6 +333,7 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 // spec and gated as the spec is, each naming its document by its dispatch:// link. A root that
 // registered none is told the spec alone, as before.
 func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T) {
+	t.Parallel()
 	spec := record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Document: "dispatch://LEGION-1/spec", Artifact: "artifact-1",
 		Version: 4, Approved: 4, Open: true}
 	for _, tc := range []struct {
@@ -282,6 +367,7 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 // workflow is told nothing, nor is a phase worker on the root; a child's own architect is told
 // the child and the issues under it, with no gate.
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
+	t.Parallel()
 	// A lingering root set back to todo still lingers until admission takes it again: only its
 	// linger, not its status, says the tree has left the workflow.
 	lingering := func(root *record.Issue) {
@@ -385,35 +471,42 @@ func catchUpRows(t *testing.T, pool *pgxpool.Pool) []int64 {
 }
 
 // The catch-up a start writes in place of a launch waits its turn in the daemon's wake pacing:
-// the ready carries the mark only that start sets (intake.ClaimReady.Paced), the engine takes one
-// turn from the limiter it was given, and the row is due at the moment that turn comes and
-// carries it (record.Notice.PacedAt), which is what the outbox reads for the wait in the line
-// that wake writes and what a ready compares its now against. A launch's own ready takes no turn,
-// whatever the pacing: the launch already took one at the machine's gate. An engine with no
-// limiter at all — the deployment that paces nothing — writes both at once, with no moment.
-func TestAPacedReadysCatchUpIsDueAtTheMomentTheWakePacingGivesIt(t *testing.T) {
+// the ready carries the mark only that start sets (intake.ClaimReady.Paced). The row is written
+// held, with no due moment, and once it has committed the daemon's hook is told its id to join
+// it to the pacing's queue (Config.HoldCatchUp). A launch's own ready holds no catch-up, and
+// without pacing both kinds are due at once.
+func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
-	turn := now.Add(90 * time.Second)
+	held := record.CatchUpHeldAt
 	for _, tc := range []struct {
 		name    string
 		paced   bool
 		pacing  bool
 		due     time.Time
-		marked  time.Time
-		reserve int
+		pacedAt time.Time
+		holds   int
 	}{
-		{name: "a start's ready while the pacing is on", paced: true, pacing: true, due: turn, marked: turn, reserve: 1},
+		{name: "a start's ready while the pacing is on", paced: true, pacing: true, due: held, pacedAt: held, holds: 1},
 		{name: "a launch's ready while the pacing is on", pacing: true, due: now},
 		{name: "a start's ready while the pacing is off", paced: true, due: now},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedAdmittedTree(t, pool, 1)
-			reserved := 0
+			holds := 0
+			var joined int64
 			cfg := Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories,
 				Clock: func() time.Time { return now }}
 			if tc.pacing {
-				cfg.Reserve = func(time.Time) time.Time { reserved++; return turn }
+				cfg.HoldCatchUp = func(id int64, issue string) {
+					holds++
+					joined = id
+					var due time.Time
+					if err := pool.QueryRow(t.Context(), `select next_at from outbox where id = $1 and issue = $2`, id, issue).Scan(&due); err != nil || !due.Equal(held) {
+						t.Errorf("the hold hook saw row %d due at %s, error %v; want a committed held row", id, due, err)
+					}
+				}
 			}
 			engine := New(record.NewStore(), cfg, nil)
 			token, err := claim.NewToken("legion", "LEGION-1", claim.RoleArchitect)
@@ -426,19 +519,23 @@ func TestAPacedReadysCatchUpIsDueAtTheMomentTheWakePacingGivesIt(t *testing.T) {
 			}
 
 			var due time.Time
-			// A catch-up the pacing reserved no moment for carries none at all (omitzero).
+			var id int64
+			// A catch-up no pacing holds carries no paced_at at all (omitzero).
 			var marked *time.Time
-			if err := pool.QueryRow(t.Context(), `select next_at, (payload->>'paced_at')::timestamptz from outbox
-				where kind = 'notice' and payload->>'kind' = 'catch-up'`).Scan(&due, &marked); err != nil {
+			if err := pool.QueryRow(t.Context(), `select id, next_at, (payload->>'paced_at')::timestamptz from outbox
+				where kind = 'notice' and payload->>'kind' = 'catch-up'`).Scan(&id, &due, &marked); err != nil {
 				t.Fatalf("read the catch-up: %v", err)
 			}
-			var reservedAt time.Time
+			var pacedAt time.Time
 			if marked != nil {
-				reservedAt = marked.UTC()
+				pacedAt = marked.UTC()
 			}
-			if !due.UTC().Equal(tc.due) || !reservedAt.Equal(tc.marked) || reserved != tc.reserve {
-				t.Fatalf("the catch-up is due at %s, reserved for %s, after %d reservations; want %s, %s, %d",
-					due.UTC(), reservedAt, reserved, tc.due, tc.marked, tc.reserve)
+			if !due.UTC().Equal(tc.due) || !pacedAt.Equal(tc.pacedAt) || holds != tc.holds {
+				t.Fatalf("the catch-up is due at %s with paced_at %s, after %d holds; want %s, %s, %d",
+					due.UTC(), pacedAt, holds, tc.due, tc.pacedAt, tc.holds)
+			}
+			if tc.holds != 0 && id != joined {
+				t.Fatalf("the hold was told row %d, want catch-up %d", joined, id)
 			}
 		})
 	}
@@ -491,6 +588,7 @@ func startArchitect(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 // launch's catch-up names them the same way where no start did. Each decision is told once:
 // whichever names it first claims it, and the other names it no more.
 func TestAKeptDecisionCarriesThePersonsWords(t *testing.T) {
+	t.Parallel()
 	t.Run("in the tree's next architect start", func(t *testing.T) {
 		pool, apply := askRig(t)
 		short, long := keptAnswers(t, pool, apply)
@@ -570,21 +668,23 @@ func TestAKeptDecisionCarriesThePersonsWords(t *testing.T) {
 	})
 }
 
-// R1: the controller's parked-decision notice of a person's answer on a parked tree carries the
-// first 4,000 UTF-16 units of an answer of 5,000, the count of the rest and the ask's reference.
-func TestAParkedDecisionCarriesThePersonsWords(t *testing.T) {
+// R1: the controller's parked-decision notice of a person's answer on a tree Legion is not running
+// carries the first 4,000 UTF-16 units of an answer of 5,000, the count of the rest and the ask's
+// reference.
+func TestTheControllerNoticeCarriesThePersonsWords(t *testing.T) {
+	t.Parallel()
 	pool, apply := askRig(t)
-	parked := askRoot()
+	root := askRoot()
 	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-	parked.Phase, parked.Status, parked.LingerUntil = phase.Done, "backlog", &until
-	seedIssue(t, pool, parked)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
+	seedIssue(t, pool, root)
 	seedQuestion(t, pool, "ask-q", 4)
 	answer := strings.Repeat("a", 5000)
 	apply("answered", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson,
 		Mark: askSeq(8), Words: &record.ActWords{Text: answer, By: askPerson.Name(), At: resumeWordsAt}})
 	var relayed []record.Notice
 	for _, payload := range noticeRows(t, pool) {
-		if notice := asNotice(payload); notice.Kind == texts.ParkedDecision {
+		if notice := asNotice(payload); notice.Kind == texts.KeptDecisionNotice {
 			relayed = append(relayed, notice)
 		}
 	}
@@ -604,6 +704,7 @@ func TestAParkedDecisionCarriesThePersonsWords(t *testing.T) {
 // carries several", dispatch://INFRA-3686/spec). The kept-decisions task of the same one decision
 // carries it whole (KeptDecisionsOf); the catch-up cuts an answer of 1,500 to its first 1,000.
 func TestACatchUpWithOneKeptDecisionCarriesItUpToFourThousand(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 14, 22, 44, 10, 0, time.UTC)
 	answer := strings.Repeat("w", 1500)
 	kept := record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/ask/ask-q", At: at, Issue: "LEGION-208",
@@ -621,10 +722,11 @@ func TestACatchUpWithOneKeptDecisionCarriesItUpToFourThousand(t *testing.T) {
 
 // R1 bounds "up to 1,000 characters of each act where it carries several", and only an act whose
 // words the text carries counts (the architect's answer for dispatch://INFRA-3686): an approval
-// carries none. A person approves the spec of a parked tree and answers one of its asks with 3,000
-// characters, so the kept-decisions task and the catch-up that name both decisions carry the
-// words of one act, and carry that answer whole, up to 4,000 (keptBound).
+// carries none. A person approves the spec of a tree Legion is not running and answers one of its
+// asks with 3,000 characters, so the kept-decisions task and the catch-up that name both decisions
+// carry the words of one act, and carry that answer whole, up to 4,000 (keptBound).
 func TestKeptDecisionsOfOneWordedActCarryItUpToFourThousand(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 14, 22, 44, 10, 0, time.UTC)
 	answer := strings.Repeat("w", 3000)
 	kept := record.KeptDecisions{Decisions: []record.DecisionMark{
@@ -653,18 +755,20 @@ func TestKeptDecisionsOfOneWordedActCarryItUpToFourThousand(t *testing.T) {
 // (catch_up.gates[0].artifact), where the root architect's start task names the same document as
 // dispatch://KEY/spec (gateSteps).
 func TestACatchUpNamesItsGateDocumentByALink(t *testing.T) {
+	t.Parallel()
 	const artifact = "0b8f1c2e-5d6a-4f7b-9c3d-2e1f0a9b8c7d"
 	pool := migratedPool(t)
 	root := askRoot()
 	seedIssue(t, pool, root)
 	seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: 2})
 
-	var facts texts.CatchUpFacts
+	var tree record.CatchUpTree
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		facts, err = treeCatchUp(context.Background(), tx, record.NewStore(), []record.DesignStep{record.DesignStepSpec}, root)
+		tree, err = TreeCatchUp(context.Background(), tx, record.NewStore(), []record.DesignStep{record.DesignStepSpec}, root)
 		return err
 	})
+	facts := catchUpFacts(root.Generation, 1, tree)
 	payload, err := json.Marshal(texts.CatchUpRecord{NoticeHead: texts.NoticeHead{Kind: texts.CatchUp, Issue: root.Key}, CatchUp: &facts})
 	if err != nil {
 		t.Fatal(err)
@@ -679,8 +783,50 @@ func TestACatchUpNamesItsGateDocumentByALink(t *testing.T) {
 // names that document by its step word alone (approval_step: spec in the kept-decisions task,
 // kept.step in the catch-up), where the catch-up's gates name the same document by its link.
 func TestAKeptApprovalNamesItsDocumentByALink(t *testing.T) {
+	t.Parallel()
 	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3}}
-	if text := KeptDecisionsTask("LEGION-208", kept); !strings.Contains(text, "dispatch://LEGION-208/spec") {
+	if text, _ := KeptDecisionsTask(nil, []record.DesignStep{record.DesignStepSpec}, "LEGION-208", kept); !strings.Contains(text, "dispatch://LEGION-208/spec") {
 		t.Errorf("the kept-decisions task names the approved document by its step alone, and by no dispatch:// link:\n%s", text)
+	}
+}
+
+// TreeCatchUp is the record half of the catch-up QueueCatchUp queues, and a pure read of the
+// record: the outbox composes it again where it delivers the row, inside its read-only read of the
+// tree (the daemon's readNoticeTree), so the architect reads the tree as the record holds it then.
+// Read at once after the queueing, in a read-only transaction, it is the queued tree exactly,
+// naming the issue that waits in accepting (accepting); the launch and the kept decisions are the
+// queueing's alone.
+func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	root := seedAdmittedTree(t, pool, 1)
+	parent := root.Key
+	seedIssue(t, pool, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Waiting", Parent: &parent,
+		Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "W"})
+	claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
+	var queued record.Notice
+	for _, payload := range noticeRows(t, pool) {
+		if notice, ok := payload.(record.Notice); ok && notice.Kind == texts.CatchUp {
+			queued = notice
+		}
+	}
+	if queued.CatchUp == nil {
+		t.Fatal("the ready queued no catch-up")
+	}
+
+	var state record.CatchUpTree
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		state, err = TreeCatchUp(ctx, tx, record.NewStore(), config.DesignGateRootIssues.Steps(), root)
+		return err
+	}); err != nil {
+		t.Fatalf("compose the tree in a read-only transaction: %v", err)
+	}
+	if want := queued.CatchUp.CatchUpTree; !reflect.DeepEqual(state, want) {
+		t.Fatalf("TreeCatchUp = %+v; want the queued catch-up's tree %+v", state, want)
+	}
+	if !slices.Equal(state.Accepting, []string{"LEGION-3"}) {
+		t.Fatalf("the tree names %v waiting for the architect's acceptance, want LEGION-3, which waits in accepting", state.Accepting)
 	}
 }

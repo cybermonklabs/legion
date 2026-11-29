@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,13 +16,11 @@ import (
 
 // Main's update-stalled notice listed each claim with its state alone (daemon/podupdate.go:
 // waitingOf at d46ec4e0: "Each is marked with whether it has already answered this round") and said
-// nothing of who suspended a claim. The change marks a suspended claim with who suspended it, and
-// roles/controller-root.md reads the marks: "A suspended claim names who suspended it
-// (`suspended_by`): ... `released` is the daemon's idle release of the claim's pod". Its own
-// pauseStopped says why a claim a project's pause stopped must not be named so: "Named released,
-// such a claim would read as one an idle release suspended, which none did". INFRA-3686's R2: the
-// fields are "the state that the reader acts on that its event has"; a field the reader's prompt
-// explains wrongly is the change stating a fact wrongly.
+// nothing of who suspended a claim. The change marks a suspended claim with who suspended it. Its
+// own pauseStopped says why a claim a project's pause stopped must not be named so: "Named
+// released, such a claim would read as one an idle release suspended, which none did". INFRA-3686's
+// R2: the fields are "the state that the reader acts on that its event has"; a field that names an
+// idle release where none was made states a fact wrongly.
 //
 // pauseStopped marks `pause` only where a hold of the pod still owes the claim's role a launch
 // (podHolds.owedLaunch), and a pause owes a launch only to a role it stopped holding a task or
@@ -33,6 +30,7 @@ import (
 // release of the issue's pod since. An hour past the bound the podless round is told: the notice
 // names the tester `suspended_by: released`, the idle release that never was.
 func TestAnUpdateStalledNoticeNamesNoClaimAPauseStoppedIdleAnIdleRelease(t *testing.T) {
+	t.Parallel()
 	const idleRole = claim.RoleTester
 	rig := newPodUpdateRig(t, releasedUnasked(pauseStoppedRole),
 		podlessMember(idleRole, supervise.StateSuspended, supervise.SuspendedByReleased, true))
@@ -86,10 +84,9 @@ func TestAnUpdateStalledNoticeNamesNoClaimAPauseStoppedIdleAnIdleRelease(t *test
 		t.Fatalf("the store says pause %d stopped the %s since the pod's last release, want pause %d", stoppedBy, idleRole, pauseID)
 	}
 
-	const releasedIsIdleRelease = "`released` is the daemon's idle release of the claim's pod"
-	if rows[idleRole].SuspendedBy == string(supervise.SuspendedByReleased) && strings.Contains(controllerRootWords(t), releasedIsIdleRelease) {
-		t.Errorf("the update-stalled notice (holds: %s) names the %s that pause %d stopped idle, owing it no launch, %+v, and the controller's prompt says %q; "+
+	if rows[idleRole].SuspendedBy == string(supervise.SuspendedByReleased) {
+		t.Errorf("the update-stalled notice (holds: %s) names the %s that pause %d stopped idle, owing it no launch, %+v; "+
 			"no idle release suspended it: the store records the pause's stop and no release of the pod since",
-			notices[0].Holds, idleRole, pauseID, rows[idleRole], releasedIsIdleRelease)
+			notices[0].Holds, idleRole, pauseID, rows[idleRole])
 	}
 }

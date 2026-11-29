@@ -85,8 +85,11 @@ func NewOutOfMemoryNote(issue string) OutOfMemoryNoteRecord {
 
 // ProviderErrorNoteRecord is the note in front of a task that a provider error took back
 // (supervise's ProviderErrorNote): the HTTP status the provider answered, absent where it
-// answered none.
+// answered none, and Oh My Pi's class of the error where it is one the daemon names (Code:
+// cost_cap, the session's cost cap, which a person raises; a cyber_policy refusal fails the claim
+// and sends no task again).
 type ProviderErrorNoteRecord struct {
 	TaskHead
-	HTTPStatus int `json:"http_status,omitempty"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	Code       string `json:"code,omitempty"`
 }

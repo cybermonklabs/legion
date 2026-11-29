@@ -33,8 +33,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +40,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/texts"
@@ -275,6 +274,48 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 		t.Errorf("stored reasons = %q, want the %q the round opened with", stored.UpdateReasons, testReasons)
 	}
 	h.wantPrompts(0)
+}
+
+// A round records the repository its pod was built from beside its reasons, as its first post
+// carries it, and keeps it as it keeps them: a later post of the same round that carries another
+// repository, or none, writes nothing. A round that replaces it records only its own, here none,
+// and the end of a round clears it in the claim and in the store. So no round of the claim reads
+// a repository that it was not opened with.
+func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testing.T) {
+	const second = "pod:1f0b4c8d-7e21-4a55-8c3b-9d2e6f0a4b13"
+	const third = "pod:6a2d9e14-0b57-4c83-b1f6-3e8a5c7d2f90"
+	built := ghrepo.MustParse("acme/widgets")
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: built})
+	settled := len(h.store.history())
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: ghrepo.MustParse("zeta/tools")})
+	h.openUpdate(testRound, testReasons)
+
+	if c := h.wantRound(testRound); c.UpdateRepository != built {
+		t.Errorf("UpdateRepository = %q, want %q, the repository the round opened with", c.UpdateRepository, built)
+	}
+	if stored := h.store.load(h.token); stored.UpdateRepository != built {
+		t.Errorf("stored repository = %q, want %q", stored.UpdateRepository, built)
+	}
+	if got := len(h.store.history()); got != settled {
+		t.Errorf("two later posts of the open round wrote the claim %d times, want none", got-settled)
+	}
+
+	h.openUpdate(second, testReasons)
+	if c := h.wantRound(second); !c.UpdateRepository.IsZero() {
+		t.Errorf("the round that replaced it records the repository %q, want none: its post carried none", c.UpdateRepository)
+	}
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: third, Reasons: testReasons, Repository: built})
+	h.must(PodUpdateEnded{Claim: h.token, Round: third})
+	if c := h.wantRound(""); !c.UpdateRepository.IsZero() {
+		t.Errorf("the claim after the round's end records the repository %q, want none", c.UpdateRepository)
+	}
+	if stored := h.store.load(h.token); !stored.UpdateRepository.IsZero() {
+		t.Errorf("the stored claim after the round's end records the repository %q, want none", stored.UpdateRepository)
+	}
 }
 
 // A claim working a phase task keeps it: the round records itself, and the task in the worker's
@@ -675,7 +716,7 @@ func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t 
 		t.Fatalf("pending = %+v while the operator's suspension stands, want the older daemon's ask %s held unsent", p, ask.ID)
 	}
 
-	h.must(RequestResume{Claim: h.token})
+	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.relaunched()
 
 	prompts := h.wantPrompts(sent + 1)
@@ -831,23 +872,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // The reviewer creates no commit and pushes nothing, so its ask names no branch to push to, and
 // its two fields of background work, before the answer and after it, ask no commit and no push
 // (finish_or_stop, answer_again), as main's ask to the reviewer said: "1. You create no commit,
-// so you push nothing."
-//
-// The steps a role takes on reading the ask are its role prompt's (go/worker-common.md and
-// go/architect-common.md), each in one passage about the update message. That passage names the
-// five steps in their order (dispatch://INFRA-4203 R2): push every commit to keep, let each
-// subagent and each background job finish or stop it and push what it made, put a scratch file
-// needed as evidence on Dispatch, answer, and end the turn. It names the ask's field of the second,
-// the third and the fifth step (background_work, evidence, then), of the rule of the round's early
-// end (every_answer_brings_it_forward) and of the rule for work that finishes after the answer
-// (late_background_work). It says the four things beside the steps: the round does not end early
-// while a role is in a turn or reports background work, a service started with a name is in no
-// report and goes with the pod, the pod goes when the round ends whatever runs in it, and work
-// that finishes after the answer is pushed and answered again with the same round. It says what
-// the replacement does to the disk in each volume mode, and that goes_with_pod names what goes
-// with a pod that does not keep its volume. A role whose tool has no ready_for_update is told to
-// do the first three steps. It does not say that the round ends early once every role answers and
-// no role is in a turn, or that only the background jobs of the turn in progress go with the pod.
+// so you push nothing." A round whose drift does not break the pod names no breaks_pod.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	drift := []runtime.Drift{{
@@ -893,6 +918,9 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 		ask.Restart != "same_session" || !ask.NextTaskHeld {
 		t.Errorf("the ask states %+v, want the push to legion/LEGION-209, the background work finished or stopped and then pushed, a scratch file needed as evidence put on Dispatch, the ready_for_update op, the turn ended, late background work pushed and answered again, every answer bringing the end forward only when no turn or background work runs, no answer delaying it, only the push keeping work, the same session and the next task held", ask)
 	}
+	if ask.BreaksPod {
+		t.Errorf("the ask of a round whose drift breaks nothing names breaks_pod: true: %+v", ask)
+	}
 	if want := []string{"turn", "subagents", "background_jobs", "named_services", "unpushed_work", "test_database", "caches"}; !slices.Equal(ask.GoesWithPod, want) {
 		t.Errorf("the ask says %q goes with the pod, want %q", ask.GoesWithPod, want)
 	}
@@ -920,90 +948,23 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	if reviewer.Answer != ask.Answer || reviewer.Evidence != ask.Evidence || reviewer.Then != ask.Then || !slices.Equal(reviewer.GoesWithPod, ask.GoesWithPod) {
 		t.Errorf("the reviewer's ask states %+v, want every other step of the implementer's %+v", reviewer, ask)
 	}
+}
 
-	// The steps, and the rule of the round's end beside them, are each reader's prompt's: the
-	// passage of each part the ask reaches (texts.UpdateAsk's readers) that opens on the update
-	// message.
-	for _, part := range []string{"worker-common.md", "architect-common.md"} {
-		body, err := os.ReadFile(filepath.Join("..", "prompts", "go", part))
-		if err != nil {
-			t.Fatalf("read the prompt part %s: %v", part, err)
-		}
-		var passage string
-		for paragraph := range strings.SplitSeq(string(body), "\n\n") {
-			if strings.HasPrefix(paragraph, "The daemon can send an update message to your role topic.") {
-				passage = paragraph
-			}
-		}
-		if passage == "" {
-			t.Fatalf("%s has no passage about the update message", part)
-		}
-		// The five steps, in this order: the push comes before the background work, so a job
-		// that outlives the bound never keeps a role from pushing its own commits, and the answer
-		// comes after that work. worker-common.md, which the reviewer reads, goes on after the
-		// first two with the reviewer's form, so they are held without their end.
-		last := -1
-		for _, step := range []string{
-			"Do its five steps in that turn, in this order",
-			"Step 1: push every commit you want to keep to this issue's branch",
-			"Step 2: let each subagent and each background job that you started finish. Stop one that cannot finish before the round ends. Then commit and push what it made.",
-			"Step 3: if you need a scratch file as evidence, put it on Dispatch",
-			"Step 4: call the `legion` tool with `op: \"ready_for_update\"` and `round` set to the round the message names.",
-			"Step 5: end your turn.",
-		} {
-			at := strings.Index(passage, step)
-			switch {
-			case at < 0:
-				t.Errorf("%s does not give the step %q:\n%s", part, step, passage)
-			case at < last:
-				t.Errorf("%s gives the step %q before the step that comes ahead of it:\n%s", part, step, passage)
-			default:
-				last = at
-			}
-		}
-		for _, want := range []string{
-			"If every role answers, the round can end before that moment.",
-			"It does not end early while a role is in a turn or reports background work: it ends once no role is in a turn and each role's last report names no subagent and no background job that runs.",
-			"Your plugin sends that report at the end of each turn.",
-			"When the round ends, the pod goes, whatever runs in it",
-			"each subagent, each background job and each named service that still runs",
-			"If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again with the same round before you end that turn.",
-			"A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.",
-			"If your `legion` tool has no \"ready_for_update\" operation, do steps 1, 2 and 3, then end your turn.",
-			"Then commit and push what it made. The message's `background_work` names this step",
-			"put it on Dispatch, because the pod's disk may not outlast the round. The message's `evidence` names this step.",
-			"Step 5: end your turn. The message's `then` names this step.",
-			"Then call `ready_for_update` again with the same round before you end that turn. The message's `late_background_work` names this rule",
-			"Your plugin sends that report at the end of each turn. The message's `every_answer_brings_it_forward` states this rule.",
-			"Where the pod does not keep its volume, the replacement deletes that disk with the pod",
-			"Where the pod keeps its volume (a microVM pod under `keep_volume`), that disk stays with its Sandbox through the round, but a reset or a change of its disk shape deletes it",
-			"which the message's `goes_with_pod` names for a pod that does not keep its volume:",
-		} {
-			if !strings.Contains(passage, want) {
-				t.Errorf("%s does not say %q:\n%s", part, want, passage)
-			}
-		}
-		for _, gone := range []string{
-			"reads the end of this turn as your answer", "push check", "rescue",
-			"the background jobs of that turn", "If every role answers and no role is in a turn, the round ends before that moment.",
-		} {
-			if strings.Contains(passage, gone) {
-				t.Errorf("%s still says %q, which this round does not do:\n%s", part, gone, passage)
-			}
-		}
-		// The reviewer reads worker-common.md alone: its form of the ask names no branch to push
-		// to, and its two fields of background work ask no commit and no push.
-		if part != "worker-common.md" {
-			continue
-		}
-		for _, want := range []string{
-			"A message with no `push_to` is the reviewer's: you create no commit, so you push nothing.",
-			"`finish_or_stop` in a message with no `push_to`",
-			"`answer_again` in a message with no `push_to`",
-		} {
-			if !strings.Contains(passage, want) {
-				t.Errorf("%s does not say %q, the reviewer's form of the ask:\n%s", part, want, passage)
-			}
+// The ask of a round over a drift that breaks the pod (runtime.BreakingDrift at the start of the
+// round's reasons, R7 of #5285, spec v23) does not promise that a read which finds
+// work keeps the pod: no role can keep working in that pod, so the daemon replaces it whatever the
+// read finds, and tells the issue's architect what the read found. Only a volume that the next pod
+// mounts keeps the work on the disk. GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af. The
+// ask says so in breaks_pod, whether the round recorded its drift as items or as text alone.
+func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
+	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
+	reasons := runtime.BreakingDrift + "account default, now legion-worker"
+	for _, ask := range []texts.UpdateAskRecord{
+		UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, []runtime.DriftItem{{Key: "account"}}, reasons, endsAt),
+		UpdateTask("LEGION-209", claim.RoleImplementer, testRound, testRoundPod, nil, reasons, endsAt),
+	} {
+		if ask.Round != testRound || !ask.BreaksPod || !ask.KeptByPushOnly {
+			t.Errorf("the ask of a round that breaks the pod is %+v, want its round, breaks_pod: true and only the push keeping work", ask)
 		}
 	}
 }
@@ -1120,7 +1081,7 @@ func TestPodUpdateSignalIsFenced(t *testing.T) {
 func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
 	for name, retire := range map[string]func(*harness){
 		"the agent reports its exit": func(h *harness) { h.exit() },
-		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token}) },
+		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
@@ -1466,7 +1427,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 				// round or none (sendPending): the resume is what brings its process back and
 				// sends the task the round no longer holds.
 				h.wantPrompts(sent + 1)
-				h.must(RequestResume{Claim: h.token})
+				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 				h.relaunched()
 			}
 

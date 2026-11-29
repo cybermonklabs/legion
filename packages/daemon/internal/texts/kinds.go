@@ -16,6 +16,8 @@ const (
 	PodWake         Kind = "pod-wake"
 	ControllerStart Kind = "controller-start"
 	DesignNews      Kind = "design-news"
+	ChildrenMerged  Kind = "children-merged"
+	RestingRoots    Kind = "resting-roots"
 )
 
 // The parts that a start puts before a task. Each is a task too.
@@ -59,41 +61,52 @@ const (
 	TaskStopped             Kind = "task-stopped"
 	PlanNotTaken            Kind = "plan-not-taken"
 	RetroHeld               Kind = "retro-held"
+	AwaitingChildren        Kind = "awaiting-children"
+	BasisEnded              Kind = "basis-ended"
+	BasisChangesRequested   Kind = "basis-changes-requested"
+	RestingRoot             Kind = "resting-root"
+	MergeHoldsChanged       Kind = "merge-holds-changed"
+	HookPromptUndelivered   Kind = "hook-prompt-undelivered"
+	WorkspaceKept           Kind = "workspace-kept"
+	WorkspaceTaken          Kind = "workspace-taken"
+	ProviderErrors          Kind = "provider-errors"
 )
 
 // The notices to the controller.
 const (
-	Triage           Kind = "triage"
-	SlotFree         Kind = "slot-free"
-	Todo             Kind = "todo"
-	Tick             Kind = "tick"
-	Unslotted        Kind = "unslotted"
-	AwaitingPerson   Kind = "awaiting-person"
-	ParkedDecision   Kind = "parked-decision"
-	UpdateStalled    Kind = "update-stalled"
-	ProviderErrors   Kind = "provider-errors"
-	TreeStalled      Kind = "tree-stalled"
-	ArchitectStalled Kind = "architect-stalled"
-	MemoryGuardKill  Kind = "memory-guard-kill"
-	ProjectPaused    Kind = "project-paused"
-	ProjectResumed   Kind = "project-resumed"
-	IntakeGaveUp     Kind = "intake-gave-up"
+	Triage             Kind = "triage"
+	SlotFree           Kind = "slot-free"
+	Todo               Kind = "todo"
+	Tick               Kind = "tick"
+	KeptDecisionNotice Kind = "parked-decision"
+	UpdateStalled      Kind = "update-stalled"
+	TreeStalled        Kind = "tree-stalled"
+	ArchitectStalled   Kind = "architect-stalled"
+	MemoryGuardKill    Kind = "memory-guard-kill"
+	ProjectPaused      Kind = "project-paused"
+	ProjectResumed     Kind = "project-resumed"
+	IntakeGaveUp       Kind = "intake-gave-up"
 )
 
 // The role messages: the messages that the daemon publishes to a role.
 const (
-	CISettled           Kind = "ci-settled"
-	GateMoved           Kind = "gate-moved"
-	ApprovedRoundStuck  Kind = "approved-round-stuck"
-	MemoryKill          Kind = "memory-kill"
-	HookPrompt          Kind = "hook-prompt"
-	UpdateAsk           Kind = "update-ask"
-	MergeQueueRemoval   Kind = "merge-queue-removal"
-	MergeForwardAsk     Kind = "merge-forward-ask"
-	MergeForwardHold    Kind = "merge-forward-hold"
-	MergeForwardLanded  Kind = "merge-forward-landed"
-	MergeForwardReview  Kind = "merge-forward-review"
-	IdleReleaseDeclined Kind = "idle-release-declined"
+	CISettled             Kind = "ci-settled"
+	GateMoved             Kind = "gate-moved"
+	ApprovedRoundStuck    Kind = "approved-round-stuck"
+	MemoryKill            Kind = "memory-kill"
+	HookPrompt            Kind = "hook-prompt"
+	UpdateAsk             Kind = "update-ask"
+	MergeQueueRemoval     Kind = "merge-queue-removal"
+	MergeForwardAsk       Kind = "merge-forward-ask"
+	MergeForwardHold      Kind = "merge-forward-hold"
+	MergeForwardLanded    Kind = "merge-forward-landed"
+	MergeForwardReview    Kind = "merge-forward-review"
+	IdleReleaseDeclined   Kind = "idle-release-declined"
+	MergerHoldsChanged    Kind = "merger-holds-changed"
+	PodKept               Kind = "pod-kept"
+	PhaseEnded            Kind = "phase-ended"
+	MergeForwardDropped   Kind = "merge-forward-dropped"
+	MergeForwardWithdrawn Kind = "merge-forward-withdrawn"
 )
 
 // list is the one list: one entry for each kind, in the order of the constants above.
@@ -107,6 +120,8 @@ var list = []Entry{
 	{Kind: PodWake, Form: Task, Record: PodWakeRecord{}, Readers: toPodRoles},
 	{Kind: ControllerStart, Form: Task, Record: ControllerStartRecord{}, Readers: toController},
 	{Kind: DesignNews, Form: Task, Record: DesignNewsRecord{}, Readers: toPodRoles},
+	{Kind: ChildrenMerged, Form: Task, Record: ChildrenMergedRecord{}, Readers: toHeldPhaseWorkers},
+	{Kind: RestingRoots, Form: Task, Record: RestingRootsRecord{}, Readers: toArchitect},
 
 	{Kind: RelaunchNote, Form: Task, Record: RelaunchNoteRecord{}, Readers: toEveryRole},
 	{Kind: CutTurnNote, Form: Task, Record: CutTurnNoteRecord{}, Readers: toEveryRole},
@@ -138,22 +153,28 @@ var list = []Entry{
 	{Kind: ReviewStuck, Form: Notice, Record: ReviewStuckRecord{}, Readers: toArchitect},
 	{Kind: StatusReasserted, Form: Notice, Record: StatusReassertedRecord{}, Readers: toArchitect},
 	{Kind: VolumeNearFull, Form: Notice, Record: VolumeNearFullRecord{}, Readers: toArchitect},
-	{Kind: SessionLost, Form: Notice, Record: SessionLostRecord{}, Readers: toArchitectAndController},
-	{Kind: SessionForgotten, Form: Notice, Record: SessionForgottenRecord{}, Readers: toArchitectAndController},
+	{Kind: SessionLost, Form: Notice, Record: SessionLostRecord{}, Readers: toArchitect},
+	{Kind: SessionForgotten, Form: Notice, Record: SessionForgottenRecord{}, Readers: toArchitect},
 	{Kind: SessionStoreFault, Form: Notice, Record: SessionStoreFaultRecord{}, Readers: toController},
 	{Kind: TaskStopped, Form: Notice, Record: TaskStoppedRecord{}, Readers: toArchitect},
 	{Kind: PlanNotTaken, Form: Notice, Record: PlanNotTakenRecord{}, Readers: toArchitect, Urgency: lowToArchitect},
 	{Kind: RetroHeld, Form: Notice, Record: RetroHeldRecord{}, Readers: toArchitect, Urgency: lowToArchitect},
+	{Kind: AwaitingChildren, Form: Notice, Record: AwaitingChildrenRecord{}, Readers: toArchitect},
+	{Kind: BasisEnded, Form: Notice, Record: BasisEndedRecord{}, Readers: toArchitect},
+	{Kind: BasisChangesRequested, Form: Notice, Record: BasisChangesRequestedRecord{}, Readers: toArchitect},
+	{Kind: RestingRoot, Form: Notice, Record: RestingRootRecord{}, Readers: toArchitect, Urgency: restingRootUrgency},
+	{Kind: MergeHoldsChanged, Form: Notice, Record: MergeHoldsChangedRecord{}, Readers: toArchitect},
+	{Kind: HookPromptUndelivered, Form: Notice, Record: HookPromptUndeliveredRecord{}, Readers: toArchitect},
+	{Kind: WorkspaceKept, Form: Notice, Record: WorkspaceKeptRecord{}, Readers: toArchitectAndController},
+	{Kind: WorkspaceTaken, Form: Notice, Record: WorkspaceTakenRecord{}, Readers: toArchitectAndController},
+	{Kind: ProviderErrors, Form: Notice, Record: ProviderErrorsRecord{}, Readers: toArchitectAndController},
 
 	{Kind: Triage, Form: ControllerNotice, Record: TriageRecord{}, Readers: toController},
 	{Kind: SlotFree, Form: ControllerNotice, Record: SlotFreeRecord{}, Readers: toController},
 	{Kind: Todo, Form: ControllerNotice, Record: TodoRecord{}, Readers: toController},
 	{Kind: Tick, Form: ControllerNotice, Record: TickRecord{}, Readers: toController},
-	{Kind: Unslotted, Form: ControllerNotice, Record: UnslottedRecord{}, Readers: toController},
-	{Kind: AwaitingPerson, Form: ControllerNotice, Record: AwaitingPersonRecord{}, Readers: toController, Urgency: lowToController},
-	{Kind: ParkedDecision, Form: ControllerNotice, Record: ParkedDecisionRecord{}, Readers: toController},
+	{Kind: KeptDecisionNotice, Form: ControllerNotice, Record: KeptDecisionRecord{}, Readers: toController},
 	{Kind: UpdateStalled, Form: ControllerNotice, Record: UpdateStalledRecord{}, Readers: toController},
-	{Kind: ProviderErrors, Form: ControllerNotice, Record: ProviderErrorsRecord{}, Readers: toController},
 	{Kind: TreeStalled, Form: ControllerNotice, Record: TreeStalledRecord{}, Readers: toController},
 	{Kind: ArchitectStalled, Form: ControllerNotice, Record: ArchitectStalledRecord{}, Readers: toController},
 	{Kind: MemoryGuardKill, Form: ControllerNotice, Record: MemoryGuardKillRecord{}, Readers: toController},
@@ -173,4 +194,9 @@ var list = []Entry{
 	{Kind: MergeForwardLanded, Form: RoleMessage, Record: MergeForwardLandedRecord{}, Readers: toHoldingWorkers},
 	{Kind: MergeForwardReview, Form: RoleMessage, Record: MergeForwardReviewRecord{}, Readers: toReviewer},
 	{Kind: IdleReleaseDeclined, Form: RoleMessage, Record: IdleReleaseDeclinedRecord{}, Readers: toPodRoles},
+	{Kind: MergerHoldsChanged, Form: RoleMessage, Record: MergerHoldsChangedRecord{}, Readers: toMerger},
+	{Kind: PodKept, Form: RoleMessage, Record: PodKeptRecord{}, Readers: toPhaseWorkers},
+	{Kind: PhaseEnded, Form: RoleMessage, Record: PhaseEndedRecord{}, Readers: toHeldPhaseWorkers},
+	{Kind: MergeForwardDropped, Form: RoleMessage, Record: MergeForwardDroppedRecord{}, Readers: toMergeForwardAskers},
+	{Kind: MergeForwardWithdrawn, Form: RoleMessage, Record: MergeForwardWithdrawnRecord{}, Readers: toImplementer},
 }

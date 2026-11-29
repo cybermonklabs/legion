@@ -41,7 +41,7 @@ func settleLater(t *testing.T, database *store.Store, deps Deps, instance uuid.U
 		if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
 			t.Fatalf("scan batch: %v", err)
 		}
-		publishFallbackCopies(ctx, deps, unfenced{}, instance)
+		bareOutbox(deps, instance).publishFallbackCopies(ctx, unfenced{})
 	}
 }
 

@@ -26,10 +26,13 @@ const DesignApprovedWake = "this resume is your design-approved wake"
 const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
 
 // The words of the act that answered a root's wait (RootResumeRecord.Act), as record.Answer
-// names them, and the word of an act that none of them names.
+// names them, and the word of an act that none of them names. ActBasisEnded is the end of a
+// step's wait on an ancestor's approval request, which record.Answer names as a changes request
+// although no person asked for changes on the root's document (dispatch://INFRA-3320, R1).
 const (
 	ActApproved         = "approved"
 	ActChangesRequested = "changes_requested"
+	ActBasisEnded       = "basis_ended"
 	ActVersion          = "version"
 	ActRetracted        = "retracted"
 	ActClosed           = "closed"
@@ -40,14 +43,35 @@ const (
 	ActActed            = "acted"
 )
 
+// What took the place of a person's approval that answered a root's wait and is no longer their
+// word (RootResumeRecord.ApprovalEnded): a later approval, a later changes request, or another
+// document now registered on the step.
+const (
+	ApprovalEndedLaterApproval = "later_approval"
+	ApprovalEndedLaterChanges  = "later_changes_request"
+	ApprovalEndedOtherDocument = "other_document"
+)
+
+// How the step a resume speaks of stands on an ancestor's approval (RootResumeRecord.Basis,
+// dispatch://INFRA-3320 R1 and R2): the ancestor's approval that answered the wait opened it; it
+// stands open on an ancestor's approval the act did not name; or it waits, closed, on the
+// ancestor's open approval request.
+const (
+	BasisOpened   = "opened"
+	BasisStanding = "standing"
+	BasisPending  = "pending"
+)
+
 // PhaseAssignmentRecord is the task of a phase worker that the daemon starts on a phase
 // (workflow's task): the issue's title and the phase, where the worker's work stands (Standing),
 // the handoff that ended the phase before it (its phase word and its version, which dispatch
 // handoff-read reads), the commit that handoff names, the tester's verdict, and the pull request.
 // The text of the block of the worker's task, which the owner of the issue wrote in its plan, goes
 // last, in the task_text block, by the architect claim that gave that version of the plan, at the
-// time it gave it (TaskText): only a step's worker of an issue with an owner's plan is given one,
-// since Legion writes the text of the task default itself.
+// time it gave it (TaskText): a step's worker and the retro are given one, and the merge never.
+// Only a version an owner gave carries it, so a run on Legion's own text of the task default
+// (version 0 of a default plan) is given none, and a later version of that plan that an owner gave
+// is given the owner's (workflow's standingText).
 //
 // A move back names the phase it came from (MovedBackFrom), and the words of the role that moved
 // it go in the reason block, by that role. A review's rejection names the head it reviewed and
@@ -70,12 +94,20 @@ const (
 // that passed (passed_statuses, absent where none did) and the command that lists them. A stopped
 // task started again at its first step names what started it (Restarted: a todo
 // written on the held issue, or a later version of the owner's plan), and, for a plan, that
-// version (PlanVersion) and the stopped tasks it changed (StoppedTasks).
+// version (PlanVersion) and the stopped tasks it changed (StoppedTasks). An issue whose spec is a
+// view on an ancestor's requirement blocks names that ancestor (ViewOf). A retro of an issue whose
+// pull request merged, and the retro after an issue's close (Closed), name the role topic of the
+// tree root's architect, where a requirement the retro finds unmet goes (FindingsTo). The return
+// of an issue out of awaiting_children, where it waited on open children, names the start the
+// wait held (HeldStart) and why it was held (HeldReason).
 type PhaseAssignmentRecord struct {
 	TaskHead
-	Title string      `json:"title"`
-	Phase phase.Phase `json:"phase"`
+	Title  string      `json:"title"`
+	Phase  phase.Phase `json:"phase"`
+	ViewOf string      `json:"view_of,omitempty"`
 	Standing
+	Closed            bool              `json:"closed,omitempty"`
+	FindingsTo        string            `json:"findings_to,omitempty"`
 	HandoffPhase      string            `json:"handoff_phase,omitempty"`
 	HandoffVersion    int               `json:"handoff_version,omitempty"`
 	HandoffCommit     string            `json:"handoff_commit,omitempty"`
@@ -102,6 +134,8 @@ type PhaseAssignmentRecord struct {
 	Restarted         string            `json:"restarted,omitempty"`
 	PlanVersion       int               `json:"plan_version,omitempty"`
 	StoppedTasks      []string          `json:"stopped_tasks,omitempty"`
+	HeldStart         phase.Phase       `json:"held_start,omitempty"`
+	HeldReason        string            `json:"held_reason,omitempty"`
 	Reason            *Words            `json:"reason"`
 	Body              *Words            `json:"body"`
 	TaskText          *Words            `json:"task_text"`
@@ -140,13 +174,14 @@ type StepReport struct {
 }
 
 // PhaseResumeRecord is the task of a worker started for a phase already under way
-// (workflow's Engine.ResumeTask): the issue's title, the phase, where the worker's work stands
-// (Standing) and, last, the text of its task's block in the task_text block, as a phase
-// assignment names them.
+// (workflow's Engine.ResumeTask): the issue's title, the phase, the ancestor its spec is a view on
+// (ViewOf), where the worker's work stands (Standing) and, last, the text of its task's block in
+// the task_text block, as a phase assignment names them.
 type PhaseResumeRecord struct {
 	TaskHead
-	Title string      `json:"title"`
-	Phase phase.Phase `json:"phase"`
+	Title  string      `json:"title"`
+	Phase  phase.Phase `json:"phase"`
+	ViewOf string      `json:"view_of,omitempty"`
 	Standing
 	TaskText *Words `json:"task_text"`
 }
@@ -158,7 +193,28 @@ type PhaseResumeRecord struct {
 // answered as a dispatch:// link, and the version the act was about. GateOffAtAnswer says that
 // the design gate was off when the wait was answered. ClosedBy names who closed the ask. Options
 // are the options the answer chose. DispatchWords are the sentences Dispatch wrote for the asking
-// agent on a decline.
+// agent on a decline. ActDocument is the document a person's review or a newer version that
+// answered was of, as a dispatch:// link, where it is not the document of the step in question
+// (Document): under a deployment that gates more than one step the two can differ.
+//
+// A person's review that answered and is no longer their word: an approval that a later approval
+// replaced, that a later changes request cleared, or whose step holds another document now
+// (ApprovalEnded, one of the ApprovalEnded words, with LaterApproval, the version of that later
+// approval, or OtherDocument, the artifact id of the document now registered on the step); an
+// approval that still stands below a newer version that closed the gate (ApprovalStands); a
+// changes request a later approval superseded (LaterApproval, and no reason, since the person's
+// word is that approval), and one of a document since replaced (OtherDocument).
+//
+// The ancestor's approval the step stands on (dispatch://INFRA-3320, R1 and R2): how (Basis, one
+// of the Basis words), the ancestor's document for the step as a dispatch:// link, the version of
+// it a person approved or that the request asks them to approve, and, for a step that waits on
+// the request, that request as a dispatch:// link (BasisAsk). No person approved the root's
+// version of a step that an ancestor's approval opened. BasisEnded is each end of a step's wait
+// on an ancestor's request as the daemon recorded it: the end that answered the wait first, where
+// it did (ActBasisEnded), then each that came after the act that answered. ActOnBasis says that a
+// changes request of the document the review was of (ActDocument, which is not the step in
+// question's where the two differ) was followed by an ancestor's approval that opened that step, so
+// the review asks for no revision now.
 //
 // The gate of the step in question now, wherever that step has a gate, whatever the act: its
 // document as a dispatch:// link (Document), its latest version, whether it is open, and whether
@@ -168,9 +224,10 @@ type PhaseResumeRecord struct {
 // step names GateArmed all the same, since whether the design gate is armed is what says whether
 // a person approved (main's "Your %s %s on %s was approved." under an armed gate, and "The design
 // gate on %s is off, so no approval of your %s %s is asked for." under one that is not). A
-// document an approval, a changes request or a version answered the wait on is that document too.
-// LaterChangesVersion is a changes request made after the wait began that did not answer it, made
-// on that document, whose reason goes in the later_reason block with its author and time.
+// document an approval, a changes request or a version answered the wait on is that document too,
+// but where ActDocument names another. LaterChangesVersion is a changes request made after the
+// wait began that did not answer it, made on that document, whose reason goes in the later_reason
+// block with its author and time.
 //
 // What is still with the person: the asks (dispatch:// links), and ApprovalRequest, the version of
 // the document whose approval request is with the person. What waits on the architect: the asks
@@ -187,11 +244,22 @@ type RootResumeRecord struct {
 	At                  time.Time `json:"at,omitzero"`
 	Ask                 string    `json:"ask,omitempty"`
 	Document            string    `json:"document,omitempty"`
+	ActDocument         string    `json:"act_document,omitempty"`
 	Version             int       `json:"version,omitempty"`
 	GateOffAtAnswer     bool      `json:"gate_off_at_answer,omitempty"`
 	ClosedBy            string    `json:"closed_by,omitempty"`
 	Options             []string  `json:"options,omitempty"`
 	DispatchWords       string    `json:"dispatch_words,omitempty"`
+	ApprovalEnded       string    `json:"approval_ended,omitempty"`
+	ApprovalStands      bool      `json:"approval_stands,omitempty"`
+	LaterApproval       int       `json:"later_approval,omitempty"`
+	OtherDocument       string    `json:"other_document,omitempty"`
+	Basis               string    `json:"basis,omitempty"`
+	BasisDocument       string    `json:"basis_document,omitempty"`
+	BasisVersion        int       `json:"basis_version,omitempty"`
+	BasisAsk            string    `json:"basis_ask,omitempty"`
+	BasisEnded          []string  `json:"basis_ended,omitempty"`
+	ActOnBasis          bool      `json:"act_on_basis,omitempty"`
 	DocumentVersion     int       `json:"document_version,omitempty"`
 	GateOpen            *bool     `json:"gate_open,omitempty"`
 	GateArmed           *bool     `json:"gate_armed,omitempty"`
@@ -256,12 +324,16 @@ const (
 // such as 36h0m0s, 1h30m0s or 0s), exact to the nanosecond, as main named such a bound (its
 // boundText): cut to whole days it would be no bound the check has, and a decimal number of hours
 // names most bounds under an hour only nearly. The pending summary that named the wake goes in
-// the summary block, by the checking role.
+// the summary block, by the checking role. A spec that is a view on an ancestor's requirement
+// blocks names that ancestor (ViewOf, as every phase task of the issue does), and CheckOpenedAt
+// is when the check opened, the time a look's evidence is read from.
 type CheckLookRecord struct {
 	Issue                 string    `json:"-"`
 	Title                 string    `json:"-"`
 	Kind                  Kind      `json:"kind"`
+	ViewOf                string    `json:"view_of,omitempty"`
 	Look                  int       `json:"look"`
+	CheckOpenedAt         string    `json:"check_opened_at,omitempty"`
 	WokenBy               string    `json:"woken_by"`
 	RetryOf               string    `json:"retry_of,omitempty"`
 	Last                  bool      `json:"last,omitempty"`
@@ -338,11 +410,14 @@ type ArchitectStartRecord struct {
 	NothingElseStarts  bool            `json:"nothing_else_starts_it,omitempty"`
 }
 
-// The states of a design-gate step in a start task (ArchitectGate.State).
+// The states of a design-gate step in a start task (ArchitectGate.State). A step open on an
+// ancestor's approval (GateOpenOnBasis) lets the tree's work past it as an approval does, and no
+// person approved the root's own version of it (dispatch://INFRA-3320, R2).
 const (
 	GateUnregistered     = "unregistered"
 	GateRegistered       = "registered"
 	GateApproved         = "approved"
+	GateOpenOnBasis      = "open-on-basis"
 	GateChangesRequested = "changes-requested"
 	GateUnanswered       = "unanswered"
 )
@@ -351,12 +426,18 @@ const (
 // dispatch:// link, or as the bare artifact reference (ArtifactReference) where neither the
 // daemon's record nor Dispatch, asked when the daemon queued the task or wrote it again at its
 // send, named the issue that holds it, the version registered (0 where the step is not
-// registered), and its state (one of the Gate words).
+// registered), and its state (one of the Gate words). A step open on an ancestor's approval names
+// that approval: the ancestor (BasisIssue), its document for the step as a dispatch:// link and
+// the version of it a person approved; every other step leaves the three empty, so each row of a
+// gates table holds the same fields.
 type ArchitectGate struct {
-	Step     string `json:"step"`
-	Document string `json:"document"`
-	Version  int    `json:"version"`
-	State    string `json:"state"`
+	Step          string `json:"step"`
+	Document      string `json:"document"`
+	Version       int    `json:"version"`
+	State         string `json:"state"`
+	BasisIssue    string `json:"basis_issue"`
+	BasisDocument string `json:"basis_document"`
+	BasisVersion  int    `json:"basis_version"`
 }
 
 // NameStartDocuments is task, the text of an architect-start task as Render writes it
@@ -396,7 +477,7 @@ func NameStartDocuments(task string, name func(step, artifact string) (string, b
 }
 
 // gatesHeader is the field names and the row count of line where it is the header of a gates
-// table as formatHeader writes it (gates[2]{step,document,version,state}:).
+// table as formatHeader writes it (gates[2]{step,document,version,state,basis_issue,basis_document,basis_version}:).
 func gatesHeader(line string) ([]string, int, bool) {
 	rest, found := strings.CutPrefix(line, encodeKey("gates")+"[")
 	if !found {
@@ -487,10 +568,10 @@ type KeptDecision struct {
 // that Envoy tells the sender when it drops one, the setting a message that is not kept is sent
 // with, and that its sender sends it again. A message to the session names the session and the
 // facts dispatch://INFRA-3360's R3 has the woken role's task give: a message that Envoy or
-// Dispatch stored for the session reaches it in this session (StoredReachesSession), and a direct
-// Envoy message that Envoy refused reaches it only when its sender sends it again
-// (RefusedSenderSendsAgain). The backstop names the role it was armed for. A wake of another word
-// gives its detail.
+// Dispatch stored for the session reaches it in this session (StoredReachesSession), for as long
+// as the store keeps it after it was stored (StoredFor), and a direct Envoy message that Envoy
+// refused reaches it only when its sender sends it again (RefusedSenderSendsAgain). The backstop
+// names the role it was armed for. A wake of another word gives its detail.
 type PodWakeRecord struct {
 	TaskHead
 	Wake                    string            `json:"wake"`
@@ -514,16 +595,21 @@ type PodWakeRecord struct {
 	SenderSendsAgain        bool              `json:"sender_sends_again,omitempty"`
 	Session                 string            `json:"session,omitempty"`
 	StoredReachesSession    bool              `json:"stored_reaches_session,omitempty"`
+	StoredFor               string            `json:"stored_for,omitempty"`
 	RefusedSenderSendsAgain bool              `json:"refused_sender_sends_again,omitempty"`
 	ArmedFor                string            `json:"armed_for,omitempty"`
 	Detail                  string            `json:"detail,omitempty"`
 	StoppedBy               string            `json:"stopped_by"`
 }
 
-// The words of what stopped the session a wake brings back (PodWakeRecord.StoppedBy).
+// The words of what stopped the session a wake brings back (PodWakeRecord.StoppedBy): an idle
+// release, which took the pod; a project's pause, which kept it; or an idle release that was
+// cancelled before it finished, so the pod never went away and the session, the workspace and any
+// work not pushed are as the role left them.
 const (
-	StoppedByRelease = "release"
-	StoppedByPause   = "pause"
+	StoppedByRelease          = "release"
+	StoppedByPause            = "pause"
+	StoppedByCancelledRelease = "release_cancelled"
 )
 
 // ControllerStartRecord is the controller's start message. It has no field: its text is
@@ -595,19 +681,22 @@ const (
 // owed changes its work; only the root's checks changed; its phase already took the approved
 // version; it has not started; it waits on a person; it stands in held, whatever holds it (its
 // stopped task, the issues beneath it or its failed worker), and the release that moves it back
-// into a phase carries what it is owed then; its work is done; its status takes it out of the
-// workflow; its pull request has merged; or the gate closed again before the summary was sent.
+// into a phase carries what it is owed then; it waits on its open children, and the return that
+// moves it back into its phase once no child of it is open carries what it is owed then; its work
+// is done; its status takes it out of the workflow; its pull request has merged; or the gate
+// closed again before the summary was sent.
 const (
-	NewsWhyWorkUnchanged  = "work_unchanged"
-	NewsWhyRootChecksOnly = "root_checks_only"
-	NewsWhyAlreadyTaken   = "already_taken"
-	NewsWhyNotStarted     = "not_started"
-	NewsWhyWaitsOnPerson  = "waits_on_person"
-	NewsWhyStopped        = "stopped"
-	NewsWhyDone           = "done"
-	NewsWhyOutOfWorkflow  = "out_of_workflow"
-	NewsWhyMerged         = "merged"
-	NewsWhyGateClosed     = "gate_closed"
+	NewsWhyWorkUnchanged    = "work_unchanged"
+	NewsWhyRootChecksOnly   = "root_checks_only"
+	NewsWhyAlreadyTaken     = "already_taken"
+	NewsWhyNotStarted       = "not_started"
+	NewsWhyWaitsOnPerson    = "waits_on_person"
+	NewsWhyStopped          = "stopped"
+	NewsWhyAwaitingChildren = "awaiting_children"
+	NewsWhyDone             = "done"
+	NewsWhyOutOfWorkflow    = "out_of_workflow"
+	NewsWhyMerged           = "merged"
+	NewsWhyGateClosed       = "gate_closed"
 )
 
 // DesignNewsRecord is the news of an approved design that a task carries to one audience
@@ -618,21 +707,31 @@ const (
 // readers' prompts give the answers its Design 7 names.
 //
 // The issue it speaks of and its tree, its audience (a NewsTo word) and, for the holder, the
-// phase the reader holds the issue in. Where the gate's opening is owed to the audience, the gate
-// as it stands at the send, with the fields a gate-moved message gives (GateMovedRecord): open or
+// phase the reader holds the issue in, and, where that phase is accepting, the phases a move back
+// of the issue reaches (Back: the phases of the steps of its task before the acceptance, which a
+// request_backward_move may name). Where the gate's opening is owed to the audience, the gate as
+// it stands at the send, with the fields a gate-moved message gives (GateMovedRecord): open or
 // closed (Gate, a Gate word), the step, the step's document as a dispatch:// link, the artifact,
 // the version, and what the gate does to a merge (Merge, a Merge word); none where it is not owed.
 //
 // Each item is one step's approved version (Items), each section and each block that changed is a
 // row naming the index of its item in Items (Sections, Blocks), and, in the root architect's
-// summary, each member of the tree is a row (Members) and each item a member is owed a row naming
-// the member and the index of its item (Owed). Dispatch's reason, a section's heading, a block's id
-// and a type the daemon does not name are another author's words, each in a block of its row.
+// summary, each member of the tree is a row (Members), each item a member is owed a row naming
+// the member and the index of its item (Owed), and each phase a move back of a member the root
+// architect answers itself in accepting reaches a row naming the member and the phase
+// (MemberBack). Dispatch's reason, a section's heading, a block's id and a type the daemon does
+// not name are another author's words, each in a block of its row.
+//
+// Bases is each gated step that stands open on an ancestor's approval (BasisStep), where the gate
+// is said open or an item names that step at the version the basis holds open: such a version
+// stands approved on the ancestor's approval, and no person approved it (dispatch://INFRA-3320,
+// R2).
 type DesignNewsRecord struct {
 	TaskHead
 	Tree         string              `json:"tree"`
 	Audience     string              `json:"audience"`
 	Phase        string              `json:"phase,omitempty"`
+	Back         []string            `json:"back,omitempty"`
 	Gate         string              `json:"gate,omitempty"`
 	GateStep     string              `json:"gate_step,omitempty"`
 	GateDocument string              `json:"gate_document,omitempty"`
@@ -642,8 +741,32 @@ type DesignNewsRecord struct {
 	Items        []DesignNewsItem    `json:"items,omitempty"`
 	Sections     []DesignNewsSection `json:"sections,omitempty"`
 	Blocks       []DesignNewsBlock   `json:"blocks,omitempty"`
+	Bases        []BasisStep         `json:"bases,omitempty"`
 	Members      []DesignNewsMember  `json:"members,omitempty"`
 	Owed         []DesignNewsOwed    `json:"owed,omitempty"`
+	MemberBack   []DesignNewsBack    `json:"member_back,omitempty"`
+}
+
+// BasisStep is one design-gate step that stands open on an ancestor's approval
+// (record.DesignGate.OnBasis, dispatch://INFRA-3320 R2), as the news of an approved design and the
+// gate-moved message name it: the step, the root's document for it (as the text names the step's
+// document elsewhere), the root's version registered, which no person approved, the ancestor, the
+// ancestor's document for the step as a dispatch:// link, and the version of it a person
+// approved.
+type BasisStep struct {
+	Step          string `json:"step"`
+	Document      string `json:"document"`
+	Version       int    `json:"version"`
+	BasisIssue    string `json:"basis_issue"`
+	BasisDocument string `json:"basis_document"`
+	BasisVersion  int    `json:"basis_version"`
+}
+
+// DesignNewsBack is one phase a move back of a member reaches, in its root architect's summary,
+// where that architect answers the member itself in accepting: the member's key and the phase.
+type DesignNewsBack struct {
+	Issue string `json:"issue"`
+	Phase string `json:"phase"`
 }
 
 // DesignNewsItem is one step's approved version as news names it: the step, its document as a
@@ -722,4 +845,41 @@ type DesignNewsMember struct {
 type DesignNewsOwed struct {
 	Issue string `json:"issue"`
 	Item  int    `json:"item"`
+}
+
+// ChildrenMergedRecord is the part the return of a parent out of awaiting_children puts after the
+// task it starts, where children the wait was on merged during it (workflow's returnTask,
+// mergedChildren, dispatch://INFRA-3320 R12): each such child, in the order the wait recorded
+// them, with its pull request (owner/name#n). The task the wait held is kept as it was composed,
+// and one an earlier release held is prose, so the fact is a record of its own that Joined joins
+// after that task, as the news of an audience is joined after a start.
+type ChildrenMergedRecord struct {
+	TaskHead
+	Merged []MergedChild `json:"merged"`
+}
+
+// MergedChild is one child a children-merged part names: its key and its pull request.
+type MergedChild struct {
+	Child       string `json:"child"`
+	PullRequest string `json:"pull_request"`
+}
+
+// RestingRootsRecord is the part a root architect's start puts in front of its task, after the
+// decisions a person made while nobody heard them, where roots rest on the root's approval and are
+// still in the workflow (workflow's restingRootsTask, record.RestingRoots, dispatch://INFRA-3320
+// R8): one row for each such root and each of its steps that rests there, with the phase the root
+// stands in. That the daemon refuses the root's sign-off and close, and holds its retro where its
+// task has no acceptance step, while any of them is in the workflow, and that each root's own
+// architect or a person moves it, are the architect's prompt's.
+type RestingRootsRecord struct {
+	TaskHead
+	Resting []RestingRootStep `json:"resting"`
+}
+
+// RestingRootStep is one step of a root that rests on an ancestor's approval: the root, the step
+// and the phase the root stands in.
+type RestingRootStep struct {
+	Root  string      `json:"root"`
+	Step  string      `json:"step"`
+	Phase phase.Phase `json:"phase"`
 }

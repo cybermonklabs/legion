@@ -24,6 +24,7 @@ import (
 // lines"). So every block's tag stands in the task on its own opening and closing lines alone,
 // whichever record's words hold the other's tag.
 func TestANewsRecordsWordsHoldNoTagOfTheStartsBlocks(t *testing.T) {
+	t.Parallel()
 	r := newNewsRig(t)
 	// The implementer took version 4 of the spec, and what changed from 4 to 5 is recorded: one
 	// section, whose heading quotes the closing tag of a reason block.

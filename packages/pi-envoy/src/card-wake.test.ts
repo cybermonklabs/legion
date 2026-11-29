@@ -1,235 +1,31 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { decode } from "@toon-format/toon";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 
 import {
+  aside,
+  cardWakeHarness,
+  fieldsOf,
+  followUp,
+  interrupted,
+  stored,
+  wakeFor,
+  wakeMessage,
+} from "../test/card-wake-host";
+import {
   type CardDelivery,
-  type CardMode,
-  CardWake,
-  type CardWakeContext,
+  type CardWake,
   lowCard,
   STARTUP_CARD_CAP_MS,
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
   unreadCards,
 } from "./card-wake";
-import { UNREAD_MESSAGES_NOTICE, unreadMessagesText } from "./envoy-notices";
-
-type HostMessage = { readonly role: string } & Record<string, unknown>;
-
-interface Sent {
-  readonly message: unknown;
-  readonly options: unknown;
-}
-
-interface SentCard {
-  readonly delivery: CardDelivery;
-  /** The record the host hands `message_end` for the card. */
-  readonly message: HostMessage;
-  /** The entry the host persists for it. */
-  readonly entry: unknown;
-}
-
-const interrupted = { stopReason: "aborted", errorMessage: "Interrupted by user" };
-const aside = { deliverAs: "aside", triggerTurn: true } as const;
-const followUp = { deliverAs: "followUp", triggerTurn: false } as const;
-/** How a `low` card goes, whatever state the host is in: stored with no turn, no card id. */
-const stored = {
-  deliverAs: "nextTurn",
-  triggerTurn: false,
-  details: { handOver: "inert", urgency: "low" },
-} as const;
-/** The session the harness's cards go into, which `isOwnSession` answers for. */
-const OWN_SESSION = "ses_own";
-
-/**
- * A `CardWake` on a host whose branch the test writes and whose managed timer it runs (`fire`),
- * recording the delay each timer was set for (`delays`) and every message the wake sends (`sent`).
- * `card` asks how to send one card of a mode (a card unless told), as the host is busy unless
- * `setIdle(true)`, and returns the record the host would fold and the entry it would persist;
- * `store` persists a `low` card's entry as an idle host stores it, with no `message_end`;
- * `message` hands the wake a record's `message_end`, persisted first unless told not to; `fold`
- * marks the host idle and hands it cards' records, persisted in order; `reply` is an assistant
- * message ending a step. `reportsIdle: false` is a host context without `isIdle`; `mode` is the
- * context's `mode` (RPC unless named, `null` for a context without one). The wake starts in its
- * startup phase, and `endStartup` ends it with a startup card a run read. The cards go into
- * `OWN_SESSION`; `markUnsent` and `markSent` set the start-turn mark the wake reads (empty until a
- * test sets it) to name a session, `OWN_SESSION` unless told, with its start unsent or sent at a
- * time, and `startTurn` runs the start turn.
- */
-function harness(
-  options: {
-    readonly reportsIdle?: boolean;
-    readonly mode?: NonNullable<SessionContext["mode"]> | null;
-  } = {}
-) {
-  let clock = 1_000;
-  let idle = false;
-  const sent: Sent[] = [];
-  let mark: EnvoyPluginInterface["startupTurn"];
-  const wake = new CardWake({
-    now: () => clock,
-    sendMessage: (message, sendOptions) => {
-      sent.push({ message, options: sendOptions });
-    },
-    startupTurn: () => mark,
-    isOwnSession: (session) => session === OWN_SESSION,
-  });
-  const branch: unknown[] = [];
-  const timers: (() => void | Promise<void>)[] = [];
-  const delays: number[] = [];
-  const mode = options.mode === undefined ? "rpc" : options.mode;
-  const context: CardWakeContext = {
-    ...(options.reportsIdle !== false && { isIdle: () => idle }),
-    ...(mode !== null && { mode }),
-    setTimeout: (callback, delayMs) => {
-      timers.push(callback);
-      delays.push(delayMs);
-    },
-    sessionManager: { getBranch: () => branch },
-  };
-  let step = 0;
-  const card = (label: string, mode: CardMode = "card"): SentCard => {
-    const delivery = wake.deliveryFor(mode, context);
-    const fields = {
-      customType: "envoy-message",
-      content: label,
-      display: true,
-      details: delivery.details,
-    };
-    step += 1;
-    return {
-      delivery,
-      message: { role: "custom", ...fields, timestamp: step },
-      entry: { type: "custom_message", id: `entry-${label}`, ...fields },
-    };
-  };
-  const message = (record: HostMessage, persisted = true): void => {
-    if (persisted) {
-      step += 1;
-      branch.push(
-        record.role === "custom"
-          ? { type: "custom_message", id: `entry-${step}`, ...record }
-          : { type: "message", id: `entry-${step}`, message: record }
-      );
-    }
-    wake.messageEnd(record, context);
-  };
-  const reply = (fields: Record<string, unknown> = {}): HostMessage => ({
-    role: "assistant",
-    content: [{ type: "text", text: "done" }],
-    stopReason: "stop",
-    ...fields,
-  });
-  const fire = async (): Promise<void> => {
-    for (const timer of timers.splice(0)) await timer();
-  };
-  return {
-    advance: (ms: number) => {
-      clock += ms;
-    },
-    /** The harness's clock now. */
-    clock: () => clock,
-    branch,
-    card,
-    store: (low: SentCard) => {
-      branch.push(low.entry);
-    },
-    context,
-    delays,
-    fire,
-    message,
-    reply,
-    sent,
-    wake,
-    setIdle: (value: boolean) => {
-      idle = value;
-    },
-    fold: (...cards: SentCard[]) => {
-      idle = true;
-      for (const folded of cards) {
-        branch.push(folded.entry);
-        wake.messageEnd(folded.message, context);
-      }
-    },
-    endStartup: async (): Promise<void> => {
-      const was = idle;
-      idle = true;
-      const startup = card("startup");
-      message(startup.message);
-      message(reply());
-      await fire();
-      idle = was;
-    },
-    /** A run starts, as the host emits `agent_start`. */
-    run: () => wake.agentStart(),
-    end: () => wake.agentEnd(context),
-    /** A `session_switch`, `session_compact` or `input` event, which finds the host idle or busy
-     *  as told and leaves it as it was. */
-    event: (idleThere: boolean) => {
-      const was = idle;
-      idle = idleThere;
-      wake.noteIfIdle(context);
-      idle = was;
-    },
-    /** The start-turn mark names `session` with its start due and unsent, as the operator's
-     *  controller's `session_start` marks it. */
-    markUnsent: (session = OWN_SESSION) => {
-      mark = { session, sentAt: undefined };
-    },
-    /** The start-turn mark names `session` with its start sent at `sentAt`, as the start command
-     *  and the daemon's controller at its ready mark it. */
-    markSent: (sentAt: number, session = OWN_SESSION) => {
-      mark = { session, sentAt };
-    },
-    /** The start-turn mark is cleared, as the session's first `agent_start` clears it. */
-    clearMark: () => {
-      mark = undefined;
-    },
-    /** The start turn runs: its `agent_start` clears the mark, as the Legion entry does, the start
-     *  message and the model's reply land in the branch, and its `agent_end` comes on an idle
-     *  host. */
-    startTurn: () => {
-      idle = false;
-      wake.agentStart();
-      mark = undefined;
-      message({ role: "user", content: "start" });
-      message(reply());
-      idle = true;
-      wake.agentEnd(context);
-    },
-  };
-}
-
-/** The wake `CardWake` sends for `unread` cards: the session's own notice, stating the count. */
-const wakeMessage = (unread: number) => ({
-  message: {
-    content: unreadMessagesText(unread),
-    customType: "envoy-message",
-    details: LOCAL_ENVOY_NOTICE,
-    display: false,
-  },
-  options: { deliverAs: "nextTurn", triggerTurn: true },
-});
-
-/** The fields of a wake that states `unread` cards. */
-const wakeFor = (unread: number) => ({ envoy: { notice: UNREAD_MESSAGES_NOTICE.kind, unread } });
-
-const contentOf = (sent: Sent | undefined): string => {
-  const message = sent?.message;
-  if (typeof message !== "object" || message === null || !("content" in message)) return "";
-  return String(message.content);
-};
-
-/** The fields of the notice `sent` carries. */
-const fieldsOf = (sent: Sent | undefined): unknown => decode(contentOf(sent));
 
 describe("the delivery a card gets", () => {
   test("a card that finds a turn running is an aside that starts a turn", () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
 
     expect(host.card("busy").delivery).toEqual({
@@ -239,7 +35,7 @@ describe("the delivery a card gets", () => {
   });
 
   test("a card that finds the host idle after the startup phase is an aside that starts a turn", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.setIdle(true);
 
@@ -250,7 +46,7 @@ describe("the delivery a card gets", () => {
   });
 
   test("a targeted Aside is an aside whether a turn runs or not", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     const busy = host.card("busy-aside", "aside").delivery;
@@ -266,7 +62,7 @@ describe("the delivery a card gets", () => {
   // A context without `isIdle` cannot say no turn runs; its cards are asides with `triggerTurn`
   // all the same, and a targeted Aside stays an aside.
   test("a host that reports no idle state gets an aside, and a targeted Aside an aside", () => {
-    const host = harness({ reportsIdle: false });
+    const host = cardWakeHarness({ reportsIdle: false });
 
     expect([host.card("card").delivery, host.card("targeted", "aside").delivery]).toMatchObject([
       aside,
@@ -280,7 +76,7 @@ describe("the delivery a card gets", () => {
   // idle is read as idle here but checked by the host only after its own awaits, so of several
   // handed together the rest join that queue. So no card, in any state the host is in, is a steer.
   test("no card after the startup phase goes as a steer, whatever state the host is in", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     const deliveries: CardDelivery[] = [];
     host.setIdle(true);
@@ -289,7 +85,7 @@ describe("the delivery a card gets", () => {
     deliveries.push(host.card("setting-up").delivery);
     host.run();
     deliveries.push(host.card("running").delivery, host.card("running-targeted", "aside").delivery);
-    const noIdleState = harness({ reportsIdle: false });
+    const noIdleState = cardWakeHarness({ reportsIdle: false });
     deliveries.push(noIdleState.card("no-idle-state").delivery);
 
     for (const delivery of deliveries) {
@@ -302,7 +98,7 @@ describe("the delivery a card gets", () => {
   // only to a settled host (`UnwrittenFrames`), so its hand-over state is `inert`, and no
   // `message_end` comes for it, so it carries no card id for the wake to track.
   test("a low card is stored with no turn and no card id, whatever state the host is in", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     const deliveries = [host.card("startup-low", "stored").delivery];
     await host.endStartup();
@@ -312,17 +108,19 @@ describe("the delivery a card gets", () => {
     deliveries.push(host.card("setting-up-low", "stored").delivery);
     host.run();
     deliveries.push(host.card("running-low", "stored").delivery);
-    const terminal = harness({ mode: "tui" });
+    const terminal = cardWakeHarness({ mode: "tui" });
     terminal.markUnsent();
     terminal.setIdle(true);
     deliveries.push(terminal.card("marked-low", "stored").delivery);
-    deliveries.push(harness({ reportsIdle: false }).card("no-idle-state-low", "stored").delivery);
+    deliveries.push(
+      cardWakeHarness({ reportsIdle: false }).card("no-idle-state-low", "stored").delivery
+    );
 
     for (const delivery of deliveries) expect(delivery).toEqual(stored);
   });
 
   test("every card carries an id no other card shares", () => {
-    const host = harness();
+    const host = cardWakeHarness();
     const ids = [host.card("one"), host.card("two")].map(({ delivery }) =>
       "envoyCard" in delivery.details ? delivery.details.envoyCard : undefined
     );
@@ -438,14 +236,14 @@ describe("which cards are low", () => {
 // which state held a waiting card.
 describe("the host state a card's details carry", () => {
   test("names the startup phase for a card that phase holds", () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
 
     expect(host.card("startup-state").delivery.details.handOver).toBe("startup");
   });
 
   test("names an idle host for a card that finds one after the startup phase", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.setIdle(true);
 
@@ -453,7 +251,7 @@ describe("the host state a card's details carry", () => {
   });
 
   test("names the run for a card handed over while one is going", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     host.setIdle(false);
@@ -462,7 +260,7 @@ describe("the host state a card's details carry", () => {
   });
 
   test("names a prompt's setup for a card on a busy host with no run", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.setIdle(false);
 
@@ -472,7 +270,7 @@ describe("the host state a card's details carry", () => {
   // A context with no `isIdle` says nothing about the host, the run this module last heard of
   // included: no state of it can be read, so none is recorded.
   test("names no state on a host that reports no idle state, though a run is active", () => {
-    const host = harness({ reportsIdle: false });
+    const host = cardWakeHarness({ reportsIdle: false });
     host.run();
 
     expect(host.card("unknown-state").delivery.details.handOver).toBe("unknown");
@@ -487,7 +285,7 @@ describe("the host state a card's details carry", () => {
 describe("a card the host folds into the context with no turn", () => {
   for (const order of ["before", "after"] as const) {
     test(`wakes the session once for a card folded ${order} the run's agent_end`, async () => {
-      const host = harness();
+      const host = cardWakeHarness();
       host.run();
       const card = host.card(`folded-${order}`);
       host.message(host.reply());
@@ -501,7 +299,7 @@ describe("a card the host folds into the context with no turn", () => {
   }
 
   test("wakes the session once for three cards folded in one window", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const cards = [host.card("one"), host.card("two"), host.card("three")];
     host.message(host.reply());
@@ -514,7 +312,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("counts only the folded card when a card a run read is handled in the same window", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const read = host.card("read");
     const folded = host.card("folded");
@@ -530,7 +328,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake for a card the run read, handled after its agent_end", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("read-mid-run");
     host.branch.push(card.entry);
@@ -544,7 +342,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake for a folded targeted Aside", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("targeted-aside", "aside");
     host.fold(card);
@@ -554,7 +352,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake for a card folded after a user interrupt", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("after-interrupt");
     host.message(host.reply(interrupted));
@@ -566,7 +364,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake for a card folded after an interrupted auto-compaction", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("after-compaction");
     host.message(host.reply());
@@ -579,7 +377,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake for a card folded after an interrupt during a retry's backoff", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("after-retry");
     host.message(host.reply({ stopReason: "error", errorMessage: "overloaded" }));
@@ -592,7 +390,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake when a run starts between the fold and the check", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("run-started");
     host.fold(card);
@@ -603,7 +401,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake when the host is busy at the check", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("busy");
     host.fold(card);
@@ -617,7 +415,7 @@ describe("a card the host folds into the context with no turn", () => {
   // check with no run: the cards that check found are that interrupt's to keep folded, and a later
   // idle check counts only the cards seen since.
   test("counts only the card seen after a check found the host busy", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const before = host.card("before-busy-check");
     const after = host.card("after-busy-check");
@@ -634,7 +432,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake on a host that reports no idle state", async () => {
-    const host = harness({ reportsIdle: false });
+    const host = cardWakeHarness({ reportsIdle: false });
     host.run();
     const card = host.card("no-idle");
     host.fold(card);
@@ -644,7 +442,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake for the session's own identity-changed notice", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     host.message({
       role: "custom",
@@ -659,7 +457,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("sends no wake when the session goes before the check", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     const card = host.card("cancelled");
     host.fold(card);
@@ -670,7 +468,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("wakes the session for a card folded after an abort that was not the user's", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     const aborted = { stopReason: "aborted", errorMessage: "Request was aborted" };
     host.run();
     const card = host.card("other-abort");
@@ -683,7 +481,7 @@ describe("a card the host folds into the context with no turn", () => {
   });
 
   test("wakes the session again once a run starts after an interrupt", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     host.message(host.reply(interrupted));
@@ -707,15 +505,16 @@ describe("a card the host folds into the context with no turn", () => {
   });
 });
 
-// Oh My Pi's RPC mode awaits every send an extension starts during startup, the run an idle card's
-// `triggerTurn` starts included, before it reads any command, so a card that reaches an idle host
-// in the startup phase starts no turn: it goes as a follow-up, and its own `message_end`, which the
-// host emits only after startup released the send, arms the check that wakes the session for it
-// once the host is idle.
+// Oh My Pi's RPC mode holds every command that starts a turn until its startup is over
+// (`rpc-mode.ts` `waitsForStartup`, released at `startupSettled`), and starts the sends an
+// extension makes during startup only once startup discovery is done, so a card that reaches an
+// idle host in the startup phase starts no turn: it goes as a follow-up, and its own
+// `message_end`, which the host emits only after startup released the send, arms the check that
+// wakes the session for it once the host is idle.
 describe("in the startup phase", () => {
   for (const mode of ["card", "aside"] as const) {
     test(`sends ${mode === "aside" ? "a targeted Aside" : "a card"} that finds an RPC host idle as a follow-up that starts no turn`, () => {
-      const host = harness();
+      const host = cardWakeHarness();
       host.setIdle(true);
 
       expect(host.card("startup-follow-up", mode).delivery).toEqual({
@@ -727,10 +526,11 @@ describe("in the startup phase", () => {
 
   // Print and JSON mode prompt right after their own post-startup awaits, and a turn a wake started
   // there makes that prompt fail; a terminal reads input only once its startup is over. Only RPC
-  // mode reads nothing while the host drains the startup sends.
+  // mode, or any mode while the start-turn mark holds, keeps the startup phase (card-wake.ts's
+  // note on the startup phase says why).
   for (const mode of ["print", "json", "tui", null] as const) {
     test(`sends a card that finds the host idle as an aside in ${mode ?? "a context with no"} mode`, () => {
-      const host = harness({ mode });
+      const host = cardWakeHarness({ mode });
       host.setIdle(true);
 
       expect(host.card("startup-aside").delivery).toEqual({
@@ -741,7 +541,7 @@ describe("in the startup phase", () => {
   }
 
   test("wakes once after the card's message_end with the host idle, and ends the phase", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     const card = host.card("startup-wake");
     // A check armed while the card is unseen waits for it, re-armed for the time left.
@@ -758,7 +558,7 @@ describe("in the startup phase", () => {
   });
 
   test("sends one wake for several startup cards", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     const cards = [
       host.card("startup-one"),
@@ -773,7 +573,7 @@ describe("in the startup phase", () => {
   });
 
   test("leaves startup cards a busy check finds to the run, which read them", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     const cards = [host.card("busy-read-one"), host.card("busy-read-two")];
     host.setIdle(false);
@@ -792,7 +592,7 @@ describe("in the startup phase", () => {
   });
 
   test("wakes at the run's end for startup cards a busy check kept and no run read", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     const cards = [host.card("busy-unread-one"), host.card("busy-unread-two")];
     host.setIdle(false);
@@ -808,7 +608,7 @@ describe("in the startup phase", () => {
   });
 
   test("wakes for a startup card after an interrupted run", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
     host.message(host.reply(interrupted));
     host.end();
@@ -822,20 +622,20 @@ describe("in the startup phase", () => {
   });
 
   test("sends a card on a host that reports no idle state as an aside that starts a turn", () => {
-    const host = harness({ reportsIdle: false });
+    const host = cardWakeHarness({ reportsIdle: false });
 
     expect(host.card("startup-no-idle").delivery).toMatchObject(aside);
   });
 
   test("sends a card that finds a turn running as an aside that starts one", () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.run();
 
     expect(host.card("startup-busy-host").delivery).toMatchObject(aside);
   });
 
   test("stops waiting for a startup card that never reaches the context after the cap", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     // A send the host failed: no message_end ever comes for it.
     host.card("startup-never-seen");
@@ -856,7 +656,7 @@ describe("in the startup phase", () => {
   // A `low` card the host stores while the session starts emits no `message_end`: it is in no
   // startup set, so the check neither waits for it nor counts it, and it is owed no wake.
   test("owes a low card that comes while the session starts no wake, and waits for none", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.setIdle(true);
     host.store(host.card("startup-low", "stored"));
     host.end();
@@ -878,11 +678,8 @@ describe("in the startup phase", () => {
 // once `/legion-controller-start` sends it, and the daemon's in RPC mode sent right before the
 // daemon writes the prompt.
 describe("while the start-turn mark names the session", () => {
-  const oneCard = 1;
-  const twoCards = 2;
-
-  test("sends a terminal's idle card as a follow-up that starts no turn while the start is unsent, and wakes for none before the cap, reading the mark again at each poll", async () => {
-    const host = harness({ mode: "tui" });
+  test("sends a terminal's idle card as a follow-up that starts no turn while the start is unsent, and wakes for none while the mark holds, reading the mark again at each poll", async () => {
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     const card = host.card("terminal-startup");
@@ -894,8 +691,8 @@ describe("while the start-turn mark names the session", () => {
     host.message(card.message);
     await host.fire();
     expect(host.sent).toEqual([]);
-    // No event tells the wake the start was sent, or that a refused claim cleared the mark, so it
-    // reads the mark again at each poll.
+    // No event tells the wake that the Legion entry cleared the mark on a fact that starts no run
+    // (a refused claim, a failed send), so it reads the mark again at each poll.
     expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
     host.advance(STARTUP_TURN_POLL_MS);
     await host.fire();
@@ -905,36 +702,10 @@ describe("while the start-turn mark names the session", () => {
     expect(host.card("terminal-startup-two").delivery).toMatchObject(followUp);
   });
 
-  // A start claim that never answers, or a session given no start command, leaves the mark unsent
-  // for good: the cap from the wake's first read of it ends the hold, once.
-  test("wakes once at the unsent mark's cap from its first read, not before, and holds nothing after it", async () => {
-    const host = harness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("never-sent").message);
-    await host.fire();
-    for (let waited = STARTUP_TURN_POLL_MS; waited < STARTUP_TURN_CAP_MS; ) {
-      host.advance(STARTUP_TURN_POLL_MS);
-      waited += STARTUP_TURN_POLL_MS;
-      await host.fire();
-      expect(host.sent).toEqual([]);
-    }
-    expect(host.delays.every((delay) => delay <= STARTUP_TURN_POLL_MS)).toBe(true);
-
-    host.advance(STARTUP_TURN_POLL_MS);
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-    const armed = host.delays.length;
-    await host.fire();
-    expect(host.delays).toHaveLength(armed);
-
-    // The same unsent mark holds nothing now: an idle card is an aside that starts its own turn.
-    expect(host.card("after-the-cap").delivery).toMatchObject(aside);
-  });
-
-  // `/legion-controller-start`'s claim refused before the send clears the unsent mark.
-  test("wakes at the next poll, well before the cap, once a refused claim clears the unsent mark", async () => {
-    const host = harness({ mode: "tui" });
+  // `/legion-controller-start`'s or `/legion-claim-controller`'s claim refused before the send
+  // clears the unsent mark, and no host event follows: the next poll's read is what finds it gone.
+  test("wakes at the next poll once a refused claim clears the unsent mark, with no host event", async () => {
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("refused-start").message);
@@ -944,12 +715,12 @@ describe("while the start-turn mark names the session", () => {
     host.clearMark();
     host.advance(STARTUP_TURN_POLL_MS);
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
     expect(host.delays).toEqual([0, STARTUP_TURN_POLL_MS]);
   });
 
   test("wakes once after the start turn's agent_end for every startup card, though the start turn's reply follows them", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     const cards = [host.card("owed-one"), host.card("owed-two", "aside")];
@@ -961,12 +732,12 @@ describe("while the start-turn mark names the session", () => {
     host.markSent(host.clock());
     host.startTurn();
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(twoCards)]);
+    expect(host.sent).toEqual([wakeMessage(2)]);
     expect(host.card("after-start-turn").delivery).toMatchObject(aside);
   });
 
   test("still owes the wake to a startup card when only the start turn's replies follow it, its tool calls included", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("owed-tool-steps").message);
@@ -983,13 +754,13 @@ describe("while the start-turn mark names the session", () => {
     host.setIdle(true);
     host.end();
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
   });
 
   // A card that arrives while the start turn runs is an aside, which the host takes at the model's
   // stop: the start turn's run goes on, and its next reply reads every card above it.
   test("sends no wake for a startup card that a reply after the start turn's end read, in the start turn's run", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("owed-read-in-run").message);
@@ -1014,7 +785,7 @@ describe("while the start-turn mark names the session", () => {
   // The operator's prompt starts a run before the check the start turn's `agent_end` armed runs:
   // that check finds the host busy and leaves the startup card to the run's `agent_end`.
   test("sends no wake for a startup card that a later run read", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("owed-read-later").message);
@@ -1038,7 +809,7 @@ describe("while the start-turn mark names the session", () => {
   // The operator typed a turn before the start command ran: its `agent_start` clears the unsent
   // mark, and that run's `agent_end` sends the one wake.
   test("sends no wake until a run's agent_start clears the unsent mark, then wakes at that run's agent_end", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("unsent-then-run").message);
@@ -1057,11 +828,11 @@ describe("while the start-turn mark names the session", () => {
     host.setIdle(true);
     host.end();
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
   });
 
   test("owes the wake to a startup card seen while the mark held, when the start turn starts before any check", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.markSent(host.clock());
     host.setIdle(true);
     host.message(host.card("rpc-owed").message);
@@ -1077,25 +848,36 @@ describe("while the start-turn mark names the session", () => {
     host.setIdle(true);
     host.end();
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
   });
 
+  // A sent mark is read again at each poll, as an unsent one is, since the Legion entry clears it
+  // with no host event when its send fails; the read before the cap is armed for the time left to
+  // it, so the cap is read at its own moment.
   test("holds the wake until the cap once the start was sent, then wakes: a start the host failed", async () => {
-    const host = harness();
-    host.markSent(host.clock() - 10_000);
+    const host = cardWakeHarness();
+    host.markSent(host.clock() - 10_500);
     host.setIdle(true);
     host.message(host.card("sent-mark").message);
     await host.fire();
     expect(host.sent).toEqual([]);
-    expect(host.delays.at(-1)).toBe(STARTUP_TURN_CAP_MS - 10_000);
+    expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
+    // 19.5 s are left to the cap: 19 polls read the mark and send nothing, and the last read is
+    // armed for the half second left.
+    for (let polls = 1; polls <= 19; polls += 1) {
+      host.advance(STARTUP_TURN_POLL_MS);
+      await host.fire();
+      expect(host.sent).toEqual([]);
+    }
+    expect(host.delays.at(-1)).toBe(500);
 
-    host.advance(STARTUP_TURN_CAP_MS - 10_000);
+    host.advance(500);
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
   });
 
   test("caps a start sent while the wake checked an unsent mark at the send's own time", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("sent-later").message);
@@ -1105,50 +887,57 @@ describe("while the start-turn mark names the session", () => {
     host.advance(STARTUP_TURN_CAP_MS - 5_000);
     await host.fire();
     expect(host.sent).toEqual([]);
-    expect(host.delays.at(-1)).toBe(5_000);
+    // The send's cap is 5 s off: the reads before it, one a poll, send nothing.
+    for (let polls = 1; polls < 5; polls += 1) {
+      expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
+      host.advance(STARTUP_TURN_POLL_MS);
+      await host.fire();
+      expect(host.sent).toEqual([]);
+    }
+    expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
 
-    host.advance(5_000);
+    host.advance(STARTUP_TURN_POLL_MS);
     await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    expect(host.sent).toEqual([wakeMessage(1)]);
   });
 
   test("ignores a mark whose start was sent the cap ago or more", async () => {
-    const rpc = harness();
+    const rpc = cardWakeHarness();
     rpc.markSent(rpc.clock() - STARTUP_TURN_CAP_MS);
     rpc.setIdle(true);
     rpc.message(rpc.card("stale-mark").message);
     await rpc.fire();
-    expect(rpc.sent).toEqual([wakeMessage(oneCard)]);
+    expect(rpc.sent).toEqual([wakeMessage(1)]);
 
-    const terminal = harness({ mode: "tui" });
+    const terminal = cardWakeHarness({ mode: "tui" });
     terminal.markSent(terminal.clock() - STARTUP_TURN_CAP_MS);
     terminal.setIdle(true);
     expect(terminal.card("stale-mark-terminal").delivery).toMatchObject(aside);
   });
 
   test("ignores a mark that names another session, unsent or sent", async () => {
-    const rpcUnsent = harness();
+    const rpcUnsent = cardWakeHarness();
     rpcUnsent.markUnsent("ses_task_subagent");
     rpcUnsent.setIdle(true);
     rpcUnsent.message(rpcUnsent.card("other-session-unsent").message);
     await rpcUnsent.fire();
-    expect(rpcUnsent.sent).toEqual([wakeMessage(oneCard)]);
+    expect(rpcUnsent.sent).toEqual([wakeMessage(1)]);
 
-    const rpcSent = harness();
+    const rpcSent = cardWakeHarness();
     rpcSent.markSent(rpcSent.clock(), "ses_task_subagent");
     rpcSent.setIdle(true);
     rpcSent.message(rpcSent.card("other-session-sent").message);
     await rpcSent.fire();
-    expect(rpcSent.sent).toEqual([wakeMessage(oneCard)]);
+    expect(rpcSent.sent).toEqual([wakeMessage(1)]);
 
-    const terminal = harness({ mode: "tui" });
+    const terminal = cardWakeHarness({ mode: "tui" });
     terminal.markUnsent("ses_task_subagent");
     terminal.setIdle(true);
     expect(terminal.card("other-session-terminal").delivery).toMatchObject(aside);
   });
 
   test("drops the cards it owes when the session goes", async () => {
-    const host = harness({ mode: "tui" });
+    const host = cardWakeHarness({ mode: "tui" });
     host.markUnsent();
     host.setIdle(true);
     host.message(host.card("owed-then-cancelled").message);
@@ -1172,7 +961,7 @@ describe("while the start-turn mark names the session", () => {
   ] as const) {
     for (const mode of ["tui", "rpc"] as const) {
       test(`sends no wake for an owed startup card when ${by} ends the start turn (${mode}), and the next run reads it with none after`, async () => {
-        const host = harness({ mode });
+        const host = cardWakeHarness({ mode });
         // The operator's controller in a terminal marks its start unsent at `session_start`; the
         // daemon's in RPC mode marks it sent before the daemon's prompt.
         if (mode === "tui") host.markUnsent();
@@ -1221,7 +1010,7 @@ describe("while the start-turn mark names the session", () => {
   // The start turn reads a `low` card the host stored before it, and no wake is owed for one:
   // the wake after the start turn counts the startup cards alone.
   test("owes no wake after the start turn for a low card that came while the mark held", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     host.markSent(host.clock());
     host.setIdle(true);
     host.store(host.card("marked-low", "stored"));
@@ -1229,7 +1018,7 @@ describe("while the start-turn mark names the session", () => {
     await host.fire();
     expect(host.sent).toEqual([]);
 
-    const marked = harness();
+    const marked = cardWakeHarness();
     marked.markSent(marked.clock());
     marked.setIdle(true);
     marked.store(marked.card("marked-low-beside", "stored"));
@@ -1237,7 +1026,7 @@ describe("while the start-turn mark names the session", () => {
     await marked.fire();
     marked.startTurn();
     await marked.fire();
-    expect(marked.sent).toEqual([wakeMessage(oneCard)]);
+    expect(marked.sent).toEqual([wakeMessage(1)]);
   });
 });
 
@@ -1247,7 +1036,7 @@ describe("while the start-turn mark names the session", () => {
 // queued card under its latch, and a wake would start the turn the person stopped.
 describe("a card sent while the host sets up a prompt", () => {
   test("gets no wake when the prompt is interrupted before its run starts", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     const card = host.card("setup");
     expect(card.delivery).toMatchObject(aside);
@@ -1258,7 +1047,7 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 
   test("gets no wake from the run that then starts", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     const card = host.card("setup-then-run");
     host.run();
@@ -1269,7 +1058,7 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 
   test("gets no wake when sent after the run's agent_end and before the host settles", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     host.message(host.reply());
@@ -1281,12 +1070,12 @@ describe("a card sent while the host sets up a prompt", () => {
     expect(host.sent).toEqual([]);
   });
 
-  // A switch to a new or resumed session (`agent-session.ts` `newSession` 14003-14005,
-  // `switchSession` 15869-15870, at the pinned tag) and a manual or extension compaction
-  // (`session-maintenance.ts` 1935-1936 at the pinned tag) disconnect the host from the agent
+  // A switch to a new or resumed session (`agent-session.ts` `newSession` 14298-14300,
+  // `switchSession` 16165-16166, at the pinned tag) and a manual or extension compaction
+  // (`session-maintenance.ts` 2000-2001 at the pinned tag) disconnect the host from the agent
   // before they abort a running run, so that run's `agent_end` never reaches an extension, and
   // the abort leaves the host idle at the `session_switch` or `session_compact` after it
-  // (13915-13937 at the pinned tag). A run the host drops with
+  // (14210-14232 at the pinned tag). A run the host drops with
   // neither (a switch or a compaction that fails after its abort) is over by the next prompt sent
   // from idle, whose `input` event finds the host idle. The extension tells the wake of each such
   // event (`noteIfIdle`), and a host idle there has no run, whatever the switch's reason. Each row
@@ -1301,7 +1090,7 @@ describe("a card sent while the host sets up a prompt", () => {
     ];
     const wakes: Record<string, number> = {};
     for (const name of events) {
-      const host = harness();
+      const host = cardWakeHarness();
       await host.endStartup();
       host.run();
       host.event(true);
@@ -1316,7 +1105,7 @@ describe("a card sent while the host sets up a prompt", () => {
 
   // A host seen idle has no run, whichever event it gave no extension.
   test("gets no wake when sent after a card found the host idle", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     host.setIdle(true);
@@ -1330,7 +1119,7 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 
   test("gets no wake when sent after a check found the host idle", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     host.fold(host.card("woken"));
@@ -1345,7 +1134,7 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 
   // A fork neither disconnects the agent nor aborts the run (`agent-session.ts` `fork`,
-  // 14144-14245 at the pinned tag), an automatic compaction runs while the host is busy with
+  // 14439-14540 at the pinned tag), an automatic compaction runs while the host is busy with
   // the run (between its steps, or in its post-run maintenance), and a steer typed into a running
   // turn finds it busy too: the run goes on, and its cards keep their wake.
   // A compaction between a run's steps hands its
@@ -1375,7 +1164,7 @@ describe("a card sent while the host sets up a prompt", () => {
     ])[];
     const wakes: Record<string, number> = {};
     for (const [name, during] of events) {
-      const host = harness();
+      const host = cardWakeHarness();
       await host.endStartup();
       host.run();
       during(host.event, host.wake);
@@ -1394,7 +1183,7 @@ describe("a card sent while the host sets up a prompt", () => {
   // before the extension's `agent_end`) is that run's, and a fold under an earlier interrupt's
   // latch still gets its wake.
   test("leaves a card sent in a run's post-run phase its wake", async () => {
-    const host = harness();
+    const host = cardWakeHarness();
     await host.endStartup();
     host.run();
     host.message(host.reply());

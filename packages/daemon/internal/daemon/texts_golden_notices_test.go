@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -411,14 +412,10 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		noTodo := []texts.LetGoChild{{Child: r.key(128), Parent: parent, ParentRecorded: true, Listed: true, Status: status, Repo: r.repo},
 			{Child: r.key(129), Parent: r.key(130), Listed: true, Status: "todo", Repo: r.repo},
 			{Child: r.key(132), Parent: parent, ParentRecorded: true, Repo: r.repo}}
-		b.notice(r, "let-go-no-todo", arch, letGoNotice(r.key(99), texts.StallLetGoNoTodo, []string{r.repo}, noTodo),
+		b.notice(r, "let-go-no-todo", arch, letGoNotice(r.key(99), []string{r.repo}, noTodo),
 			goldenWant("issue", r.key(99), "stall", texts.StallLetGoNoTodo, "repos", r.repo, "let_go[0].child", r.key(128), "let_go[0].listed", true,
 				"let_go[0].status", status, "let_go[0].repo", r.repo, "let_go[1].child", r.key(129), "let_go[1].parent", r.key(130),
 				"let_go[2].child", r.key(132), "let_go[2].listed", false))
-		answered := []texts.LetGoChild{{Child: r.key(131), Parent: parent, ParentRecorded: true, Listed: true, Status: "todo", Repo: r.repo}}
-		b.notice(r, "let-go-answered", arch, letGoNotice(r.key(99), texts.StallLetGoAnswered, []string{r.repo}, answered),
-			goldenWant("issue", r.key(99), "stall", texts.StallLetGoAnswered, "repos", r.repo, "let_go[0].child", r.key(131),
-				"let_go[0].status", "todo", "let_go[0].repo", r.repo))
 		refusal := r.words("refused/repo", 120)
 		resolved := "elsewhere-" + r.words("resolved", 6) + "/repo"
 		b.notice(r, "refused", arch, workflow.ChildNotRecordedNotice(parent, r.key(127), resolved, refusal),
@@ -596,39 +593,21 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				"held[0].issue", held[0].Issue, "blocked[0].issue", blocked[0].Issue, "silent[0].issue", silent[0].Issue))
 	}
 
-	// unslotted: a root no tree of which runs, and one that awaits a person whose Dispatch claim a
-	// person or a session outside its tree holds.
-	root := record.Issue{Key: r.key(210), Tree: r.key(210), Status: "in_progress", Phase: phase.Planning}
-	b.notice(r, "unslotted", ctl, admit.UnslottedNotice(root, "", ""), goldenWant("issue", root.Key, "status", "in_progress", "phase", phase.Planning))
-	awaiting := root
-	awaiting.Phase = phase.AwaitingPerson
-	claimedBy := []string{"user:" + r.words("unslotted/holder", 8), "session:" + r.id("unslotted/holder")}[r.n-1]
-	b.notice(r, "awaiting", ctl, admit.UnslottedNotice(awaiting, texts.UnresumableClaimed, claimedBy),
-		goldenWant("issue", root.Key, "status", "in_progress", "phase", phase.AwaitingPerson, "unresumable", texts.UnresumableClaimed,
-			"claimed_by", claimedBy))
-
-	// awaiting-person: an ask, and a document's version.
-	ask := r.id("awaiting/ask")
-	b.notice(r, "ask", ctl, workflow.AwaitingPersonNotice(r.key(211), record.Awaiting{Ask: ask}, record.DesignStepSpec),
-		goldenWant("issue", r.key(211), "ask", "dispatch://"+r.key(211)+"/ask/"+ask))
-	b.notice(r, "document", ctl, workflow.AwaitingPersonNotice(r.key(211), record.Awaiting{GateVersion: 3 + r.n}, record.DesignStepSpec),
-		goldenWant("issue", r.key(211), "document", "dispatch://"+r.key(211)+"/spec", "version", 3+r.n))
-
 	// parked-decision: an ask's answer, a changes request with its reason, and a person's approval
-	// of a parked root's spec that a later change of the root's status kept from queuing the root
-	// as their handover (workflow's refuseHandover).
+	// of the spec of a root that Legion is not running that a later change of the root's status
+	// kept from queuing the root as their handover (workflow's refuseHandover).
 	{
-		person := "user:" + r.words("parked/person", 6)
-		answer := record.ParkedDecision{Issue: r.key(213), Ref: "dispatch://" + r.key(213) + "/ask/" + r.id("parked/ask"), Decision: record.DecisionAskAnswered,
-			Actor: person, At: r.at(80), Words: &record.ActWords{Text: r.words("parked/answer", 4300), Options: []string{"yes " + r.words("parked/option", 4)},
+		person := "user:" + r.words("kept/notice/person", 6)
+		answer := record.ParkedDecision{Issue: r.key(213), Ref: "dispatch://" + r.key(213) + "/ask/" + r.id("kept/notice/ask"), Decision: record.DecisionAskAnswered,
+			Actor: person, At: r.at(80), Words: &record.ActWords{Text: r.words("kept/notice/answer", 4300), Options: []string{"yes " + r.words("kept/notice/option", 4)},
 				By: person, At: r.at(79)}}
 		cut, _ := texts.Bound(answer.Words.Text, texts.OneAct)
-		b.notice(r, "answer", ctl, record.ParkedDecisionNoticeOf(r.key(213), r.key(212), answer, 0),
+		b.notice(r, "answer", ctl, record.KeptDecisionNoticeOf(r.key(213), r.key(212), answer, 0),
 			goldenWant("issue", r.key(213), "decision", string(record.DecisionAskAnswered), "root", r.key(212), "ref", answer.Ref, "actor", person,
 				"at", r.at(79), "answer", cut, "words.answer.by", person, "words.answer.at", r.at(79)))
 		changes := record.ParkedDecision{Issue: r.key(212), Ref: "dispatch://" + r.key(212) + "/spec", Decision: record.DecisionDesignChangesRequested,
-			Actor: person, At: r.at(81), Words: &record.ActWords{Text: r.words("parked/reason", 900), By: person, At: r.at(81)}}
-		b.notice(r, "changes", ctl, record.ParkedDecisionNoticeOf(r.key(212), r.key(212), changes, 6+r.n),
+			Actor: person, At: r.at(81), Words: &record.ActWords{Text: r.words("kept/notice/reason", 900), By: person, At: r.at(81)}}
+		b.notice(r, "changes", ctl, record.KeptDecisionNoticeOf(r.key(212), r.key(212), changes, 6+r.n),
 			goldenWant("issue", r.key(212), "decision", string(record.DecisionDesignChangesRequested), "root", r.key(212), "ref", changes.Ref,
 				"version", 6+r.n, "reason", changes.Words.Text, "words.reason.by", person, "words.reason.at", r.at(81)))
 		approval := record.ParkedDecision{Issue: r.key(214), Ref: "dispatch://" + r.key(214) + "/spec", Decision: record.DecisionDesignApproved,
@@ -648,11 +627,11 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		stall, drift := goldenUpdateStall(r)
 		want := goldenWant("issue", stall.issue, "holds", stall.holds, "update.round", stall.round, "update.pod", stall.pod,
 			"update.images", texts.ShortDigest(drift[0].Image), "update.settings#", 30)
-		b.notice(r, "drift", ctl, updateStalledNotice(stall), want)
+		b.notice(r, "drift", ctl, updateStalledNotice(stall, stall.refusal()), want)
 		refused := stall
-		refused.holds, refused.refusal = texts.HoldsRuntimeRefused, r.words("stalled/refusal", 90)
-		want = goldenWant("issue", stall.issue, "holds", texts.HoldsRuntimeRefused, "refusal", refused.refusal, "update.round", stall.round)
-		b.notice(r, "refused", ctl, updateStalledNotice(refused), want)
+		refused.holds, refused.refused = texts.HoldsRuntimeRefused, errors.New(r.words("stalled/refusal", 90))
+		want = goldenWant("issue", stall.issue, "holds", texts.HoldsRuntimeRefused, "refusal", refused.refusal(), "update.round", stall.round)
+		b.notice(r, "refused", ctl, updateStalledNotice(refused, refused.refusal()), want)
 
 		member := func(role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) supervise.Claim {
 			return supervise.Claim{Token: r.token(b.t, stall.issue, role), Issue: stall.issue, Role: role, Session: "ses-" + r.id("update/session/"+string(role)),
@@ -664,8 +643,8 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 			member(claim.RoleImplementer, supervise.StateIdle, ""),
 			member(claim.RoleTester, supervise.StateSuspended, supervise.SuspendedByOperator),
 			member(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased),
-		}))
-		b.notice(r, "operator", ctl, updateStalledNotice(operator),
+		}, stall.round))
+		b.notice(r, "operator", ctl, updateStalledNotice(operator, ""),
 			goldenWant("issue", stall.issue, "holds", texts.HoldsOperator, "update.round", stall.round, "update.pod", stall.pod,
 				"update.waiting[1].role", claim.RoleTester, "update.waiting[1].suspended_by", string(supervise.SuspendedByOperator),
 				"update.waiting[2].suspended_by", string(supervise.SuspendedByReleased)))
@@ -691,10 +670,10 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 			marked(claim.RolePlanner, supervise.SuspendedByReleased),
 			left,
 			marked(claim.RoleArchitect, supervise.SuspendedByExit),
-		})
+		}, marks.round)
 		marks.waiting = pauseStopped(waitingOf(marks.round, listed), listed,
 			podHolds{{Pause: 40 + int64(r.n), Issue: stall.issue, Owed: []claim.Role{claim.RolePlanner}}}, nil)
-		b.notice(r, "marks", ctl, updateStalledNotice(marks),
+		b.notice(r, "marks", ctl, updateStalledNotice(marks, ""),
 			goldenWant("issue", stall.issue, "holds", texts.HoldsOperator, "update.round", marks.round, "update.pod", stall.pod,
 				"update.waiting[0].suspended_by", string(supervise.SuspendedByUnknown),
 				"update.waiting[1].suspended_by", string(supervise.SuspendedByOperator),
@@ -710,14 +689,14 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				held.pod = ""
 				delete(want, "update.pod")
 			}
-			b.notice(r, hold, ctl, updateStalledNotice(held), want)
+			b.notice(r, hold, ctl, updateStalledNotice(held, ""), want)
 		}
 	}
 
 	// provider-errors, tree-stalled, architect-stalled in each arm.
-	b.notice(r, "errors", ctl, supervise.ProviderErrorsNotice(r.key(220), claim.RoleTester, 5+r.n, "model-"+r.words("model", 6), []int{529, 0}[r.n-1], false),
+	b.notice(r, "errors", ctl, supervise.ProviderErrorsNotice(r.key(220), claim.RoleTester, 5+r.n, "model-"+r.words("model", 6), []int{529, 0}[r.n-1], "", false),
 		goldenWant("issue", r.key(220), "role", claim.RoleTester, "turns", 5+r.n))
-	b.notice(r, "errors-unprompted", ctl, supervise.ProviderErrorsNotice(r.key(221), claim.RoleImplementer, 5+r.n, "", []int{429, 0}[r.n-1], true),
+	b.notice(r, "errors-unprompted", ctl, supervise.ProviderErrorsNotice(r.key(221), claim.RoleImplementer, 5+r.n, "", []int{429, 0}[r.n-1], "", true),
 		goldenWant("issue", r.key(221), "role", claim.RoleImplementer, "turns", 5+r.n, "last_turn_unprompted", true))
 	{
 		root := r.key(230)
@@ -933,7 +912,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 	{
 		prompt := r.words("hook/prompt", 400) + "\nThe work has gone back the number of times recorded below. " + goldenHostile[r.n-1][4]
 		hook := "hook-" + r.words("hook/name", 6)
-		row := queuedRow(b.t, issue, record.HookPrompt{Hook: hook, Role: claim.RoleReviewer, From: phase.Reviewing, To: phase.Implementing,
+		row := queuedPayload(b.t, issue, record.HookPrompt{Hook: hook, Role: claim.RoleReviewer, From: phase.Reviewing, To: phase.Implementing,
 			Count: 2 + r.n, Counts: map[string]int{"reviewing-implementing": 2 + r.n, "testing-implementing": r.n}, PullRequest: texts.PullRequestRef(r.repo, 1200+r.n),
 			Prompt: prompt})
 		text, err := row.Message(issue)
@@ -953,7 +932,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		endsAt := r.at(45)
 		reader := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1]
 		ask := supervise.UpdateTask(issue, reader, round, pod, drift, r.words("ask/reasons", 50), endsAt)
-		row := queuedRow(b.t, issue, record.UpdateAsk{Role: reader, Round: round, Pod: pod, Images: ask.Images, Settings: ask.Settings,
+		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: reader, Round: round, Pod: pod, Images: ask.Images, Settings: ask.Settings,
 			Reasons: ask.Reasons, EndsAt: ask.EndsAt})
 		b.published(r, texts.UpdateAsk, "drift", reader, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, reader, texts.Variant{}),
 			goldenWant("issue", issue, "round", round, "pod", pod, "images", texts.ShortDigest(drift[0].Image), "settings#", 30,
@@ -965,9 +944,23 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		round, pod := "round-"+r.id("ask-reviewer/round"), "pod-"+r.id("ask-reviewer/pod")
 		endsAt := r.at(50)
 		ask := supervise.UpdateTask(issue, claim.RoleReviewer, round, pod, goldenDrift(r)[:1], "", endsAt)
-		row := queuedRow(b.t, issue, record.UpdateAsk{Role: claim.RoleReviewer, Round: round, Pod: pod, Images: ask.Images, EndsAt: ask.EndsAt})
+		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleReviewer, Round: round, Pod: pod, Images: ask.Images, EndsAt: ask.EndsAt})
 		b.published(r, texts.UpdateAsk, "reviewer", claim.RoleReviewer, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, claim.RoleReviewer, texts.Variant{}),
 			goldenWant("issue", issue, "round", round, "pod", pod, "images", ask.Images, "ends_at", endsAt))
+	}
+
+	// update-ask over a repository correction (podupdate.go's repositoryDriftKey): the drift's one
+	// setting is `repository`, and the ask names the repository the pod was built from and the one
+	// the issue's record holds now.
+	{
+		round, pod := "round-"+r.id("ask-repository/round"), "pod-"+r.id("ask-repository/pod")
+		endsAt := r.at(55)
+		builtFrom, now := "acme/"+r.sha("ask-repository/built")[:12], "zeta/"+r.sha("ask-repository/now")[:12]
+		ask := supervise.UpdateTask(issue, claim.RoleImplementer, round, pod, []runtime.DriftItem{{Key: "repository"}}, runtime.BreakingDrift+"repository "+builtFrom+", now "+now, endsAt)
+		row := queuedPayload(b.t, issue, record.UpdateAsk{Role: claim.RoleImplementer, Round: round, Pod: pod, Settings: ask.Settings, BuiltFrom: builtFrom, Repository: now,
+			EndsAt: ask.EndsAt, BreaksPod: ask.BreaksPod})
+		b.published(r, texts.UpdateAsk, "repository", claim.RoleImplementer, issue, row.Record(issue), texts.UrgencyOf(texts.UpdateAsk, claim.RoleImplementer, texts.Variant{}),
+			goldenWant("issue", issue, "round", round, "pod", pod, "settings", ask.Settings, "built_from", builtFrom, "repository", now, "breaks_pod", true, "ends_at", endsAt))
 	}
 
 	// merge-queue-removal: read, and with no read of GitHub.
@@ -977,7 +970,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			variant = "unread"
 		}
 		head := r.sha("queue/" + variant)
-		row := queuedRow(b.t, issue, record.MergeQueueRemoval{Number: 1300 + r.n, Head: head, Unread: unread})
+		row := queuedPayload(b.t, issue, record.MergeQueueRemoval{Number: 1300 + r.n, Head: head, Unread: unread})
 		want := goldenWant("issue", issue, "pull_request", texts.PullRequestRef(r.repo, 1300+r.n), "head", head)
 		if unread {
 			want["unread"] = "true"
@@ -999,50 +992,50 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		why := []record.ConflictWhy{record.ConflictCheckNotGreen, record.ConflictRequiresCurrent}[r.n-1]
 		at := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
 		pull := record.PullRequest{Repo: r.repo}
-		ask := queuedRow(b.t, issue, record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: head, Base: base,
+		ask := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: head, Base: base,
 			Phase: at, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardAsk, "ask", claim.RoleImplementer, issue, ask.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardAsk, claim.RoleImplementer, texts.Variant{Phase: at}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", at, "why", why))
 		unbasedHead := r.sha("forward/no-base/head")
-		unbased := queuedRow(b.t, issue, record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: unbasedHead,
+		unbased := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: unbasedHead,
 			Phase: at, PullRequest: number + 50, Why: record.ConflictRulesUnread})
 		b.published(r, texts.MergeForwardAsk, "no-base", claim.RoleImplementer, issue, unbased.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardAsk, claim.RoleImplementer, texts.Variant{Phase: at}),
 			goldenWant("issue", issue, "pull_request", texts.PullRequestRef(r.repo, number+50), "head", unbasedHead, "phase", at,
 				"why", record.ConflictRulesUnread))
-		mergerAsk := queuedRow(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: head, Base: base,
+		mergerAsk := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: head, Base: base,
 			Phase: phase.Merging, PullRequest: number, Why: record.ConflictMergeNext})
 		b.published(r, texts.MergeForwardAsk, "ask-merger", claim.RoleMerger, issue, mergerAsk.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardAsk, claim.RoleMerger, texts.Variant{Phase: phase.Merging}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", phase.Merging, "why", record.ConflictMergeNext,
 				"conflict_reads", texts.ConflictReadsConfirmed))
 		worker := phase.RoleFor(at)
-		hold := queuedRow(b.t, issue, record.MergeForwardMessage{Role: worker, Step: record.MergeForwardHold, Head: head, Base: base,
+		hold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: worker, Step: record.MergeForwardHold, Head: head, Base: base,
 			Phase: at, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardHold, "hold", worker, issue, hold.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardHold, worker, texts.Variant{Phase: at}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", at, "why", why))
-		mergerHold := queuedRow(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold, Head: head, Base: base,
+		mergerHold := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold, Head: head, Base: base,
 			Phase: phase.Merging, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardHold, "hold-merger", claim.RoleMerger, issue, mergerHold.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardHold, claim.RoleMerger, texts.Variant{Phase: phase.Merging}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "conflicts_with", base, "phase", phase.Merging, "why", why,
 				"asked", claim.RoleImplementer))
-		told := queuedRow(b.t, issue, record.MergeForwardMessage{Role: worker, Step: record.MergeForwardLanded, Head: head, Landed: landed, Base: base,
+		told := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: worker, Step: record.MergeForwardLanded, Head: head, Landed: landed, Base: base,
 			Phase: at, PullRequest: number, Why: why})
 		b.published(r, texts.MergeForwardLanded, "landed", worker, issue, told.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardLanded, worker, texts.Variant{Phase: at}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "landed", landed, "conflicts_with", base, "phase", at))
 		past := []phase.Phase{phase.Accepting, phase.Merging}[r.n-1]
-		review := queuedRow(b.t, issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: head, Landed: landed,
+		review := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: head, Landed: landed,
 			Base: base, Phase: past, PullRequest: number, Why: record.ConflictMergeNext})
 		b.published(r, texts.MergeForwardReview, "review", claim.RoleReviewer, issue, review.Record(issue, pull),
 			texts.UrgencyOf(texts.MergeForwardReview, claim.RoleReviewer, texts.Variant{Phase: past}),
 			goldenWant("issue", issue, "pull_request", ref, "head", head, "landed", landed, "conflicts_with", base, "phase", past))
 		// The landed to the merger in merging whose landing asked the reviewer to read the merge
 		// (MergeForward.ReviewAsked): it names the new head as the approval it waits for.
-		mergerLanded := queuedRow(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: head, Landed: landed,
+		mergerLanded := queuedPayload(b.t, issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: head, Landed: landed,
 			Base: base, Phase: phase.Merging, PullRequest: number, Why: record.ConflictMergeNext})
 		reviewAsked := record.PullRequest{Repo: r.repo, MergeForward: &record.MergeForward{Head: head, Base: base, Phase: phase.Merging,
 			Why: record.ConflictMergeNext, Landed: landed, ReviewAsked: true}}
@@ -1090,7 +1083,7 @@ func (b *goldenBuild) catchUps(r goldenRendering) {
 			facts := ended.Facts(false)
 			relaunch = &facts
 		}
-		if err := workflow.QueueCatchUp(context.Background(), nil, store, tree.steps, tree.owner, 5+uint64(r.n), relaunch, r.at(90), time.Time{}); err != nil {
+		if err := workflow.QueueCatchUp(context.Background(), nil, store, tree.steps, tree.owner, 5+uint64(r.n), relaunch, r.at(90)); err != nil {
 			b.t.Fatalf("queue the %s catch-up: %v", variant, err)
 		}
 		if len(store.queued) != 1 {
@@ -1218,14 +1211,15 @@ func goldenTreeOf(r goldenRendering, variant string) goldenTree {
 	slices.Sort(tree.accepting)
 	if variant == "root" {
 		tree.steps = []record.DesignStep{record.DesignStepSpec}
-		tree.gate = record.DesignGate{Issue: rootKey, Step: record.DesignStepSpec, ArtifactID: r.id("catch-up/gate"), LatestVersion: 3 + r.n}
+		tree.gate = record.DesignGate{Issue: rootKey, Step: record.DesignStepSpec, ArtifactID: r.id("catch-up/gate"), LatestVersion: 3 + r.n,
+			ApprovedVersion: new(2 + r.n)}
 		person := "user:" + r.words("catch-up/person", 6)
 		for i := range 2 {
 			tree.kept = append(tree.kept, record.ParkedDecision{Issue: r.key(base + 10 + 40 + i), Ref: fmt.Sprintf("dispatch://%s/ask/%s", rootKey, r.id(fmt.Sprintf("catch-up/kept/%d", i))),
 				Decision: record.DecisionAskAnswered, Actor: person, At: r.at(85 + i),
 				Words: &record.ActWords{Text: r.words(fmt.Sprintf("catch-up/kept/%d", i), 300+1200*i), By: person, At: r.at(84 + i)}})
 		}
-		tree.approval = record.KeptApproval{Step: record.DesignStepSpec, Approved: 2 + r.n, Latest: tree.gate.LatestVersion}
+		tree.approval = record.KeptApproval{Step: record.DesignStepSpec, Artifact: tree.gate.ArtifactID, Approved: 2 + r.n, Latest: tree.gate.LatestVersion}
 	}
 	return tree
 }
@@ -1257,6 +1251,15 @@ func (s *goldenStore) GatesOf(_ context.Context, _ pgx.Tx, issue string) (map[re
 		return nil, nil
 	}
 	return map[record.DesignStep]record.DesignGate{s.tree.gate.Step: s.tree.gate}, nil
+}
+
+// Gates answers as the store does in one read: the tree's one gate row under the issue it is of.
+func (s *goldenStore) Gates(_ context.Context, _ pgx.Tx, issues []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
+	gates := map[string]map[record.DesignStep]record.DesignGate{}
+	if slices.Contains(issues, s.tree.gate.Issue) {
+		gates[s.tree.gate.Issue] = map[record.DesignStep]record.DesignGate{s.tree.gate.Step: s.tree.gate}
+	}
+	return gates, nil
 }
 
 // DocumentIssues answers as the store does for the tree's one gate row, the root's own
@@ -1303,11 +1306,19 @@ func (s *goldenStore) RoleClaims(_ context.Context, _ pgx.Tx, tokens []claim.Tok
 	return held, nil
 }
 
+// GatesRestingOn answers as the store does for a tree whose roots rest on no ancestor's approval
+// (the catch-up's resting roots are none), so no root is read for them (record.RestingRootsOn).
+func (s *goldenStore) GatesRestingOn(context.Context, pgx.Tx, ...string) ([]record.DesignGate, error) {
+	return nil, nil
+}
+
 func (s *goldenStore) UnclaimedKept(context.Context, pgx.Tx, string) ([]record.ParkedDecision, record.KeptApproval, error) {
 	return s.tree.kept, s.tree.approval, nil
 }
 
-func (s *goldenStore) DropCatchUps(context.Context, pgx.Tx, string, time.Time) error { return nil }
+func (s *goldenStore) DropCatchUps(context.Context, pgx.Tx, string, time.Time) ([]int64, error) {
+	return nil, nil
+}
 
 func (s *goldenStore) Enqueue(_ context.Context, _ pgx.Tx, row record.OutboxRow) error {
 	s.queued = append(s.queued, row)

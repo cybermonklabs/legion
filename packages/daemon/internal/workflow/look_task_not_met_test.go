@@ -20,6 +20,7 @@ import (
 // task said it on every look ("a requirement observed as not met ... is a defect"). Here every
 // look's task states it.
 func TestEveryLooksTaskSaysARequirementObservedAsNotMetFails(t *testing.T) {
+	t.Parallel()
 	for _, tc := range checkTaskWakes {
 		for _, last := range []bool{false, true} {
 			_, task := checkTaskFor(tc.cause, tc.detail, last)

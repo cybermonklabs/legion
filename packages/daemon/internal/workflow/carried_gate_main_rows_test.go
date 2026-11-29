@@ -84,20 +84,20 @@ func seedOldRootAndCarried(t *testing.T, pool *pgxpool.Pool, at phase.Phase, fro
 	})
 }
 
-func readCatchUp(t *testing.T, pool *pgxpool.Pool, key string) texts.CatchUpFacts {
+func readCatchUp(t *testing.T, pool *pgxpool.Pool, key string) record.CatchUpTree {
 	t.Helper()
-	var facts texts.CatchUpFacts
+	var tree record.CatchUpTree
 	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(t.Context(), tx, key)
 		if err != nil {
 			return err
 		}
-		facts, err = treeCatchUp(t.Context(), tx, record.NewStore(), twoSteps(), *issue)
+		tree, err = TreeCatchUp(t.Context(), tx, record.NewStore(), twoSteps(), *issue)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return facts
+	return tree
 }
 
 // A carried root its promotion opened before the upgrade: main wrote its carried rows (no
@@ -109,6 +109,7 @@ func readCatchUp(t *testing.T, pool *pgxpool.Pool, key string) texts.CatchUpFact
 // approval. INFRA-3686 R8 (the carried-gate and catch-up facts) and R2 ("a dispatch:// link for each
 // Dispatch item"): the document a person approves is the old root's.
 func TestAPromotedCarriedRootsCatchUpNamesTheOldRootsDocumentAfterTheUpgrade(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedOldRootAndCarried(t, pool, phase.Implementing, "")
 	backfill(t, pool)
@@ -132,13 +133,14 @@ func TestAPromotedCarriedRootsCatchUpNamesTheOldRootsDocumentAfterTheUpgrade(t *
 // handed_over_from); its architect-start task, a gate-standing shape, names the carried root's own
 // documents for the same rows (gateSteps reads the row's document_issue alone).
 func TestARootMainCarriedNamesTheOldRootsDocumentInItsStartTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedOldRootAndCarried(t, pool, phase.Admitted, gatedRoot)
 
 	caught := readCatchUp(t, pool, "LEGION-209")
 	catchUpDocs := map[string]string{}
 	for _, gate := range caught.Gates {
-		catchUpDocs[gate.Step] = gate.Document
+		catchUpDocs[string(gate.Step)] = gate.Document
 	}
 	var facts texts.ArchitectStartRecord
 	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {

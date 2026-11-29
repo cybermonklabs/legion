@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
 // TestRetagWritesAndRemovesProjectChannels: create and retag --project-channels slack write the
@@ -27,6 +27,7 @@ import (
 // for a secret carrying none, so a census of the tagged secrets counts the rows where it is not
 // null.
 func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "xoxb-stored")
 		if _, stderr, code := runSecret("create", "SLACK_TOKEN", "--owner", "me", "--tier", "agent", "--project-channels", "slack"); code != 0 {
@@ -67,7 +68,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 	})
 
 	t.Run("a malformed value is refused before any write", func(t *testing.T) {
-		local := secrets.NewLocal(policytest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
+		local := awstest.NewLocal(awstest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		writes := &countingTagWrites{Local: local}
 		startSecretBroker(t, servedBy(local))
 		useAWS(t, writes, testAccount, adaSignIn)
@@ -98,10 +99,10 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 	})
 
 	t.Run("show, list and --json print it", func(t *testing.T) {
-		tagged := policytest.Secret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, "v1")
+		tagged := awstest.Secret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, "v1")
 		tagged.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
-		plain := policytest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, "v1")
-		local := secrets.NewLocal(tagged, plain)
+		plain := awstest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, "v1")
+		local := awstest.NewLocal(tagged, plain)
 		startSecretBroker(t, servedBy(local))
 		useAWS(t, local, testAccount, adaSignIn)
 

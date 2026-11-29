@@ -98,7 +98,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 		if err != nil {
 			return nil, false, err
 		}
-		unresumable, claimedBy, err := Unresumable(ctx, e.store, tx, root)
+		unresumable, claimedBy, err := Unresumable(ctx, e.store, tx, project, root)
 		if err != nil {
 			return nil, false, err
 		}
@@ -116,7 +116,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 		decision := decideAwait(view)
 		switch decision.Act {
 		case actEnter:
-			if err := e.enterAwaiting(ctx, tx, root, decision.Waiting, gates, decision.Why); err != nil {
+			if err := e.enterAwaiting(ctx, tx, root, decision.Waiting, decision.Why); err != nil {
 				return nil, false, err
 			}
 			entered = append(entered, root.Key)
@@ -169,13 +169,25 @@ func (e *Engine) answerOpenGates(ctx context.Context, tx pgx.Tx, issues []record
 			return answered, err
 		}
 		if waitGateOpen(e.cfg.Steps, gates, root.Awaiting.Artifact) {
-			version := root.Awaiting.GateVersion
-			if gate := gateOfDocument(gates, root.Awaiting.Artifact); gate != nil {
-				version = gate.LatestVersion
+			version, reviewed := root.Awaiting.GateVersion, 0
+			var step record.DesignStep
+			gate := gateOfDocument(gates, root.Awaiting.Artifact)
+			if gate != nil {
+				version, step = gate.LatestVersion, gate.Step
+			} else {
+				// A wait on a question names no document: the step its resume speaks of says
+				// whether an ancestor's approval opened it (approvalDetail).
+				gate = gateOf(gates, stepInQuestion(e.cfg.Steps, gates))
+			}
+			// A step an ancestor's approval opened records no version reviewed: no person approved
+			// the root's version, and the resume asks no person's word of it (answeredDecision).
+			if gate == nil || !gate.OnBasis() {
+				reviewed = version
 			}
 			e.logOnCommit(ctx, "workflow: the design gate of a root waiting on a person is open, which answers its wait", "issue", root.Key,
 				"version", version, "ask", root.Awaiting.Ask)
-			if err := e.answerWait(ctx, tx, root, record.AnsweredByApproval, fmt.Sprintf("version %d", version)); err != nil {
+			if err := e.answerWait(ctx, tx, root, waitAnswer{by: record.AnsweredByApproval, detail: approvalDetail(version, gate),
+				document: record.AnsweredDocument{Artifact: root.Awaiting.Artifact, Step: step, Version: reviewed}}); err != nil {
 				return answered, err
 			}
 			answered = true
@@ -212,15 +224,66 @@ func (e *Engine) leaveGateOff(ctx context.Context, tx pgx.Tx, root record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: the deployment gates no step, which answers a root's wait on its gate", "issue", root.Key,
 		"version", root.Awaiting.GateVersion)
-	return e.answerWait(ctx, tx, root, record.AnsweredByApproval, fmt.Sprintf("version %d", root.Awaiting.GateVersion)+gateOffAnswer)
+	var step record.DesignStep
+	if gate := gateOfDocument(gates, root.Awaiting.Artifact); gate != nil {
+		step = gate.Step
+	}
+	return e.answerWait(ctx, tx, root, waitAnswer{by: record.AnsweredByApproval,
+		detail:   fmt.Sprintf("version %d", root.Awaiting.GateVersion) + gateOffAnswer,
+		document: record.AnsweredDocument{Artifact: root.Awaiting.Artifact, Step: step}})
 }
 
 // gateOffAnswer ends the detail of a gate wait the empty-list rule answered (leaveGateOff).
 // That answer is recorded, and shown on the API, as AnsweredByApproval: the contract's answeredBy
 // enum, which refuses a value it does not list, has no value of its own for it. But no person
 // approved anything, so the detail tells the resume (resumeTask) never to say so, should the gate
-// be on again by then.
+// be on again by then. This mark, basisOpenedAnswer, basisEndedAfter and basisEndedAnswer are
+// stored in the wait's answered detail (record.Awaiting.AnsweredDetail) and parsed back from it
+// at the resume (resumeTask), which can come after a deploy, so a release that changes the words
+// of any of them must go on reading the words a release before it stored as well.
 const gateOffAnswer = ", answered with the design gate off"
+
+// basisOpenedAnswer marks the detail of a wait answered as an approval where an ancestor's
+// approval opened the step (dispatch://INFRA-3320, R1 and R2), as gateOffAnswer marks the gate-off
+// answer. That answer is recorded, and shown on the API, as AnsweredByApproval: the contract's
+// answeredBy enum has no value of its own for it. No person approved the root's version, so the
+// detail names the ancestor's approval after this mark (approvalDetail), and the resume
+// (resumeTask) names that approval and never a person's approval of the root's document, also
+// where the step has closed again since.
+const basisOpenedAnswer = ", opened on an ancestor's approval: "
+
+// approvalDetail is the detail of a wait that an open step answered as an approval at version:
+// the version and, where gate stands open on an ancestor's approval, the root's version registered
+// and that approval (basisOpenedAnswer, basisApproval). Every answer of a wait by an open step
+// writes it (answerOpenGates, answerRegisteredGate).
+func approvalDetail(version int, gate *record.DesignGate) string {
+	if gate == nil || !gate.OnBasis() {
+		return fmt.Sprintf("version %d", version)
+	}
+	return fmt.Sprintf("version %d", gate.LatestVersion) + basisOpenedAnswer + basisApproval(*gate)
+}
+
+// basisEndedAfter joins, to the detail of a wait already answered, what then ended its step's
+// wait on an ancestor's request (tellPendingEnded): an act on the root's own document can answer
+// the wait and end that step's wait at once, as a person's approval of the root's own document
+// does, and the resume names both (dispatch://INFRA-3320, R1). A newline joins them, since the
+// detail of no act holds one: a review's reason is quoted (changesDetail).
+const basisEndedAfter = "\n" + basisEndedAnswer
+
+// answeredAct is the detail of the act that answered a wait, with what ended a step's wait on an
+// ancestor's request after it (basisEndedAfter) left out. Every reader that compares or prints the
+// act's detail reads this.
+func answeredAct(detail string) string {
+	act, _, _ := strings.Cut(detail, basisEndedAfter)
+	return act
+}
+
+// basisEndsAfter is what ended a step's wait on an ancestor's request after the act that answered
+// the wait, one entry for each end, oldest first; none for a detail that holds none
+// (basisEndedAfter).
+func basisEndsAfter(detail string) []string {
+	return strings.Split(detail, basisEndedAfter)[1:]
+}
 
 // act is what ReconcileAwaiting does with one root.
 type act int
@@ -356,14 +419,16 @@ func decideAwait(v awaitView) awaitDecision {
 // withHuman is what of a root is still with the person: its tree's open questions that wait on
 // the person, the one on the person's turn longest first (the turn's own place, WaitingOnSeq; an
 // open ask no event gave a turn is the person's since it opened, so it sorts first), and whether
-// an approval request of requestOf, the one document a root can wait on now
-// (gateRequestArtifact), is open on the person's turn. An approval request of any other document
-// asks the person for nothing the root waits on.
-func withHuman(asks []record.RootAsk, requestOf string) (questions []record.RootAsk, request bool) {
+// an approval request of gate's document, the one document a root can wait on now
+// (gateRequestArtifact; nil for none), stands open on the person's turn. An approval request of
+// any other document asks the person for nothing the root waits on, and one the gate's approval
+// answered, whichever request that approval landed on, asks them for nothing either
+// (requestStands).
+func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []record.RootAsk, request bool) {
 	for _, ask := range asks {
 		switch {
-		case ask.GateRequestOf(requestOf):
-			request = request || ask.WithHuman()
+		case gate != nil && ask.GateRequestOf(gate.ArtifactID):
+			request = request || ask.WithHuman() && requestStands(*gate, ask)
 		case ask.ByTree && ask.Question() && ask.WithHuman():
 			questions = append(questions, ask)
 		}
@@ -372,6 +437,21 @@ func withHuman(asks []record.RootAsk, requestOf string) (questions []record.Root
 		return cmp.Or(cmp.Compare(a.WaitingOnSeq, b.WaitingOnSeq), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Ask, b.Ask))
 	})
 	return questions, request
+}
+
+// requestStands says whether ask, an approval request of gate's document, still asks the person
+// anything: the mirror's row of it is asked whether the gate's approval followed it
+// (classify.ReviewSuperseded), at the approved version and at the row's newest event of its own
+// standing — its newest open or close (Seq) and its newest turn (WaitingOnSeq). An approval the
+// person gave on a later request of the same version answers it, which is
+// dispatch://INFRA-2964's measured case: two requests for one version, the approval on the second,
+// and the first left open on the mirror. A hand-back or a version that moved the request after the
+// approval is newer than it, so that request stands.
+func requestStands(gate record.DesignGate, ask record.RootAsk) bool {
+	if gate.ApprovedVersion == nil {
+		return true
+	}
+	return !classify.ReviewSuperseded(gate, *gate.ApprovedVersion, record.EventMark{Seq: max(ask.Seq, ask.WaitingOnSeq)})
 }
 
 // gateRequestArtifact is the document whose approval requests a root can wait on: the document of
@@ -434,8 +514,12 @@ func waitGateOpen(steps []record.DesignStep, gates map[record.DesignStep]record.
 // work: a step nobody has registered holds the work and raises no wait of its own, and it does not
 // take the wait away from a registered step after it either.
 func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, since record.EventMark) (record.Awaiting, bool) {
-	standsOn, _ := classify.StandingGate(steps, gates)
-	questions, request := withHuman(asks, standsOn.ArtifactID)
+	standsOn, standing := classify.StandingGate(steps, gates)
+	var requestOf *record.DesignGate
+	if standing {
+		requestOf = &standsOn
+	}
+	questions, request := withHuman(asks, requestOf)
 	switch {
 	case request:
 		return record.Awaiting{GateVersion: standsOn.LatestVersion, Artifact: standsOn.ArtifactID, Since: since}, true
@@ -516,10 +600,9 @@ func answerOfAct(ask record.RootAsk, seq int64, otherwise record.Answer) record.
 // enterAwaiting moves root into awaiting_person on waiting, which keeps the slot the root holds:
 // a root in awaiting_person keeps its row through that wait (record.KeepsSlot), even where it
 // waits on another issue as well (blockers.waitsOf leaves it out). The architect stays live to
-// read the person's answer, and the controller is told (AwaitingPersonNotice), the document of a
-// gate wait named by the step of gates that records it. reason is the decision's, for the log.
-func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting,
-	gates map[record.DesignStep]record.DesignGate, reason string) error {
+// read the person's answer. The controller is told nothing: its skill does nothing for the wait,
+// and the state names it (`phase: awaiting_person`, `waitingOn`) to any reader who asks.
+func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting, reason string) error {
 	// The root's task keeps its place (moveTask): the wait comes before its first step, so the task
 	// has not started, and awaiting_person, like admitted, is a phase of the architect before it.
 	root.Phase, root.Awaiting = phase.AwaitingPerson, &waiting
@@ -536,35 +619,9 @@ func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue
 	if err := e.store.MarkIssueMoved(ctx, tx, root.Key, e.now()); err != nil {
 		return err
 	}
-	var step record.DesignStep
-	if waiting.Artifact != "" {
-		if gate := gateOfDocument(gates, waiting.Artifact); gate != nil {
-			step = gate.Step
-		}
-	}
-	notice, err := record.ControllerNoticeOf(AwaitingPersonNotice(root.Key, waiting, step))
-	if err != nil {
-		return err
-	}
-	if err := e.enqueue(ctx, tx, root.Key, notice); err != nil {
-		return err
-	}
 	e.logOnCommit(ctx, "workflow: root waits on a person and keeps its admission slot", "issue", root.Key, "tree", root.Tree,
 		"reason", reason, "since_seq", waiting.Since.Seq)
 	return nil
-}
-
-// AwaitingPersonNotice is the awaiting-person notice of root, which waits on a person and keeps
-// its admission slot: the ask it waits on (a dispatch:// link), or the document of step whose
-// version waits on a person's review (a dispatch:// link, stepRef) and that version.
-func AwaitingPersonNotice(root string, waiting record.Awaiting, step record.DesignStep) texts.AwaitingPersonRecord {
-	notice := texts.AwaitingPersonRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingPerson, Issue: root}}
-	if waiting.GateVersion != 0 {
-		notice.Document, notice.Version = stepRef(root, step), waiting.GateVersion
-	} else {
-		notice.Ask = itemRef(root, "ask", waiting.Ask)
-	}
-	return notice
 }
 
 // tellInPlace gives the architect of a root it would have released the resume task naming the act
@@ -580,23 +637,37 @@ func (e *Engine) tellInPlace(ctx context.Context, tx pgx.Tx, root record.Issue, 
 }
 
 // ResumeAwaitedRoot gives the architect's live claim a task telling it what answered its wait,
-// how the document of the step in question stands now (gateInQuestion), and what of the root is
+// how the document of the step in question stands now (stepInQuestion), and what of the root is
 // still with the person or waits on it. It is a handout (Store.StartHandout): what the architect
 // handed back before it is answered or listed here, and only a hand-back after it starts the
 // next wait. The members an open gate releases are not started here: each is an issue the cap
 // counts, so each takes its own place in the waiting line and starts at its own slot
 // (record.Waiting's LineFirstPhase), in the same admission pass that resumed this root.
 //
+// The start carries the wait it answers (record.SuperviseRequest.Awaiting) and no text: the task
+// is rendered where it is sent (ResumeAwaitedRootTask, through the daemon's rootTask), from the
+// gate and the asks as the record holds them then, because a person can review the document again
+// between this write and that send, and every send of a held task is that moment again.
+//
 // The resume hands the architect work it was not on, so it raises the architect's phase entry and
-// writes this task as the work of that entry (EnterArchitect), and the start carries the number
-// (record.SuperviseRequest.Entry) as a phase worker's start does. That is what makes a resume
-// survivable: the entry and this task live on the record, so a start row that reaches no claim
-// leaves the architect's claim below that entry, and the entry sweep sends it that entry's work.
-// The raise marks the task as one to send as written (record.PhaseRow.EntryVerbatim), so that work
-// is this text (SendArchitectStart): it names the answer and no kept decision, so nothing it says
-// can have been told by another start. Both callers get it — the promotion of an answered root
-// (admit's record.LineAnswered branch) and tellInPlace, which gives a live architect this task
-// where it stands.
+// writes the task as the work of that entry (EnterArchitect), rendered now by the same rule
+// (ResumeAwaitedRootTask), and the start carries the number (record.SuperviseRequest.Entry) as a
+// phase worker's start does. That is what makes a resume survivable: the entry and its work live
+// on the record, so a start row that reaches no claim leaves the architect's claim below that
+// entry, and the entry sweep sends it that entry's work. The raise keeps on the entry the wait it
+// answers (record.PhaseRow.EntryAwaiting), which is what this start is built from, and the sweep's
+// send builds the same start from it (SendArchitectStart), so that send renders the task at its
+// send as this start's does. The text the entry holds is the record as it stands at this raise,
+// and is never sent again by this release: a person who approves the reviewed version after this
+// raise has answered the changes request it names. It is rendered and written all the same for its
+// one reader, a rollback to the release before this change's entry, 20261125181104: the rollback
+// block in docs/kubernetes.md (contract entry 20261125181104) marks each entry that holds a wait,
+// and that release sends a marked entry's task as written (record.PhaseRow.EntryTask), so the
+// render goes only with that block. The root's own record cannot stand in for the kept wait,
+// since it holds the wait no longer once the root resumes (the promotion clears it, and
+// tellInPlace never writes one). Both callers get it — the promotion of an answered root (admit's
+// record.LineAnswered branch) and tellInPlace, which gives a live architect this task where it
+// stands.
 //
 // The resume starts the root's architect, which is a movement of the issue
 // (record.Store.MarkIssueMoved, the rule in dispatchIssue). It is marked here rather than at
@@ -614,97 +685,126 @@ func (e *Engine) tellInPlace(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // and that rule run in the one admission pass (admit's ReconcileAwaiting and tellStalledTrees),
 // so the pass that resumes the root is itself a pass that could tell it stopped.
 func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting) error {
-	gates, err := e.store.GatesOf(ctx, tx, root.Key)
-	if err != nil {
-		return err
-	}
-	step, gate := gateInQuestion(e.cfg.Steps, gates)
-	asks, err := e.store.RootAsks(ctx, tx, []string{root.Key})
-	if err != nil {
-		return err
-	}
 	if err := e.store.StartHandout(ctx, tx, root.Key); err != nil {
 		return err
 	}
-	task := resumeTask(root.Key, waiting, step, gate, gateDocuments(gates), asks[root.Key], e.armed())
-	entry, err := e.EnterArchitect(ctx, tx, root, task, true)
+	// The text is for the release a rollback returns to, which sends it as written; this release
+	// renders the entry's task again at each send (record.PhaseRow.EntryTask says why it stays).
+	task, err := ResumeAwaitedRootTask(ctx, tx, e.store, root.Key, waiting, e.cfg.Steps)
+	if err != nil {
+		return err
+	}
+	entry, err := e.EnterArchitect(ctx, tx, root, task, &waiting)
 	if err != nil {
 		return err
 	}
 	if err := e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
-		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Task: task, Entry: entry,
+		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Awaiting: &waiting, Entry: entry,
 	}); err != nil {
 		return err
 	}
 	return e.store.MarkIssueMoved(ctx, tx, root.Key, e.now())
 }
 
-// gateInQuestion is the step a resume speaks of and the row that step holds (resumeTask): the
-// step the person was asked about (classify.StandingGate), which is the one the resume answers
-// for; else the first required step that is not open, which nobody has registered and whose
-// document the architect has still to register; and when every required step is open the first
-// required step, whose version the resume says the work runs at. The required steps are the
-// ones the tree is gated on (classify.TreeSteps), as in the two rules it reads. The row is nil
-// for the unregistered step, as a root nobody has registered a gate for holds none.
-func gateInQuestion(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignStep, *record.DesignGate) {
+// ResumeAwaitedRootTask is the resume task of root key's architect for the wait waiting it
+// answers, as tx reads the record now: the root's gates, from which the step in question is taken
+// (stepInQuestion) under steps, the design-gate steps the deployment gates (none is the gate off),
+// and the root's ask mirror rows. The daemon's rootTask renders it at each send of the task
+// ResumeAwaitedRoot queued, and ResumeAwaitedRoot renders it once for the entry it raises; the
+// reads are here so that every caller reads the rows the same way.
+func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep) (string, error) {
+	gates, err := store.GatesOf(ctx, tx, key)
+	if err != nil {
+		return "", err
+	}
+	asks, err := store.RootAsks(ctx, tx, []string{key})
+	if err != nil {
+		return "", err
+	}
+	return resumeTask(key, waiting, stepInQuestion(steps, gates), gates, asks[key], len(steps) > 0), nil
+}
+
+// stepInQuestion is the step a resume speaks of (resumeTask): the step the person was asked about
+// (classify.StandingGate), which is the one the resume answers for; else the first required step
+// that is not open, which nobody has registered and whose document the architect has still to
+// register; and when every required step is open the first required step, whose version the
+// resume says the work runs at. The required steps are the ones the tree's work waits on
+// (record.TreeGate.Required), as in the two rules it reads. It need not be the step whose document
+// the review that answered the wait was of, which resumeTask reads from the wait itself.
+func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) record.DesignStep {
 	if gate, standing := classify.StandingGate(steps, gates); standing {
-		return gate.Step, &gate
+		return gate.Step
 	}
-	step, _, closed := classify.FirstClosedStep(steps, gates)
-	if !closed {
-		step = classify.RequiredSteps(classify.TreeSteps(steps, gates))[0]
+	if step, _, closed := classify.FirstClosedStep(steps, gates); closed {
+		return step
 	}
-	gate, ok := gates[step]
-	if !ok {
-		return step, nil
-	}
-	return step, &gate
+	return record.TreeGate{Steps: steps, Rows: gates}.Required()[0]
 }
 
 // RootResume is the task an answered root's architect resumes with, as the record of its kind.
 //
 // The act that answered its wait (Awaiting.AnsweredBy, texts.ActApproved and the others) and that
 // act's own detail (Awaiting.AnsweredDetail, recorded when the wait was answered, so a later act of
-// the same kind does not rename it): the ask it was on as a dispatch:// link, or the document of
-// step as one (stepRef) with the version the act was about; the closer of an ask nobody will
-// answer (AnsweredByClosed); and the person who acted and when, with their words in a block of
-// their own, as the act's Dispatch event carried them and the ask's mirror row keeps them
+// the same kind does not rename it, with what ended a step's wait on an ancestor's request after
+// it left out, answeredAct): the ask it was on as a dispatch:// link, or the document that act was
+// of (answeredStep: a person's review, or a newer version, of a document that need not be step's,
+// named as ActDocument where it is not) with the version the act was about; the closer of an ask
+// nobody will answer (AnsweredByClosed); and the person who acted and when, with their words in a
+// block of their own, as the act's Dispatch event carried them and the ask's mirror row keeps them
 // (record.RootAsk.PersonAnswerWords and PersonWords): an answer with the options it chose, a reply,
 // the reason of a changes request (read from the act's detail, with the person and the time the
-// gate records the request with, changesWords), a resolution's reason, and a
-// decline's note beside the sentences Dispatch wrote for the asking agent. The words are cut to
-// texts.OneAct with the count of the rest, or with the mark that more follows where the event did
-// not carry all of them (texts.Carry); where the resume carries the words of two acts, the act's
-// and a later changes request's reason, each is cut to texts.EachOfSeveral (eachOfSeveral).
-// gateArtifacts are the documents the root's gates are registered on, whose approval requests are
-// answered by a review rather than by a person's act on the ask (record.RootAsk.PersonActSeq),
-// which says which act's words those are.
+// gate records the request with, changesWords), a resolution's reason, and a decline's note beside
+// the sentences Dispatch wrote for the asking agent. The words are cut to texts.OneAct with the
+// count of the rest, or with the mark that more follows where the event did not carry all of them
+// (texts.Carry); where the resume carries the words of two acts, the act's and a later changes
+// request's reason, each is cut to texts.EachOfSeveral (eachOfSeveral). The documents the root's
+// gates are registered on (gateDocuments) have approval requests that are answered by a review
+// rather than by a person's act on the ask (record.RootAsk.PersonActSeq), which says which act's
+// words those are.
+//
+// A person's review that answered is asked whether it is still their word (SupersedingApproval,
+// of the gate of the step whose document it was of): an approval that a later approval replaced,
+// that a later changes request cleared, or whose step holds another document now stands no longer
+// (ApprovalEnded, with the later approval's version, LaterApproval, or the document now
+// registered, OtherDocument); one that stands below a newer version, while the gate is closed,
+// stands (ApprovalStands); a changes request a later approval superseded names that approval
+// (LaterApproval), and one of a document its step no longer holds names the document registered
+// since (OtherDocument).
+//
+// A step on an ancestor's approval (dispatch://INFRA-3320, R1 and R2) is never said to be approved
+// by a person. A wait an ancestor's approval answered (basisOpenedAnswer) names that approval
+// (Basis opened, with the ancestor's document and the version a person approved of it), a step
+// that stands open on such an approval at the resume names it (Basis standing), and a step that
+// still waits on an ancestor's open approval request names that request (Basis pending, with its
+// ask). A wait that the end of such a wait answered (basisEndedAnswer) is answered by that end
+// (texts.ActBasisEnded), and not by a person's changes request on the root's document, and each
+// end is carried as the daemon recorded it (BasisEnded): the one that answered first, then each
+// that came after the act that answered (basisEndedAfter).
 //
 // How the document of step stands at the resume, read from that step's gate now, so an approval
 // a newer version superseded, or a gate closed again since, is said as it is: the document (stepRef)
-// wherever the step has a gate, whatever the act, as main named it in each sentence of the gate
-// ("Your <doc> is not approved at version N", "the approval request for <doc> version N", "When the
-// <doc> is ready"), its latest version, whether the gate is open and whether it is armed. A step
-// with no gate row (gateInQuestion's nil, a question asked before any step was registered, or the
-// step after the one whose approval answered the wait) names no gate state, as main's resume wrote
-// no gate sentence for it (`case gate == nil`), but on an approval, which names whether the design
-// gate is armed all the same: that is what says whether a person approved, as main said it from
-// armed alone ("Your %s %s on %s was approved." or "The design gate on %s is off, so no approval
-// of your %s %s is asked for."). An open gate keeps texts.DesignApprovedWake word for word, since
+// wherever the step has a gate, whatever the act, its latest version, whether the gate is open and
+// whether it is armed. A step with no gate row (a question asked before any step was registered,
+// or the step after the one whose approval answered the wait) names no gate state (GateOpen is
+// nil), but on an approval it names whether the design gate is armed all the same: that is what
+// says whether a person approved. An open gate keeps texts.DesignApprovedWake word for word, since
 // the daemon sends no design-approved notice to a root waiting on a person (applyArtifact,
-// gateRegistered), so this resume is that root's design-approved wake. A wait the gates.design:
-// off rule answered (gateOffAnswer) says so (GateOffAtAnswer), so it is never read as a person's
+// gateRegistered), so this resume is that root's design-approved wake. A wait the gates.design: off
+// rule answered (gateOffAnswer) says so (GateOffAtAnswer), so it is never read as a person's
 // approval. A changes request the gate records as told after the wait began that did not answer
-// it, which no notice told (tellChangesOnce), is named with its version, the document of step it
-// was made on and its reason in a block of its own.
+// it, which no notice told (tellChangesOnce) and no later approval superseded, is named with its
+// version, the document of step it was made on and its reason in a block of its own.
 //
 // What is still with the person (withHuman): the asks as dispatch:// links, and the version whose
 // approval request is with them. What waits on the architect: the asks on its turn, a tree
 // question or the closed gate's approval request, and whether that request's thread is open. The
-// steps for each are the root architect's prompt's (roles/architect-root.md).
-func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gate *record.DesignGate, gateArtifacts []string,
+// steps for each are the root architect's prompt's (roles/architect-root.md). gates are the root's
+// rows by step, and step the step in question (stepInQuestion).
+func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,
 	asks []record.RootAsk, armed bool,
 ) texts.RootResumeRecord {
+	gate := gateOf(gates, step)
+	gateArtifacts := gateDocuments(gates)
 	gateOpen := gate != nil && classify.DesignGateOpen(*gate)
 	gateClosed := gate != nil && !gateOpen
 	task := texts.RootResumeRecord{TaskHead: texts.TaskHead{Kind: texts.RootResume, Issue: key}}
@@ -712,53 +812,124 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 		task.Document, task.DocumentVersion = stepRef(key, step), gate.LatestVersion
 		task.GateOpen, task.GateArmed = &gateOpen, &armed
 	}
+	answer := answeredAct(waiting.AnsweredDetail)
+	detail, gateOff := strings.CutSuffix(answer, gateOffAnswer)
+	gateOff = gateOff && waiting.AnsweredBy == record.AnsweredByApproval
+	detail, openedBy, openedOnBasis := strings.Cut(detail, basisOpenedAnswer)
+	openedOnBasis = openedOnBasis && waiting.AnsweredBy == record.AnsweredByApproval
+	basisEnded, endedByBasis := strings.CutPrefix(answer, basisEndedAnswer)
+	endedByBasis = endedByBasis && waiting.AnsweredBy == record.AnsweredByChanges
+	// The act that answered the wait is named by the document it was of, and a person's review
+	// among them is asked of the gate of that document's step (answeredStep).
+	act, actGate := answeredStep(waiting, step, gates)
+	actRef := ""
+	if act != step {
+		actRef = stepRef(key, act)
+	}
+	// superseded is the predicate's answer for the person's review that answered the wait, an
+	// approval or a changes request, nil while it stands and for every other answer
+	// (SupersedingApproval, answeredDecision). It is asked once, of the gate of the step whose
+	// document the review was of alone (answeredStep), so an approval of a document registered on
+	// the step since answers nothing of a changes request; armed says a person approves that step
+	// (record.TakesStep), since the review answered a wait on that step's document or on a question
+	// of a tree gated on it. An opening on an ancestor's approval and the end of a step's wait on an
+	// ancestor's request are no person's review of the root's document, so neither is asked as one.
+	// approved says a person's approval answered the wait.
+	superseded := SupersedingApproval(actGate, armed, answeredDecision(act, waiting, actGate, gateOff || openedOnBasis || endedByBasis))
+	approved := waiting.AnsweredBy == record.AnsweredByApproval && armed && !gateOff && !openedOnBasis
 	switch waiting.AnsweredBy {
 	case record.AnsweredByApproval:
-		detail, gateOff := strings.CutSuffix(waiting.AnsweredDetail, gateOffAnswer)
-		task.Act, task.Document, task.GateOffAtAnswer = texts.ActApproved, stepRef(key, step), gateOff
+		task.Act, task.Document, task.ActDocument, task.GateOffAtAnswer = texts.ActApproved, stepRef(key, step), actRef, gateOff
 		task.Version, _ = detailVersion(detail)
 		task.GateArmed = &armed
+		switch {
+		case armed && openedOnBasis:
+			task.Basis = texts.BasisOpened
+			task.BasisVersion, task.BasisDocument = basisOfDetail(openedBy)
+		case approved:
+			approvalEnded(&task, superseded, waiting, actGate)
+		}
 	case record.AnsweredByChanges:
-		task.Act, task.Document = texts.ActChangesRequested, stepRef(key, step)
-		version, reason := changesOfDetail(waiting.AnsweredDetail)
+		if endedByBasis {
+			task.Act, task.BasisEnded = texts.ActBasisEnded, []string{basisEnded}
+			break
+		}
+		task.Act, task.Document, task.ActDocument = texts.ActChangesRequested, stepRef(key, step), actRef
+		// A review the gate's own approval followed is not named: the person's word is that
+		// approval, whose version the record names (Supersession.By: only a person's approval
+		// replaces a changes request), so the review asks for no revision now.
+		if superseded != nil {
+			task.LaterApproval = superseded.By.Version
+			break
+		}
+		version, reason := changesOfDetail(answer)
 		task.Version = version
-		words := changesWords(version, reason, gate, gateArtifactOf(gate), asks)
+		words := changesWords(version, reason, actGate, gateArtifactOf(actGate), asks)
 		task.By, task.At, words.By, words.At = words.By, words.At, "", time.Time{}
 		task.Reason = &words
+		other, replaced := documentReplaced(waiting, actGate)
+		if replaced {
+			task.OtherDocument = other
+		}
+		// An ancestor's approval that opened the step the review was of after the review: it asks
+		// for no revision now, whichever step the resume is of (Basis standing names the step in
+		// question's own).
+		task.ActOnBasis = armed && !replaced && actGate != nil && actGate.OnBasis()
 	case record.AnsweredByVersion:
-		task.Act, task.Document = texts.ActVersion, stepRef(key, step)
-		task.Version, _ = detailVersion(waiting.AnsweredDetail)
+		task.Act, task.Document, task.ActDocument = texts.ActVersion, stepRef(key, step), actRef
+		task.Version, _ = detailVersion(answer)
 	case record.AnsweredByRetraction:
 		task.Act, task.Ask = texts.ActRetracted, itemRef(key, "ask", waiting.Ask)
 	case record.AnsweredByClosed:
-		task.Act, task.Ask, task.ClosedBy = texts.ActClosed, itemRef(key, "ask", waiting.Ask), waiting.AnsweredDetail
+		task.Act, task.Ask, task.ClosedBy = texts.ActClosed, itemRef(key, "ask", waiting.Ask), answer
 	case record.AnsweredByAsk:
 		task.Act, task.Ask = texts.ActAsk, itemRef(key, "ask", waiting.Ask)
 		carryAct(&task, askRow(asks, waiting.Ask), gateArtifacts)
 	case record.AnsweredByReply:
-		task.Act, task.Ask = texts.ActReply, itemRef(key, "ask", waiting.AnsweredDetail)
-		carryAct(&task, askRow(asks, waiting.AnsweredDetail), gateArtifacts)
+		task.Act, task.Ask = texts.ActReply, itemRef(key, "ask", answer)
+		carryAct(&task, askRow(asks, answer), gateArtifacts)
 	case record.AnsweredByTurn:
-		task.Act, task.Ask = texts.ActTurn, itemRef(key, "ask", waiting.AnsweredDetail)
+		task.Act, task.Ask = texts.ActTurn, itemRef(key, "ask", answer)
 	case record.AnsweredByDecline:
-		task.Act, task.Ask = texts.ActDeclined, itemRef(key, "ask", waiting.AnsweredDetail)
-		carryDecline(&task, askRow(asks, waiting.AnsweredDetail))
+		task.Act, task.Ask = texts.ActDeclined, itemRef(key, "ask", answer)
+		carryDecline(&task, askRow(asks, answer))
 	default:
 		task.Act = cmp.Or(string(waiting.AnsweredBy), texts.ActActed)
 	}
+	task.BasisEnded = append(task.BasisEnded, basisEndsAfter(waiting.AnsweredDetail)...)
+	switch {
+	case gate == nil || !armed:
+	case gate.OnBasis() && gateOpen:
+		// An opening on the approval the step still stands on is named by the act (Basis opened);
+		// a step that stands open on another, or that the act did not open, names its own.
+		if !openedOnBasis || openedBy != basisApproval(*gate) {
+			task.Basis = texts.BasisStanding
+		}
+		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version
+	case gateOpen:
+	case gate.PendingOnBasis():
+		task.Basis, task.BasisAsk = texts.BasisPending, itemRef(gate.Basis.Issue, "ask", gate.Basis.Pending.Ask)
+		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version
+	case approved && superseded == nil && act == step && gate.ApprovedVersion != nil:
+		// The approval that answered still stands, and the gate is closed: a newer version of the
+		// document, which no person has approved, closed it. An approval of another step's
+		// document says nothing of this gate.
+		task.ApprovalStands = true
+	}
 	if gate != nil && gate.ToldChangesVersion != nil && !(waiting.Since.Seq > 0 && gate.ToldChangesMark.Seq == 0) &&
-		gate.ToldChangesMark.After(waiting.Since) {
+		gate.ToldChangesMark.After(waiting.Since) && SupersedingApproval(gate, armed, Decision{Kind: record.DecisionDesignChangesRequested,
+		Step: step, Version: *gate.ToldChangesVersion, Mark: gate.ToldChangesMark}) == nil {
 		detail := changesDetail(*gate.ToldChangesVersion, gate.ToldChangesReason)
-		if waiting.AnsweredBy != record.AnsweredByChanges || waiting.AnsweredDetail != detail {
+		if waiting.AnsweredBy != record.AnsweredByChanges || act != step || answer != detail {
 			task.LaterChangesVersion = *gate.ToldChangesVersion
 			later := changesWords(*gate.ToldChangesVersion, gate.ToldChangesReason, gate, gateArtifactOf(gate), asks)
 			task.LaterReason = &later
 		}
 	}
 	eachOfSeveral(task.Answer, task.Reply, task.Reason, task.Note, task.LaterReason)
-	requestOf := ""
-	if gate != nil {
-		requestOf = gateRequestOf(*gate, armed)
+	var requestOf *record.DesignGate
+	if gate != nil && gateRequestOf(*gate, armed) != "" {
+		requestOf = gate
 	}
 	questions, request := withHuman(asks, requestOf)
 	if request {
@@ -768,7 +939,9 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 		task.WithPerson = append(task.WithPerson, itemRef(key, "ask", ask.Ask))
 	}
 	for _, ask := range asks {
-		isRequest := ask.GateRequestOf(gateArtifactOf(gate))
+		// A request the gate's approval answered, on whichever request it landed, asks nothing of
+		// anyone (requestStands), so it is neither the request's open thread nor one waiting on you.
+		isRequest := gate != nil && ask.GateRequestOf(gate.ArtifactID) && requestStands(*gate, ask)
 		if isRequest && ask.Open {
 			task.RequestOpen = true
 		}
@@ -780,10 +953,10 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 }
 
 // resumeTask is RootResume's record as the root's architect reads it.
-func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gate *record.DesignGate, gateArtifacts []string,
+func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,
 	asks []record.RootAsk, armed bool,
 ) string {
-	return taskText(RootResume(key, waiting, step, gate, gateArtifacts, asks, armed))
+	return taskText(RootResume(key, waiting, step, gates, asks, armed))
 }
 
 // detailVersion reads the version an answer's detail names ("version <n>", the start of every
@@ -944,6 +1117,142 @@ func utc(t time.Time) time.Time {
 		return t
 	}
 	return t.UTC()
+}
+
+// answeredDecision is the act that answered waiting as the resume asks SupersedingApproval about
+// it, once for every answer: its kind is the person's review the answer names (AnsweredBy), an
+// approval or a changes request, and none for every other answer and for an answer that is no
+// person's review of the root's document (noReview): an approval the gates.design: off rule gave
+// (gateOffAnswer), an opening on an ancestor's approval (basisOpenedAnswer) and the end of a step's
+// wait on an ancestor's request (basisEndedAnswer), so the predicate answers nil for each. The
+// review is of step's document, the document it was of (answeredDocument; "" for
+// an answer an earlier release wrote of a wait on a question, which is asked of the document the
+// gate holds), so, for a changes request, an approval of a document registered on the step since
+// answers nothing of it, as every other sender asks, and an approval of a document the step no
+// longer holds no longer stands; and at the version the answer recorded beside its detail
+// (record.AnsweredDocument.Version; 0 for an answer a daemon of an earlier release wrote, which is
+// then asked at the version the gate holds approved, as a sender that knows no version asks).
+//
+// An approval is asked at no mark: a person who approves the same version again gives the same
+// word again. A changes request is asked at a mark of its own. The wait records no mark of the
+// review itself, and the gate's told record of it goes once an approval follows, so it is asked at
+// the wait's start: the review answered the wait, so Dispatch recorded it after that start, and an
+// approval of its version the gate still holds after that start came after the review, since the
+// review applied to the gate clears the approval it held then (classify.ApplyDesignGateEvent). A
+// wait whose start has no mark — one recorded before waits were placed — is asked at the gate's
+// approval itself, for the same reason.
+func answeredDecision(step record.DesignStep, waiting record.Awaiting, gate *record.DesignGate, noReview bool) Decision {
+	decision := Decision{Step: step, Artifact: answeredDocument(waiting)}
+	if waiting.AnsweredDocument != nil {
+		decision.Version = waiting.AnsweredDocument.Version
+	}
+	if noReview {
+		return decision
+	}
+	switch waiting.AnsweredBy {
+	case record.AnsweredByApproval:
+		decision.Kind = record.DecisionDesignApproved
+	case record.AnsweredByChanges:
+		decision.Kind, decision.Mark = record.DecisionDesignChangesRequested, waiting.Since
+		if decision.Mark == (record.EventMark{}) && gate != nil {
+			decision.Mark = gate.ApprovedMark
+		}
+	}
+	return decision
+}
+
+// approvalEnded puts into task what took the place of the approval that answered waiting, where
+// the predicate holds that approval no longer the person's word (replaced, SupersedingApproval
+// asked of actGate; nil while it stands, which puts nothing). Where the step holds another
+// document now (documentReplaced), the architect registered that one since, which starts a fresh
+// row (gateRegistered): no review took the approval away, and an approval actGate holds is of
+// that other document, so the task names the document and no review. Otherwise a changes request
+// is named only where actGate still holds the document approved: there the gate's approval in its
+// place (Supersession.By) replaced it, and with none, a later changes request cleared it
+// (classify.ApplyDesignGateEvent).
+func approvalEnded(task *texts.RootResumeRecord, replaced *Supersession, waiting record.Awaiting, actGate *record.DesignGate) {
+	switch other, ok := documentReplaced(waiting, actGate); {
+	case replaced == nil:
+	case ok:
+		task.ApprovalEnded, task.OtherDocument = texts.ApprovalEndedOtherDocument, other
+	case replaced.By != nil:
+		task.ApprovalEnded, task.LaterApproval = texts.ApprovalEndedLaterApproval, replaced.By.Version
+	default:
+		task.ApprovalEnded = texts.ApprovalEndedLaterChanges
+	}
+}
+
+// basisOfDetail reads the ancestor's approval that the detail of a wait an ancestor's approval
+// answered names after basisOpenedAnswer, as basisApproval wrote it ("a person approved version
+// <n> of the <document> of <issue> (<link>)"): the version a person approved and the ancestor's
+// document as a dispatch:// link; 0 and "" for what it does not name.
+func basisOfDetail(approval string) (int, string) {
+	rest, ok := strings.CutPrefix(approval, basisApprovalPrefix)
+	if !ok {
+		return 0, ""
+	}
+	number, rest, _ := strings.Cut(rest, " ")
+	version, err := strconv.Atoi(number)
+	if err != nil {
+		return 0, ""
+	}
+	open := strings.LastIndex(rest, " (")
+	if open < 0 || !strings.HasSuffix(rest, ")") {
+		return version, ""
+	}
+	return version, rest[open+2 : len(rest)-1]
+}
+
+// documentReplaced is the document actGate holds in place of the one the review that answered
+// waiting was of (answeredDocument), and true; false where actGate holds that document or is nil,
+// and where the answer names no document (an answer an earlier release wrote of a wait on a
+// question, which is asked of the document the gate holds). actGate is the row of the step the
+// answer recorded (answeredStep), so a document other than the one reviewed there is one the
+// architect registered on that step since, which started a fresh row (gateRegistered).
+func documentReplaced(waiting record.Awaiting, actGate *record.DesignGate) (string, bool) {
+	document := answeredDocument(waiting)
+	if actGate == nil || document == "" || actGate.ArtifactID == document {
+		return "", false
+	}
+	return actGate.ArtifactID, true
+}
+
+// answeredStep is the step whose document the act that answered waiting was of — a person's
+// review, or a newer version — and the row gates hold for it now. Under a deployment that gates
+// more than one step that need not be step, the step in question (stepInQuestion): an approval
+// that opens the last closed step leaves the resume speaking of the first required step, a
+// registration of another step's document moves a gate wait to that document while the step in
+// question stays closed, a review of either document answers a wait on a question, and a review
+// of the other document after the answer moves the step in question. It is the step the answer
+// recorded (record.AnsweredDocument.Step), first: the row that held the document then is the
+// only one that knew it, since a registration of another document on that step afterwards leaves
+// no row holding it, and the step still says where the person's review was given. An answer an
+// earlier release wrote records no step, and is read as of the step of the row that holds its
+// document (answeredDocument), and where it names none (a wait on a question) or no row holds it,
+// as of step.
+func answeredStep(waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignStep, *record.DesignGate) {
+	if answered := waiting.AnsweredDocument; answered != nil && answered.Step != "" {
+		return answered.Step, gateOf(gates, answered.Step)
+	}
+	if document := answeredDocument(waiting); document != "" {
+		if gate := gateOfDocument(gates, document); gate != nil {
+			return gate.Step, gate
+		}
+	}
+	return step, gateOf(gates, step)
+}
+
+// answeredDocument is the document the act that answered waiting was of: the one the answer
+// recorded (record.AnsweredDocument.Artifact), and for an answer an earlier release wrote, which
+// records none, the one the wait records (record.Awaiting.Artifact), which a review or a newer
+// version that answers a wait on a document is always of (answerAwaitedGate, answerOpenGates; a
+// registration of another document moves the wait to it first, answerRegisteredGate). It is ""
+// for such an answer of a wait on a question.
+func answeredDocument(waiting record.Awaiting) string {
+	if answered := waiting.AnsweredDocument; answered != nil && answered.Artifact != "" {
+		return answered.Artifact
+	}
+	return waiting.Artifact
 }
 
 // askRow is the mirror row of ask among asks, nil where the record holds none.

@@ -28,6 +28,7 @@ import (
 // The first case, the row this release writes for the same move (it names `to: accepting`), is the
 // control: it wakes the architect at the head, where the rows main wrote do not.
 func TestAPhaseFinishedRowAnEarlierReleaseQueuedForAMoveIntoAcceptingWakesTheArchitect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		notice record.Notice

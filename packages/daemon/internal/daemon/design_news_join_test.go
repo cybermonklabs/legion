@@ -18,6 +18,7 @@ import (
 // block's tag stands in the task on its own opening and closing lines alone, the start's record
 // goes as it was, and the news names the heading and the id its blocks held.
 func TestANewsRecordAfterAStartsRecordTakesTagsTheStartsWordsDoNotHold(t *testing.T) {
+	t.Parallel()
 	r := newNewsRig(t)
 	start, err := texts.Render(texts.PhaseAssignmentRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment, Issue: newsRoot},
 		Title: newsRoot, Phase: "implementing", MovedBackFrom: "testing",

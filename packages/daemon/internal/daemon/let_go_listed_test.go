@@ -12,6 +12,7 @@ import (
 // status left out. Each child of a let-go notice says whether the listing holds it: here one child
 // the listing shows in backlog, and one it no longer holds, which the notice names with no status.
 func TestALetGoNoticeSaysWhetherTheListingHoldsEachChild(t *testing.T) {
+	t.Parallel()
 	const tree, shown, gone = "LEGION-988", "LEGION-989", "LEGION-990"
 	ctx := context.Background()
 	w, client, _, _ := preparationRig(t, &installations{})
@@ -22,7 +23,7 @@ func TestALetGoNoticeSaysWhetherTheListingHoldsEachChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(treeNotices(t, w, tree))
-	dropped := []letGo{{repo: strangerRepo, why: letGoNoTodo, waits: map[string]releaseWait{
+	dropped := []letGo{{repo: strangerRepo, waits: map[string]releaseWait{
 		shown: {tree: tree, parent: tree}, gone: {tree: tree, parent: tree}}}}
 	if err := w.tellLetGoWaits(ctx, dropped, listing); err != nil {
 		t.Fatalf("tell the let-go waits: %v", err)

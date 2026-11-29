@@ -75,10 +75,11 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
 // every path that finds one follows: the workflow's answer, resolution or reply on an ask of a tree
 // nobody runs (workflow's ask_mirror.go), the outbox's spec decision whose notice no architect
-// took (the daemon's parkDecision), and the workflow's person's approval of a parked root that a
-// later change of its status kept from queuing the root (RelayRefusedHandover). issue is where in
-// Dispatch the decision was made, root its tree's root, and nobodyHears says the caller found
-// nobody inside the tree to hear it. The rules, in order:
+// took (the daemon's parkDecision), and the workflow's person's approval of the primary document
+// of a root that Legion is not running, which a later change of the root's status kept from
+// queuing the root (RelayRefusedHandover). issue is where in Dispatch the decision was made, root
+// its tree's root, and nobodyHears says the caller found nobody inside the tree to hear it. The
+// rules, in order:
 //
 //   - A root that waits for its slot (WaitsForSlot) keeps a person's decision for the start its
 //     admission will queue, and the controller is told nothing: the tree already runs again.
@@ -96,7 +97,18 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 //     (workflow.HandOverKept), so it is never left unclaimed while its tree has an architect to
 //     tell. The root is read for the two answers that are the root's own: whether it waits for its
 //     slot, and the one parked-decision controller notice that names it, the decision, where in
-//     Dispatch, who made it, and a spec decision's version and a changes request's reason.
+//     Dispatch, who made it, and what spec says of it.
+//
+// spec is the notice that reported a spec decision (the daemon's parkDecision passes the one no
+// architect took), and the controller notice carries what it says as it says it: the version, and
+// Dispatch's mark of the review with the document reviewed (Notice.Review, Notice.Artifact),
+// which no record of the list declares and which the controller notice carries beside the
+// record's fields. A changes request's reason is the person's words the decision carries
+// (KeptDecisionNoticeOf). A decision no notice reported, an ask's, passes the zero Notice. The
+// mark is the notice's own and never the time the decision is kept at, which is the daemon's clock
+// where the notice gave none (ParkedDecision.At), because the publish of a relayed changes request
+// asks again whether the person's approval followed it (the daemon's controllerNotice), and asks
+// it of that mark and that document.
 //
 // The kept row carries the person's words of the decision (ParkedDecision.Words), since a start
 // task names them and its send-time rewrite reads them back from the row. The caller gives them:
@@ -109,36 +121,40 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // Every write is in the caller's transaction, which the caller keys so that a replay writes none of
 // them again.
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, version int, steps []DesignStep) (RelayOutcome, error) {
-	return relayParkedDecision(ctx, tx, store, issue, root, nobodyHears, decision, ParkedDecisionNoticeOf(issue, root.Key, decision, version), steps)
+	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
+	return relayParkedDecision(ctx, tx, store, issue, root, nobodyHears, decision,
+		KeptDecisionNoticeOf(issue, root.Key, decision, spec.Version), spec.Review, spec.Artifact, steps)
 }
 
-// HandoverRefusal is why a person's approval of a parked root's primary document queued nothing
-// as their handover of the root (workflow's refuseHandover): the root's status changed after the
-// approval. ApprovalSeq is the Dispatch event of the approval, StatusChangedSeq the first later
-// event of the root's Dispatch event log that changed its status (intake.DispatchArtifact's
-// StatusChangedSeq), and Status the status Dispatch showed the root at when the daemon read the
-// approval, after that change.
+// HandoverRefusal is why a person's approval of the primary document of a root that Legion is not
+// running queued nothing as their handover of the root (workflow's refuseHandover): the root's
+// status changed after the approval. ApprovalSeq is the Dispatch event of the approval,
+// StatusChangedSeq the first later event of the root's Dispatch event log that changed its status
+// (intake.DispatchArtifact's StatusChangedSeq), and Status the status Dispatch showed the root at
+// when the daemon read the approval, after that change.
 type HandoverRefusal struct {
 	ApprovalSeq      int64
 	StatusChangedSeq int64
 	Status           string
 }
 
-// RelayRefusedHandover is RelayParkedDecision of a person's approval of the parked root's primary
-// document that a later change of the root's status kept from queuing the root as their handover
-// (refusal): nobody in the parked tree hears it, so the approval is kept for the root's next
-// architect start, and the parked-decision notice the controller is sent names why it queued
-// nothing (RefusedHandoverNoticeOf).
+// RelayRefusedHandover is RelayParkedDecision of a person's approval of the primary document of a
+// root that Legion is not running, which a later change of the root's status kept from queuing
+// the root as their handover (refusal): nobody in the tree hears it, so the approval is kept for
+// the root's next architect start, and the parked-decision notice the controller is sent names
+// why it queued nothing (RefusedHandoverNoticeOf). No notice reported the approval, so the
+// controller notice carries no review's mark and no document reviewed.
 func RelayRefusedHandover(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue,
 	decision ParkedDecision, version int, refusal HandoverRefusal, steps []DesignStep) (RelayOutcome, error) {
-	return relayParkedDecision(ctx, tx, store, issue, root, true, decision, RefusedHandoverNoticeOf(issue, root.Key, decision, version, refusal), steps)
+	return relayParkedDecision(ctx, tx, store, issue, root, true, decision,
+		RefusedHandoverNoticeOf(issue, root.Key, decision, version, refusal), EventMark{}, "", steps)
 }
 
 // relayParkedDecision is the rule RelayParkedDecision states, which keeps decision and sends the
-// controller notice, the parked-decision notice its caller built of decision.
+// controller notice, the parked-decision notice its caller built of decision, with review and
+// artifact, the review's mark and the document reviewed of a spec decision a notice reported.
 func relayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, notice texts.ParkedDecisionRecord, steps []DesignStep) (RelayOutcome, error) {
+	decision ParkedDecision, notice texts.KeptDecisionRecord, review EventMark, artifact string, steps []DesignStep) (RelayOutcome, error) {
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
 	if err != nil {
 		return RelayNone, err
@@ -168,6 +184,7 @@ func relayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 	if err != nil {
 		return RelayNone, err
 	}
+	queued.Review, queued.Artifact = review, artifact
 	row, err := NewOutboxRow(issue, queued, decision.At)
 	if err != nil {
 		return RelayNone, err
@@ -178,7 +195,7 @@ func relayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 	return RelaySent, nil
 }
 
-// ParkedDecisionNoticeOf is the parked-decision notice of decision, made on issue of root's tree:
+// KeptDecisionNoticeOf is the parked-decision notice of decision, made on issue of root's tree:
 // what the person did, the tree's root, the decision's reference, who and when (the act's own
 // time where its words carry one, else the time the daemon kept it), a spec decision's version,
 // and the person's words, cut to texts.OneAct (ActWords.Carry) and named in the words object with
@@ -187,8 +204,8 @@ func relayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 // stand-in, with no text and the mark that more follows, are named in the words object with that
 // mark alone, as the kept-decisions task draws them. The reference is where the rest of the words
 // is read.
-func ParkedDecisionNoticeOf(issue, root string, decision ParkedDecision, version int) texts.ParkedDecisionRecord {
-	notice := texts.ParkedDecisionRecord{NoticeHead: texts.NoticeHead{Kind: texts.ParkedDecision, Issue: issue}, Decision: string(decision.Decision),
+func KeptDecisionNoticeOf(issue, root string, decision ParkedDecision, version int) texts.KeptDecisionRecord {
+	notice := texts.KeptDecisionRecord{NoticeHead: texts.NoticeHead{Kind: texts.KeptDecisionNotice, Issue: issue}, Decision: string(decision.Decision),
 		Root: root, Ref: decision.Ref, Actor: decision.Actor, At: decision.At, Version: version}
 	words := decision.Words
 	if words == nil {
@@ -213,13 +230,14 @@ func ParkedDecisionNoticeOf(issue, root string, decision ParkedDecision, version
 	return notice
 }
 
-// RefusedHandoverNoticeOf is the parked-decision notice of decision (ParkedDecisionNoticeOf), a
-// person's approval of issue's primary document, the parked root of its own tree, that refusal
-// kept from queuing the root as their handover: it names the Dispatch event of the approval, the
-// first later event that changed the root's status and the status the root stood at, that the
-// approval queued nothing, and issue as the issue whose todo brings the root back.
-func RefusedHandoverNoticeOf(issue, root string, decision ParkedDecision, version int, refusal HandoverRefusal) texts.ParkedDecisionRecord {
-	notice := ParkedDecisionNoticeOf(issue, root, decision, version)
+// RefusedHandoverNoticeOf is the parked-decision notice of decision (KeptDecisionNoticeOf), a
+// person's approval of issue's primary document, the root of its own tree, which Legion is not
+// running, that refusal kept from queuing the root as their handover: it names the Dispatch event
+// of the approval, the first later event that changed the root's status and the status the root
+// stood at, that the approval queued nothing, and issue as the issue whose todo brings the root
+// back.
+func RefusedHandoverNoticeOf(issue, root string, decision ParkedDecision, version int, refusal HandoverRefusal) texts.KeptDecisionRecord {
+	notice := KeptDecisionNoticeOf(issue, root, decision, version)
 	notice.ApprovalSeq, notice.StatusChangedSeq, notice.Status = refusal.ApprovalSeq, refusal.StatusChangedSeq, refusal.Status
 	notice.NotQueued, notice.SetTodo = true, issue
 	return notice
@@ -250,11 +268,41 @@ type DecisionMark struct {
 	AnswerAt time.Time    `json:"answer_at,omitzero"`
 	More     bool         `json:"more,omitempty"`
 	Rest     int          `json:"rest,omitempty"`
+	// Seq is Dispatch's sequence of the spec decision's review (ParkedDecision.Seq), Artifact the
+	// document reviewed (ParkedDecision.Artifact) and Version its version reviewed
+	// (ParkedDecision.Version), which a send asks the gate with (workflow.SupersedingApproval);
+	// none is part of the row's identity.
+	Seq      int64  `json:"seq,omitempty"`
+	Artifact string `json:"artifact,omitempty"`
+	Version  int    `json:"version,omitempty"`
 }
 
 // Carry is the words of m as a text carries them, bounded to limit (ActWords.Carry).
 func (m DecisionMark) Carry(limit int) texts.Words {
 	return carryWords(m.Answer, m.Rest, limit, m.More)
+}
+
+// KeptForget deletes in tx what a clear of a generation would otherwise leave to be asked of no
+// gate, once it is no longer the person's word: the row of each decision of owed, decisions kept
+// on issues of tree, and each changes request of queued, the ones the outbox holds on the issues
+// the clear covers. The record holds no rule of its own for that: the workflow's forget is the one
+// rule (workflow.ForgetSuperseded, which a start, a ready and a send each run before they name
+// what a tree is owed, and workflow.SupersedingApproval for a queued request, which its delivery
+// asks), and a clear of a generation is handed it (Store.ClearGeneration), because the clear
+// deletes the gates the rule reads.
+type KeptForget func(ctx context.Context, tx pgx.Tx, tree string, owed KeptDecisions,
+	queued []QueuedChanges) error
+
+// QueuedChanges is a person's changes request the outbox still holds, a row a runner has leased
+// included: a design-changes-requested or basis-changes-requested notice for an architect, or the
+// parked-decision controller notice that relays a changes request (Kind, the row's kind, says
+// which). Row is the row's id, Issue the row's issue, whose gates the request is asked of, and
+// Notice the decision the row carries, a relay read as the Notice it is.
+type QueuedChanges struct {
+	Row    int64
+	Kind   OutboxKind
+	Issue  string
+	Notice Notice
 }
 
 // KeptApproval is the approval a root's re-admission kept for its next architect start
@@ -266,9 +314,16 @@ func (m DecisionMark) Carry(limit int) texts.Words {
 // texts.KeptApproval's, with the step a DesignStep here. Document is that document as a
 // dispatch:// link, which the catch-up that names the approval gives (workflow's QueueCatchUp);
 // the store keeps none, since the root and the step name the document.
+//
+// Artifact is the document approved, the gate's own at the keep (DesignGate.ArtifactID), so the
+// kept approval is asked of that document (workflow.KeptDecisionsTask): the new generation can
+// register the step on another document, and an approval of the old one is no approval of it. It
+// is not part of the pair's identity. It is "" for a pair kept before the column was added
+// (readmitted_approvals.artifact), and such a pair is asked of whichever document the gate holds.
 type KeptApproval struct {
 	Step     DesignStep `json:"step,omitempty"`
 	Document string     `json:"document,omitempty"`
+	Artifact string     `json:"artifact,omitempty"`
 	Approved int        `json:"approved,omitempty"`
 	Latest   int        `json:"latest,omitempty"`
 }
@@ -286,8 +341,8 @@ type KeptApproval struct {
 //
 // The approval it names is the kept approval itself (KeptApproval), embedded: encoding/json
 // writes an embedded struct's own fields as fields of this one, so the stored shape is the
-// decisions and the fields of the approval, texts.KeptFacts's shape; a catch-up's adds the
-// approval's document, which nothing else writes.
+// decisions and the fields of the approval beside them, texts.KeptFacts's shape; a catch-up's
+// adds the approval's document, which nothing else writes.
 //
 // A record written before a deployment could gate more than one step carries no step, and the
 // task it is written again from reads it as the spec step, the one step that release gated.
@@ -353,14 +408,15 @@ func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
 	}
 }
 
+// validDecisionKinds is every decision a parked-decision notice may relay, which is what
+// validDecisionKind decides from. It is a list rather than a switch so a test can range over it.
+var validDecisionKinds = []DecisionKind{
+	DecisionDesignApproved, DecisionDesignChangesRequested, DecisionCarriedGateOpened,
+	DecisionAskAnswered, DecisionAskResolved, DecisionAskReply,
+}
+
 func validDecisionKind(kind DecisionKind) bool {
-	switch kind {
-	case DecisionDesignApproved, DecisionDesignChangesRequested, DecisionCarriedGateOpened,
-		DecisionAskAnswered, DecisionAskResolved, DecisionAskReply:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(validDecisionKinds, kind)
 }
 
 // PersonActor says whether actor, as Dispatch names an event's author (`<kind>:<id>`), is a person.

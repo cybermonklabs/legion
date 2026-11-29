@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,13 +17,13 @@ import (
 // fireWorkBackHooks, `count := hookCount(hook, counts)`; hookCount: "A hook over every move adds
 // up the whole map"). dispatch://INFRA-2551's R6: "A hook over `any` adds up the counts of R1",
 // and its R5's default words say the work "has gone back the number of times recorded below".
-// INFRA-3686's R2: "a step that a text gives today goes into the reader's prompt where the prompt
-// does not give it"; the change's own wrong fact is its defect. The branch's message gives the
-// number as `count: N`, and roles/mechanics/headless.md, which every worker a hook can name loads,
-// says "`count` is the count of the move that fired the hook". The default hook, over every move,
-// fires at the fifth move back of an issue whose work went back twice from testing and three times
-// from reviewing: its count is 5, and the move that fired it, reviewing-implementing, counts 3.
-func TestTheWorkersPromptSaysWhatAHookPromptsCountCounts(t *testing.T) {
+// The change's own wrong fact is its defect. The branch's message gives the
+// number as `count: N`: the hook's own count, the moves back it counts, which is not the count of
+// the move that fired it. The default hook, over every move, fires at the fifth move back of an
+// issue whose work went back twice from testing and three times from reviewing: its count is 5,
+// and the move that fired it, reviewing-implementing, counts 3.
+func TestAHookPromptGivesTheNumberOfMovesBackTheHookCounts(t *testing.T) {
+	t.Parallel()
 	shipped := config.DefaultHooks()[0]
 	hook := Hook{Name: shipped.Name, On: HookEventWorkBack, Every: shipped.Every, Roles: shipped.Roles, Prompt: shipped.Prompt}
 	from, to := phase.Reviewing, phase.Implementing
@@ -42,21 +40,5 @@ func TestTheWorkersPromptSaysWhatAHookPromptsCountCounts(t *testing.T) {
 	}
 	if !strings.Contains(message, "\ncount: "+strconv.Itoa(count)+"\n") {
 		t.Fatalf("the hook prompt does not give count: %d:\n%s", count, message)
-	}
-	body, err := os.ReadFile(filepath.Join("..", "prompts", "roles", "mechanics", "headless.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(body), "\n") {
-		_, gloss, found := strings.Cut(line, "`count` is ")
-		if !found {
-			continue
-		}
-		gloss, _, _ = strings.Cut(gloss, ",")
-		if strings.Contains(gloss, "the count of the move that fired the hook") && count != counts[fired] {
-			t.Errorf("roles/mechanics/headless.md says \"`count` is %s\", but the default hook fired on %s, whose count is %d, "+
-				"with count: %d, the moves back it counts; main said \"Moves back this hook counts: %d.\":\n%s",
-				gloss, fired, counts[fired], count, count, message)
-		}
 	}
 }

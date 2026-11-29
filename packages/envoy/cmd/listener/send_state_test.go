@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -37,12 +40,14 @@ const sendStateSender = "ses_state_sender"
 // connection of its own (sessionConsumerRig), so a registration gets the consumer every
 // registration needs, and with the known-session store open, as main wires the routes with every
 // store open. clock is what that store stamps each record with and reads its 30-day retention and
-// its refresh age against; a test moves it.
+// its refresh age against; a test moves it. The store's own goroutines read it too - its sweeper's
+// marker pass, every kvchunk.MarkerGrace until the store stops - so it is a listenerClock, moved
+// under a lock.
 type knownSessionRig struct {
 	*sessionConsumerRig
 	known *session.KnownSessions
 	url   string
-	clock time.Time
+	clock *listenerClock
 }
 
 func newKnownSessionRig(t *testing.T) *knownSessionRig {
@@ -60,8 +65,8 @@ func newKnownSessionRig(t *testing.T) *knownSessionRig {
 // one whose grant it set among them.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
-	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url), url: url, clock: time.Now()}
-	rig.known = openKnownSessionsOn(t, client.Conn, func() time.Time { return rig.clock })
+	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url), url: url, clock: &listenerClock{now: time.Now()}}
+	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now)
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as
 	// main wires it, for a role send.
@@ -159,6 +164,16 @@ func (rig *sessionConsumerRig) register(t *testing.T, sessionID string, fields m
 	rig.post(t, "/v1/interests/subscribe", string(encoded))
 }
 
+// deliveryModes is fields with the capabilities of a session whose conversation takes messages:
+// the three delivery modes a plugin advertises once something writes into its conversation. A
+// probed session that advertises none answers a plain send no_receiver (sendHandler), so a test
+// that wants connected registers these.
+func deliveryModes(fields map[string]any) map[string]any {
+	registration := map[string]any{"capabilities": []string{"aside", "btw", "steer"}}
+	maps.Copy(registration, fields)
+	return registration
+}
+
 // stop ends sessionID the way a session that shuts down cleanly does, through the real route: its
 // session entry goes, its consumer after it, and its known-session record stays, moved to the
 // store's clock.
@@ -197,9 +212,9 @@ type sendAnswer struct {
 	Error          string `json:"error"`
 }
 
-// sendThroughRoutes sends one message to target through a listener's own /v1 routes. fields
+// sendRequest is one send of a message to target, as a listener's /v1 routes take it. fields
 // overrides or adds to the request's defaults, "connected_only" and "payload" among them.
-func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields map[string]any) sendAnswer {
+func sendRequest(t *testing.T, target string, fields map[string]any) *http.Request {
 	t.Helper()
 	body := map[string]any{
 		"target_session": target,
@@ -212,19 +227,71 @@ func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields m
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	started := time.Now()
-	mux.ServeHTTP(recorder, postJSON("/v1/messages/send", string(encoded)))
-	answer := sendAnswer{status: recorder.Code, raw: recorder.Body.String(), elapsed: time.Since(started)}
+	return postJSON("/v1/messages/send", string(encoded))
+}
+
+// readSendAnswer decodes the answer a send's route wrote.
+func readSendAnswer(t *testing.T, recorder *httptest.ResponseRecorder) sendAnswer {
+	t.Helper()
+	answer := sendAnswer{status: recorder.Code, raw: recorder.Body.String()}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the send answer %s: %v", answer.raw, err)
 	}
 	return answer
 }
 
+// sendThroughRoutes sends one message to target through a listener's own /v1 routes
+// (sendRequest), and times the route (sendAnswer.elapsed).
+func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields map[string]any) sendAnswer {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := sendRequest(t, target, fields)
+	started := time.Now()
+	mux.ServeHTTP(recorder, request)
+	elapsed := time.Since(started)
+	answer := readSendAnswer(t, recorder)
+	answer.elapsed = elapsed
+	return answer
+}
+
 func (rig *knownSessionRig) send(t *testing.T, target string, fields map[string]any) sendAnswer {
 	t.Helper()
 	return sendThroughRoutes(t, rig.mux, target, fields)
+}
+
+// sendInBackground sends one message to target through the rig's routes on a goroutine of its
+// own, and answers the channel its recorder arrives on once the route has answered.
+func (rig *knownSessionRig) sendInBackground(t *testing.T, target string, fields map[string]any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := sendRequest(t, target, fields)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
+	return answered
+}
+
+// stillClock puts the rig's routes on a fake clock the row never moves (listenerDeps.clock), and
+// a registration's consumer calls with them (sessionDelivery.clock), so no bound the routes arm
+// on it - the probe's second, the sender stamp's, the send's budget, a registration's consumer
+// calls' - can end: a send answered on it (sendOnStillClock) is answered by no wait of the route's
+// own. It is called before the row's first request.
+func (rig *knownSessionRig) stillClock() *clocktest.Fake {
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	rig.deps.consumers.clock = fake
+	return fake
+}
+
+// sendOnStillClock sends one message to target with the rig on its still clock (stillClock) and
+// waits for the answer through the shared wait, so a route that waited on a bound of its own is
+// named by that wait rather than read as slow.
+func (rig *knownSessionRig) sendOnStillClock(t *testing.T, target string, fields map[string]any) sendAnswer {
+	t.Helper()
+	return readSendAnswer(t, testwait.Receive(t, "the send to "+target+" to answer with the routes' clock unmoved",
+		rig.sendInBackground(t, target, fields)))
 }
 
 // requireAnswer fails the test unless answer is a 200 carrying state and recipientState.
@@ -280,7 +347,7 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(listenerWaitBound(t))
 	for {
 		msg := natsgo.NewMsg(bus.DeliverSubject(sessionID))
 		msg.Header.Set(bus.ConnectionProbeHeader, "1")
@@ -295,6 +362,9 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 	}
 }
 
+// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
+// waits for: a send answered inside 1.5 s once the connection's close is seen.
+//
 // A session whose NATS connection closed with its entry still in place reads stopped, and reads
 // it inside a second and a half of the request, with last_seen its entry's and recipient_state
 // its entry's age: the probe wins over age.
@@ -305,13 +375,15 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 // can only come from the closed connection. The plugin's connection runs through a proxy, whose
 // cut closes it as a network that ends it does.
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
+	// Not parallel: it requires the send to answer within 1.5 s of a session whose connection
+	// closed, half a second past the probe's 1 s connectionProbeTimeout.
 	rig := newKnownSessionRig(t)
 	startSecondListener(t, rig.url)
 
 	const checked = "ses_cut_connection"
 	proxy := testnats.StartProxy(t, rig.url)
 	plugin := startSessionStandInOn(t, testnats.Connect(t, proxy.URL()), checked, answerDone)
-	rig.register(t, checked, nil)
+	rig.register(t, checked, deliveryModes(nil))
 
 	connected := rig.send(t, checked, nil)
 	connected.requireAnswer(t, "a send to a session whose plugin holds its relay subject", sessionStateConnected, session.Live)
@@ -348,6 +420,9 @@ func asListenerUser(t *testing.T, uri string) string {
 	return parsed.String()
 }
 
+// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
+// waits for: a send answered inside 1.5 s with no probe.
+//
 // A listener whose NATS user may not publish the probe answers connected, at once, and logs why.
 // The denial is the server's own - the user may publish every subject but the relay subjects - so
 // the probe comes back as bus.ErrPublishDenied from internal/bus's own detection and not from an
@@ -358,6 +433,8 @@ func asListenerUser(t *testing.T, uri string) string {
 // probed, because the publish never leaves this listener, so connected here is the denial's
 // answer and not a reply's.
 func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
+	// Not parallel: it requires the send whose probe the server denies to answer within 1.5 s,
+	// half a second past the probe's 1 s connectionProbeTimeout.
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -370,7 +447,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 
 	const denied = "ses_denied_probe"
 	plugin := startSessionStandIn(t, uri, denied, answerDone)
-	rig.register(t, denied, nil)
+	rig.register(t, denied, deliveryModes(nil))
 
 	answer := rig.send(t, denied, nil)
 
@@ -393,6 +470,8 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 // control is the same session registered in consumer mode, its entry now recording consumer
 // delivery, with still nothing on its relay subject: that one is probed, and reads stopped.
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
+	// Not parallel: it requires the send to an entry it must not probe to answer within 900 ms,
+	// just under the probe's 1 s connectionProbeTimeout.
 	rig := newKnownSessionRig(t)
 	startSecondListener(t, rig.url)
 
@@ -416,16 +495,21 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	probed.requireAnswer(t, "the same session in consumer mode, nothing on its relay subject", sessionStateStopped, session.Live)
 }
 
+// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
+// waits for: an answer after the probe's 1 s of silence and inside the route's 3.5 s budget.
+//
 // A subscriber on the session's relay subject that never answers reads connected, after the
 // probe's second of silence and inside the send's budget. The subscriber heard the probe as the
 // probe is sent: the one header Envoy-Probe: 1, none of a relay frame's headers - which would have
 // it decode as a frame and move the session's resume point - and no body.
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
+	// Not parallel: it requires the send to answer within the 3.5 s sendRequestBudget after a
+	// probe that waits out its 1 s connectionProbeTimeout.
 	rig := newKnownSessionRig(t)
 	startSecondListener(t, rig.url)
 
 	const quiet = "ses_silent_subscriber"
-	rig.register(t, quiet, nil)
+	rig.register(t, quiet, deliveryModes(nil))
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	heard := make(chan *natsgo.Msg, 4)
@@ -487,7 +571,7 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	if unknown.status != http.StatusNotFound {
 		t.Fatalf("a send to a session neither store knows: status %d, body %s; want 404", unknown.status, unknown.raw)
 	}
-	if !strings.HasPrefix(unknown.Error, "no live session ses_never_registered") {
+	if !strings.HasPrefix(unknown.Error, contracts.NoLiveSession+" ses_never_registered") {
 		t.Fatalf("the 404 reads %q, want it to open with the session it names", unknown.Error)
 	}
 
@@ -499,7 +583,7 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	young := rig.send(t, aged, nil)
 	young.requireAnswer(t, "a send to a session with a fresh record", sessionStateStopped, session.Gone)
 
-	rig.clock = rig.clock.Add(session.KnownSessionRetention + time.Hour)
+	rig.clock.Advance(session.KnownSessionRetention + time.Hour)
 	if _, known := rig.known.Get(aged); known {
 		t.Fatalf("the store still answers a record of %s past its retention, so the route's answer shows nothing", aged)
 	}
@@ -507,7 +591,7 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	if old.status != http.StatusNotFound {
 		t.Fatalf("a send to a session whose record aged out: status %d, body %s; want 404", old.status, old.raw)
 	}
-	if !strings.HasPrefix(old.Error, "no live session "+aged) {
+	if !strings.HasPrefix(old.Error, contracts.NoLiveSession+" "+aged) {
 		t.Fatalf("the 404 reads %q, want it to open with the session it names", old.Error)
 	}
 }
@@ -604,7 +688,7 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 
 	const live = "ses_switch_connected"
 	plugin := startSessionStandIn(t, rig.url, live, answerDone)
-	rig.register(t, live, nil)
+	rig.register(t, live, deliveryModes(nil))
 	answer := rig.send(t, live, map[string]any{"connected_only": true})
 	answer.requireAnswer(t, "a connected_only send to a connected session", sessionStateConnected, session.Live)
 	if probed := plugin.probed.Load(); probed != 1 {
@@ -613,17 +697,88 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 }
 
 // awaitWake waits on wakes for the wake report of kind naming name (wakeNamed), skipping every
-// other report, and fails the test when none arrives within the bound.
+// other report but one a check of the running test forbade on wakes (forbidWake), on which it
+// fails, and fails the test when none arrives within the bound.
 func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(listenerWaitBound(t))
 	for {
 		msg, err := wakes.NextMsg(time.Until(deadline))
 		if err != nil {
 			t.Fatalf("no %s wake report named %s: %v", kind, name, err)
 		}
-		if wakeNamed(wakeReportIn(t, msg), kind, name) {
+		report := wakeReportIn(t, msg)
+		if wakeNamed(report, kind, name) {
 			return
+		}
+		requireNotForbidden(t, wakes, report)
+	}
+}
+
+// requireNoWake forbids a report of kind naming name on wakes for the rest of the test
+// (forbidWake), then reads wakes until no report has arrived for half a second, and fails on a
+// forbidden one. A report is published off the route's path, each on a goroutine of its own, so
+// the quiet alone does not tell a report that will never come from a late one: the forbiddance
+// makes every later read of wakes in the test, the awaitWake of a control's report among them,
+// fail on that report rather than skip it.
+func requireNoWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
+	t.Helper()
+	forbidWake(t, wakes, kind, name)
+	for {
+		msg, err := wakes.NextMsg(500 * time.Millisecond)
+		if errors.Is(err, natsgo.ErrTimeout) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("read the wake reports: %v", err)
+		}
+		requireNotForbidden(t, wakes, wakeReportIn(t, msg))
+	}
+}
+
+// wakeTarget is a wake report's kind and the name it carries in the field that kind names
+// (wakeNamed).
+type wakeTarget struct{ kind, name string }
+
+// forbiddenWakes is, for each wake subscription, the reports the running tests forbade on it.
+var forbiddenWakes = struct {
+	sync.Mutex
+	on map[*natsgo.Subscription][]wakeTarget
+}{on: map[*natsgo.Subscription][]wakeTarget{}}
+
+// forbidWake makes a report of kind naming name on wakes fail every later read of wakes by
+// awaitWake and requireNoWake until t ends: a subtest's forbiddance ends with the subtest, though
+// its rig's subscription outlives it.
+func forbidWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
+	t.Helper()
+	target := wakeTarget{kind, name}
+	forbiddenWakes.Lock()
+	defer forbiddenWakes.Unlock()
+	if slices.Contains(forbiddenWakes.on[wakes], target) {
+		return
+	}
+	forbiddenWakes.on[wakes] = append(forbiddenWakes.on[wakes], target)
+	t.Cleanup(func() {
+		forbiddenWakes.Lock()
+		defer forbiddenWakes.Unlock()
+		left := slices.DeleteFunc(forbiddenWakes.on[wakes], func(each wakeTarget) bool { return each == target })
+		if len(left) == 0 {
+			delete(forbiddenWakes.on, wakes)
+			return
+		}
+		forbiddenWakes.on[wakes] = left
+	})
+}
+
+// requireNotForbidden fails the test when report is one a check forbade on wakes (forbidWake).
+func requireNotForbidden(t *testing.T, wakes *natsgo.Subscription, report wakeReport) {
+	t.Helper()
+	forbiddenWakes.Lock()
+	forbidden := slices.Clone(forbiddenWakes.on[wakes])
+	forbiddenWakes.Unlock()
+	for _, each := range forbidden {
+		if wakeNamed(report, each.kind, each.name) {
+			t.Fatalf("a %s wake report named %s, want none", each.kind, each.name)
 		}
 	}
 }
@@ -675,12 +830,17 @@ func wakeReportRole(t *testing.T, msg *natsgo.Msg) string {
 }
 
 // A publish of the Legion daemon's at urgency low, which carries no source_session, to a role that
-// no live session holds raises no wake report. That holds where the listener keeps the message:
-// the 202's envelope and the copy on the role's kept lane carry urgency low, and the sweep reads
-// no wake in that copy. It holds where the publish asks for keep: false, as the daemon's does, and
-// is answered 404. Two controls raise one report each: the same publish at urgency med, and a low
-// publish that carries a sender session. Each publish goes to a role of its own, since a wake
-// report names the role alone.
+// no live session holds raises no wake report. The route keeps no message that names no source
+// session and delivers no Dispatch post for such a role (roleSend.keepTellsNobody; a Dispatch
+// post delivery names no source session and is kept), so the daemon's publish is answered 404 with
+// nothing kept, whether it leaves the keep to the route or asks for keep: false, as the daemon's
+// does, and neither raises the report. A copy at urgency low with no sender - no source_session
+// and no sender stamp - that reaches the role's kept lane another way, as a message published
+// straight onto the role's subject leaves one, is read by the sweep as waking nothing. Two controls
+// raise one report each: the same publish at urgency med, refused alike, and a low publish that
+// carries a sender session, which is kept. The sweep's control is the same kept copy at urgency
+// med. Each publish and each copy goes to a role of its own, since a wake report names the role
+// alone.
 func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 	d, client := keptRoleDeps(t)
 	wakesCtx, stopWakes := context.WithCancel(context.Background())
@@ -695,10 +855,12 @@ func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	const (
-		lowKept        = "wake-low-kept"
+		lowKeep        = "wake-low-keep"
 		lowRefused     = "wake-low-refused"
-		medKept        = "wake-med-kept"
+		medRefused     = "wake-med-refused"
 		lowFromSession = "wake-low-session"
+		lowCopy        = "wake-low-copy"
+		medCopy        = "wake-med-copy"
 		sender         = "ses_wake_low_sender"
 	)
 	body := func(role, fields string) string {
@@ -715,44 +877,45 @@ func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 		return wakesRole
 	}
 
-	recorder, answer := publishToRole(t, d, lowKept, body(lowKept, `"urgency":"low"`))
-	if recorder.Code != http.StatusAccepted || !answer.Kept {
-		t.Fatalf("a low publish to an unheld role: status %d, body %s; want 202 kept", recorder.Code, recorder.Body.String())
-	}
-	if answer.Urgency != "low" || answer.SourceSession != "" {
-		t.Fatalf("the kept answer's envelope carries urgency %q and source_session %q, want low and none", answer.Urgency, answer.SourceSession)
-	}
-	if kept := waitForKeptRoleMessage(t, client, lowKept, answer.EventID); kept.Urgency != "low" {
-		t.Fatalf("the kept copy carries urgency %q, want low", kept.Urgency)
-	}
-	if sweepWakes(lowKept) {
-		t.Fatalf("the sweep reads a wake in role %s's kept low copy, which carries no sender session", lowKept)
+	for role, fields := range map[string]string{
+		lowKeep:    `"urgency":"low"`,
+		lowRefused: `"urgency":"low","keep":false`,
+		medRefused: `"urgency":"med"`,
+	} {
+		refused, _ := publishThrough(d, body(role, fields))
+		if refused.Code != http.StatusNotFound {
+			t.Fatalf("a publish with no source_session and %s to an unheld role: status %d, body %s; want 404 with nothing kept", fields, refused.Code, refused.Body.String())
+		}
+		assertNothingKept(t, client, role)
 	}
 
-	refused, _ := publishThrough(d, body(lowRefused, `"urgency":"low","keep":false`))
-	if refused.Code != http.StatusNotFound {
-		t.Fatalf("a low publish with keep: false to an unheld role: status %d, body %s; want 404", refused.Code, refused.Body.String())
-	}
-
-	recorder, answer = publishToRole(t, d, medKept, body(medKept, `"urgency":"med"`))
-	if recorder.Code != http.StatusAccepted || answer.Urgency != "med" {
-		t.Fatalf("a med publish to an unheld role: status %d, body %s; want 202 kept at med", recorder.Code, recorder.Body.String())
-	}
-	waitForKeptRoleMessage(t, client, medKept, answer.EventID)
-	if !sweepWakes(medKept) {
-		t.Fatalf("the sweep reads no wake in role %s's kept med copy", medKept)
-	}
-
-	recorder, answer = publishToRole(t, d, lowFromSession, body(lowFromSession, `"urgency":"low","source_session":"`+sender+`"`))
+	recorder, answer := publishToRole(t, d, lowFromSession, body(lowFromSession, `"urgency":"low","source_session":"`+sender+`"`))
 	if recorder.Code != http.StatusAccepted || answer.Urgency != "low" || answer.SourceSession != sender {
 		t.Fatalf("a low publish from %s to an unheld role: status %d, body %s; want 202 kept at low from it", sender, recorder.Code, recorder.Body.String())
+	}
+	if kept := waitForKeptRoleMessage(t, client, lowFromSession, answer.EventID); kept.Urgency != "low" {
+		t.Fatalf("the kept copy of a low publish from %s has urgency %q, want low", sender, kept.Urgency)
+	}
+
+	for role, urgency := range map[string]string{lowCopy: "low", medCopy: "med"} {
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-copy")
+		item.Urgency = urgency
+		if _, err := keepRoleMessage(*d.delivery, role, item); err != nil {
+			t.Fatalf("keep a %s copy with no sender for role %s: %v", urgency, role, err)
+		}
+	}
+	if sweepWakes(lowCopy) {
+		t.Fatalf("the sweep reads a wake in role %s's kept low copy, which carries no sender", lowCopy)
+	}
+	if !sweepWakes(medCopy) {
+		t.Fatalf("the sweep reads no wake in role %s's kept med copy", medCopy)
 	}
 
 	// Each report is published off the route's path, so the two the controls raised are awaited,
 	// and then every report that is still to come is read until none arrives for 500ms.
 	raised := map[string]int{}
 	deadline := time.Now().Add(10 * time.Second)
-	for raised[medKept] == 0 || raised[lowFromSession] == 0 {
+	for raised[medRefused] == 0 || raised[lowFromSession] == 0 {
 		msg, err := wakes.NextMsg(time.Until(deadline))
 		if err != nil {
 			t.Fatalf("the controls' wake reports did not arrive (read so far: %v): %v", raised, err)
@@ -769,7 +932,7 @@ func TestALowDaemonPublishToARoleWithNoHolderRaisesNoWakeReport(t *testing.T) {
 		}
 		raised[wakeReportRole(t, msg)]++
 	}
-	for role, want := range map[string]int{lowKept: 0, lowRefused: 0, medKept: 1, lowFromSession: 1} {
+	for role, want := range map[string]int{lowKeep: 0, lowRefused: 0, medRefused: 1, lowFromSession: 1, lowCopy: 0, medCopy: 0} {
 		if raised[role] != want {
 			t.Errorf("role %s raised %d wake reports, want %d (every report: %v)", role, raised[role], want, raised)
 		}
@@ -807,10 +970,13 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	if probeStopped.LastSeen != entry.UpdatedAt {
 		t.Fatalf("the probe-stopped answer's last_seen = %d, want the entry's %d: %s", probeStopped.LastSeen, entry.UpdatedAt, probeStopped.raw)
 	}
+	// A report is published off the route's path, so one naming the probe-stopped session could
+	// arrive among the controls' reports below: from here on it fails every read of wakes.
+	forbidWake(t, wakes, wakeKindAgent, unheld)
 
 	const cleanlyStopped = "ses_wake_clean_stop"
 	rig.register(t, cleanlyStopped, nil)
-	rig.clock = rig.clock.Add(time.Minute)
+	rig.clock.Advance(time.Minute)
 	rig.stop(t, cleanlyStopped)
 	record := rig.record(t, cleanlyStopped)
 	stopped := rig.send(t, cleanlyStopped, nil)
@@ -833,21 +999,9 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	}
 	awaitWake(t, wakes, wakeKindAgent, pastHorizon)
 
-	// Every wake report the three sends raised has arrived by now: each is published off the
-	// route's path in the order the sends raised them, and the last two have been read. A report
-	// naming the probe-stopped session would be among them.
-	for {
-		msg, err := wakes.NextMsg(500 * time.Millisecond)
-		if errors.Is(err, natsgo.ErrTimeout) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("read the wake reports: %v", err)
-		}
-		if wakeNamed(wakeReportIn(t, msg), wakeKindAgent, unheld) {
-			t.Fatalf("the send to the probe-stopped %s raised a wake report", unheld)
-		}
-	}
+	// The waits above fail on a report naming the probe-stopped session that came before the
+	// controls' reports; this read fails on one still on its way.
+	requireNoWake(t, wakes, wakeKindAgent, unheld)
 }
 
 // A send to a session that stopped cleanly answers from the caches it already holds and the bucket
@@ -977,6 +1131,10 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 // ""). The publish is that session's, not the daemon's: the sender limit already counts it as the
 // token's session, and the daemon publishes under the shared listener bearer, which proves no
 // session. So it raises the role's wake report, as the same publish naming source_session does.
+// It names no source session, so the route keeps nothing of it and answers it 404
+// (roleSend.keepTellsNobody), and the wake is raised all the same. A copy on the role's kept lane
+// that carries that session's sender stamp and no source_session wakes the role on the sweep as
+// well (wakesItsRole).
 func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T) {
 	d, client := keptRoleDeps(t)
 	wakesCtx, stopWakes := context.WithCancel(context.Background())
@@ -993,6 +1151,7 @@ func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T)
 	const (
 		omitted = "wake-token-omits-session"
 		named   = "wake-token-names-session"
+		stamped = "wake-token-stamped-copy"
 		sender  = "ses_wake_token_sender"
 	)
 	publishAs := func(role, fields string) *httptest.ResponseRecorder {
@@ -1006,19 +1165,20 @@ func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T)
 	}
 
 	recorder := publishAs(omitted, `,"urgency":"low"`)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("a low publish with no source_session: status %d, body %s; want 202", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("a low publish with no source_session: status %d, body %s; want 404 with nothing kept", recorder.Code, recorder.Body.String())
 	}
-	var kept keptPublishAnswer
-	if err := json.Unmarshal(recorder.Body.Bytes(), &kept); err != nil {
-		t.Fatalf("decode the 202: %v", err)
+	assertNothingKept(t, client, omitted)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+stamped, "wake-token-stamped-copy")
+	item.Urgency, item.Sender = "low", &contracts.EnvelopeSender{SessionID: sender}
+	if _, err := keepRoleMessage(*d.delivery, stamped, item); err != nil {
+		t.Fatalf("keep a low copy stamped with %s for role %s: %v", sender, stamped, err)
 	}
-	waitForKeptRoleMessage(t, client, omitted, kept.EventID)
 	sweepCtx, cancelSweep := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSweep()
-	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, omitted, 1, time.Now())
+	sweepWakes, err := keptLaneWakesItsRole(sweepCtx, client, stamped, 1, time.Now())
 	if err != nil {
-		t.Fatalf("read role %s's kept lane for a wake: %v", omitted, err)
+		t.Fatalf("read role %s's kept lane for a wake: %v", stamped, err)
 	}
 	if recorder := publishAs(named, `,"urgency":"low","source_session":"`+sender+`"`); recorder.Code != http.StatusAccepted {
 		t.Fatalf("a low publish naming source_session: status %d, body %s; want 202", recorder.Code, recorder.Body.String())
@@ -1039,7 +1199,7 @@ func TestALowPublishOfATokenSessionWithNoSourceSessionWakesTheRole(t *testing.T)
 		t.Fatalf("control: the low publish naming its session raised %d wake reports, want 1", raised[named])
 	}
 	if raised[omitted] != 1 || !sweepWakes {
-		t.Fatalf("the low publish of session %s, which its broker token proved, with no source_session raised %d wake reports and its kept copy wakes on the sweep: %t; want 1 and true",
+		t.Fatalf("the low publish of session %s, which its broker token proved, with no source_session raised %d wake reports, and a kept copy stamped with that session wakes on the sweep: %t; want 1 and true",
 			sender, raised[omitted], sweepWakes)
 	}
 }

@@ -1,0 +1,198 @@
+package daemon
+
+import (
+	"errors"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
+)
+
+// newKinds adds the samples of the kinds main's texts joined the list as: the children-merged and
+// resting-roots parts of a task, the notices of a parent's wait on its children, of a step's wait
+// on an ancestor's approval, of the merge holds, of an undelivered hook prompt and of a pod kept or
+// taken, and the role messages of a merge holds change, a pod kept, a phase ended and a merge
+// forward dropped or withdrawn. Each record is built by the daemon's own builder where it is
+// exported to this package, and from its fields where the builder is another package's own.
+func (b *goldenBuild) newKinds(r goldenRendering) {
+	b.newTasks(r)
+	b.newNotices(r)
+	b.newRoleMessages(r)
+}
+
+func (b *goldenBuild) newTasks(r goldenRendering) {
+	issue := r.key(310)
+	merged := []texts.MergedChild{{Child: r.key(311), PullRequest: texts.PullRequestRef(r.repo, 311+r.n)},
+		{Child: r.key(312), PullRequest: texts.PullRequestRef(r.repo, 321+r.n)}}
+	b.task(r, "merged", claim.RoleImplementer, issue,
+		texts.ChildrenMergedRecord{TaskHead: texts.TaskHead{Kind: texts.ChildrenMerged, Issue: issue}, Merged: merged},
+		goldenWant("issue", issue, "merged[0].child", merged[0].Child, "merged[0].pull_request", merged[0].PullRequest,
+			"merged[1].child", merged[1].Child, "merged[1].pull_request", merged[1].PullRequest))
+	resting := []texts.RestingRootStep{{Root: r.key(313), Step: "spec", Phase: phase.Implementing}, {Root: r.key(314), Step: "criteria", Phase: phase.Testing}}
+	b.task(r, "resting", claim.RoleArchitect, issue,
+		texts.RestingRootsRecord{TaskHead: texts.TaskHead{Kind: texts.RestingRoots, Issue: issue}, Resting: resting},
+		goldenWant("issue", issue, "resting[0].root", resting[0].Root, "resting[0].step", resting[0].Step, "resting[0].phase", resting[0].Phase,
+			"resting[1].root", resting[1].Root, "resting[1].step", resting[1].Step, "resting[1].phase", resting[1].Phase))
+}
+
+func (b *goldenBuild) newNotices(r goldenRendering) {
+	arch := claim.RoleArchitect
+	parent, ancestor, root := r.key(320), r.key(321), r.key(322)
+	at := r.at(70)
+	children := []texts.OpenChildFacts{{Key: r.key(323), Status: "todo", Cycle: parent}, {Key: r.key(324), Status: "backlog", Released: true}}
+
+	// awaiting-children: the wait, with what the phase-finished notice it replaces carried, and the
+	// return into a phase of the architect's own.
+	summary, rest := texts.Bound(r.words("awaiting/summary", 1500), texts.Summary)
+	b.notice(r, "wait", arch, texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent},
+		Phase: phase.Testing, HeldStart: phase.Reviewing, HeldFor: "the tester completed testing", ReturnsTo: phase.Implementing,
+		Children: children, Summary: summary, Verdict: "pass", EndChildRule: record.EndChildRule,
+		Words: map[string]texts.WordsMeta{"summary": {By: string(claim.RoleTester), At: r.at(68), Rest: rest}}},
+		goldenWant("issue", parent, "phase", phase.Testing, "held_start", phase.Reviewing, "held_for", "the tester completed testing",
+			"returns_to", phase.Implementing, "children[0].key", children[0].Key, "children[0].status", "todo", "children[0].cycle", parent,
+			"children[1].key", children[1].Key, "children[1].released", true, "summary", summary, "words.summary.by", string(claim.RoleTester),
+			"words.summary.at", r.at(68), "verdict", "pass"))
+	b.notice(r, "return", arch, texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent},
+		Phase: phase.AwaitingChildren, To: phase.Accepting, HeldStart: phase.Accepting, Why: texts.ReturnMerged},
+		goldenWant("issue", parent, "phase", phase.AwaitingChildren, "to", phase.Accepting, "held_start", phase.Accepting, "why", texts.ReturnMerged))
+
+	// basis-ended: a changes request that ended the wait, and a request closed with the ancestor
+	// accepted.
+	reason, restOfReason := texts.Bound(r.words("basis/reason", 900), texts.OneAct)
+	ref := "dispatch://" + ancestor + "/spec"
+	b.notice(r, "changes", arch, texts.BasisEndedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisEnded, Issue: root},
+		GateDecision: texts.GateDecision{Version: 3 + r.n, Actor: "user:" + r.words("basis/person", 4), Ref: ref}, Ancestor: ancestor, Ask: r.id("basis/ask"),
+		BasisEnd: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, Reason: reason,
+		Words: map[string]texts.WordsMeta{"reason": {By: "user:" + r.words("basis/person", 4), At: at, Rest: restOfReason}}},
+		goldenWant("issue", root, "version", 3+r.n, "ancestor", ancestor, "ended_by", texts.EndedByChangesRequested, "reason", reason,
+			"words.reason.by", "user:"+r.words("basis/person", 4), "words.reason.at", at))
+	b.notice(r, "closed", arch, texts.BasisEndedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisEnded, Issue: root},
+		GateDecision: texts.GateDecision{Version: 3 + r.n, Actor: "user:" + r.words("basis/closer", 4), Ref: ref}, Ancestor: ancestor, Ask: r.id("basis/ask"),
+		BasisEnd: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, RequestState: "resolved", AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus}},
+		goldenWant("issue", root, "ancestor", ancestor, "ended_by", texts.EndedByAncestorAccepted, "request_state", "resolved",
+			"accepted_by", texts.AcceptedByDispatch, "ancestor_status", record.DoneStatus))
+
+	// basis-changes-requested: to the root's architect, and to the ancestor's with the requirements
+	// the root serves.
+	changes, restOfChanges := texts.Bound(r.words("basis/changes", 700), texts.OneAct)
+	person := "user:" + r.words("basis/reviewer", 4)
+	review := texts.BasisChangesRequestedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisChangesRequested, Issue: root},
+		GateDecision: texts.GateDecision{Version: 5 + r.n, Actor: person, Ref: ref, At: at},
+		Artifact:     "artifact-" + r.id("basis/artifact"), Ancestor: ancestor, RestingRoot: root, Reason: changes,
+		Words: map[string]texts.WordsMeta{"reason": {By: person, At: at, Rest: restOfChanges}}}
+	b.notice(r, "root", arch, review, goldenWant("issue", root, "version", 5+r.n, "actor", person, "ancestor", ancestor, "resting_root", root,
+		"reason", changes, "words.reason.by", person, "words.reason.at", at))
+	review.Issue, review.Serves = ancestor, []string{"R" + r.words("basis/serves-a", 1), "R" + r.words("basis/serves-b", 1)}
+	b.notice(r, "ancestor", arch, review, goldenWant("issue", ancestor, "resting_root", root, "serves", review.Serves))
+
+	// resting-root: a step that rests on the approval, one that waits on it, a wait that ended, and
+	// a root that left the workflow.
+	rests := texts.RestingRootRecord{NoticeHead: texts.NoticeHead{Kind: texts.RestingRoot, Issue: ancestor}, Change: texts.RestingOpened, RestingRoot: root,
+		Steps: []string{"spec"}, GateDecision: texts.GateDecision{Version: 2 + r.n, Ref: ref}, Serves: []string{"R" + r.words("resting/serves", 1)}}
+	b.notice(r, "opened", arch, rests, goldenWant("issue", ancestor, "change", texts.RestingOpened, "resting_root", root, "steps", []string{"spec"},
+		"version", 2+r.n, "serves", rests.Serves))
+	pending := rests
+	pending.Change, pending.Ask = texts.RestingPending, r.id("resting/ask")
+	b.notice(r, "pending", arch, pending, goldenWant("issue", ancestor, "change", texts.RestingPending, "ask", pending.Ask))
+	ended := rests
+	ended.Change, ended.Ask = texts.RestingEnded, r.id("resting/ask")
+	ended.Actor, ended.BasisEnd = "user:"+r.words("resting/actor", 3), texts.BasisEnd{EndedBy: texts.EndedByNewerVersion, NewerVersion: 4 + r.n}
+	b.notice(r, "ended", arch, ended, goldenWant("issue", ancestor, "change", texts.RestingEnded, "ended_by", texts.EndedByNewerVersion,
+		"newer_version", 4+r.n, "actor", ended.Actor))
+	left := texts.RestingRootRecord{NoticeHead: texts.NoticeHead{Kind: texts.RestingRoot, Issue: ancestor}, Change: texts.RestingLeft, RestingRoot: root,
+		Steps: []string{"spec", "criteria"}, GateDecision: texts.GateDecision{Ref: ref}, Status: "backlog"}
+	b.notice(r, "left", arch, left, goldenWant("issue", ancestor, "change", texts.RestingLeft, "steps", []string{"spec", "criteria"}, "status", "backlog"))
+
+	// merge-holds-changed.
+	b.notice(r, "holds", arch, texts.MergeHoldsChangedRecord{NoticeHead: texts.NoticeHead{Kind: texts.MergeHoldsChanged, Issue: parent},
+		Phase: phase.Accepting, Project: r.prefix, Document: record.MergeHoldsDocumentRef(r.prefix)},
+		goldenWant("issue", parent, "phase", phase.Accepting, "project", r.prefix, "document", record.MergeHoldsDocumentRef(r.prefix)))
+
+	// hook-prompt-undelivered: the role's claim ended, and the hour passed.
+	prompt := record.HookPrompt{Hook: "hook-" + r.words("hook/name", 1), Role: claim.RoleImplementer}
+	posts := r.at(120)
+	b.notice(r, "claim-ended", arch, hookPromptUndeliveredNotice(parent, prompt, &keptRoleMessageUndelivered{end: texts.UndeliveredClaimEnded, claimState: "failed"}, posts),
+		goldenWant("issue", parent, "hook", prompt.Hook, "role", claim.RoleImplementer, "why", texts.UndeliveredClaimEnded, "claim_state", "failed", "message_posts", posts))
+	since := r.at(10)
+	b.notice(r, "hour-passed", arch, hookPromptUndeliveredNotice(parent, prompt, &keptRoleMessageUndelivered{end: texts.UndeliveredHourPassed, since: since}, posts),
+		goldenWant("issue", parent, "why", texts.UndeliveredHourPassed, "since", since, "message_posts", posts))
+
+	// workspace-kept: the launcher's read, an update round's keep with its drift, and a read made
+	// again that failed.
+	claims := store.ClaimStates{{Role: claim.RoleArchitect, State: supervise.StateRetired}, {Role: claim.RoleImplementer, State: supervise.StateFailed}}
+	commits := []string{r.sha("kept/commit-a"), r.sha("kept/commit-b")}
+	head := r.sha("kept/head")
+	found := runtime.WorkspaceWork{Head: head, Changed: true, Commits: commits, Count: len(commits) + r.n}
+	kept := keptNotice(parent, "pod-"+r.id("kept/pod"), claims, found, nil)
+	b.notice(r, "launcher", arch, kept, goldenWant("issue", parent, "keep", texts.KeepLauncher, "pod", kept.Pod, "changed", true, "head", head,
+		"commits", len(commits)+r.n, "commit_ids", commits, "more_commit_ids", r.n, "claims[0].role", claim.RoleArchitect, "claims[0].state", "retired",
+		"claims[1].role", claim.RoleImplementer, "claims[1].state", "failed"))
+	drift := r.words("kept/drift", 12)
+	round := roundKeptNotice(parent, kept.Pod, drift, claims, found, nil, false)
+	b.notice(r, "round", arch, round, goldenWant("issue", parent, "keep", texts.KeepRound, "drift", round.Drift))
+	again := roundKeptNotice(parent, kept.Pod, drift, nil, runtime.WorkspaceWork{}, errors.New(r.words("kept/read-error", 20)), true)
+	b.notice(r, "read-again", arch, again, goldenWant("issue", parent, "keep", texts.KeepReadAgain, "read_error", again.ReadError))
+
+	// workspace-taken: an update round's replacement of a pod that broke, with a kept volume the
+	// issue's record moved off the pod's repository, and a launch's own.
+	taken := workspaceTakenNotice(parent, "round-"+r.id("taken/round"), "pod-"+r.id("taken/pod"), runtime.BreakingDrift+r.words("taken/drift", 8),
+		nil, runtime.WorkspaceWork{Head: head, Changed: true, Commits: commits, Count: len(commits)}, nil, true, repositoryMove{})
+	taken.NotAnswered = []texts.ClaimState{{Role: claim.RolePlanner, State: "suspended"}}
+	b.notice(r, "round", arch, taken, goldenWant("issue", parent, "taken_by", texts.TakenByRound, "round", taken.Round, "pod", taken.Pod, "drift", taken.Drift,
+		"breaks_pod", true, "volume_kept", true, "not_answered[0].role", claim.RolePlanner, "not_answered[0].state", "suspended", "changed", true,
+		"head", head, "commits", len(commits), "commit_ids", commits))
+	moved := taken
+	moved.Repo, moved.MovedTo, moved.OldWorkspace = r.repo, "moved-"+r.words("taken/moved", 1)+"/repo", "/legion/workspaces/"+r.repo+"/"+parent
+	b.notice(r, "round-moved", arch, moved, goldenWant("issue", parent, "repo", r.repo, "moved_to", moved.MovedTo, "old_workspace", moved.OldWorkspace))
+	launch := launchTakenNotice(runtime.TakenPod{Claim: r.token(b.t, parent, claim.RoleReviewer), Issue: parent, PodUID: taken.Pod, Repository: r.repo,
+		Why: "the stream moved " + r.words("taken/why", 5), Act: runtime.VolumeAct("sandbox-" + r.id("taken/sandbox")), WithPod: true,
+		Err: errors.New(r.words("taken/read-error", 20))})
+	b.notice(r, "launch", arch, launch, goldenWant("issue", parent, "taken_by", texts.TakenByLaunch, "role", claim.RoleReviewer, "why", launch.Why,
+		"sandbox", launch.Sandbox, "with_pod", true, "read_error", launch.ReadError, "repo", r.repo))
+}
+
+func (b *goldenBuild) newRoleMessages(r goldenRendering) {
+	issue := r.key(330)
+	holds := record.MergeHoldsChanged{Project: r.prefix}.Record(issue)
+	b.roleMessage(r, "holds", claim.RoleMerger, issue, holds, texts.UrgencyOf(texts.MergerHoldsChanged, claim.RoleMerger, texts.Variant{}),
+		goldenWant("issue", issue, "project", r.prefix, "document", record.MergeHoldsDocumentRef(r.prefix)))
+
+	// pod-kept: a round's keep, and a read made again.
+	work := runtime.WorkspaceWork{Head: r.sha("podkept/head"), Changed: true, Commits: []string{r.sha("podkept/commit")}, Count: 1}
+	drift := r.words("podkept/drift", 10)
+	pod := "pod-" + r.id("podkept/pod")
+	b.roleMessage(r, "round", claim.RoleImplementer, issue, podKeptRecord(issue, pod, drift, work, false), texts.UrgencyOf(texts.PodKept, claim.RoleImplementer, texts.Variant{}),
+		goldenWant("issue", issue, "keep", texts.KeepRound, "pod", pod, "drift", drift, "changed", true, "head", work.Head, "commits", 1, "commit_ids", work.Commits))
+	b.roleMessage(r, "read-again", claim.RoleTester, issue, podKeptRecord(issue, pod, "", work, true), texts.UrgencyOf(texts.PodKept, claim.RoleTester, texts.Variant{}),
+		goldenWant("issue", issue, "keep", texts.KeepReadAgain, "pod", pod))
+
+	// phase-ended: the plain form, and under a merge forward the move dropped.
+	held := r.words("ended/held", 25)
+	b.roleMessage(r, "plain", claim.RoleTester, issue, record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: held}.Record(issue),
+		texts.UrgencyOf(texts.PhaseEnded, claim.RoleTester, texts.Variant{}),
+		goldenWant("issue", issue, "phase", phase.Testing, "to", phase.AwaitingChildren, "held_reason", held))
+	dropped := record.DroppedMergeForward{Head: r.sha("ended/head"), Base: "main-" + r.words("ended/base", 3), Role: claim.RoleImplementer}
+	b.roleMessage(r, "dropped", claim.RoleTester, issue,
+		record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: held, MergeForward: &dropped}.Record(issue),
+		texts.UrgencyOf(texts.PhaseEnded, claim.RoleTester, texts.Variant{}),
+		goldenWant("issue", issue, "held_reason", held, "merge_forward_head", dropped.Head, "merge_forward_base", dropped.Base, "merge_forward_asked", claim.RoleImplementer))
+
+	// merge-forward-dropped: to the implementer, and to the merger.
+	b.roleMessage(r, "implementer", claim.RoleImplementer, issue, dropped.Record(issue), texts.UrgencyOf(texts.MergeForwardDropped, claim.RoleImplementer, texts.Variant{}),
+		goldenWant("issue", issue, "phase", phase.AwaitingChildren, "head", dropped.Head, "conflicts_with", dropped.Base))
+	asked := record.DroppedMergeForward{Head: dropped.Head, Base: dropped.Base, Role: claim.RoleMerger}
+	b.roleMessage(r, "merger", claim.RoleMerger, issue, asked.Record(issue), texts.UrgencyOf(texts.MergeForwardDropped, claim.RoleMerger, texts.Variant{}),
+		goldenWant("issue", issue, "head", asked.Head))
+
+	// merge-forward-withdrawn.
+	withdrawn := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: r.sha("withdrawn/head"),
+		Base: "main-" + r.words("withdrawn/base", 3), Phase: phase.Implementing, PullRequest: 900 + r.n}
+	b.roleMessage(r, "withdrawn", claim.RoleImplementer, issue, withdrawn.Record(issue, record.PullRequest{Repo: r.repo}),
+		texts.UrgencyOf(texts.MergeForwardWithdrawn, claim.RoleImplementer, texts.Variant{}),
+		goldenWant("issue", issue, "pull_request", texts.PullRequestRef(r.repo, withdrawn.PullRequest), "head", withdrawn.Head, "conflicts_with", withdrawn.Base,
+			"phase", phase.Implementing))
+}

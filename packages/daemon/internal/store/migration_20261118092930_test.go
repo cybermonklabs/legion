@@ -26,6 +26,7 @@ const personWordsVersion = 20261118092930
 // told keeps its version, its reason and its mark. What is written after it reads back whole,
 // through a store reopened as a daemon restart reopens it.
 func TestThePersonWordsMigrationLeavesEveryRowWithoutWordsAndTheWordsRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, personWordsVersion-1)

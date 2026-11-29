@@ -17,6 +17,7 @@ import (
 // text give stays as a field". So the notice of a cap reached with no conflict round names its
 // conflict rounds, 0, as a field.
 func TestAPRBlockedNoticeNamesItsConflictRoundsWhenNoneWereExcused(t *testing.T) {
+	t.Parallel()
 	rec := PRBlockedNotice("LEGION-41", 3, 3, 0)
 	notice, err := record.NoticeOf(rec)
 	if err != nil {

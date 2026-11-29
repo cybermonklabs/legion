@@ -16,6 +16,7 @@ import (
 // Plane made the two disagree, and the rest counted only the rest of the first line, so a reason of
 // two lines read as one begins held whole (rest 0, no more).
 func TestAMessageRefusedNoticeCountsTheLengthAndTheRestInUTF16Units(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("the fuzz suite hangs \U0001F680 on this input ", 8)
 	for _, tc := range []struct {
 		name  string

@@ -11,7 +11,7 @@ import (
 // The Design's list of the low kinds ("Which kinds are low"): every case below is Low, and every
 // other kind, reader and variant of the list is Med. A task has no urgency.
 func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
-	architect, controller := claim.RoleArchitect, claim.RoleController
+	architect := claim.RoleArchitect
 	type low struct {
 		kind   Kind
 		reader claim.Role
@@ -33,7 +33,9 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 		{PRMerged, architect, Variant{}},
 		{PlanNotTaken, architect, Variant{}},
 		{RetroHeld, architect, Variant{}},
-		{AwaitingPerson, controller, Variant{}},
+		{RestingRoot, architect, Variant{Change: RestingOpened}},
+		{RestingRoot, architect, Variant{Change: RestingPending}},
+		{RestingRoot, architect, Variant{Change: RestingEnded}},
 	}
 	workers := map[phase.Phase]claim.Role{
 		phase.Planning: claim.RolePlanner, phase.Implementing: claim.RoleImplementer, phase.Retro: claim.RoleImplementer,
@@ -97,7 +99,8 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 		Variant{Phase: phase.Testing, Hold: HoldFailure, Head: "c0de"},
 		Variant{Role: claim.RoleArchitect, Phase: phase.Testing},
 		Variant{Phase: phase.Merging},
-		Variant{Change: ChangeLeft}, Variant{Change: ChangeBeneathAccepted}, Variant{Change: ChangeReparented})
+		Variant{Change: ChangeLeft}, Variant{Change: ChangeBeneathAccepted}, Variant{Change: ChangeReparented},
+		Variant{Change: RestingOpened}, Variant{Change: RestingPending}, Variant{Change: RestingEnded}, Variant{Change: RestingClosed})
 	// read is the part of a variant that the Design's case for kind reads.
 	read := func(kind Kind, v Variant) Variant {
 		switch kind {
@@ -108,7 +111,7 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 			return Variant{Role: v.Role, Phase: v.Phase, To: v.To}
 		case Held:
 			return Variant{Hold: v.Hold}
-		case ChildStatus:
+		case ChildStatus, RestingRoot:
 			return Variant{Change: v.Change}
 		case CISettled:
 			return Variant{Phase: v.Phase}

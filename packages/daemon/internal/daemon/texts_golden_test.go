@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,12 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// updateTexts rewrites testdata/texts.golden.json from the builders (go test ./internal/daemon
+// goldenTextsPath is the golden file of every kind on the one list (texts.Entries), which the
+// package's -update flag (updateStateFixtures) rewrites from the builders (go test ./internal/daemon
 // -run TestEveryKindOnTheListStatesItsFields -update). CI never passes it, so a builder whose text
-// changed fails the test until the file is written again and read in review.
-var updateTexts = flag.Bool("update", false, "rewrite testdata/texts.golden.json, the golden file of the daemon's texts")
-
-// goldenTextsPath is the golden file of every kind on the one list (texts.Entries). The envoy-client
+// changed fails the test until the file is written again and read in review. The envoy-client
 // test of the card reads it too: each task with its blocks marked, each notice and role message as
 // the payload the daemon publishes.
 const goldenTextsPath = "testdata/texts.golden.json"
@@ -94,6 +91,7 @@ func (s goldenSample) id() string {
 // builders wrote that a sample lacks (goldenMainFacts), on each sentence and field R8 keeps that a
 // sample lacks (goldenKept), and on a golden file that differs from what the builders write now.
 func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
+	t.Parallel()
 	samples := goldenSamples(t)
 
 	rendered := map[texts.Kind]bool{}
@@ -139,7 +137,7 @@ func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 	if err := encoder.Encode(goldenFile{Samples: samples}); err != nil {
 		t.Fatalf("encode the golden file: %v", err)
 	}
-	if *updateTexts {
+	if *updateStateFixtures {
 		if err := os.MkdirAll(filepath.Dir(goldenTextsPath), 0o755); err != nil {
 			t.Fatalf("make the golden file's directory: %v", err)
 		}

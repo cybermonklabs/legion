@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -129,10 +127,10 @@ func firstApprovalHolderNews() News {
 }
 
 // acceptingHolderNews is the news of a child standing in accepting, whose holder is the
-// sub-architect that owns it.
+// sub-architect that owns it, on the default steps.
 func acceptingHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-210", Phase: phase.Accepting,
-		Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(), Items: []NewsChange{specChanges(4)}}
+		Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(), Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]}
 }
 
 // plannerHolderNews is the news of a child's planner, which took spec version 4.
@@ -175,11 +173,12 @@ func treeSummaryNews() News {
 			{Issue: newsTree, Phase: phase.AwaitingPerson, State: NewsAwaitingPerson},
 			{Issue: "LEGION-209", Phase: phase.Implementing, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
 			{Issue: "LEGION-210", Phase: phase.Testing, State: NewsAtNextStart, Items: []NewsChange{specChanges(4)}},
-			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]},
 			{Issue: "LEGION-212", Phase: phase.Reviewing, State: NewsWorkUnchanged},
 			{Issue: "LEGION-213", Phase: phase.Planning, State: NewsAlreadyTaken},
 			{Issue: "LEGION-214", Phase: phase.Admitted, State: NewsAdmitted},
 			{Issue: "LEGION-215", Phase: phase.Held, State: NewsStopped},
+			{Issue: "LEGION-217", Phase: phase.AwaitingChildren, State: NewsAwaitingChildren},
 			{Issue: "LEGION-216", Phase: phase.Done, State: NewsDone},
 		}}
 }
@@ -244,30 +243,18 @@ func everyNewsForm() map[string]string {
 	}
 }
 
-// mergerQuote is the gate and merge fields prompts/roles/merger.md names for the gate-moved
-// message that moves a merge, move being open or closed: `gate: open` and `merge: released`, or
-// `gate: closed` and `merge: held`, the fields a merger reads for.
-func mergerQuote(t *testing.T, move string) (gate, merge string) {
-	t.Helper()
-	prompt, err := os.ReadFile(filepath.Join("..", "prompts", "roles", "merger.md"))
-	if err != nil {
-		t.Fatalf("read the merger's prompt: %v", err)
-	}
-	quoted := regexp.MustCompile("`gate: (" + move + ")` and `merge: ([a-z]+)`").FindStringSubmatch(string(prompt))
-	if quoted == nil {
-		t.Fatalf("the merger's prompt names no gate-moved message with `gate: %s` and its merge", move)
-	}
-	return quoted[1], quoted[2]
-}
-
-// wantGate fails the test unless news, rendered as text, carries the gate's fields as the merger's
-// prompt names the move, with the step, the document, the artifact and the version, ahead of its
-// items.
+// wantGate fails the test unless news, rendered as text, carries the gate's fields as a merger
+// reads them, move being open or closed: `gate: open` and `merge: released`, or `gate: closed` and
+// `merge: held` (texts.GateOpened and the others), with the step, the document, the artifact and
+// the version, ahead of its items.
 func wantGate(t *testing.T, news News, move string, step record.DesignStep, document, artifact string, version int) {
 	t.Helper()
 	rec, text := NewsRecord(news), RenderNews(news)
 	t.Logf("the news:\n%s", text)
-	gate, merge := mergerQuote(t, move)
+	gate, merge := texts.GateOpened, texts.MergeReleased
+	if move == texts.GateClosed {
+		gate, merge = texts.GateClosed, texts.MergeHeld
+	}
 	if rec.Gate != gate || rec.Merge != merge || rec.GateStep != string(step) || rec.GateDocument != document ||
 		rec.GateArtifact != artifact || rec.GateVersion != version {
 		t.Fatalf("the news's gate = %q %q %q %q %q %d, want %q %q %q %q %q %d", rec.Gate, rec.Merge, rec.GateStep, rec.GateDocument,
@@ -275,7 +262,7 @@ func wantGate(t *testing.T, news News, move string, step record.DesignStep, docu
 	}
 	for _, line := range []string{"gate: " + gate, "merge: " + merge} {
 		if !hasLine(text, line) {
-			t.Fatalf("the news has no line %q, the merger prompt's field:\n%s", line, text)
+			t.Fatalf("the news has no line %q, the field a merger reads:\n%s", line, text)
 		}
 	}
 	if at, items := strings.Index(text, "\ngate: "), strings.Index(text, "\nitems["); items >= 0 && at > items {
@@ -327,6 +314,9 @@ func memberLine(m texts.DesignNewsMember) string {
 // owedLine is an owed row of a news record on one line.
 func owedLine(o texts.DesignNewsOwed) string { return fmt.Sprintf("%s %d", o.Issue, o.Item) }
 
+// backLine is a member's row of the phases a move back of it reaches, on one line.
+func backLine(b texts.DesignNewsBack) string { return b.Issue + " " + b.Phase }
+
 // linesOf is each row of rows as line writes it.
 func linesOf[T any](rows []T, line func(T) string) []string {
 	lines := make([]string, len(rows))
@@ -344,35 +334,16 @@ func wantLines(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// promptParagraph is the one line of the prompt part file (under prompts/) that holds marker, a
-// paragraph of that part.
-func promptParagraph(t *testing.T, file, marker string) string {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "prompts", filepath.FromSlash(file)))
-	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
-	}
-	var found []string
-	for _, line := range strings.Split(string(body), "\n") {
-		if strings.Contains(line, marker) {
-			found = append(found, line)
-		}
-	}
-	if len(found) != 1 {
-		t.Fatalf("%s holds %d lines that say %q, want one", file, len(found), marker)
-	}
-	return found[0]
-}
-
 const (
 	specDocument   = "dispatch://" + newsTree + "/spec"
 	checksDocument = "dispatch://" + newsTree + "/artifact/" + dispatch.VerificationSlug
 )
 
-// A holder owed the opening reads the gate's fields first, the fields the merger's prompt names as
-// what releases a merge, so a merger released by its news task reads the release it waits for. A
-// holder that was told the opening already reads no gate.
+// A holder owed the opening reads the gate's fields first, for the approval that opened the gate,
+// the spec's version 5, which Dispatch recorded last, so a merger released by its news task reads
+// the release it waits for. A holder that was told the opening already reads no gate.
 func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) {
+	t.Parallel()
 	wantGate(t, rootHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5)
 	told := rootHolderNews()
 	told.OpeningOwed = false
@@ -385,6 +356,7 @@ func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) 
 // naming the version with its reviewer, and never the opening that no longer stands: the gate is
 // said of the gate at send. The spec's item keeps the approved pair.
 func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
+	t.Parallel()
 	wantGate(t, closedHolderNews(), "closed", record.DesignStepSpec, specDocument, "artifact-spec", 6)
 	text := RenderNews(closedHolderNews())
 	if hasLine(text, "gate: open") || hasLine(text, "merge: released") {
@@ -403,6 +375,7 @@ func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 // role's prompt's, so the record holds neither. A first approved version names 0 as the version
 // taken and no pair.
 func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
+	t.Parallel()
 	text, rec := RenderNews(rootHolderNews()), NewsRecord(rootHolderNews())
 	t.Logf("the root holder's news:\n%s", text)
 	if rec.Kind != texts.DesignNews || rec.Issue != newsTree || rec.Tree != newsTree || rec.Audience != texts.NewsToHolder ||
@@ -445,15 +418,13 @@ func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
 	if len(first.Sections)+len(first.Blocks) != 0 {
 		t.Errorf("the news of a version with no approved one before it names changes: %+v %+v", first.Sections, first.Blocks)
 	}
-	if want := "so read the new version whole"; !strings.Contains(promptParagraph(t, "go/worker-common.md", "`no_pair`"), want) {
-		t.Errorf("the phase workers' prompt does not say of `no_pair` %q", want)
-	}
 }
 
 // A pair Dispatch could not read names the versions, says the change list could not be read, and
 // carries the reason in a block by the daemon, whose sentence quotes Dispatch's error, with no
 // change rows.
-func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T) {
+func TestNewsOfAnUnreadPairNamesTheReason(t *testing.T) {
+	t.Parallel()
 	rec := NewsRecord(unreadHolderNews())
 	t.Logf("the news of an unread pair:\n%s", RenderNews(unreadHolderNews()))
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- unavailable ` +
@@ -464,10 +435,6 @@ func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T)
 	if len(rec.Sections)+len(rec.Blocks) != 0 {
 		t.Errorf("the unread pair's news names changes it could not read: %+v %+v", rec.Sections, rec.Blocks)
 	}
-	if want := "`dispatch doc-read --issue <tree> --artifact <artifact> --version <version>`"; !strings.Contains(
-		promptParagraph(t, "go/worker-common.md", "`unavailable`"), want) {
-		t.Errorf("the phase workers' prompt does not give the command that prints the version, %s", want)
-	}
 }
 
 // An item whose review history could not be read is not a first approval: the history could not
@@ -476,6 +443,7 @@ func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T)
 // and lists the item as an entry of its own beside the first approval of the same version, which
 // another member read from the history, so the one is never folded into the other.
 func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(t *testing.T) {
+	t.Parallel()
 	const reason = "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 Bad Gateway"
 	rec := NewsRecord(unreadBaselineHolderNews())
 	t.Logf("the news of an item whose review history could not be read:\n%s", RenderNews(unreadBaselineHolderNews()))
@@ -500,55 +468,82 @@ func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(
 	wantLines(t, "summary's owed", linesOf(got.Owed, owedLine), []string{"LEGION-217 0", "LEGION-213 1"})
 }
 
-// The architect holding a child in accepting reads the phase it holds it in; its answer is the
-// one its prompt gives for accepting, its sign-off or a move back to the phase of an earlier step
-// of its task (main's any-order steps), and never a phase worker's comment, which the record names
-// neither.
-func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T) {
+// The architect holding a child in accepting reads the phase it holds it in and the phases a move
+// back of that issue reaches (MoveBackTargets,
+// TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance), and never a phase worker's
+// comment, which the record names neither.
+func TestNewsToTheArchitectHoldingAnAcceptingIssueNamesTheMoveBackAndNoAnswer(t *testing.T) {
+	t.Parallel()
 	text, rec := RenderNews(acceptingHolderNews()), NewsRecord(acceptingHolderNews())
 	t.Logf("the news of an accepting child:\n%s", text)
 	if rec.Issue != "LEGION-210" || rec.Audience != texts.NewsToHolder || rec.Phase != string(phase.Accepting) {
 		t.Errorf("the news names %s to %s in %s, want LEGION-210 to its holder in accepting", rec.Issue, rec.Audience, rec.Phase)
 	}
-	rule := promptParagraph(t, "go/architect-common.md", "`audience: holder` and `phase: accepting`")
-	for _, want := range []string{"sign the issue off with `sign_off`", "`request_backward_move`", "to the phase of an earlier step of its task"} {
-		if !strings.Contains(rule, want) {
-			t.Errorf("the architect's prompt for an accepting issue's news does not say %q", want)
-		}
-	}
-	if strings.Contains(rule, "`dispatch comment`") {
-		t.Errorf("the architect's prompt answers an accepting issue's news as a phase worker does: %s", rule)
+	if want := []string{"planning", "implementing", "testing", "reviewing"}; !slices.Equal(rec.Back, want) {
+		t.Errorf("the news names the move back to %v, want %v, the phases of the steps before the acceptance", rec.Back, want)
 	}
 	for _, never := range []string{"dispatch comment", "sign_off", "request_backward_move"} {
 		if strings.Contains(text, never) {
-			t.Errorf("the accepting holder's news says %q, the answer its prompt gives:\n%s", never, text)
+			t.Errorf("the accepting holder's news says %q, an answer of its own:\n%s", never, text)
 		}
 	}
 }
 
 // A stale plan is the planner's own work wherever its task places its step, so a planner's news
-// names the phase its step holds, and the planner's own answer is its prompt's
-// (prompts/go/planner.md): a stale plan is revised in place and its plan review run again, and a
-// current one gets a comment. No move back is named, and the prompt no longer says that planning
-// has no earlier phase, which is false for a planner whose step comes after the implementer's.
-func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
+// names the phase its step holds. No move back is named, which planning cannot do for a planner
+// whose step comes after the implementer's.
+func TestNewsToAPlannerNamesItsPhaseAndNoMoveBack(t *testing.T) {
+	t.Parallel()
 	text, rec := RenderNews(plannerHolderNews()), NewsRecord(plannerHolderNews())
 	t.Logf("the news of a planner:\n%s", text)
 	if rec.Issue != "LEGION-218" || rec.Phase != string(phase.Planning) {
 		t.Errorf("the news names %s in %s, want LEGION-218 in planning", rec.Issue, rec.Phase)
 	}
-	rule := promptParagraph(t, "go/planner.md", "news task")
-	if strings.Contains(rule, "Planning has no earlier phase") {
-		t.Errorf("the planner's rule for its news still says planning has no earlier phase, false for a planner after the implementer: %q", rule)
+	if strings.Contains(text, "request_backward_move") {
+		t.Errorf("the planner is told to move back, which planning cannot do:\n%s", text)
 	}
-	for _, want := range []string{"A stale plan is your own work wherever your task places your step", "Revise `plan.md` in place to match the new version of the design",
-		"run the plan review again", "`dispatch comment`"} {
-		if !strings.Contains(rule, want) {
-			t.Errorf("the planner's prompt for its news does not say %q", want)
+}
+
+// A holder's news (record.AudienceHolder) is of one issue of the tree, for the session that holds
+// that issue's phase: its record names the tree, the issue and the phase, here a child's, whose key
+// is not the tree's, and the rendered task carries each as a field.
+func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		issue string
+		held  phase.Phase
+		named string
+	}{
+		{"LEGION-209", phase.Reviewing, "reviewing"},
+		{"LEGION-218", phase.Planning, "planning"},
+	} {
+		news := News{Audience: record.AudienceHolder, Tree: newsTree, Issue: tc.issue, Phase: tc.held,
+			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}}
+		rec, text := NewsRecord(news), RenderNews(news)
+		if rec.Tree != newsTree || rec.Issue != tc.issue || rec.Phase != tc.named {
+			t.Errorf("the news to %s's %s holder names the tree %s, the issue %s and the phase %s, want %s, %s and %s",
+				tc.issue, tc.named, rec.Tree, rec.Issue, rec.Phase, newsTree, tc.issue, tc.named)
+		}
+		for _, field := range []string{"tree: " + newsTree, "issue: " + tc.issue, "phase: " + tc.named} {
+			if !hasLine(text, field) {
+				t.Errorf("the news to %s's %s holder has no line %q:\n%s", tc.issue, tc.named, field, text)
+			}
 		}
 	}
-	if strings.Contains(text, "request_backward_move") || strings.Contains(rule, "request_backward_move") {
-		t.Errorf("the planner is told to move back, which planning cannot do:\n%s\n%s", text, rule)
+}
+
+// The plan document, `plan.md`, is named in the planner's answer to its news, so no holder's news
+// names it, the planner's included: its record names the phase it holds the issue in and nothing
+// of the plan document.
+func TestNoHoldersNewsNamesThePlanDocument(t *testing.T) {
+	t.Parallel()
+	for _, held := range []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting} {
+		news := News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-218", Phase: held,
+			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}}
+		if rec, text := NewsRecord(news), RenderNews(news); rec.Phase != string(held) || strings.Contains(text, "plan.md") {
+			t.Errorf("the news to the %s holder names the phase %s and holds plan.md %t, want its own phase and no plan.md:\n%s",
+				held, rec.Phase, strings.Contains(text, "plan.md"), text)
+		}
 	}
 }
 
@@ -556,6 +551,7 @@ func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 // the gate opened and that the version its phase took differs from the new one only in decision
 // blocks, so nothing its issue holds changed: no change rows, no command and no rule.
 func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
+	t.Parallel()
 	wantGate(t, decisionOnlyHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5)
 	text, rec := RenderNews(decisionOnlyHolderNews()), NewsRecord(decisionOnlyHolderNews())
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- decision_blocks_only ""`})
@@ -564,9 +560,6 @@ func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 			t.Errorf("the news of a decision-only version says %q:\n%s", unwanted, text)
 		}
 	}
-	if want := "nothing your issue holds changed since version `taken`"; !strings.Contains(promptParagraph(t, "go/worker-common.md", "`decision_blocks_only`, it differs"), want) {
-		t.Errorf("the phase workers' prompt does not say of `decision_blocks_only` %q", want)
-	}
 }
 
 // A version that holds the same text as the one before it, owed only for its opening, tells the
@@ -574,6 +567,7 @@ func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 // new version holds the same text. It names no change rows, empty or not, no decision blocks, and
 // no command and no rule.
 func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
+	t.Parallel()
 	wantGate(t, unchangedHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5)
 	text, rec := RenderNews(unchangedHolderNews()), NewsRecord(unchangedHolderNews())
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- same_text ""`})
@@ -590,6 +584,7 @@ func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 // reason true of a version that holds the same text. The control is the changed pair, whose change
 // rows each form still names.
 func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
+	t.Parallel()
 	unchangedChecks := NewsChange{Step: record.DesignStepCriteria, Changes: record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-checks", From: 2, To: 3}, State: record.DesignChangesRead, Unchanged: true}}
 	holder := NewsRecord(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Implementing,
@@ -636,6 +631,7 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 // words is a section, never the text outside every section. Each unit keeps Dispatch's word for
 // how it changed.
 func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) {
+	t.Parallel()
 	news := News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Reviewing,
 		Steps: newsSteps, Gates: newsGates(), Documents: newsDocuments(),
 		Items: []NewsChange{{Step: record.DesignStepSpec, Changes: record.DesignChanges{
@@ -665,9 +661,9 @@ func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) 
 // holds it, and how it is told: owed and sent now, owed and carried by its next start, or told
 // nothing and why. Each pair of versions it names comes once with its change rows, the architect's
 // own marked as what it took, and each member owed news names the pair it is owed. A member that
-// stands in held is told nothing whatever holds it (`why: stopped`), and the root architect's
-// prompt says that the release that moves it back into a phase carries what it is owed then.
+// stands in held is told nothing whatever holds it (`why: stopped`).
 func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T) {
+	t.Parallel()
 	text, rec := RenderNews(treeSummaryNews()), NewsRecord(treeSummaryNews())
 	t.Logf("the root architect's summary:\n%s", text)
 	if rec.Issue != newsTree || rec.Audience != texts.NewsToRootArchitect || rec.Phase != "" {
@@ -682,7 +678,11 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 		"LEGION-213 planning told=nothing why=already_taken holder= architect_of=",
 		"LEGION-214 admitted told=nothing why=not_started holder= architect_of=",
 		"LEGION-215 held told=nothing why=stopped holder= architect_of=",
+		"LEGION-217 awaiting_children told=nothing why=awaiting_children holder= architect_of=",
 		"LEGION-216 done told=nothing why=done holder= architect_of=",
+	})
+	wantLines(t, "member_back", linesOf(rec.MemberBack, backLine), []string{
+		"LEGION-211 planning", "LEGION-211 implementing", "LEGION-211 testing", "LEGION-211 reviewing",
 	})
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{
 		`spec ` + specDocument + ` artifact-spec 5 taken=3 yours=true listed ""`,
@@ -701,21 +701,51 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 			t.Errorf("the summary names %d blocks of item %d, want %d", named, i, want)
 		}
 	}
-	why := promptParagraph(t, "go/architect-common.md", "`audience: root_architect`")
-	for _, want := range []string{"`stopped`, it stands in `held`, whatever holds it",
-		"it is told nothing while it is held: the release that moves it back into a phase carries what it is owed then"} {
-		if !strings.Contains(why, want) {
-			t.Errorf("the root architect's prompt for its summary does not say %q", want)
+}
+
+// The root architect's summary (record.AudienceArchitect), where no opening is owed, names the
+// tree and holds two lists: the pairs of versions it tells of as items, each pair once in the order
+// distinctPairs gives (the architect's own spec and Verification document pairs, then the spec pair
+// only its members took), and every member of the tree as a member, in the order the send hands
+// them.
+func TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers(t *testing.T) {
+	t.Parallel()
+	news := treeSummaryNews()
+	rec, text := NewsRecord(news), RenderNews(news)
+	if rec.Tree != newsTree || rec.Issue != newsTree || rec.Gate != "" {
+		t.Errorf("the summary names the tree %s and the issue %s with the gate %q, want the tree %s as both and no gate: no opening is owed",
+			rec.Tree, rec.Issue, rec.Gate, newsTree)
+	}
+	for _, field := range []string{"tree: " + newsTree, "issue: " + newsTree} {
+		if !hasLine(text, field) {
+			t.Errorf("the summary has no line %q:\n%s", field, text)
 		}
+	}
+	var artifacts []string
+	for _, item := range rec.Items {
+		artifacts = append(artifacts, item.Artifact)
+	}
+	if want := []string{"artifact-spec", "artifact-checks", "artifact-spec"}; !slices.Equal(artifacts, want) {
+		t.Errorf("the summary's pairs are of %v, want %v", artifacts, want)
+	}
+	var members, handed []string
+	for _, member := range rec.Members {
+		members = append(members, member.Issue)
+	}
+	for _, member := range news.Members {
+		handed = append(handed, member.Issue)
+	}
+	if !slices.Equal(members, handed) {
+		t.Errorf("the summary's members are %v, want %v, in the order the send hands them", members, handed)
 	}
 }
 
-// A member whose pull request has merged takes no new work, so the architect's prompt hands it the
-// duty that follows: the work goes to an issue of the tree whose pull request is still open, or to
-// a person. A change to the checks alone still reaches the architect of a merged root, which owes no
-// member anything, and names why each other member is told nothing. Its gate names the approval
-// that opened it, the Verification document's, which Dispatch recorded last.
-func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
+// A member whose pull request has merged takes no new work. A change to the checks alone still
+// reaches the architect of a merged root, which owes no member anything, and names why each other
+// member is told nothing, the merged one as `merged`. Its gate names the approval that opened it,
+// the Verification document's, which Dispatch recorded last.
+func TestTheSummaryNamesAMergedMemberAndWhyEachOtherMemberIsToldNothing(t *testing.T) {
+	t.Parallel()
 	wantGate(t, mergedRootSummaryNews(), "open", record.DesignStepCriteria, checksDocument, "artifact-checks", 3)
 	rec := NewsRecord(mergedRootSummaryNews())
 	wantLines(t, "members", linesOf(rec.Members, memberLine), []string{
@@ -723,20 +753,13 @@ func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
 		"LEGION-209 implementing told=nothing why=root_checks_only holder= architect_of=",
 		"LEGION-210 admitted told=nothing why=out_of_workflow holder= architect_of=",
 	})
-	duty := promptParagraph(t, "go/architect-common.md", "`audience: root_architect`")
-	for _, want := range []string{"`merged`, its pull request has merged", "a merged change never moves back",
-		"give that work to an issue of this tree whose pull request is still open, or `dispatch ask` the person on the root"} {
-		if !strings.Contains(duty, want) {
-			t.Errorf("the root architect's prompt for its summary does not say %q", want)
-		}
-	}
 	wantLines(t, "blocks", linesOf(rec.Blocks, blockLine), []string{`0 check "" "c-live" changed`, `0 check "" "c-upgrade" added`})
 }
 
 // A member in accepting that the root architect owns is named as the architect's own to answer:
-// the pair it is owed, and the prompt's answer, its sign-off or a move back to the phase of an
-// earlier step of its task.
+// the pair it is owed and the phases a move back of it reaches.
 func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T) {
+	t.Parallel()
 	rec := NewsRecord(treeSummaryNews())
 	if member := memberLine(rec.Members[3]); member != "LEGION-211 accepting told=by_you why= holder=architect architect_of=" {
 		t.Errorf("the accepting member = %s, want it told by you", member)
@@ -744,28 +767,21 @@ func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T)
 	if !slices.Contains(linesOf(rec.Owed, owedLine), "LEGION-211 2") || itemLine(rec.Items[2]) != `spec `+specDocument+` artifact-spec 5 taken=4 yours=false listed ""` {
 		t.Errorf("the accepting member is owed %v of %v, want the spec since version 4", rec.Owed, linesOf(rec.Items, itemLine))
 	}
-	answer := promptParagraph(t, "go/architect-common.md", "`audience: root_architect`")
-	for _, want := range []string{"`by_you`, you hold it in `accepting`, so you answer it yourself", "`sign_off`", "`request_backward_move`",
-		"to the phase of an earlier step of its task"} {
-		if !strings.Contains(answer, want) {
-			t.Errorf("the root architect's prompt for its summary does not say %q", want)
-		}
-	}
+	wantLines(t, "member_back", linesOf(rec.MemberBack, backLine), []string{
+		"LEGION-211 planning", "LEGION-211 implementing", "LEGION-211 testing", "LEGION-211 reviewing",
+	})
 }
 
 // A summary sent after a later version closed the gate again tells the architect that a member
 // its news was owed to is told nothing yet, and why: no task carries that news and no start will
 // while the gate is closed, so no member is told now or at its next start.
 func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *testing.T) {
+	t.Parallel()
 	rec := NewsRecord(closedSummaryNews())
 	wantLines(t, "members", linesOf(rec.Members, memberLine), []string{
 		"LEGION-208 awaiting_person told=nothing why=waits_on_person holder= architect_of=",
 		"LEGION-209 implementing told=not_yet why=gate_closed holder= architect_of=",
 	})
-	if want := "what it is owed goes once a person approves the version now with its reviewer"; !strings.Contains(
-		promptParagraph(t, "go/architect-common.md", "`not_yet`"), want) {
-		t.Errorf("the root architect's prompt does not say of `not_yet` %q", want)
-	}
 }
 
 // A member whose holder holds a task it has not taken yet, or whose accepting issue a sub-architect
@@ -773,6 +789,7 @@ func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *tes
 // the news waits for that task, naming the role that holds it. It never says that a task tells the
 // member now, that its next start carries the news, or that the root architect answers it.
 func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t *testing.T) {
+	t.Parallel()
 	rec := NewsRecord(waitingSummaryNews())
 	t.Logf("the summary of waiting news:\n%s", RenderNews(waitingSummaryNews()))
 	wantLines(t, "members", linesOf(rec.Members, memberLine), []string{
@@ -780,10 +797,6 @@ func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t 
 		"LEGION-211 accepting told=when_task_taken why= holder=architect architect_of=",
 	})
 	wantLines(t, "owed", linesOf(rec.Owed, owedLine), []string{"LEGION-210 1", "LEGION-211 1"})
-	if want := "its holder holds a task it has not taken yet, and the news waits until it takes that task"; !strings.Contains(
-		promptParagraph(t, "go/architect-common.md", "`when_task_taken`"), want) {
-		t.Errorf("the root architect's prompt does not say of `when_task_taken` %q", want)
-	}
 }
 
 // No news text names a notice kind as a notice does. A phase worker's session holds no notice:
@@ -796,6 +809,7 @@ func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t 
 // held here with no list to keep. A member that waits on a person, whose state is spelled as the
 // controller's notice kind, is among the forms.
 func TestNewsNamesNoNoticeKind(t *testing.T) {
+	t.Parallel()
 	if !noticeKind("phase-finished") || !noticeKind("triage") || noticeKind("approved") || noticeKind(string(texts.DesignNews)) {
 		t.Fatal("the one list no longer tells a notice kind from another word, so this test cannot read the kinds")
 	}

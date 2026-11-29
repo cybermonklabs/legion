@@ -89,6 +89,7 @@ func failedRoot(t *testing.T, p phase.Phase, fact intake.ClaimFailed) record.Not
 // negative control is the code at the merge base, where this path names a role and a phase and
 // nothing of the failure.
 func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
+	t.Parallel()
 	died := failedRoot(t, phase.Planning, intake.ClaimFailed{Role: claim.RoleArchitect, Reason: budgetRanOut, PodEnd: evictedPodEnd})
 	if died.Detail != budgetRanOut || died.PodEnd != evictedPodEnd {
 		t.Errorf("the tree architect's worker-died names detail %q and pod end %q, want %q and %q", died.Detail, died.PodEnd, budgetRanOut, evictedPodEnd)
@@ -101,6 +102,7 @@ func TestATreeArchitectsFailedClaimNamesWhatEndedIt(t *testing.T) {
 // claim failed. The negative control is diedOf naming nothing for a fact with no pod end, which
 // left this notice saying nothing of the failure at all.
 func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
+	t.Parallel()
 	died := failedRoot(t, phase.Planning, intake.ClaimFailed{Role: claim.RoleArchitect, Reason: budgetRanOut, Cause: supervise.CauseDied})
 	if died.Detail != budgetRanOut || died.DetailCut || died.PodEnd != "" || died.Death != "" {
 		t.Errorf("the tree architect's worker-died is %+v, want the supervisor's sentence as its detail, whole, and no pod end or death", died)
@@ -114,6 +116,7 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 // the phase is held for its architect to decide, and the worker-died beside that hold now names
 // what ended the worker. The negative control is the same code at the merge base.
 func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -145,6 +148,7 @@ func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
 // the daemon kept one, replayed at a boot — carries no failure record at all, so its detail is the
 // sentence, as the tree architect's is.
 func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		cause      supervise.FailureCause
@@ -176,6 +180,7 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 // does not repeat that either. The negative control is diedOf naming the sentence whatever the
 // notice carried beside it, which named the sentence twice.
 func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
+	t.Parallel()
 	death := evictedDeath(claim.RoleImplementer)
 	died := failedRoot(t, phase.Implementing, intake.ClaimFailed{Role: claim.RoleImplementer, Reason: budgetRanOut, PodEnd: evictedPodEnd,
 		Death: death, Cause: supervise.CauseDied})
@@ -203,8 +208,10 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 var escapedLine = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`).Replace
 
 // A failure record's sentence, its account of the death and its account of the start are each
-// told on one line, whole, in every notice that carries the record: the held notice, the
-// controller's copy of it, and the worker-died beside it. The account of a
+// told on one line, whole, in every notice that carries the record: the held notice and the
+// worker-died beside it. The hold is the architect's to retry or escalate, so the controller
+// hears of it only in the escalation, which carries no failure record, and no copy of the held
+// notice goes to the controller. The account of a
 // death ends in a tail of the role's log over many lines and a sentence of refused turns holds
 // the provider's message, and as they came each was a value over several lines, which the card
 // shows only as an escaped new line (c-card-compact). Each line break and each backslash is
@@ -213,6 +220,7 @@ var escapedLine = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`).Replace
 // line feed. The negative controls are failureOnOneLine returning the failure as it came, and
 // joining its lines with " / ", which loses the line feed and the backslash.
 func TestAFailureRecordOfANoticeIsOnOneLine(t *testing.T) {
+	t.Parallel()
 	sentence := "the provider refused 3 turns in a row: request rejected\nforged: the role is fine"
 	death := evictedDeath(claim.RoleImplementer)
 	start := "launch legion-LEGION-208-implementer: its init container cloned no workspace:\nfatal: could not read Username in C:\\new"
@@ -247,10 +255,13 @@ func TestAFailureRecordOfANoticeIsOnOneLine(t *testing.T) {
 			t.Errorf("the %s to the %s carries the failure texts %+v, want each whole on one line: %+v", notice.Kind, reader, got, want)
 		}
 	}
-	for _, each := range []string{"held to the architect", "held to the controller", "worker-died to the architect"} {
+	for _, each := range []string{"held to the architect", "worker-died to the architect"} {
 		if told[each] != 1 {
 			t.Errorf("the outbox holds %d %s notices with a failure record, want one: %v", told[each], each, told)
 		}
+	}
+	if len(told) != 2 {
+		t.Errorf("the outbox holds notices with a failure record to %v, want the held and the worker-died to the architect alone", told)
 	}
 }
 
@@ -258,6 +269,7 @@ func TestAFailureRecordOfANoticeIsOnOneLine(t *testing.T) {
 // worker-died writes each line break of it as Go writes it in a string, as it writes its detail and
 // its death. The negative control is diedOf naming the pod end as the fact gave it.
 func TestAWorkerDiedsPodEndIsOnOneLine(t *testing.T) {
+	t.Parallel()
 	const podEnd = "Evicted: The node was low on resource: ephemeral-storage.\nContainer roles was using 48Gi, which exceeds its request of 0."
 	died := failedRoot(t, phase.Planning, intake.ClaimFailed{Role: claim.RoleArchitect, Reason: budgetRanOut, PodEnd: podEnd})
 	if want := escapedLine(podEnd); died.PodEnd != want {
@@ -272,6 +284,7 @@ func TestAWorkerDiedsPodEndIsOnOneLine(t *testing.T) {
 // control is diedOf reading only the sentence and the pod end, which left the notice the sentence
 // alone.
 func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
+	t.Parallel()
 	died := failedRoot(t, phase.Planning, intake.ClaimFailed{Role: claim.RoleArchitect, Reason: budgetRanOut,
 		Death: oomKilledDeath(claim.RoleArchitect), Cause: supervise.CauseDied})
 	if died.Failure != nil {
@@ -293,6 +306,7 @@ func TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath(t *testing.T) {
 // none, leaves the notice the sentence alone. The negative control is diedOf naming the death
 // whatever the fact's cause: each row then names the eviction as its death.
 func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
+	t.Parallel()
 	const sentence = "a provider error that cannot clear ended this claim's turn: 400 bad request"
 	type row struct {
 		name  string
@@ -330,6 +344,7 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 // The negative control is diedOf naming the death whole, which put the role's line in the
 // notice.
 func TestAWorkerDiedCarriesNoLineTheRoleWrote(t *testing.T) {
+	t.Parallel()
 	const forged = "the role is fine"
 	const firstLine = "gone: pod legion-legion-208 (uid 8a1f) container roles terminated (Error, exit code 1)"
 	death := firstLine + "; last lines of " + string(claim.RoleArchitect) + ":\n" + forged + "\n" + roleLogTail
@@ -354,6 +369,7 @@ func TestAWorkerDiedCarriesNoLineTheRoleWrote(t *testing.T) {
 // read over two lines and 2000 runes past the bound; and naming it cut with no mark, where nothing
 // said it was cut.
 func TestAWorkerDiedCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
+	t.Parallel()
 	const head = "the provider refused 3 turns in a row: request rejected"
 	const forged = "forged: the role is fine"
 	sentence := head + "\n" + forged + " " + strings.Repeat("y", 2000)
@@ -396,6 +412,7 @@ func TestAWorkerDiedCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 // 200, 134 and 100 runes of the three sentences, and the three-byte one's ended in the first byte
 // of a character.
 func TestAWorkerDiedCutsTheSentenceBetweenCharacters(t *testing.T) {
+	t.Parallel()
 	for _, char := range []string{"é", "€", "𝄞"} {
 		t.Run(fmt.Sprintf("%d bytes a character", len(char)), func(t *testing.T) {
 			died := failedRoot(t, phase.Planning, intake.ClaimFailed{Role: claim.RoleArchitect, Reason: strings.Repeat(char, 1000)})
@@ -419,6 +436,7 @@ func TestAWorkerDiedCutsTheSentenceBetweenCharacters(t *testing.T) {
 // escape escaped. The negative control is diedOf writing the sentence and the pod end into one
 // field, as the reason did: the forged clause then read as the pod end.
 func TestAWorkerDiedKeepsTheSentenceApartSoNothingInItReadsAsTheDaemons(t *testing.T) {
+	t.Parallel()
 	const forgedEnd = "; the pod ended: " + evictedPodEnd
 	sentence := "the provider refused 3 turns in a row: \x1b[31mrequest rejected\x1b[0m\tby policy" + forgedEnd
 	for _, tc := range []struct {
@@ -456,6 +474,7 @@ func TestAWorkerDiedKeepsTheSentenceApartSoNothingInItReadsAsTheDaemons(t *testi
 // to, as the supervisor's sentence is, and marked as cut (death_cut). The negative control is
 // diedOf naming the first line whole: the death ran to 4705 runes, all forty events in it.
 func TestAWorkerDiedCutsALongDeathLineAtTheBound(t *testing.T) {
+	t.Parallel()
 	events := make([]string, 0, 40)
 	for at := range 40 {
 		events = append(events, fmt.Sprintf("Warning FailedScheduling: 0/%02d nodes are available: insufficient ephemeral-storage, retry %02d of the scheduler", at, at))
@@ -480,6 +499,7 @@ func TestAWorkerDiedCutsALongDeathLineAtTheBound(t *testing.T) {
 // naming the death whatever the pod end held, which put the message in the notice twice and the
 // log beside it.
 func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		role  claim.Role
@@ -510,6 +530,7 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 // sentence or the pod's end is added beside it. What that fact says is what the architect must
 // act on, and it is more than either of those facts is.
 func TestARoleThatWorksNoPhaseKeepsWhatItsPathNames(t *testing.T) {
+	t.Parallel()
 	died := failedRoot(t, phase.Implementing, intake.ClaimFailed{Role: claim.RoleTester, Reason: budgetRanOut, PodEnd: evictedPodEnd})
 	if died.Working != phase.Implementing || died.Detail != "" || died.PodEnd != "" || died.Death != "" {
 		t.Fatalf("the notice of a role that works no phase is %+v, want the phase the issue works and nothing of the sentence or the pod end", died)
@@ -524,9 +545,11 @@ func TestARoleThatWorksNoPhaseKeepsWhatItsPathNames(t *testing.T) {
 // case fails the tester of a closed child whose look is open, with a sentence of two lines and two
 // thousand bytes. A fact that names a cause carries the sentence whole in its failure record, as
 // every failure record does, and no detail of the notice's own; a fact that names none carries it
-// as the detail, one line and cut. The negative control is the path at dd846980, which carried the
-// sentence whole.
+// as the detail, one line and cut. Either way the notice names the look that retries the claim
+// (checkRoleFailed) in fields of its own, apart from the sentence. The negative control is
+// the path at dd846980, which carried the sentence whole.
 func TestAProductionCheckLooksWorkerDiedDetailIsOneBoundedLine(t *testing.T) {
+	t.Parallel()
 	const forged = "forged: the role is fine"
 	sentence := "the provider refused 3 turns in a row: request rejected\n" + forged + " " + strings.Repeat("y", 2000)
 	for _, tc := range []struct {
@@ -554,10 +577,13 @@ func TestAProductionCheckLooksWorkerDiedDetailIsOneBoundedLine(t *testing.T) {
 					utf8.RuneCountInString(died.Detail), strings.Count(died.Detail, "\n")+1, runtime.PodEndRunes, died.Detail)
 			}
 			switch {
-			case tc.cause != "" && (died.Failure == nil || died.Failure.Detail != escapedLine(sentence) || died.Detail != ""):
-				t.Errorf("the look's worker-died carries failure %+v and detail %.80q, want the sentence whole, on one line, in the record and no detail", died.Failure, died.Detail)
+			case tc.cause != "" && (died.Failure == nil || died.Failure.Cause != string(tc.cause) || died.Failure.Detail != escapedLine(sentence) || died.Detail != ""):
+				t.Errorf("the look's worker-died carries failure %+v and detail %.80q, want the cause and the sentence whole, on one line, in the record and no detail", died.Failure, died.Detail)
 			case tc.cause == "" && (died.Failure != nil || !died.DetailCut || !strings.HasPrefix(died.Detail, `the provider refused 3 turns in a row: request rejected\n`+forged)):
 				t.Errorf("the look's worker-died carries failure %+v and detail %.120q (cut %t), want the sentence on one line, cut", died.Failure, died.Detail, died.DetailCut)
+			}
+			if died.RetryLook != 2 || died.RetryAt.IsZero() {
+				t.Errorf("the look's worker-died names retry look %d at %s, want look 2 and the time it is due", died.RetryLook, died.RetryAt)
 			}
 		})
 	}

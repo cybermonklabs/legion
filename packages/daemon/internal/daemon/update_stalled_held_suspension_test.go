@@ -23,6 +23,7 @@ import (
 // operator's suspension that reaches an implementer in a turn, past the round's bound, writes
 // `holds: operator` and names no claim the operator holds.
 func TestAnOperatorsHoldOverARunningTurnNamesTheClaimTheOperatorSuspended(t *testing.T) {
+	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
 

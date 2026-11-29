@@ -48,3 +48,7 @@ body: |-
   words alone, none for a deleted post. A delivery Dispatch aims at the session names the same
   message or comment, attempt, mode and broadcast after that read, a deleted post's included, with
   the body read whole (empty for a deleted post).
+  A comment's or a message's block names no time where the card's `at` already states that time.
+  The notices that Envoy's inbound path is unavailable or restored state their fields alone
+  (`outage`, and `error` while it is unavailable), and `envoy_inbox`'s description gives the step
+  for each kind of outage.

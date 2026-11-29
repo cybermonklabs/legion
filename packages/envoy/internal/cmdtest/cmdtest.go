@@ -22,10 +22,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // builds is the directory Run made for this test process's binaries, empty until Run has made it.
 var builds string
+
+// processDirPrefix begins the name of each test process's directory of builds (builds), followed
+// by its pid and a dash. The process holds a flock on its directory while it runs (makeProcessDir),
+// and Run removes those of this user's directories whose lock no process holds and whose pid runs
+// nowhere here: the ones go test's alarm leaves behind, since the alarm ends the process before
+// Run can remove its own.
+const processDirPrefix = "cmdtest-"
 
 // Main runs the package's tests and then removes every binary they built. A package whose tests
 // call BuildCommand, Build or BuildStamped uses it as its TestMain:
@@ -36,15 +44,20 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // itself: run runs the package's tests through that Main, and Run makes the directory before it
 // and removes it after, as Main does:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
+// Before the tests, it removes the directories of builds that this user's ended test processes
+// left behind (removeBuildsOfEndedProcesses).
 func Run(run func() int) int {
-	dir, err := os.MkdirTemp("", "cmdtest-")
+	removeBuildsOfEndedProcesses()
+	dir, release, err := makeProcessDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cmdtest: make the directory the tests' binaries go into: %v\n", err)
 		return 1
 	}
 	builds = dir
 	code := run()
-	if err := os.RemoveAll(dir); err != nil {
+	err = os.RemoveAll(dir)
+	release()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "cmdtest: remove the tests' binaries: %v\n", err)
 		if code == 0 {
 			code = 1
@@ -235,38 +248,42 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 	return signalled
 }
 
-// WaitExit waits up to 30 s for the process to exit, and fails the test with its output when it is
-// still running; after names what it was waiting on.
+// WaitExit waits through the shared wait for the process to exit, and fails the test with its
+// output when it never does; after names what it was waiting on. Each ask reads only Exited: the
+// reading is the output buffer itself, which only the failure copies.
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
-	select {
-	case <-p.Exited:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s was still running 30s after %s:\n%s", p.name, after, p.Output.String())
-	}
+	testwait.Until(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool) {
+		select {
+		case <-p.Exited:
+			return p.Output, true
+		default:
+			return p.Output, false
+		}
+	})
 }
 
-// WaitForOutput waits up to 30 s for each of lines to appear in the process's output, and fails the
-// test when the process exits first or a line never appears.
+// WaitForOutput waits through the shared wait for each of lines to appear in the process's
+// output, and fails the test at once when the process exits before one has.
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
 	for _, line := range lines {
-		for !strings.Contains(p.Output.String(), line) {
+		testwait.Until(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool) {
+			output := p.Output.String()
+			if strings.Contains(output, line) {
+				return "", true
+			}
 			select {
 			case <-p.Exited:
 				// Exited closes only once the output is whole, so this read is final.
-				if strings.Contains(p.Output.String(), line) {
-					continue
+				if output = p.Output.String(); strings.Contains(output, line) {
+					return "", true
 				}
-				t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, p.Output.String())
+				t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, output)
 			default:
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s never logged %q:\n%s", p.name, line, p.Output.String())
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			return output, false
+		})
 	}
 }
 

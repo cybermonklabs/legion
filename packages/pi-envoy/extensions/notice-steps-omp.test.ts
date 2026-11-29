@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import * as path from "node:path";
+import { gapNoticeText } from "@legion/envoy-client/consumer-delivery";
+import { failureNoticeText } from "@legion/envoy-client/delivery-ledger";
 import {
-  gapNoticeText,
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
-} from "@legion/envoy-client/consumer-delivery";
-import { failureNoticeText } from "@legion/envoy-client/delivery-ledger";
+} from "@legion/envoy-client/inbound-outage";
 import {
   type Block,
   type Cleanup,
@@ -56,8 +56,11 @@ const NOTICES: readonly string[] = [
     retentionHours: 72,
     message: "messages older than 72 hours may be missing",
   }),
-  inboundUnavailableNoticeText("the listener answered 503: consumer limit reached"),
-  inboundRestoredNoticeText(),
+  inboundUnavailableNoticeText({
+    kind: "refused",
+    why: "the listener answered 503: consumer limit reached",
+  }),
+  inboundRestoredNoticeText("refused"),
   failureNoticeText({
     eventId: "evt-0a1b",
     sender: "ses_alice (Release review)",

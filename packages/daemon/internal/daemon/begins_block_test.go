@@ -32,6 +32,7 @@ func moveSentence(from, to phase.Phase) string {
 // role that asks one, gives such a block. The facts of the daemon's sentence (the phases and the
 // role) belong among the notice's fields; the block holds the worker's words alone.
 func TestTheBeginsBlockHoldsTheAskersWordsAlone(t *testing.T) {
+	t.Parallel()
 	const words = "The fuzz suite hangs on input"
 	cause := &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no route for POST /api/v1/issues/LEGION-2/messages"}
 	for _, pair := range phase.BackwardPairs() {

@@ -18,6 +18,7 @@ import (
 // summary. A worker's move back says so (moved_back: true), with words or none; a completion that
 // moves the issue to the same earlier phase does not.
 func TestAWorkersMoveBackSaysSoWithNoWords(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string

@@ -30,6 +30,7 @@ const designGateDocumentIssueVersion = 20261122040952
 // document issue keeps the one the row holds on the same document, and a write on another
 // document takes the one it names.
 func TestADesignGateRowNamesTheIssueOfItsDocumentAfter20261122040952(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, designGateDocumentIssueVersion-1)

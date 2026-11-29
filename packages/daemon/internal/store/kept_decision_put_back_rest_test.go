@@ -32,6 +32,7 @@ import (
 // count of the rest, or every later start or catch-up that names it from the row carries the
 // reason's first part as if it were whole.
 func TestADecisionPutBackKeepsTheCountOfTheRestOfItsWords(t *testing.T) {
+	t.Parallel()
 	r := newKeptRig(t)
 	const tree = "LEGION-302"
 	ref := "dispatch://LEGION-302/artifact/spec"

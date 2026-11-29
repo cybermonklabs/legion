@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -213,7 +214,9 @@ func (s *server) tallyCollaboratorEvents(
 				tallyOf(people, login).add(reason, &at)
 			}
 		case "session":
-			if id != "" && !strings.HasPrefix(id, model.LegionDaemonSessionPrefix) {
+			// The Legion daemon's session holds no conversation and no title, so it is never a
+			// collaborator.
+			if id != "" && !legion.DaemonSession(id) {
 				tallyOf(sessions, id).add(reason, &at)
 			}
 		}

@@ -23,6 +23,7 @@ import (
 // opens with. INFRA-3686's R1: the daemon's words of a retry are a field (`retry_of`), and the
 // role's words a block by the role at the time of its report.
 func TestACheckWakeRowIsToldByItsMarkNotByWhenItComesDue(t *testing.T) {
+	t.Parallel()
 	t.Run("an earlier release's retry that a failed attempt backed off past a late report's wake", func(t *testing.T) {
 		ctx := context.Background()
 		pool := isolatedOutboxPool(t)

@@ -38,6 +38,19 @@ const (
 	HoldChildren = "children"
 )
 
+// The variant words of a resting-root notice: the event of the resting root that it tells. The
+// payload key is change (Variant.Change). RestingOpened is the root's first rest on the ancestor's
+// approval in its generation, RestingPending a registration whose step waits on the ancestor's
+// open approval request, RestingEnded the end, with no opening, of such a wait, RestingClosed the
+// root's close as done, and RestingLeft its leave of the workflow any other way.
+const (
+	RestingOpened  = "opened"
+	RestingPending = "pending"
+	RestingEnded   = "ended"
+	RestingClosed  = "closed"
+	RestingLeft    = "left"
+)
+
 // phaseFinishedUrgency is Low for the architect where the daemon has already started the next
 // phase: the phase of an implementer, a tester or a merger, a reviewer's request for changes (a
 // move to implementing), the design gate's opening (a move out of admitted) and the architect's
@@ -123,10 +136,20 @@ func checksRedUrgency(reader claim.Role, v Variant) Urgency {
 	return Med
 }
 
-// lowToController is Low for the controller and Med for every other reader: awaiting-person,
-// which is no reason to label or admit an issue.
-func lowToController(reader claim.Role, _ Variant) Urgency {
-	if reader == claim.RoleController {
+// restingRootUrgency is the resting-root notice's rule, read from the event it tells
+// (Variant.Change). For the ancestor's architect it is Low where a root came to rest or to wait on
+// the ancestor's approval, or such a wait ended without opening (RestingOpened, RestingPending,
+// RestingEnded): the ancestor's sign-off and close wait for a resting root by themselves, and a
+// person answers the request, so nothing waits on the architect. It is Med where the root left the
+// workflow (RestingClosed, RestingLeft), since the ancestor's sign-off, close and retro no longer
+// wait for it and the architect may be waiting to act on them, and for a row that names no event.
+// It is Med for every other reader.
+func restingRootUrgency(reader claim.Role, v Variant) Urgency {
+	if reader != claim.RoleArchitect {
+		return Med
+	}
+	switch v.Change {
+	case RestingOpened, RestingPending, RestingEnded:
 		return Low
 	}
 	return Med

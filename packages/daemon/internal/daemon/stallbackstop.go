@@ -152,18 +152,19 @@ type stallNoticeOwed struct {
 
 // tellStallBackstopped tells the architect that owns the stall's notice — for a phase worker the
 // architect its issue's notices reach, for a child's own architect the architect above that child,
-// and for a tree's architect that architect itself, with the controller — what the daemon's stall
-// backstop did to this turn, with the record the machine acted on in the notice: how long the
-// agent was silent, the bound it passed, when the turn began and the call the record names, if
-// any. The call's arguments are in no part of it: their text is in no column either, a shell
-// command routinely holding a credential (supervise.StepRecord).
+// and for a tree's architect that architect itself, with the controller too only when the stall's
+// end failed the claim over a stop the runtime did not confirm (enqueueStallNotice) — what the
+// daemon's stall backstop did to this turn, with the record the machine acted on in the notice:
+// how long the agent was silent, the bound it passed, when the turn began and the call the record
+// names, if any. The call's arguments are in no part of it: their text is in no column either, a
+// shell command routinely holding a credential (supervise.StepRecord).
 //
 // It reports whether the owner was told: a row the store refuses is owed and told again at the
 // next sweep, as a stalled update round's is (tellUpdateStalled). The project controller's own
 // claim has no issue and so no owner to tell; the line it logs is the whole of its telling, and
 // the record is in it. So is the line of a claim of another project's issue, which the operator's
 // spawn makes: its owner's notice would be a row keyed by that issue, which only that project's
-// daemon runs, so none is written (supervision.enqueue), and the line says so.
+// daemon runs, so none is written (plan.enqueue), and the line says so.
 func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop) bool {
 	found := stallBackstopRecord(c, stop, s.plan.clock.Now().Sub(stop.LastStep))
 	if c.Issue == "" {
@@ -171,12 +172,12 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 			"claim", c.Token, "role", c.Role, "record", found)
 		return true
 	}
-	if s.enqueue == nil {
+	if s.plan.enqueue == nil {
 		s.log.Warn("supervise: the daemon's stall backstop acted on a stalled turn, and this deployment has no workflow to tell the owner through",
 			"claim", c.Token, "issue", c.Issue, "record", found)
 		return true
 	}
-	written, err := s.enqueueStallNotice(ctx, c, found)
+	written, err := s.enqueueStallNotice(ctx, c, stop, found)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: tell the owner what the daemon's stall backstop did to a stalled turn; telling again at the next sweep",
@@ -196,22 +197,29 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 
 // enqueueStallNotice writes the owner's notice rows, both in one call so a stall told to one
 // side and not the other is never told again at the next sweep (tellUpdateStalled's own reason
-// for one call), and answers whether it wrote them (supervision.enqueue). A phase worker's stall
+// for one call), and answers whether it wrote them (plan.enqueue). A phase worker's stall
 // is read by the architect that owns its issue, and a child's own architect's stall by the
-// architect above that child, as each one's death is. A tree architect's own stall is told to the
-// controller as well, in a row of its own: every notice of the tree that no child's own architect
-// takes reaches that architect, and nobody inside the tree is left to act on it (workflow's
-// claimFailed, which tells a failed tree architect's death the same way).
-func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim, found texts.WorkerStalledRecord) (bool, error) {
+// architect above that child, as each one's death is. A tree architect's own stall whose end
+// failed its claim over a stop the runtime did not confirm
+// (supervise.StallBackstopStop.StopUnconfirmed) is told to the controller as well, in a row of
+// its own: every notice of the tree that no child's own architect takes reaches that architect,
+// whose claim has failed, so nobody inside the tree is left to open the finding for a process
+// that may still be running. A failed claim whose stop the runtime confirmed is told to the
+// architect alone: the controller answers the `worker-died` that failure sends it (workflow's
+// claimFailed), and the stall's copy would be a wake it does nothing on. Every other end of that
+// architect's stall is told to the architect alone too: the task is still owed to it and nothing
+// failed, and the architect's own skill opens the finding for a stop the runtime did not confirm
+// and for a stall that repeats, so the controller's copy would be a second telling (#4065).
+func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop, found texts.WorkerStalledRecord) (bool, error) {
 	notice, err := record.NoticeOf(found)
 	if err != nil {
 		return false, err
 	}
 	rows := []record.OutboxPayload{notice}
-	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && stop.End == supervise.EndFailed && stop.StopUnconfirmed {
 		rows = append(rows, record.ControllerNotice(notice))
 	}
-	return s.enqueue(ctx, c.Issue, rows...)
+	return s.plan.enqueue(ctx, c.Issue, rows...)
 }
 
 // stallBackstopRecord is what the owner is told and what the log line carries: the
@@ -226,9 +234,11 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 // end and from the machine's own record of the stop, since only the machine knows whether the
 // runtime stopped it (supervise.StallBackstopStop.StopUnconfirmed). What the claim was charged
 // is the launch failures the replacement charged on its way to this end
-// (supervise.StallBackstopStop.LaunchFailures): the stall itself charges nothing. The moment a
-// launch the pacing parked is due is wake_due. A call is named only where the record names one,
-// and its end only where the call has ended.
+// (supervise.StallBackstopStop.LaunchFailures): the stall itself charges nothing. wake_due is the
+// moment the wake pacing estimated, when the stop was built, that it lets out the launch it
+// delayed (supervise.StallBackstopStop.WakeDue), which a change to the pacing's queues or to its
+// pace can move earlier or later. A call is named only where the record names one, and its end
+// only where the call has ended.
 func stallBackstopRecord(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration) texts.WorkerStalledRecord {
 	found := texts.WorkerStalledRecord{
 		NoticeHead:     texts.NoticeHead{Kind: texts.WorkerStalled, Issue: c.Issue},
@@ -273,10 +283,10 @@ func stallStop(stop supervise.StallBackstopStop) string {
 // (supervise.ProcessEnd.TellsOwner), whether that end let the claim's process go. It is a table
 // keyed by the end, and not a switch with a default, because the stop word must be total over
 // the type: TestTheNoticeHasWordsForEveryEndThatTellsItsOwner walks supervise.ProcessEnds() and
-// fails until a new end has a row here. Only the relaunch the pacing parked keeps the process:
+// fails until a new end has a row here. Only the relaunch the pacing delayed keeps the process:
 // the claim records it and runs it until the queued launch comes due (supervise's reserveWake,
-// parkWake). The relaunch that waits at its issue pod's start gate lets it go: the machine stops
-// the process where that launch parks (supervise's askPod).
+// waitOnMachine). The relaunch that waits at its issue pod's start gate lets it go: the machine stops
+// the process where that launch waits (supervise's askPod).
 var stallBackstopEnds = map[supervise.ProcessEnd]bool{
 	supervise.EndRelaunched:          true,
 	supervise.EndRelaunchParked:      false,

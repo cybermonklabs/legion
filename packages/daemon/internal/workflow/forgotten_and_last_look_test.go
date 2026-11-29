@@ -28,6 +28,7 @@ import (
 // id"). Here the notice carries that fact as a field, as the CI texts carry INFRA-4135's
 // (skipped_ran_nothing).
 func TestASessionForgottenNoticeSaysWhyTheSessionWasForgotten(t *testing.T) {
+	t.Parallel()
 	notice := SessionForgottenNotice("LEGION-208", claim.RoleTester, phase.Testing, "01a1ed54-c1b4-73b0-89f1-a9327401d421")
 	raw, err := json.Marshal(notice)
 	if err != nil {
@@ -52,6 +53,7 @@ func TestASessionForgottenNoticeSaysWhyTheSessionWasForgotten(t *testing.T) {
 // The last look's task gives `last: true` and no field of the rule; the rule is in the checking
 // role's prompt alone.
 func TestTheLastLooksTaskStatesTheRuleOfItsVerdict(t *testing.T) {
+	t.Parallel()
 	for _, tc := range checkTaskWakes {
 		_, task := checkTaskFor(tc.cause, tc.detail, true)
 		lower := strings.ToLower(task)

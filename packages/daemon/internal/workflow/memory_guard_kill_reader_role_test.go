@@ -20,6 +20,7 @@ import (
 // controller's prompt names every other field of the notice and not this one: the process is
 // "one of your own processes" in every text of the kind.
 func TestAMemoryGuardKillNoticeCarriesNoRoleOfItsReader(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseKernel,
 		shimwire.MemoryKillCauseKernelProtected} {
 		report := shimwire.LauncherMemoryKill{Guard: "guard-7f3a", Sequence: 3, PID: 4242, Executable: "python3", SizeBytes: 851862323,

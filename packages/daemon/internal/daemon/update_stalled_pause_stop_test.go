@@ -18,6 +18,7 @@ import (
 // claims `suspended_by: released`, which the controller's prompt reads as "the daemon's idle
 // release of the claim's pod".
 func TestAPodlessUpdateStalledNoticeTellsAPausesStopFromAnIdleRelease(t *testing.T) {
+	t.Parallel()
 	rig := newPodUpdateRig(t, releasedUnasked(pauseStoppedRole), releasedUnasked(claim.RoleTester))
 	rig.recordPause(store.PausePodHoldResumed, pauseStoppedRole)
 	rig.clockAt(podUpdateBound.Add(time.Hour))

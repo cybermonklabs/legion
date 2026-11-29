@@ -5,9 +5,10 @@
 // `at` that the object holding its field names, and the catch-up leaves `rest` out of the row for
 // the words object to give, but `more` is drawn both ways: the row's `more` column reads `true`
 // and the answer's block opens with more="true". A person's reply over 32,000 UTF-16 units in the
-// thread of an ask a parked tree keeps reaches the daemon cut (Dispatch's EventBody,
-// body_truncated), so its kept decision carries words and more, and the next catch-up of the
-// tree's architect draws this. The payload is the one texts.CatchUpRecord marshals at d5c0f25b.
+// thread of an ask that a tree Legion is not running keeps reaches the daemon cut (Dispatch's
+// EventBody, body_truncated), so its kept decision carries words and more, and the next catch-up
+// of the tree's architect draws this. The payload is the one texts.CatchUpRecord marshals at
+// d5c0f25b.
 import { expect, test } from "bun:test";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";

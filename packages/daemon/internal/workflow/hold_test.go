@@ -30,6 +30,7 @@ import (
 // written for the architect that owns the issue and for the controller. Nothing is held: a phase
 // is its worker's, and the root's planner here keeps its phase.
 func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -62,6 +63,7 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 // architect above it, and that architect takes the child's notices until the daemon starts the
 // child's architect again (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
+	t.Parallel()
 	root := "LEGION-208"
 	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -141,12 +143,12 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	}
 }
 
-// A phase worker's claim failing holds the issue, and the two notices that say so — the hold the
-// architect and the controller read, and the worker-died beside it — are all an agent has to
-// decide between retrying the phase and escalating it. So each names the failure the fact
-// carries: the one word for what failed the claim, the sentence written beside that word, and
-// each of the four counts the failure left against the limit it ran out at, deaths against the
-// launch failure limit, which is the limit the supervisor measures them by (record.NoticeFailure).
+// A phase worker's claim failing holds the issue, and the two notices that say so — the hold and
+// the worker-died beside it, both the architect's alone — are all an agent has to decide between
+// retrying the phase and escalating it. So each names the failure the fact carries: the one word
+// for what failed the claim, the sentence written beside that word, and each of the four counts
+// the failure left against the limit it ran out at, deaths against the launch failure limit,
+// which is the limit the supervisor measures them by (record.NoticeFailure).
 // The record also carries the two causes the claim recorded, its last death and its last failed
 // start, which an agent deciding between a retry and an escalation has no other way to read
 // (R6); `reason` keeps its one value, `escalated`, which both agents' texts read as the
@@ -158,8 +160,10 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 // failure too, since that role's architect decides whether to start it again on the same
 // evidence; the tree architect's own carries no failure record and names the sentence in its
 // detail instead, as R5 has it, and the one that ends a closed issue's production-check look
-// names its look beside the failure record.
+// names its look beside the failure record, and what the check does next: the look that retries
+// the claim, when, and how (checkRoleFailed).
 func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
+	t.Parallel()
 	const sentence = "the planner's process died with its task outstanding, and its relaunches ran out"
 	failed := func(issue string, role claim.Role) intake.ClaimFailed {
 		return intake.ClaimFailed{Issue: issue, Role: role, Reason: sentence, Cause: supervise.CauseDied,
@@ -175,7 +179,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		PromptRetires:  record.FailureBudget{Count: 2, Limit: 2}}
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}
 
-	t.Run("the hold, its controller copy and the worker-died", func(t *testing.T) {
+	t.Run("the hold and the worker-died, to the architect alone", func(t *testing.T) {
 		pool := migratedPool(t)
 		ctx := context.Background()
 		seedIssue(t, pool, root)
@@ -194,8 +198,12 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		held := record.Notice{Kind: "held", Issue: root.Key, Role: claim.RolePlanner, Phase: phase.Planning, Hold: texts.HoldFailure, Failure: named}
 		died := record.Notice{Kind: "worker-died", Issue: root.Key, Role: claim.RolePlanner, Phase: phase.Planning, Failure: named}
 		got := noticeRows(t, pool)
-		if want := []record.OutboxPayload{held, record.ControllerNotice(held), died}; !sameNotices(got, want) {
-			t.Fatalf("notice rows = %+v, want %+v: the hold, its controller copy and the worker-died, each naming the failure", got, want)
+		// No controller copy of the hold: the architect retries or escalates it, and the
+		// controller's skill does nothing for a hold that is not escalated (#4065).
+		// TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater holds that the
+		// escalation reaches the controller.
+		if want := []record.OutboxPayload{held, died}; !sameNotices(got, want) {
+			t.Fatalf("notice rows = %+v, want %+v: the hold and the worker-died to the architect, each naming the failure, and no copy to the controller", got, want)
 		}
 		// Decoded from the stored rows, so each field above crossed the wire; the hold's `reason`
 		// is read off the row's own keys, since a notice that carried one as "" decodes the same.
@@ -255,8 +263,16 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 			}
 		}
 		if len(died) != 1 || died[0].Issue != "LEGION-209" || died[0].Role != claim.RoleTester || died[0].Look != 1 || died[0].Phase != "" ||
-			died[0].Failure == nil || died[0].Failure.Detail != sentence || died[0].Reason != "" || died[0].Detail != "" {
-			t.Fatalf("worker-died notices of the ended look = %+v, want one of the tester's look 1 naming the failure %q in its record alone", died, sentence)
+			died[0].Failure == nil || died[0].Failure.Detail != sentence || died[0].Failure.Cause != string(supervise.CauseDied) || died[0].Reason != "" || died[0].Detail != "" {
+			t.Fatalf("worker-died notices of the ended look = %+v, want one of the tester's look 1 naming the failure %q and its cause in its record alone", died, sentence)
+		}
+		// What the check does next follows the failure (checkRoleFailed): look 2 retries the
+		// claim a look bound after the check opened, with one attempt left of the budget the
+		// failure spent, after one failed look.
+		if retry := checkOpened.Add(CheckLookBound); died[0].RetryLook != 2 || !died[0].RetryAt.Equal(retry) || died[0].RetryAtBound ||
+			!died[0].OneAttemptLeft || died[0].FailedLooks != 1 {
+			t.Errorf("the worker-died of the ended look names retry look %d at %s (at the bound %t, one attempt left %t) after %d failed looks, want look 2 at %s with one attempt left after one",
+				died[0].RetryLook, died[0].RetryAt, died[0].RetryAtBound, died[0].OneAttemptLeft, died[0].FailedLooks, retry)
 		}
 	})
 }
@@ -265,6 +281,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 // issue and to the controller, so a controller that starts after it finds it in the state it reads at boot
 // (issues.<KEY>.holdReason); the retry that ends the hold clears it.
 func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -292,6 +309,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 // texts read as the hold having been escalated at all. An escalation that named no reason
 // carries no such key.
 func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
+	t.Parallel()
 	const said = "the tester has failed twice on the same flake; a person should look at the runner"
 	for _, tc := range []struct {
 		name   string
@@ -343,6 +361,7 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 // A held root moved out of the workflow ends its hold, and an escalation with it: its tree lingers
 // with the root's phase done and no hold reason, so the state never shows a closed root escalated.
 func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
@@ -367,6 +386,7 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 // closed, the escalation waits on nobody, so the state the controller reads at every start shows
 // the child held with no hold reason.
 func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	root, from := "LEGION-208", phase.Implementing
@@ -396,8 +416,11 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 // A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
 // phase worker's failed claim there holds nothing and tells neither the architect nor the
 // controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic and to the controller, lingering or not: nobody inside the tree can act on it.
+// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
+// the controller's skill does nothing for a failed architect whose root is done, since the tree is
+// parked or closed already (#4065).
 func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
@@ -423,8 +446,8 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	died := record.Notice{Kind: "worker-died", Issue: root, Role: claim.RoleArchitect, Phase: phase.Done}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v, to the issue alone and none to the controller", got, want)
 	}
 }
 
@@ -432,6 +455,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 // it: the retry would start the held phase's worker inside a tree that has left the workflow, so it
 // changes nothing, and re-admission finds the member held from the same phase for the same reason.
 func TestARetryInALingeringTreeKeepsTheHoldAndItsReason(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
@@ -516,6 +540,7 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 // A retry's task names the issue's pull request, as a backward move's does, so the restarted
 // worker is told the pull request it works on.
 func TestARetrysTaskNamesThePullRequest(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -552,6 +577,7 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 // which is the whole of R7: the move's own write reaches Dispatch at a status it does not show,
 // or is never queued at all, and the release's is the write the board stands on.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	const reason = "retried: " + RetriedByTodo
 	for _, tc := range []struct {
@@ -692,6 +718,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 // architect here, is an agent, and nobody is told; a session that holds none, from outside the
 // tree, has the tree's architect told, in a status-reasserted notice.
 func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
 		name string
@@ -788,6 +815,7 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 // step went out waits for that step again and raises nothing (waitForFirstStep;
 // TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask reads where it then stands).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	// The counts one conflict round and three review rounds that requested changes leave, the
 	// third counted round reaching review_round_cap 3 (recordPass, recordRound); the settled round
@@ -932,6 +960,7 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). Nothing here reaches
 // HeldNotice, which is why no hold is ever recorded from either phase.
 func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
 		name  string

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,8 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(), decision, 0, e.cfg.Steps)
+	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
+		decision, record.Notice{}, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
@@ -66,12 +68,13 @@ func (e *Engine) treeRoot(ctx context.Context, tx pgx.Tx, key string) (*record.I
 // decision on an issue of its tree while nobody in the tree could hear it (relayParkedDecision,
 // the outbox's parkDecision): each decision's ref, kind, author and words, newest first, so the
 // architect reads what brought it back, as ResumeAwaitedRoot names an answered root's answer
-// (KeptDecisionsTask). Admission's
-// start carries it as its task; every later launch's ready (claimReady: a relaunch, `legion claims
-// retry`) adds what was kept since to its catch-up. When the re-admission found the root's spec
-// approved at a version below its latest (the admission's readmit, Store.KeepReadmittedApproval: a
-// person approved a version the spec has since moved past), it also names both versions, so the
-// architect requests approval of the latest; never under gates.design off, which asks no person.
+// (KeptDecisionsOf). Admission's start carries it as its task; every later launch's ready
+// (claimReady: a relaunch, `legion claims retry`) adds what was kept since to its catch-up. When
+// the re-admission found the root's spec approved at a version below its latest (the admission's
+// readmit, Store.KeepReadmittedApproval: a person approved a version the spec has since moved
+// past), it also names both versions, so the architect requests approval of the latest. It names
+// what keptOwed leaves: it first forgets what is no longer the person's word (ForgetSuperseded),
+// then names what is left (keptStanding).
 //
 // What it may name is what root's tree is owed now: every row whose issue stands in that tree and
 // that no counting claim or hold holds (Store.UnclaimedKept). A claim or a hold an issue left
@@ -81,12 +84,13 @@ func (e *Engine) treeRoot(ctx context.Context, tx pgx.Tx, key string) (*record.I
 //
 // The text names no generation: a start's task waits on its claim and is prompted whenever that
 // claim is next ready, which can be generations later, and the one architect session of the root
-// reads it then as what a person decided on its tree. It deletes nothing: the caller enqueues the
-// task with the record of what it named (record.KeptDecisions) and claims those rows for it in the
-// same transaction (EnqueueNaming). A catch-up that published tells what it named
-// (Store.ForgetKeptDecisions) and a start's task tells it at the confirmation of the delivery the
-// claim queued it as; one that reached no architect hands it over (HandOverKept). Both results are
-// zero when there was nothing.
+// reads it then as what a person decided on its tree. It deletes only the rows that are no longer
+// the person's word (ForgetSuperseded): the caller enqueues the task with the record of what it
+// named (record.KeptDecisions) and claims those rows for it in the same transaction
+// (EnqueueNaming). A catch-up that published tells what it named (Store.ForgetKeptDecisions) and
+// a start's task tells it at the confirmation of the delivery the claim queued it as; one that
+// reached no architect hands it over (HandOverKept). Both results are zero when there is nothing
+// to name.
 func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) (string, *record.KeptDecisions, error) {
 	kept, err := keptOwed(ctx, tx, store, steps, root.Key)
 	if err != nil || kept == nil {
@@ -96,38 +100,154 @@ func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, step
 }
 
 // keptOwed is what tree is owed now and nothing claims (Store.UnclaimedKept), as a start's task
-// (ParkedDecisionTask) and a root's catch-up (QueueCatchUp) name it: each kept decision, and the
-// approval a re-admission kept where the design gate asks a person (steps). It is nil where
-// nothing is kept.
+// (ParkedDecisionTask) and a root's catch-up (QueueCatchUp) name it: it first forgets each kept
+// decision that is no longer the person's word (ForgetSuperseded), then keeps what still stands
+// (keptStanding), each kept decision and the approval a re-admission kept where a person approves
+// its step and it still stands. It is nil where nothing is left.
 func keptOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, tree string) (*record.KeptDecisions, error) {
 	decisions, approval, err := store.UnclaimedKept(ctx, tx, tree)
 	if err != nil {
 		return nil, err
 	}
-	var kept record.KeptDecisions
+	owed := record.KeptDecisions{KeptApproval: approval}
 	for _, d := range decisions {
-		kept.Decisions = append(kept.Decisions, d.Mark())
+		owed.Decisions = append(owed.Decisions, d.Mark())
 	}
-	if approval.Approved > 0 && len(steps) > 0 {
-		kept.KeptApproval = approval
+	gates, err := ForgetSuperseded(ctx, tx, store, steps, tree, owed)
+	if err != nil {
+		return nil, err
 	}
+	kept := keptStanding(gates, steps, tree, owed)
 	if len(kept.Decisions) == 0 && kept.Approved == 0 {
 		return nil, nil
 	}
 	return &kept, nil
 }
 
-// KeptDecisionsTask is the task that names kept to the architect of root's tree (KeptDecisionsOf):
-// the task a start names its tree's kept decisions with (ParkedDecisionTask), and the one a held
-// task is written back to when an issue it names leaves that tree while the task waits to be sent
-// (supervise's Deps.RootTask, the daemon's rootTask). A task whose decisions have all left, with
-// no approval kept, is written back to "", which is a task that names nothing and is retired
-// rather than sent.
-func KeptDecisionsTask(root string, kept record.KeptDecisions) string {
-	if len(kept.Decisions) == 0 && kept.Approved == 0 {
-		return ""
+// KeptGates is the gates a list of kept decisions is asked of: those of each issue a decision was
+// made on, and the tree's own for its kept approval, by issue.
+type KeptGates map[string]map[record.DesignStep]record.DesignGate
+
+// ReadKeptGates reads in tx the gates owed is asked of (KeptGates), in one read
+// (record.Store.Gates), and writes nothing: a delivery's read-only transaction reads them so (the
+// daemon's readNoticeTree). An issue with no gate has no entry, which gateOf reads as no gate.
+func ReadKeptGates(ctx context.Context, tx pgx.Tx, store record.Store, tree string, owed record.KeptDecisions) (KeptGates, error) {
+	var issues []string
+	for _, d := range owed.Decisions {
+		if !slices.Contains(issues, d.Issue) {
+			issues = append(issues, d.Issue)
+		}
 	}
-	return taskText(KeptDecisionsOf(root, kept))
+	if owed.Approved > 0 && !slices.Contains(issues, tree) {
+		issues = append(issues, tree)
+	}
+	return store.Gates(ctx, tx, issues)
+}
+
+// ForgetSuperseded reads the gates owed is asked of (ReadKeptGates) and deletes in tx the row of
+// every decision of owed that is no longer the person's word (keptSuperseded, SupersedingApproval),
+// and returns the gates it read, for the caller to name what is left from (keptStanding,
+// KeptDecisionsTask). It is the write half of a kept-decisions task, and every caller that names
+// one at a start, a ready or a send calls it first; the delivery of a catch-up, whose read is
+// read-only, names from ReadKeptGates and deletes nothing.
+//
+// A decision that is no longer the person's word is forgotten: a changes request that a later
+// approval followed, or an approval the gate no longer holds, since a later changes request or
+// approval took its place. Nothing of the decision is left to tell. If the row stays KEPT, every
+// later start, catch-up and hand-over asks it again. Also, a later changes request that clears the
+// gate's approval on a tree that runs, which keeps nothing, would make an old changes request read
+// as the person's word again. A row another tree's claim still holds is not this tree's to
+// delete, and it stays (Store.ForgetKeptDecisions). The approval a re-admission kept stays in its
+// row when superseded, as it always has (Store.KeepReadmittedApproval replaces it at the next
+// re-admission). The gates a decision is asked of go when a generation is cleared, so each clear
+// runs this forget first, over the decisions kept on the issues it clears
+// (Engine.ClearGeneration hands it to record.Store.ClearGeneration, which builds that set), and
+// asks what every start and catch-up asks.
+func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, tree string,
+	owed record.KeptDecisions) (KeptGates, error) {
+	gates, err := ReadKeptGates(ctx, tx, store, tree, owed)
+	if err != nil {
+		return nil, err
+	}
+	var spent []record.DecisionMark
+	for _, d := range owed.Decisions {
+		if keptSuperseded(gates[d.Issue], steps, d) != nil {
+			spent = append(spent, d)
+		}
+	}
+	if len(spent) > 0 {
+		if err := store.ForgetKeptDecisions(ctx, tx, tree, record.KeptDecisions{Decisions: spent}, 0); err != nil {
+			return nil, err
+		}
+	}
+	return gates, nil
+}
+
+// KeptDecisionsTask is the task that names owed to the architect of tree (KeptDecisionsOf), and
+// the part of owed it names (kept, keptStanding), from gates (ReadKeptGates), writing nothing. It
+// is the one task a start names its tree's kept decisions with (ParkedDecisionTask), the one a
+// held task is written back to when the task waits to be sent (supervise's Deps.RootTask, the
+// daemon's rootTask, NarrowRootTask), beside the roots that rest on the root's approval
+// (ArchitectStart.Resting), and the one whose part of owed a catch-up names again when it is
+// delivered (the daemon's readNoticeTree): a task that names nothing is "", which is retired
+// rather than sent.
+func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {
+	kept := keptStanding(gates, steps, tree, owed)
+	if len(kept.Decisions) == 0 && kept.Approved == 0 {
+		return "", kept
+	}
+	return taskText(KeptDecisionsOf(tree, kept)), kept
+}
+
+// keptStanding is the part of owed, what tree is owed, that is still the person's word, asked of
+// gates (ReadKeptGates) under steps, the steps the deployment gates, writing nothing.
+//
+// Each decision is asked whether it is still the person's word (SupersedingApproval), so no task
+// can name a kept decision that nobody asked about. A kept decision is asked as its relay is: at
+// the version reviewed, at its own place in Dispatch's log and of the document reviewed
+// (record.DecisionMark.Version, Seq, At and Artifact, which the outbox's parkDecision keeps from
+// the notice's Version, Review and Artifact). The approval is the root's own, and it is named only
+// while a person approves its step (record.TakesStep: gates.design off asks no person, and a step
+// the deployment stopped gating asks no person either, unless it is criteria the root registered
+// beside a deployment that gates spec and not criteria), on the document of that step, which is
+// the document the person reviewed and the one whose approval the architect requests again. It is
+// asked through the one ask the news makes of an approval it tells (StepApprovalStands,
+// SupersedingApproval), as a person's approval: of the document the re-admission kept it of
+// (record.KeptApproval's Artifact; a pair kept before that field is asked of whichever document
+// the gate holds), at the version the person approved, with no mark. It stands while the step has
+// no gate, which records nothing later, or while the gate holds that version of that document
+// approved by a person. It is not named once a later approval replaced it, which is the person's
+// word in its place, so the task would ask them again for what they already decided; nor once a
+// later changes request cleared it, which is the person's word against that version; nor once the
+// step's gate holds another document.
+//
+// Before the new generation registers the step there is no gate row, since the re-admission's
+// clear deleted it, so the kept approval stands and is named. Once it registers, the gate holds no
+// approval below the latest: a registration records only an approval of the latest version
+// (dispatch.Approval.ApprovedLatest, which the api's gateRegister reads), and carries an older one
+// only from a stored gate of the same document (gateRegistered), which the clear deleted. The kept
+// approval is below the latest, so it is no longer named unless a person approves that same
+// version of that document again.
+//
+// The approval kept is a person's approval of an earlier version of the root's own document,
+// never the version an ancestor's approval opened a step at (Admission.keepStaleApproval reads
+// record.DesignGate.ApprovedByPerson), and it is asked as a person's (StepApprovalStands with no
+// basis), so the task names no approval of the root's document that a basis gave
+// (dispatch://INFRA-3320, R2 and R3).
+func keptStanding(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) record.KeptDecisions {
+	var kept record.KeptDecisions
+	for _, d := range owed.Decisions {
+		if keptSuperseded(gates[d.Issue], steps, d) != nil {
+			continue
+		}
+		kept.Decisions = append(kept.Decisions, d)
+	}
+	step := owed.Step.OrSpec()
+	if owed.Approved > 0 && record.TakesStep(steps, step) &&
+		StepApprovalStands(gates[tree], step, owed.Artifact, owed.Approved, false) {
+		kept.KeptApproval = owed.KeptApproval
+	}
+	return kept
 }
 
 // KeptDecisionsOf is the kept-decisions task of root's tree, as the record of its kind: each
@@ -137,9 +257,11 @@ func KeptDecisionsTask(root string, kept record.KeptDecisions) string {
 // person's words in a block of their own, as the act's event carried them (record.DecisionMark):
 // cut to the bound keptBound gives, with the count of the rest or the mark that more follows where
 // the event did not carry them all (record.DecisionMark.Carry). The approval is the root's own, so
-// it is named whenever kept carries one — the gate was read where it was first kept — by its step,
+// it is named whenever kept carries one (keptStanding asked whether it still stands) by its step,
 // its document as a dispatch:// link (stepRef), the version a person approved and the version the
-// document has reached since, which the architect requests approval of.
+// document has reached since. The architect's prompt says what it does on it: request approval of
+// the latest version, or write the root as a view on an approved ancestor and register the step
+// on that ancestor's approval (R1's path, dispatch://INFRA-3320).
 func KeptDecisionsOf(root string, kept record.KeptDecisions) texts.KeptDecisionsRecord {
 	task := texts.KeptDecisionsRecord{TaskHead: texts.TaskHead{Kind: texts.KeptDecisions, Issue: root}}
 	bound := keptBound(kept.Decisions)
@@ -181,6 +303,22 @@ func keptBound(decisions []record.DecisionMark) int {
 	return texts.OneAct
 }
 
+// keptSuperseded is what took the place of the kept decision mark (SupersedingApproval), nil while
+// it stands, asked of gates, the gates of the issue it was made on, under steps, the steps the
+// deployment gates. It is asked of the step whose document its reference names (RefSuperseded),
+// at the version reviewed, at the review's place in Dispatch's log and of the document reviewed,
+// as the relay of the same decision is asked (NoticeSuperseded): an approval of a later version
+// is the person's word in a changes request's place whichever of the two Dispatch marked first,
+// the approval of a document the step's gate has moved to answers no review of the one it left,
+// and a kept approval stands only while the gate still holds it. A row kept with no version (an
+// earlier release's, or a notice's that carried none) is asked at the version its gate holds
+// approved, and one kept with no document is asked of whichever document the gate holds. A
+// reference that names no step's document is asked of no gate, and stands.
+func keptSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record.DesignStep, mark record.DecisionMark) *Supersession {
+	return RefSuperseded(gates, steps, mark.Issue, mark.Ref, Decision{Kind: mark.Decision, Artifact: mark.Artifact,
+		Version: mark.Version, Mark: record.EventMark{Seq: mark.Seq, At: mark.At}})
+}
+
 // ParkedDecisionTask is ParkedDecisionTask over the engine's store and gated steps.
 func (e *Engine) ParkedDecisionTask(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
 	return ParkedDecisionTask(ctx, tx, e.store, e.cfg.Steps, root)
@@ -194,18 +332,36 @@ func (e *Engine) ParkedDecisionTask(ctx context.Context, tx pgx.Tx, root record.
 // no architect hands them over (HandOverKept). A nil kept enqueues payload as enqueueAt does.
 func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
 	kept *record.KeptDecisions, at time.Time) error {
+	if kept == nil {
+		row, err := queuedRow(ctx, tx, store, issue, payload, at)
+		if err != nil {
+			return err
+		}
+		return store.Enqueue(ctx, tx, row)
+	}
+	_, err := enqueueNamingID(ctx, tx, store, issue, tree, payload, kept, at)
+	return err
+}
+
+// enqueueNamingID is EnqueueNaming for a caller that needs the id of the row it writes: the row
+// is always written with that id kept (Store.EnqueueID), which refuses another project's key where
+// Store.Enqueue skips it, and kept, where it is not nil, is claimed for that row.
+func enqueueNamingID(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
+	kept *record.KeptDecisions, at time.Time) (int64, error) {
 	row, err := queuedRow(ctx, tx, store, issue, payload, at)
 	if err != nil {
-		return err
-	}
-	if kept == nil {
-		return store.Enqueue(ctx, tx, row)
+		return 0, err
 	}
 	id, err := store.EnqueueID(ctx, tx, row)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return store.ClaimKeptDecisions(ctx, tx, tree, *kept, id)
+	if kept != nil {
+		if err := store.ClaimKeptDecisions(ctx, tx, tree, *kept, id); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
 }
 
 // EnqueueNaming is EnqueueNaming over the engine's store.
@@ -276,7 +432,7 @@ func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, ste
 		if !hears {
 			continue
 		}
-		if err := QueueCatchUp(ctx, tx, store, steps, *root, launches[key], nil, now, time.Time{}); err != nil {
+		if err := QueueCatchUp(ctx, tx, store, steps, *root, launches[key], nil, now); err != nil {
 			return err
 		}
 	}
@@ -322,11 +478,24 @@ func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 func stepRef(key string, step record.DesignStep) string {
 	switch step {
 	case record.DesignStepDecisions:
-		return "dispatch://" + key + "/artifact/" + dispatch.DecisionsSlug
+		return dispatch.DocumentRef(key, false, dispatch.DecisionsSlug)
 	case record.DesignStepCriteria:
-		return "dispatch://" + key + "/artifact/" + dispatch.VerificationSlug
+		return dispatch.DocumentRef(key, false, dispatch.VerificationSlug)
 	}
-	return "dispatch://" + key + "/spec"
+	return dispatch.DocumentRef(key, true, "")
+}
+
+// refStep is the design-gate step whose document ref names on issue key, the one stepRef gives
+// it, and false for a reference that names no step's document (an ask's or a comment's). It is
+// how a sender that holds only a decision's reference (record.ParkedDecision.Ref,
+// record.Notice.Ref) finds the step SupersedingApproval asks of (RefSuperseded).
+func refStep(key, ref string) (record.DesignStep, bool) {
+	for _, step := range record.DesignSteps {
+		if stepRef(key, step) == ref {
+			return step, true
+		}
+	}
+	return "", false
 }
 
 // ChangesSuperseded says whether notice, a design-changes-requested notice on issue, is no longer
@@ -338,7 +507,10 @@ func stepRef(key string, step record.DesignStep) string {
 // has since replaced. The outbox's parkDecision relays no such notice to the controller: kept, it
 // would take the place of the newer decision kept under the same document's ref, and of the claim
 // a start holds on it. A gate that records no request, or no gate of the notice's document, says
-// nothing against it.
+// nothing against it. It does not decide whether the request is still the person's word, which
+// SupersedingApproval decides and parkDecision asks first (NoticeSuperseded): a request a newer one
+// replaced still is, and the workflow tells it. It decides only which request holds the document's
+// place among what is kept and relayed.
 //
 // The notice names the time of its review (record.Notice.At, from the review's mark), and the
 // gate the told review's place (ToldChangesMark), so where both carry a time a notice of another

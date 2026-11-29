@@ -29,6 +29,7 @@ import (
 // The first case, the row this release writes for the same conflict (it names `hold` and `head`),
 // is the control.
 func TestAChecksRedRowAnEarlierReleaseQueuedForAHeldIssueWakesTheArchitect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		notice record.Notice

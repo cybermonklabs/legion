@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -15,31 +17,14 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	unlinked := r.URL.Query().Get("unlinked") == "true"
 	query := `
-		select ` + artifactColumns + `
+		select ` + docs.ArtifactColumns + `
 		from artifacts
 		where project_key = $1 and not is_primary`
 	if unlinked {
 		query += ` and issue_key is null`
 	}
 	query += ` order by created_at, id`
-	rows, err := s.deps.Store.Pool.Query(r.Context(), query, project)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	artifacts, err := collectArtifacts(rows)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	if err := loadArtifactDetails(r.Context(), s.deps.Store.Pool, artifactPointers(artifacts)); err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReads(artifacts, reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, reads)
+	s.writeArtifactList(w, r, query, project)
 }
 
 func (s *server) uploadProjectArtifact(w http.ResponseWriter, r *http.Request) {

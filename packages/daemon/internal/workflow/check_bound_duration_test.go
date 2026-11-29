@@ -19,6 +19,7 @@ import (
 // (0.000000000416…) only nearly and a bound of a few nanoseconds as a long run of zeros. A check
 // bound at its own open names its bound of 0s.
 func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
+	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	for _, tc := range []struct {
 		bound          time.Duration
@@ -60,6 +61,7 @@ func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
 // bound and no last look at all. The check's bound is what the record keeps, so every look names
 // that one.
 func TestEveryLookOfACheckNamesTheBoundTheRecordKeeps(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		bound time.Duration
 		named string

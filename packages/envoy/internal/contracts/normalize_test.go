@@ -1,17 +1,21 @@
 package contracts
 
 //ci:reads packages/contracts/fixtures/github-envelopes/* TestGithubTopicKindsHoldEveryTokenAfterTheRepository
-//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold
+//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold; githubFixture reads workflow-run-default-branch-schedule.json, workflow-run-default-branch-push.json, workflow-run-other-branch-dispatch.json and workflow-run-fork-pull-request.json for the TestGithubEnvelopesDefaultBranchWorkflow tests
 
 import (
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func decodePayload(t *testing.T, raw string) map[string]string {
@@ -24,6 +28,7 @@ func decodePayload(t *testing.T, raw string) map[string]string {
 }
 
 func TestGithubEnvelope(t *testing.T) {
+	t.Parallel()
 	item := GithubEnvelope(GithubEnvelopeInput{
 		Event:    "pull_request",
 		Delivery: "d1",
@@ -59,6 +64,7 @@ func TestGithubEnvelope(t *testing.T) {
 }
 
 func TestSlackEnvelope(t *testing.T) {
+	t.Parallel()
 	item := SlackEnvelope(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
@@ -85,6 +91,7 @@ func TestSlackEnvelope(t *testing.T) {
 }
 
 func TestContainsMention(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		body    string
@@ -113,6 +120,7 @@ func TestContainsMention(t *testing.T) {
 }
 
 func TestGithubEnvelopesNoMention(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
@@ -143,6 +151,7 @@ func TestGithubEnvelopesNoMention(t *testing.T) {
 }
 
 func TestGithubEnvelopesWithMention(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
@@ -182,6 +191,7 @@ func TestGithubEnvelopesWithMention(t *testing.T) {
 }
 
 func TestGithubEnvelopesReview(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request_review",
 		Delivery: "d1",
@@ -213,6 +223,7 @@ func TestGithubEnvelopesReview(t *testing.T) {
 }
 
 func TestGithubEnvelopesEmptyReview(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request_review",
 		Delivery: "d1",
@@ -241,6 +252,7 @@ func TestGithubEnvelopesEmptyReview(t *testing.T) {
 }
 
 func TestGithubEnvelopesIssueCommentEditedDoesNotCreateMentionEnvelope(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
@@ -275,6 +287,7 @@ func TestGithubEnvelopesIssueCommentEditedDoesNotCreateMentionEnvelope(t *testin
 }
 
 func TestGithubEnvelopesReviewRequiresSubmittedActionForMentionFanout(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request_review",
 		Delivery: "d1",
@@ -310,6 +323,7 @@ func TestGithubEnvelopesReviewRequiresSubmittedActionForMentionFanout(t *testing
 }
 
 func TestGithubIsBotSender(t *testing.T) {
+	t.Parallel()
 	if !GithubIsBotSender(map[string]any{"sender": map[string]any{"type": "Bot"}}) {
 		t.Fatal("expected bot sender to be true")
 	}
@@ -322,6 +336,7 @@ func TestGithubIsBotSender(t *testing.T) {
 }
 
 func TestGithubEnvelopesPRNumber(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "pull_request",
 		Delivery: "d1",
@@ -354,6 +369,7 @@ func TestGithubEnvelopesPRNumber(t *testing.T) {
 }
 
 func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
@@ -395,6 +411,7 @@ func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
 // parent_issue_* one, so a number on a topic is always that repository's issue. The payload names
 // both issues and the repository each is in: the webhook's own when GitHub names no other.
 func TestASubIssuesDeliveryIsPublishedOnItsOwnRepositorysIssue(t *testing.T) {
+	t.Parallel()
 	repository := map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}}
 	other := map[string]any{"name": "other-repo", "full_name": "example-org/other-repo", "owner": map[string]any{"login": "example-org"}}
 	issues := map[string]any{"parent_issue": map[string]any{"number": float64(41)}, "sub_issue": map[string]any{"number": float64(7)}}
@@ -454,6 +471,7 @@ func TestASubIssuesDeliveryIsPublishedOnItsOwnRepositorysIssue(t *testing.T) {
 }
 
 func TestGithubEnvelopesSubIssuesTopic(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		action     string
@@ -498,6 +516,7 @@ func TestGithubEnvelopesSubIssuesTopic(t *testing.T) {
 }
 
 func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "issue_comment",
 		Delivery: "d1",
@@ -544,6 +563,7 @@ func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
 }
 
 func TestSlackEnvelopesThread(t *testing.T) {
+	t.Parallel()
 	items := SlackEnvelopes(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
@@ -579,6 +599,7 @@ func TestSlackEnvelopesThread(t *testing.T) {
 }
 
 func TestSlackEnvelopesThreadMention(t *testing.T) {
+	t.Parallel()
 	items := SlackEnvelopes(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
@@ -609,6 +630,7 @@ func TestSlackEnvelopesThreadMention(t *testing.T) {
 }
 
 func TestSlackEnvelopesNoThread(t *testing.T) {
+	t.Parallel()
 	items := SlackEnvelopes(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
@@ -634,6 +656,7 @@ func TestSlackEnvelopesNoThread(t *testing.T) {
 }
 
 func TestSlackEnvelopeDefaultsUnknownTeamAndChannel(t *testing.T) {
+	t.Parallel()
 	item := SlackEnvelope(SlackEnvelopeInput{
 		EventID: "e1",
 		TraceID: "t1",
@@ -654,6 +677,7 @@ func TestSlackEnvelopeDefaultsUnknownTeamAndChannel(t *testing.T) {
 }
 
 func TestGithubSummaryCapsLongFields(t *testing.T) {
+	t.Parallel()
 	summary := githubSummary("issues", map[string]any{
 		"action": "opened",
 		"repository": map[string]any{
@@ -674,6 +698,7 @@ func TestGithubSummaryCapsLongFields(t *testing.T) {
 }
 
 func TestGithubSummaryTruncatesTitleRunes(t *testing.T) {
+	t.Parallel()
 	title := strings.Repeat("🌍", 100)
 	summary := githubSummary("pull_request", map[string]any{
 		"action":       "opened",
@@ -687,6 +712,7 @@ func TestGithubSummaryTruncatesTitleRunes(t *testing.T) {
 }
 
 func TestGithubResourceSubject(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		owner        string
 		repo         string
@@ -711,11 +737,15 @@ func TestGithubResourceSubject(t *testing.T) {
 // `sjawhar/.github` is otherwise an empty token no stream stores, and `acme/a.b` lands inside
 // `acme/a`'s `notifications.github.acme.a.>`. A name without a dot is written as it is.
 func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ got, want string }{
 		{GithubSubject("sjawhar", ".github", "mention"), "notifications.github.sjawhar._github.mention"},
 		{GithubResourceSubject("acme", "a.b", "pr", "7"), "notifications.github.acme.a_b.pr.7"},
 		{GithubPushSubject("my-org", "a_b.c", "branch", "legion/X-1"), "notifications.github.my-org.a_b_c.push.branch.legion/X-1"},
 		{GithubWorkflowSubject("acme", "site.io", "ci.yml", "completed"), "notifications.github.acme.site_io.workflow.ci_yml.completed"},
+		// The TypeScript row of githubDefaultBranchWorkflowSubject (envelope.test.ts) names the same
+		// subject from the same values.
+		{GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
 		{GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
 		{GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
 	} {
@@ -728,13 +758,15 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 // The listener reads GithubTopicKinds as where a repository name ends in a topic, so every token
 // Envoy publishes right after a repository's owner and name is one: the kind and parent kind of
 // every event the two tables name (an event they do not name is published nowhere), the mention,
-// push, workflow, job and checks topics, and every golden envelope's topic.
+// push, workflow, default-branch workflow, job and checks topics, and every golden envelope's topic.
 func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
+	t.Parallel()
 	const prefix = "notifications.github.example-org.example-repo."
 	topics := []string{
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
 		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
+		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
 	}
@@ -782,6 +814,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 // webhook handler's CIRecorder; the summary loop emits one settled checks envelope when the head's
 // CI is complete.
 func TestGithubEnvelopesCheckRunNotPublished(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "check_run",
 		Delivery: "d1",
@@ -812,6 +845,7 @@ func TestGithubEnvelopesCheckRunNotPublished(t *testing.T) {
 }
 
 func TestGithubEnvelopesCheckSuiteNotPublished(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "check_suite",
 		Delivery: "d2",
@@ -877,6 +911,7 @@ func checkRunEnvelopes(body map[string]any) []Envelope {
 // itself, on its run's job topic, so a consumer learns a job ended before its run does (Dispatch's
 // Delivery page shows a deploy once its production job finishes).
 func TestACompletedActionsCheckRunWithNoPullRequestIsAJobEnvelope(t *testing.T) {
+	t.Parallel()
 	items := checkRunEnvelopes(actionsJob(nil))
 	if len(items) != 1 {
 		t.Fatalf("envelopes = %d, want 1", len(items))
@@ -913,6 +948,7 @@ func TestACompletedActionsCheckRunWithNoPullRequestIsAJobEnvelope(t *testing.T) 
 }
 
 func TestACheckRunWithAPullRequestStaysOnTheChecksPath(t *testing.T) {
+	t.Parallel()
 	body := actionsJob(func(_, checkRun map[string]any) {
 		checkRun["pull_requests"] = []any{map[string]any{"number": float64(7)}}
 	})
@@ -922,6 +958,7 @@ func TestACheckRunWithAPullRequestStaysOnTheChecksPath(t *testing.T) {
 }
 
 func TestACheckRunFromAnotherAppIsNotAJob(t *testing.T) {
+	t.Parallel()
 	body := actionsJob(func(_, checkRun map[string]any) {
 		checkRun["app"] = map[string]any{"id": float64(77), "slug": "acme-ci"}
 	})
@@ -931,6 +968,7 @@ func TestACheckRunFromAnotherAppIsNotAJob(t *testing.T) {
 }
 
 func TestACheckRunNotYetCompletedIsNotAJob(t *testing.T) {
+	t.Parallel()
 	body := actionsJob(func(body, checkRun map[string]any) {
 		body["action"] = "created"
 		checkRun["status"] = "in_progress"
@@ -943,6 +981,7 @@ func TestACheckRunNotYetCompletedIsNotAJob(t *testing.T) {
 }
 
 func TestACheckRunWhoseDetailsURLNamesNoRunIsNotAJob(t *testing.T) {
+	t.Parallel()
 	for _, url := range []string{
 		"",
 		"https://github.com/acme/widgets/runs/9001",
@@ -959,13 +998,25 @@ func TestACheckRunWhoseDetailsURLNamesNoRunIsNotAJob(t *testing.T) {
 }
 
 func TestJobIsAGithubTopicKind(t *testing.T) {
+	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, "job") {
 		t.Fatalf("GithubTopicKinds = %v, want it to hold job", GithubTopicKinds)
 	}
 }
 
+// A default-branch copy's token after the repository is default_branch, so the listener reads a
+// subscription to the family as the repository the topic names (cmd/listener's
+// parseGithubRepositoryTopic), not as a repository whose name holds a dot.
+func TestDefaultBranchWorkflowIsAGithubTopicKind(t *testing.T) {
+	t.Parallel()
+	if !slices.Contains(GithubTopicKinds, "default_branch") {
+		t.Fatalf("GithubTopicKinds = %v, want it to hold default_branch", GithubTopicKinds)
+	}
+}
+
 // The rule is the repository's own default branch, whatever it is called.
 func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
+	t.Parallel()
 	body := actionsJob(func(body, checkRun map[string]any) {
 		body["repository"].(map[string]any)["default_branch"] = "trunk"
 		checkRun["check_suite"].(map[string]any)["head_branch"] = "trunk"
@@ -978,6 +1029,7 @@ func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 // Only the default branch's jobs are published: a merge queue's commit and a branch push run with no
 // pull request too, and would publish most of a busy repository's jobs.
 func TestAJobOfARunOnAnotherBranchIsNotAJob(t *testing.T) {
+	t.Parallel()
 	for _, branch := range []string{"gh-readonly-queue/main/pr-1-abcdef1234567890abcdef1234567890abcdef12", "feature/widgets", "Main"} {
 		body := actionsJob(func(_, checkRun map[string]any) {
 			checkRun["check_suite"].(map[string]any)["head_branch"] = branch
@@ -991,6 +1043,7 @@ func TestAJobOfARunOnAnotherBranchIsNotAJob(t *testing.T) {
 // A payload that does not name both branches cannot show the job is the default branch's, so it is
 // not published.
 func TestAJobWhosePayloadNamesNoBranchIsNotAJob(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(body, checkRun map[string]any){
 		"no check suite branch": func(_, checkRun map[string]any) {
 			delete(checkRun["check_suite"].(map[string]any), "head_branch")
@@ -1014,6 +1067,7 @@ func TestAJobWhosePayloadNamesNoBranchIsNotAJob(t *testing.T) {
 // A job envelope copies a repository's texts (a job's name above all), so each is capped like every
 // other envelope text, and its summary stays one line of at most 160 runes.
 func TestAJobEnvelopeCapsEveryTextItCopies(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("界", 3000)
 	body := actionsJob(func(_, checkRun map[string]any) {
 		for _, key := range []string{"name", "status", "conclusion", "started_at", "completed_at", "head_sha", "html_url"} {
@@ -1035,6 +1089,7 @@ func TestAJobEnvelopeCapsEveryTextItCopies(t *testing.T) {
 }
 
 func TestGithubCIObservations(t *testing.T) {
+	t.Parallel()
 	checkRunBody := func(prs []any) map[string]any {
 		return map[string]any{
 			"action": "completed",
@@ -1193,6 +1248,7 @@ func TestGithubCIObservations(t *testing.T) {
 }
 
 func TestGithubCIObservationsSkipMalformedPRNumbers(t *testing.T) {
+	t.Parallel()
 	for _, number := range []any{42.5, "abc"} {
 		body := map[string]any{
 			"repository": map[string]any{
@@ -1212,6 +1268,7 @@ func TestGithubCIObservationsSkipMalformedPRNumbers(t *testing.T) {
 	}
 }
 func TestGithubCIObservationsSkipMalformedCheckRunIDs(t *testing.T) {
+	t.Parallel()
 	for _, checkRunID := range []any{nil, float64(0), "0", "not-an-id", float64(12.5), "-1"} {
 		body := map[string]any{
 			"repository": map[string]any{
@@ -1235,6 +1292,7 @@ func TestGithubCIObservationsSkipMalformedCheckRunIDs(t *testing.T) {
 // outside any webhook body, with a short check_suite that carries no head_branch, so a caller
 // reading it names the pull request number itself and the mapper attributes nothing.
 func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
+	t.Parallel()
 	object := map[string]any{
 		"id":           float64(126934155799),
 		"name":         "ci-ok",
@@ -1271,6 +1329,7 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 // The mapper is the one rule behind every observation: the webhook's fan-out and a caller that
 // names the number itself record the same bytes for the same GitHub object.
 func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
+	t.Parallel()
 	run := map[string]any{
 		"id":            float64(987654321),
 		"name":          "unit-tests",
@@ -1305,6 +1364,7 @@ func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 // The reviewer rule decides one check run by its name and the App that created it; the handler
 // that drops a verdict logs what it dropped.
 func TestReviewerVerdictDecision(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		checkName     string
 		appID         string
@@ -1328,6 +1388,7 @@ func TestReviewerVerdictDecision(t *testing.T) {
 }
 
 func TestGhostWisprSubject(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		sessionId string
 		kind      string
@@ -1346,6 +1407,7 @@ func TestGhostWisprSubject(t *testing.T) {
 }
 
 func TestGhostWisprTopicPrefix(t *testing.T) {
+	t.Parallel()
 	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
 		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
 	}
@@ -1356,6 +1418,7 @@ func TestGhostWisprTopicPrefix(t *testing.T) {
 }
 
 func TestGhostWisprSourceValidation(t *testing.T) {
+	t.Parallel()
 	env := Envelope{
 		EventID:        "evt-1",
 		Source:         "ghostwispr",
@@ -1372,6 +1435,7 @@ func TestGhostWisprSourceValidation(t *testing.T) {
 }
 
 func TestWhatsappSubject(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		phone string
 		jid   string
@@ -1391,6 +1455,7 @@ func TestWhatsappSubject(t *testing.T) {
 }
 
 func TestWhatsappSourceValidation(t *testing.T) {
+	t.Parallel()
 	env := Envelope{
 		EventID:        "evt-wa",
 		Source:         "whatsapp",
@@ -1407,6 +1472,7 @@ func TestWhatsappSourceValidation(t *testing.T) {
 }
 
 func TestSlackEnvelopeHandlesNonObjectEvent(t *testing.T) {
+	t.Parallel()
 	item := SlackEnvelope(SlackEnvelopeInput{
 		EventID: "e-malformed",
 		TraceID: "t-malformed",
@@ -1425,6 +1491,7 @@ func TestSlackEnvelopeHandlesNonObjectEvent(t *testing.T) {
 }
 
 func TestGithubEnvelopesPushToBranch(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-1",
@@ -1448,6 +1515,7 @@ func TestGithubEnvelopesPushToBranch(t *testing.T) {
 }
 
 func TestGithubEnvelopesPushToTag(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-2",
@@ -1471,6 +1539,7 @@ func TestGithubEnvelopesPushToTag(t *testing.T) {
 }
 
 func TestGithubEnvelopesPushToDottedBranch(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-3",
@@ -1494,6 +1563,7 @@ func TestGithubEnvelopesPushToDottedBranch(t *testing.T) {
 }
 
 func TestGithubEnvelopesPushToSlashedBranch(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-4",
@@ -1517,6 +1587,7 @@ func TestGithubEnvelopesPushToSlashedBranch(t *testing.T) {
 }
 
 func TestGithubEnvelopesPushToNonHeadsTagsRefDropsEnvelope(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "push",
 		Delivery: "d-push-5",
@@ -1537,6 +1608,7 @@ func TestGithubEnvelopesPushToNonHeadsTagsRefDropsEnvelope(t *testing.T) {
 }
 
 func TestGithubEnvelopesWorkflowRunInProgress(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-1",
@@ -1571,6 +1643,7 @@ func TestGithubEnvelopesWorkflowRunInProgress(t *testing.T) {
 }
 
 func TestGithubEnvelopesWorkflowRunCompleted(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-2",
@@ -1613,6 +1686,7 @@ func TestGithubEnvelopesWorkflowRunCompleted(t *testing.T) {
 }
 
 func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
+	t.Parallel()
 	// Real GitHub run_ids are 11+ digit integers. JSON unmarshals them as
 	// float64, and fmt.Sprintf("%v", ...) renders those in scientific notation
 	// (e.g. "2.5964358269e+10"). The payload must carry the integer form so
@@ -1653,6 +1727,7 @@ func TestGithubEnvelopesWorkflowRunLargeRunIDNotScientific(t *testing.T) {
 }
 
 func TestGithubEnvelopesWorkflowRunMissingPathDropsEnvelope(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event:    "workflow_run",
 		Delivery: "d-wf-3",
@@ -1676,7 +1751,252 @@ func TestGithubEnvelopesWorkflowRunMissingPathDropsEnvelope(t *testing.T) {
 	}
 }
 
+// githubFixture is a GitHub webhook body captured from GitHub (scripts/fixtures/github/<name>.json:
+// the run of `gh api repos/<owner>/<repo>/actions/runs/<id>` and the repository of
+// `gh api repos/<owner>/<repo>`, cut to the fields the normalizer reads), decoded as the listener
+// decodes a delivery. Each call reads the file again, so a test may change the body it is given.
+func githubFixture(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	body := map[string]any{}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode fixture %s: %v", name, err)
+	}
+	return body
+}
+
+// workflowRunEnvelopes is what the listener publishes for a workflow_run webhook body, in the order
+// it publishes them.
+func workflowRunEnvelopes(body map[string]any) []Envelope {
+	return GithubEnvelopes(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
+}
+
+func envelopeTopics(items []Envelope) []string {
+	topics := make([]string, 0, len(items))
+	for _, item := range items {
+		topics = append(topics, item.Topic)
+	}
+	return topics
+}
+
+// A completed scheduled run of cybermonklabs/legion's e2e.yaml on main, the repository's default
+// branch, of the repository's own head and with no pull request, is published twice: on its
+// default-branch topic, which names the run's event, and on its workflow topic. The copy goes first
+// and differs from the workflow envelope in its topic alone, so it carries the same event id and
+// dedupe key. The listener relays a session both stored messages, and the session's client writes
+// one event id and dedupe key once (alreadyWritten in packages/envoy-client), so a session that
+// follows both topics is shown the run once, on the copy's topic, and one that follows the
+// workflow topic alone still hears it there.
+func TestGithubEnvelopesDefaultBranchWorkflowRunCopyGoesFirst(t *testing.T) {
+	t.Parallel()
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-default-branch-schedule"))
+	want := []string{
+		"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+		"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+	}
+	if got := envelopeTopics(items); !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q: the default-branch copy first, then the workflow envelope", got, want)
+	}
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
+		}
+	}
+	copied, workflow := items[0], items[1]
+	if copied.DedupeKey != "github.d-run" || workflow.DedupeKey != "github.d-run" {
+		t.Fatalf("dedupe keys = %q and %q, want github.d-run for both", copied.DedupeKey, workflow.DedupeKey)
+	}
+	equalised := copied
+	equalised.Topic = workflow.Topic
+	if !reflect.DeepEqual(equalised, workflow) {
+		t.Fatalf("the copy differs from the workflow envelope in more than its topic:\ncopy     %+v\nworkflow %+v", copied, workflow)
+	}
+}
+
+// The copy's topic ends in the run's trigger event, so a session hears only the runs of the events
+// it follows: a scheduled run's copy is on ….completed.schedule and a push run's on
+// ….completed.push. The envelope on each of the two topics gives the event in its payload too.
+func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ fixture, event, copyTopic, workflowTopic string }{
+		{
+			fixture:       "workflow-run-default-branch-schedule",
+			event:         "schedule",
+			copyTopic:     "notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+			workflowTopic: "notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+		},
+		{
+			fixture:       "workflow-run-default-branch-push",
+			event:         "push",
+			copyTopic:     "notifications.github.cybermonklabs.legion.default_branch.workflow.release-envoy-listener_yaml.completed.push",
+			workflowTopic: "notifications.github.cybermonklabs.legion.workflow.release-envoy-listener_yaml.completed",
+		},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			items := workflowRunEnvelopes(githubFixture(t, tc.fixture))
+			if got, want := envelopeTopics(items), []string{tc.copyTopic, tc.workflowTopic}; !slices.Equal(got, want) {
+				t.Fatalf("topics = %q, want %q", got, want)
+			}
+			for _, item := range items {
+				if got := decodePayload(t, item.Payload)["event"]; got != tc.event {
+					t.Errorf("the payload on %s gives event %q, want %q", item.Topic, got, tc.event)
+				}
+			}
+		})
+	}
+}
+
+// A run that a pull request names is published nowhere, on neither topic, whatever branch it ran
+// on: the pull request's checks settlement carries it.
+func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *testing.T) {
+	t.Parallel()
+	body := githubFixture(t, "workflow-run-default-branch-schedule")
+	mapValue(body["workflow_run"])["pull_requests"] = []any{map[string]any{"number": float64(7)}}
+	if items := workflowRunEnvelopes(body); len(items) != 0 {
+		t.Fatalf("a run that names a pull request published on %q, want nothing", envelopeTopics(items))
+	}
+}
+
+// A run on another branch than the default one, here a workflow_dispatch run of cybermonklabs/legion
+// on a branch of its own, is published on its workflow topic alone, with its event in its payload.
+func TestGithubEnvelopesDefaultBranchWorkflowRunOnAnotherBranchHasNoCopy(t *testing.T) {
+	t.Parallel()
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-other-branch-dispatch"))
+	want := []string{"notifications.github.cybermonklabs.legion.workflow.dispatch-browser-nightly_yaml.completed"}
+	if got := envelopeTopics(items); !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q", got, want)
+	}
+	if got := decodePayload(t, items[0].Payload)["event"]; got != "workflow_dispatch" {
+		t.Fatalf("payload event = %q, want workflow_dispatch", got)
+	}
+}
+
+// A fork's pull_request run on a branch of the fork named as the repository's default branch names
+// no pull request (cli/cli run 42749312158, on a fork's trunk), so it is published on its workflow
+// topic as every such run is. Its head is the fork's, not the repository's, so it is no run of the
+// default branch and has no copy. The head repository is compared with the repository without case,
+// as GitHub compares names, so the repository's own head spelled in other capitals has its copy.
+func TestGithubEnvelopesDefaultBranchWorkflowRunOfAForkHasNoCopy(t *testing.T) {
+	t.Parallel()
+	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-fork-pull-request"))
+	want := []string{"notifications.github.cli.cli.workflow.lint_yml.completed"}
+	if got := envelopeTopics(items); !slices.Equal(got, want) {
+		t.Fatalf("a fork's run on trunk published on %q, want %q alone", got, want)
+	}
+	body := githubFixture(t, "workflow-run-default-branch-schedule")
+	mapValue(nested(body, "workflow_run", "head_repository"))["full_name"] = "CyberMonkLabs/Legion"
+	if items := workflowRunEnvelopes(body); len(items) != 2 || !strings.HasPrefix(items[0].Topic, "notifications.github.cybermonklabs.legion.default_branch.") {
+		t.Fatalf("a run whose head repository is the repository in other capitals published on %q, want its copy first", envelopeTopics(items))
+	}
+}
+
+// A copy's topic names the workflow's file and the run's event, and the bus refuses a subject past
+// SubjectMaxBytes. The webhook handler publishes a delivery's envelopes in order and stops at the
+// first that fails, so a copy the bus would refuse, which goes first, would keep the workflow
+// envelope from the bus on every redelivery: such a copy is dropped here, with one line naming the
+// run, and the workflow envelope still goes out. A copy of exactly SubjectMaxBytes is published and
+// logs nothing.
+func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndDropped(t *testing.T) {
+	// Not parallel: it reads what the default logger writes (logtest.SetDefault).
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	shortest := len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
+	for _, tc := range []struct {
+		name    string
+		bytes   int
+		dropped bool
+	}{
+		{name: "a copy of exactly SubjectMaxBytes", bytes: SubjectMaxBytes},
+		{name: "a copy one byte past SubjectMaxBytes", bytes: SubjectMaxBytes + 1, dropped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := logged.Len()
+			file := strings.Repeat("a", tc.bytes-shortest)
+			body := githubFixture(t, "workflow-run-default-branch-schedule")
+			mapValue(body["workflow_run"])["path"] = ".github/workflows/" + file
+			copyTopic := GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", file, "completed", "schedule")
+			workflowTopic := GithubWorkflowSubject("cybermonklabs", "legion", file, "completed")
+			if len(copyTopic) != tc.bytes || len(workflowTopic) > SubjectMaxBytes {
+				t.Fatalf("the copy's topic is %d bytes and the workflow's %d, want %d and at most %d", len(copyTopic), len(workflowTopic), tc.bytes, SubjectMaxBytes)
+			}
+			items := workflowRunEnvelopes(body)
+			written := logged.String()[before:]
+			if !tc.dropped {
+				if got, want := envelopeTopics(items), []string{copyTopic, workflowTopic}; !slices.Equal(got, want) {
+					t.Fatalf("published on %d topics of %v bytes, want the copy and the workflow envelope", len(got), topicLengths(got))
+				}
+				if written != "" {
+					t.Fatalf("logged %q, want nothing: the copy went out", written)
+				}
+				return
+			}
+			if got := envelopeTopics(items); !slices.Equal(got, []string{workflowTopic}) {
+				t.Fatalf("published on %d topics of %v bytes, want the workflow envelope alone", len(got), topicLengths(got))
+			}
+			lines := strings.Split(strings.TrimSpace(written), "\n")
+			if written == "" || len(lines) != 1 {
+				t.Fatalf("logged %q, want one line naming the run", written)
+			}
+			for _, want := range []string{"cybermonklabs/legion", "46014564776", "subject"} {
+				if !strings.Contains(lines[0], want) {
+					t.Errorf("logged %q, want a line naming %q", lines[0], want)
+				}
+			}
+		})
+	}
+}
+
+// topicLengths is each topic's length in bytes, for a failure that would otherwise print topics of
+// thousands of bytes.
+func topicLengths(topics []string) []int {
+	lengths := make([]int, 0, len(topics))
+	for _, topic := range topics {
+		lengths = append(lengths, len(topic))
+	}
+	return lengths
+}
+
+// The copy needs the run's event, its head branch, the repository's default branch and the run's
+// head repository, each from the webhook's body: without one of them the run cannot be shown to be
+// the default branch's own, or its topic would end in an empty token, so the run is published on
+// its workflow topic alone. The whole body has its copy, and two empty values that are equal are
+// still empty.
+func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testing.T) {
+	t.Parallel()
+	const workflowTopic = "notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed"
+	if items := workflowRunEnvelopes(githubFixture(t, "workflow-run-default-branch-schedule")); len(items) != 2 {
+		t.Fatalf("the whole body published on %q, want its copy and its workflow envelope", envelopeTopics(items))
+	}
+	for name, change := range map[string]func(run, repository map[string]any){
+		"no event":           func(run, _ map[string]any) { delete(run, "event") },
+		"no default_branch":  func(_, repository map[string]any) { delete(repository, "default_branch") },
+		"no head_branch":     func(run, _ map[string]any) { delete(run, "head_branch") },
+		"no head_repository": func(run, _ map[string]any) { delete(run, "head_repository") },
+		// GitHub sends a null head repository once a fork is deleted.
+		"a null head_repository": func(run, _ map[string]any) { run["head_repository"] = nil },
+		"an empty head_branch and default_branch": func(run, repository map[string]any) {
+			run["head_branch"], repository["default_branch"] = "", ""
+		},
+		"no head_repository and no repository full_name": func(run, repository map[string]any) {
+			delete(run, "head_repository")
+			delete(repository, "full_name")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := githubFixture(t, "workflow-run-default-branch-schedule")
+			change(mapValue(body["workflow_run"]), mapValue(body["repository"]))
+			if got := envelopeTopics(workflowRunEnvelopes(body)); !slices.Equal(got, []string{workflowTopic}) {
+				t.Fatalf("topics = %q, want %q alone", got, workflowTopic)
+			}
+		})
+	}
+}
+
 func TestGhostWisprEnvelopeSessionEnded(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: "session_ended",
 		Delivery:  "gw-delivery-1",
@@ -1717,6 +2037,7 @@ func TestGhostWisprEnvelopeSessionEnded(t *testing.T) {
 }
 
 func TestGhostWisprEnvelopeSummaryReady(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: "summary_ready",
 		Delivery:  "gw-delivery-2",
@@ -1754,6 +2075,7 @@ func TestGhostWisprEnvelopeSummaryReady(t *testing.T) {
 }
 
 func TestGhostWisprEnvelopeSessionStarted(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: "session_started",
 		Delivery:  "gw-delivery-3",
@@ -1780,6 +2102,7 @@ func TestGhostWisprEnvelopeSessionStarted(t *testing.T) {
 }
 
 func TestGhostWisprEnvelopeMissingSessionIdUsesUnknownTopic(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: "session_ended",
 		Delivery:  "gw-delivery-4",
@@ -1799,6 +2122,7 @@ func TestGhostWisprEnvelopeMissingSessionIdUsesUnknownTopic(t *testing.T) {
 }
 
 func TestGhostWisprKindMapping(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		eventType string
 		wantKind  string
@@ -1826,6 +2150,7 @@ func TestGhostWisprKindMapping(t *testing.T) {
 }
 
 func TestGhostWisprEnvelopeSanitizesSessionID(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: "session_ended",
 		Delivery:  "gw-delivery-sanitize",
@@ -1848,6 +2173,7 @@ func TestGhostWisprEnvelopeSanitizesSessionID(t *testing.T) {
 }
 
 func TestGhostWisprEnvelopeNormalizesEventType(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: " SUMMARY.READY ",
 		Delivery:  "gw-delivery-normalized",
@@ -1866,6 +2192,7 @@ func TestGhostWisprEnvelopeNormalizesEventType(t *testing.T) {
 }
 
 func TestGhostWisprSummaryTruncatesTitle(t *testing.T) {
+	t.Parallel()
 	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
 		EventType: "summary_ready",
 		Delivery:  "gw-delivery-title",
@@ -1885,6 +2212,7 @@ func TestGhostWisprSummaryTruncatesTitle(t *testing.T) {
 }
 
 func TestGithubPayloadCapsBodyRunes(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("🔥", 3000)
 	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 		Event:    "issue_comment",
@@ -1910,6 +2238,7 @@ func TestGithubPayloadCapsBodyRunes(t *testing.T) {
 }
 
 func TestGithubPayloadAllEventTypes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		event      string
@@ -2019,6 +2348,7 @@ var githubEventsNotNormalized = []string{
 // was published on the repository's own `comment` topic with no payload, which every Legion daemon
 // that hears the repository terminated as poison, one ERROR line per delivery.
 func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) {
+	t.Parallel()
 	for _, event := range githubEventsNotNormalized {
 		t.Run(event, func(t *testing.T) {
 			if _, named := githubEventKinds[event]; named {
@@ -2053,6 +2383,7 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 // its topic with no payload, which every Legion daemon that hears the repository would terminate
 // as poison.
 func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
+	// Not parallel: it writes the package variable githubEventKinds, which every normalization reads.
 	const event = "example_unnormalized_event"
 	githubEventKinds[event] = "example"
 	t.Cleanup(func() { delete(githubEventKinds, event) })
@@ -2078,6 +2409,7 @@ func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
 // without a normalizer fails here rather than in a daemon's log. The comment and review events are
 // published again with a body past every cap, with bytes that are not UTF-8, edited and deleted.
 func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
+	t.Parallel()
 	fixture := func(name string) map[string]any {
 		t.Helper()
 		raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
@@ -2190,6 +2522,7 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 }
 
 func TestGithubSummary(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		event string
@@ -2376,6 +2709,7 @@ func TestGithubSummary(t *testing.T) {
 }
 
 func TestGithubPayloadFields(t *testing.T) {
+	t.Parallel()
 	longBody := strings.Repeat("a", 3000)
 	longBodyWithFooter := strings.Repeat("a", 3000) + `<!-- legion:{"session":"worker-1"} -->`
 	// A real subject line from this repository, its issue reference dropped, well past the 70-rune
@@ -2475,7 +2809,24 @@ func TestGithubPayloadFields(t *testing.T) {
 			want: map[string]string{"head_repo": "stranger/example-repo", "head_sha": "fork-sha"},
 		},
 		{
-			name:  "workflow run carries branch and pull request facts",
+			// GitHub sends every action with the pull request as it stands, so a label after an
+			// unmerged close carries `closed`: the action alone says nothing of the state, and
+			// Dispatch stores the state from this field (delivery's recordPullRequestHead).
+			name:  "a pull request labeled after it closed unmerged carries its closed state",
+			event: "pull_request",
+			body: map[string]any{
+				"action":     "labeled",
+				"repository": map[string]any{"full_name": "example-org/example-repo"},
+				"pull_request": map[string]any{
+					"number": 27, "state": "closed", "merged": false,
+					"head": map[string]any{"sha": "head-sha", "ref": "feature/payloads"},
+					"base": map[string]any{"ref": "main"},
+				},
+			},
+			want: map[string]string{"action": "labeled", "state": "closed", "merged": "false"},
+		},
+		{
+			name:  "workflow run carries branch, trigger event and pull request facts",
 			event: "workflow_run",
 			body: map[string]any{
 				"action":     "completed",
@@ -2483,6 +2834,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				"workflow_run": map[string]any{
 					"id":             float64(25),
 					"run_attempt":    float64(2),
+					"event":          "pull_request",
 					"head_sha":       "workflow-sha",
 					"head_branch":    "feature/payloads",
 					"pull_requests":  []any{map[string]any{"number": float64(12)}, map[string]any{"number": float64(34)}},
@@ -2491,7 +2843,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				},
 			},
 			want: map[string]string{
-				"run_id": "25", "run_attempt": "2", "head_sha": "workflow-sha", "branch": "feature/payloads",
+				"run_id": "25", "run_attempt": "2", "event": "pull_request", "head_sha": "workflow-sha", "branch": "feature/payloads",
 				"head_branch": "feature/payloads", "pr_numbers": "12,34", "run_started_at": "2026-09-07T10:00:00Z",
 				"updated_at": "2026-09-07T10:01:00Z",
 			},
@@ -2601,10 +2953,43 @@ func TestGithubPayloadFields(t *testing.T) {
 	}
 }
 
+// A merged pull request's envelope carries the time GitHub merged it, as GitHub sent it, beside
+// its merge commit: Dispatch orders two merges of one issue by that time, since the pull
+// request's updated_at moves with every later edit. An open pull request's merged_at is null,
+// which is no field at all.
+func TestTheEnvelopeCarriesTheMergeTime(t *testing.T) {
+	t.Parallel()
+	pullRequest := func(action string, merged bool, mergedAt any) map[string]any {
+		return map[string]any{
+			"action":     action,
+			"repository": map[string]any{"full_name": "example-org/example-repo"},
+			"pull_request": map[string]any{
+				"number": 26, "merged": merged, "merged_at": mergedAt,
+				"merge_commit_sha": "3333333333333333333333333333333333333333",
+				"head":             map[string]any{"sha": "head-sha", "ref": "feature/payloads"},
+				"base":             map[string]any{"ref": "main"},
+				"updated_at":       "2026-09-08T10:00:00Z",
+			},
+		}
+	}
+	envelope := func(body map[string]any) map[string]string {
+		return decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
+			Event: "pull_request", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
+		}).Payload)
+	}
+	if got := envelope(pullRequest("closed", true, "2026-09-07T10:00:59Z"))["merged_at"]; got != "2026-09-07T10:00:59Z" {
+		t.Fatalf("the merged pull request's payload[merged_at] = %q, want 2026-09-07T10:00:59Z as GitHub sent it", got)
+	}
+	if got, found := envelope(pullRequest("opened", false, nil))["merged_at"]; found {
+		t.Fatalf("the open pull request's payload carries merged_at %q, want no such field", got)
+	}
+}
+
 // TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap: every envelope carrying an issue or pull
 // request title keeps it under the envelope's text cap, because a publish past NATS's max
 // payload fails; a title GitHub itself allows (at most 256 characters) is copied whole.
 func TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap(t *testing.T) {
+	t.Parallel()
 	repository := map[string]any{"full_name": "example-org/example-repo"}
 	comment := map[string]any{"body": "noted", "user": map[string]any{"login": "commenter"}}
 	review := map[string]any{
@@ -2653,6 +3038,7 @@ func TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap(t *testing.T) {
 }
 
 func TestGhostWisprTitleIsCappedAtTheEnvelopeTextCap(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, title, want string }{
 		{"a title past the cap is cut", strings.Repeat("g", 3000), strings.Repeat("g", 2048) + "…"},
 		{"a real session title is kept whole", "How are we gonna do the", "How are we gonna do the"},
@@ -2682,6 +3068,7 @@ func TestGhostWisprTitleIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 // on, which is bounded where it is published (bus.ErrTooLarge), not cut here, since a cut subject
 // would reach the wrong subscribers.
 func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing.T) {
+	t.Parallel()
 	const natsDefaultMaxPayload = 1 << 20
 	grow := strings.Repeat("<", 256<<10)
 	var inflate func(value any) any
@@ -2748,6 +3135,7 @@ func TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold(t *testing
 // What a CI observation copies from its check run goes to the listener's CI store, which writes the
 // record with a publish, so each text is capped like an envelope's.
 func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
+	t.Parallel()
 	observe := func(t *testing.T, checkRun map[string]any) CIObservation {
 		t.Helper()
 		fields := map[string]any{
@@ -2812,6 +3200,7 @@ func TestACheckRunIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 // may hold no whitespace (nats.go refuses it) or wildcard, so its segment writes each as `_`, as it
 // writes a dot.
 func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ file, want string }{
 		{"my ci.yml", "notifications.github.acme.widgets.workflow.my_ci_yml.completed"},
 		{"a\tb\nc*d>e.yml", "notifications.github.acme.widgets.workflow.a_b_c_d_e_yml.completed"},
@@ -2835,6 +3224,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 // forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
 // Dispatch issues.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
@@ -2868,6 +3258,7 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 }
 
 func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
+	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
 		Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
 		Body: map[string]any{
@@ -2886,6 +3277,7 @@ func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 }
 
 func TestSlackSummary(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		body map[string]any
@@ -2977,6 +3369,7 @@ func TestSlackSummary(t *testing.T) {
 }
 
 func TestSlackPayload(t *testing.T) {
+	t.Parallel()
 	longText := strings.Repeat("a", 3000)
 	tests := []struct {
 		name        string
@@ -3083,6 +3476,7 @@ func TestSlackPayload(t *testing.T) {
 }
 
 func TestSlackDeliveredText(t *testing.T) {
+	t.Parallel()
 	ownWords := strings.Repeat("a", 2040)
 	tests := []struct {
 		name          string
@@ -3789,6 +4183,7 @@ func TestSlackDeliveredText(t *testing.T) {
 }
 
 func TestGhostWisprSummary(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		eventType string
@@ -3831,6 +4226,7 @@ func TestGhostWisprSummary(t *testing.T) {
 }
 
 func TestGhostWisprPayload(t *testing.T) {
+	t.Parallel()
 	longSummary := strings.Repeat("s", 3000)
 	tests := []struct {
 		name           string
@@ -3928,6 +4324,7 @@ func TestGhostWisprPayload(t *testing.T) {
 }
 
 func TestGithubSummaryUsesFullNameFallback(t *testing.T) {
+	t.Parallel()
 	got := githubSummary("issues", map[string]any{
 		"action":     "opened",
 		"repository": map[string]any{"full_name": "example-org/example-repo"},
@@ -3940,6 +4337,7 @@ func TestGithubSummaryUsesFullNameFallback(t *testing.T) {
 }
 
 func TestPayloadJSONOmitsEmptyFields(t *testing.T) {
+	t.Parallel()
 	got := payloadJSON(map[string]string{"present": "value", "empty": ""})
 	const want = `{"present":"value"}`
 	if got != want {
@@ -3948,6 +4346,7 @@ func TestPayloadJSONOmitsEmptyFields(t *testing.T) {
 }
 
 func TestGithubPayloadUsesRepositoryPartsFallback(t *testing.T) {
+	t.Parallel()
 	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
 		Event: "issues",
 		Body: map[string]any{
@@ -3961,6 +4360,7 @@ func TestGithubPayloadUsesRepositoryPartsFallback(t *testing.T) {
 	}
 }
 func TestOneLineSummarySkipsLeadingBlankLinesAndCapsRunes(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("界", 161)
 	if got := OneLineSummary("\n \r\n  first useful line\nsecond line"); got != "first useful line" {
 		t.Fatalf("summary = %q", got)
@@ -3970,6 +4370,7 @@ func TestOneLineSummarySkipsLeadingBlankLinesAndCapsRunes(t *testing.T) {
 	}
 }
 func TestFirstSkipsLeadingBlankLines(t *testing.T) {
+	t.Parallel()
 	if got := first("\n \r\n\tfirst useful line\nsecond line", 160); got != "first useful line" {
 		t.Fatalf("first = %q, want first useful line", got)
 	}

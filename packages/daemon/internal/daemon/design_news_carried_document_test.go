@@ -30,6 +30,7 @@ import (
 // document for such a row, a document no person approves. INFRA-3686's R2 ("a dispatch:// link for
 // each Dispatch item") and R8 (the carried-gate facts), and the architect's round-14 standard.
 func TestTheNewsOfACarriedRootNamesTheOldRootsDocument(t *testing.T) {
+	t.Parallel()
 	const (
 		oldRoot = "LEGION-8"
 		carried = "LEGION-1"

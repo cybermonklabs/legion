@@ -382,7 +382,7 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	want := []texts.LetGoChild{{Child: stalled, Parent: parent, Listed: true, Status: "backlog", Repo: strangerRepo}}
 	notice, told := record.Notice{}, len(notices) == 1
 	if told {
-		notice, told = letGoTold(t, notices[0], texts.StallLetGoNoTodo)
+		notice, told = letGoTold(t, notices[0])
 	}
 	if !told || !slices.Equal(notice.Repos, []string{strangerRepo}) || !slices.Equal(notice.LetGo, want) {
 		t.Fatalf("notices to %s's architect once %s was let go = %q, want one %s notice of %s naming %+v, not %s",
@@ -402,37 +402,31 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 
 // A let-go notice says what is true of the repository it names and of each child. Its stall says
 // why the repository was let go: no todo issue an admission would record names it
-// (texts.StallLetGoNoTodo), or one does and a read GitHub answered at another issue's preparation
-// answers for it without a read of GitHub (texts.StallLetGoAnswered). It names each child with its
-// Dispatch status and its parent, with whether the daemon records that parent, which is the
-// parent to release first where it does not: release_children files a todo child under its
-// parent's unread repository when the parent is what waits, and the child is recorded only under
-// a recorded parent. Before, every let-go notice said no todo issue named the repository, false
-// where one did, and told a child that was todo all along to be released again once it is todo,
-// which did nothing while its parent was unrecorded.
+// (texts.StallLetGoNoTodo). It names each child with its Dispatch status and its parent, with
+// whether the daemon records that parent, which is the parent to release first where it does not:
+// release_children files a todo child under its parent's unread repository when the parent is
+// what waits, and the child is recorded only under a recorded parent, while a child whose parent
+// is recorded is one to release again once it is todo. Before, every let-go notice told a child
+// that was todo all along to be released again once it is todo, which did nothing while its
+// parent was unrecorded.
 func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "LEGION-985", "LEGION-986", "LEGION-987"
 	for _, tc := range []struct {
 		name string
-		why  letGoWhy
 		// shown is what Dispatch shows of the child, and of its parent where the wait names one
 		// other than the tree's recorded root (parent).
 		shown  []dispatch.Issue
 		parent string
-		// stall and row are the notice's stall and its one child.
-		stall string
-		row   texts.LetGoChild
+		// row is the notice's one child.
+		row texts.LetGoChild
 	}{
-		{name: "no todo issue is left on it", why: letGoNoTodo, parent: tree,
+		{name: "no todo issue is left on it", parent: tree,
 			shown: []dispatch.Issue{issue(child, strangerRepo, "backlog", false, tree, 1)},
-			stall: texts.StallLetGoNoTodo, row: texts.LetGoChild{Child: child, Parent: tree, ParentRecorded: true, Listed: true, Status: "backlog", Repo: strangerRepo}},
-		{name: "a todo issue is left on it that another preparation's read answers for", why: letGoAnsweredElsewhere, parent: tree,
-			shown: []dispatch.Issue{issue(child, strangerRepo, "backlog", false, tree, 1)},
-			stall: texts.StallLetGoAnswered, row: texts.LetGoChild{Child: child, Parent: tree, ParentRecorded: true, Listed: true, Status: "backlog", Repo: strangerRepo}},
-		{name: "a todo child filed under its unrecorded parent's repository", why: letGoNoTodo, parent: parent,
+			row:   texts.LetGoChild{Child: child, Parent: tree, ParentRecorded: true, Listed: true, Status: "backlog", Repo: strangerRepo}},
+		{name: "a todo child filed under its unrecorded parent's repository", parent: parent,
 			shown: []dispatch.Issue{issue(parent, strangerRepo, "backlog", false, tree, 1), issue(child, "acme/widgets", "todo", false, parent, 1)},
-			stall: texts.StallLetGoNoTodo, row: texts.LetGoChild{Child: child, Parent: parent, Listed: true, Status: "todo", Repo: strangerRepo}},
+			row:   texts.LetGoChild{Child: child, Parent: parent, Listed: true, Status: "todo", Repo: strangerRepo}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -444,17 +438,17 @@ func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testin
 				t.Fatal(err)
 			}
 			before := len(treeNotices(t, w, tree))
-			dropped := []letGo{{repo: strangerRepo, why: tc.why, waits: map[string]releaseWait{child: {tree: tree, parent: tc.parent}}}}
+			dropped := []letGo{{repo: strangerRepo, waits: map[string]releaseWait{child: {tree: tree, parent: tc.parent}}}}
 			if err := w.tellLetGoWaits(ctx, dropped, listing); err != nil {
 				t.Fatalf("tell the let-go waits: %v", err)
 			}
 			notices := treeNotices(t, w, tree)[before:]
 			notice, told := record.Notice{}, len(notices) == 1
 			if told {
-				notice, told = letGoTold(t, notices[0], tc.stall)
+				notice, told = letGoTold(t, notices[0])
 			}
 			if !told || !slices.Equal(notice.Repos, []string{strangerRepo}) || !slices.Equal(notice.LetGo, []texts.LetGoChild{tc.row}) {
-				t.Fatalf("notices to %s's architect = %q, want one %s notice of %s naming %+v", tree, notices, tc.stall, strangerRepo, tc.row)
+				t.Fatalf("notices to %s's architect = %q, want one %s notice of %s naming %+v", tree, notices, texts.StallLetGoNoTodo, strangerRepo, tc.row)
 			}
 		})
 	}
@@ -554,12 +548,12 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 
 // A launch of an issue whose record names a repository the cache set does not hold — a production
 // check's look on a done issue, whose repository no live record names any longer — prepares that
-// repository first and adds it to the cache set and the heard set (launchRepository, INFRA-4401
-// D8), so the pod it launches finds the repository's cache, with no restart. The launch works the
-// record's repository at the record's default branch. Control (dispatch://INFRA-4401 check a-go,
-// item 3b): with the launch's preparation deleted (repositoryOf's launch path), the repository is
-// neither cached nor heard. The done record is written through the bare store, so no read of the
-// live records it would ask for replaces the cache set the launch adds to.
+// repository first and adds it to the cache set and the heard set (issueLaunchRepository,
+// INFRA-4401 D8), so the pod it launches finds the repository's cache, with no restart. The launch
+// works the record's repository at the record's default branch. Control (dispatch://INFRA-4401
+// check a-go, item 3b): with the launch's preparation deleted (repositoryOf's launch path), the
+// repository is neither cached nor heard. The done record is written through the bare store, so
+// no read of the live records it would ask for replaces the cache set the launch adds to.
 func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -569,9 +563,9 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(githubFilterSubjects(t, stream), heard) {
 		t.Fatalf("%s cached or heard before the launch, want neither: no live record names it and the boot did not read its record", strangerNamed)
 	}
-	repo, branch, err := w.launchRepository(ctx, "LEGION-942")
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-942")
 	if err != nil || repo.String() != strangerNamed || branch != "trunk" {
-		t.Fatalf("launchRepository = %s@%s, %v; want the record's %s@trunk", repo, branch, err, strangerNamed)
+		t.Fatalf("issueLaunchRepository = %s@%s, %v; want the record's %s@trunk", repo, branch, err, strangerNamed)
 	}
 	if reads := installs.reads("implement " + strangerNamed); reads != 1 {
 		t.Fatalf("the launch made %d reads of the implement App's installation on %s, want its preparation's one", reads, strangerNamed)

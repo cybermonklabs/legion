@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
@@ -43,16 +44,20 @@ import (
 // holds, the project's own or another project's, whose record the daemon's records do not read
 // (internal/daemon's projectRecords), so its ready drops and queues no catch-up keyed by that
 // issue — or of a child that has left the workflow or is done. A phase worker's ready is answered
-// differently: it is given its phase's task again when it holds that phase with nothing pending
-// (readyWorkerTask).
+// differently: a merge forward still owed to its role is asked again at a launch later than the one
+// a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
+// holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
+// phase with no work pending (supervise.HoldsWork, readyWorkerTask).
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
-// cap counts — so it takes its turn in the daemon's pacing (Config.Reserve) and the row is due at
-// the moment that turn comes, rather than at once. The turn is taken here, inside the fact's
-// transaction, so a start row that runs again after a crash takes no second one: the fact applies
-// once for the row that wrote it. A launch's own ready takes none, since the launch took its turn
-// at the machine's gate (supervise's reserveWake); so does every ready while the pacing is off.
+// cap counts — so it takes its turn in the daemon's pacing: it is written held, with no due
+// moment (record.CatchUpHeldAt), and joins the pacing's queue once this fact commits
+// (Config.HoldCatchUp), whose let-out makes it due (dispatch://INFRA-5682 R1). The join is the
+// commit's hook rather than a step of the fact, so a fact that rolls back spends no turn, and a
+// start row that runs again after a crash joins once: the fact applies once for the row that
+// wrote it. A launch's own ready is held to nothing, since the launch took its turn at the
+// machine's gate (supervise's reserveWake); nor is any ready while the pacing is off.
 //
 // A launch's ready that carries what the last let-go of the architect's process ended
 // (intake.ClaimReady.Relaunch) has its catch-up carry it (QueueCatchUp): the first turn of a
@@ -61,12 +66,18 @@ import (
 // record and is what marks it told, so a catch-up that is held, superseded or never queued here
 // costs nothing (dispatch://INFRA-3276 R3).
 func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) (intake.Result, error) {
-	if fact.Role != claim.RoleArchitect {
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, fact)
-	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	if fact.Role != claim.RoleArchitect {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -82,29 +93,36 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	}
-	now := e.now()
-	var paced time.Time
-	if fact.Paced && e.cfg.Reserve != nil {
-		paced = e.cfg.Reserve(now)
+	var hold func(id int64, issue string)
+	if fact.Paced {
+		hold = e.cfg.HoldCatchUp
 	}
-	return intake.Result{}, QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, now, paced)
+	return intake.Result{}, queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
 // and a hand-over that finds a root with an architect to tell (HandOverKept) write through, so the
 // two never compose one differently. It states what issue's architect owns as the record holds it
-// (treeCatchUp) — a root's whole tree, a child's own issue and every issue under it — for launch,
+// (TreeCatchUp) — a root's whole tree, a child's own issue and every issue under it — for launch,
 // the launch it was written for, so a failed forward of an older one is not queued again behind it
 // (the outbox's rehold). The row is queued on issue's own key, and the outbox publishes it to
 // issue's own architect and to no other (the daemon's noticeArchitect): a child's catch-up that
-// reached the architect above it would be read there as that architect's own state.
+// reached the architect above it would be read there as that architect's own state. The issues it
+// states are the record at the moment the row is queued; the outbox states them again when it
+// delivers the row (the daemon's deliverNotice), from the same issue, so the architect reads the
+// record as it stands then. The row still carries the whole of what it states as queued, not only
+// what deliverNotice keeps of it, because an older daemon put back after a rollback delivers a
+// queued row's payload as it stands (catch_up_delivery_test.go pins the queued payload for that
+// reason).
 //
 // relaunch is what the last let-go of the architect's process ended, which a launch's ready
 // carries while the claim's record of it is untold (intake.ClaimReady.Relaunch), and nil from
-// every other caller; the notice carries it beside the tree. The copy tells nothing: the record is
-// the claim's, and it is told at the confirmation of a prompt the claim's machine sends that tells
-// the same record (supervise's confirm, Delivery.message), which the outbox's publish of this
-// notice does not see.
+// every other caller; the notice carries it beside the tree (record.Notice.Relaunch), as the ready
+// carried it: it says what ended before this launch, which no later read of the record makes
+// truer, so the delivery's own read of the tree leaves it as it is. The copy tells nothing: the
+// record is the claim's, and it is told at the confirmation of a prompt the claim's machine sends
+// that tells the same record (supervise's confirm, Delivery.message), which the outbox's publish
+// of this notice does not see.
 //
 // A catch-up an earlier launch never had delivered is dropped first (DropCatchUps, at the caller's
 // now, which is the clock a lane's lease is written from), so the agent is given one catch-up,
@@ -121,25 +139,33 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // kept approval names its document as a dispatch:// link (stepRef), as the gates do.
 // The notice goes through the outbox like any other, so it is held and re-held as they are.
 //
-// paced is the moment the daemon's wake pacing reserved for this catch-up, which is both the
-// notice row's next_at and the moment the notice itself carries (record.Notice.PacedAt): the zero
-// value, which every caller but the paced ready passes (CatchUpTheTreesOwed for HandOverKept, and
-// the ready of a launch), is now, so a catch-up no pacing holds is due as it always was. The row
-// keeps the moment of its own because a failed attempt rewrites next_at to its backoff: the
-// moment is what keeps a ready from pulling the row forward before its turn (the daemon's
-// releaseWaiting), and with now beside it (record.Notice.PacedFrom) it is the wait in the line
-// that wake writes when it runs (the daemon's wakeRan). The pair is written only where the
-// pacing reserved something: a catch-up it held to no moment reports no wait, having had none.
+// The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
+// queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
+// HandOverKept).
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
-	relaunch *texts.RelaunchFacts, now, paced time.Time) error {
-	catchUp, err := treeCatchUp(ctx, tx, store, steps, issue)
+	relaunch *texts.RelaunchFacts, now time.Time) error {
+	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
+}
+
+// queueCatchUp is QueueCatchUp, and with a hold it writes the catch-up held instead: the row's
+// next_at and the moment the notice carries are record.CatchUpHeldAt, which is no due moment,
+// with now beside it as the moment the hold began (record.Notice.PacedAt, PacedFrom), and hold is
+// called with the row's id once the transaction commits, which is where the daemon joins the row
+// to its wake pacing's queue (Config.HoldCatchUp). The row keeps the moment of its own because a
+// failed attempt rewrites next_at to its backoff: the moment is what keeps a ready from pulling
+// the row forward before its turn (the daemon's releaseWaiting), and with the moment the hold
+// began it is the wait in the line that wake writes when it runs (the daemon's wakeRan). Neither
+// is written on a catch-up no pacing holds, which reports no wait, having had none.
+func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
+	relaunch *texts.RelaunchFacts, now time.Time, hold func(id int64, issue string)) error {
+	tree, err := TreeCatchUp(ctx, tx, records, steps, issue)
 	if err != nil {
 		return err
 	}
-	catchUp.Launch = launch
-	if err := store.DropCatchUps(ctx, tx, issue.Key, now); err != nil {
+	if _, err := records.DropCatchUps(ctx, tx, issue.Key, now); err != nil {
 		return err
 	}
+	catchUp := catchUpFacts(issue.Generation, launch, tree)
 	told := texts.CatchUpRecord{NoticeHead: texts.NoticeHead{Kind: texts.CatchUp, Issue: issue.Key}, CatchUp: &catchUp, Relaunch: relaunch}
 	var kept *record.KeptDecisions
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -149,7 +175,7 @@ func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 		// start or catch-up claims (a start still queued keeps its own), and claims what it names
 		// in this transaction; its publish forgets those rows (the outbox's notice), and a
 		// catch-up a newer one supersedes hands them to a fresh catch-up (HandOverKept).
-		if kept, err = keptOwed(ctx, tx, store, steps, issue.Key); err != nil {
+		if kept, err = keptOwed(ctx, tx, records, steps, issue.Key); err != nil {
 			return err
 		}
 		if kept != nil {
@@ -163,12 +189,35 @@ func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 	if err != nil {
 		return err
 	}
-	at := now
-	if !paced.IsZero() {
-		at = paced
-		notice.PacedAt, notice.PacedFrom = paced, now
+	if hold == nil {
+		return EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
 	}
-	return EnqueueNaming(ctx, tx, store, issue.Key, issue.Tree, notice, kept, at)
+	notice.PacedAt, notice.PacedFrom = record.CatchUpHeldAt, now
+	id, err := enqueueNamingID(ctx, tx, records, issue.Key, issue.Tree, notice, kept, record.CatchUpHeldAt)
+	if err != nil {
+		return err
+	}
+	store.OnCommit(ctx, func() { hold(id, issue.Key) })
+	return nil
+}
+
+// catchUpFacts is tree, what an architect owns as TreeCatchUp read it, as the catch-up record
+// names it (texts.CatchUpFacts), for the architect's issue at generation and the launch it was
+// written for.
+func catchUpFacts(generation, launch uint64, tree record.CatchUpTree) texts.CatchUpFacts {
+	facts := texts.CatchUpFacts{Generation: generation, Launch: launch, HandedOver: tree.HandedOver, Carried: tree.Carried,
+		Gates: make([]texts.CatchUpGate, 0, len(tree.Gates)), Issues: tree.Issues, Done: tree.Done, Unreleased: tree.Unreleased,
+		Accepting: tree.Accepting}
+	for _, gate := range tree.Gates {
+		facts.Gates = append(facts.Gates, texts.CatchUpGate{Step: string(gate.Step), Gated: gate.Gated, Unregistered: gate.Unregistered,
+			Document: gate.Document, Artifact: gate.Artifact, Version: gate.Version, Approved: gate.Approved, Open: gate.Open,
+			Pending: gate.Pending, Basis: gate.Basis})
+	}
+	for _, resting := range tree.Resting {
+		facts.Resting = append(facts.Resting, texts.CatchUpResting{Root: resting.Root, On: resting.On, Steps: record.StepNames(resting.Steps),
+			Phase: resting.Phase})
+	}
+	return facts
 }
 
 // keptFacts is kept as a catch-up names it: each decision with the person's words cut to the bound
@@ -180,13 +229,13 @@ func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 func keptFacts(kept record.KeptDecisions) (*texts.KeptFacts, map[string]texts.WordsMeta) {
 	facts := &texts.KeptFacts{}
 	if kept.Approved > 0 {
-		facts.KeptApproval = texts.KeptApproval{Step: string(kept.Step.OrSpec()), Approved: kept.Approved, Latest: kept.Latest}
+		facts.KeptApproval = texts.KeptApproval{Step: string(kept.Step.OrSpec()), Artifact: kept.Artifact, Approved: kept.Approved, Latest: kept.Latest}
 	}
 	bound := keptBound(kept.Decisions)
 	var words map[string]texts.WordsMeta
 	for i, mark := range kept.Decisions {
 		named := texts.DecisionMark{Ref: mark.Ref, At: mark.At, Issue: mark.Issue, Decision: string(mark.Decision), Actor: mark.Actor,
-			Options: mark.Options, AnswerAt: mark.AnswerAt, More: mark.More}
+			Options: mark.Options, AnswerAt: mark.AnswerAt, More: mark.More, Seq: mark.Seq, Artifact: mark.Artifact, Version: mark.Version}
 		if mark.Answer != "" {
 			carried := mark.Carry(bound)
 			named.Answer, named.More = carried.Text, carried.More
@@ -230,6 +279,16 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // has work, and a second task would be a second prompt for work under way. So is a role a queued
 // row already covers (queuedRowCovers).
 //
+// The ready is the first moment a phase worker relaunched by an update round's replacement of its
+// pod is given its task back: the turn in which it answered the round retired the task it held
+// though its phase was not complete (supervise's settle), and the round's end sends only what is
+// still pending, so the worker's new process gets its phase's task here, once it is ready, before
+// the silence sweep would give it. A worker whose phase is over is given nothing: the issue has left
+// the phase for one its role does not work (RoleFor), or the phase's terminating fact has come
+// (PhaseFinished). The ready does not read a phase row's completion (record.PhaseRow.CompletedAt),
+// which the silence repair reads (PhaseWorkerOwedTurn): a merger that the boot relaunches with a
+// READY completion still on its row is owed its merging task at its ready (cutoverMergerRepair).
+//
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), so a claim
 // that holds that alone is read as holding nothing. The phase's task that this queues takes that
 // delivery's place while no prompt of it waits on a result, or waits for its turn to end
@@ -247,7 +306,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // owedEntryRoles): the whole row, below the skips above, so a ready this function passes over
 // costs no query and the row the rule is weighed against is the row whose work is sent. A claim
 // behind that entry — the entry it was given is under the row's and no queued start carries that
-// entry (OwedEntry) — is sent the work of that entry at that entry (SendOwedEntry), which is the
+// entry (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry, unmarked as
+// SendOwedEntry sends it; claimReady holds the worker itself), which is the
 // task the transition wrote when it raised the number. It is sent that rather than the phase's
 // resume task because the resume says to carry the existing phase work on, and the work of an
 // entry this claim was never given is work it does not have; the resume would also spend the turn
@@ -269,10 +329,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
 // label" in docs/site/src/content/docs/legion/concepts.md.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) error {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || record.OutOfWorkflow(issue.Status) {
-		return err
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady) error {
+	if record.OutOfWorkflow(issue.Status) {
+		return nil
 	}
 	role := RoleFor(issue.Phase)
 	if role == "" || role == claim.RoleArchitect || role != fact.Role {
@@ -282,7 +341,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, fact intake.Cla
 	if err != nil || root == nil || root.Lingers() {
 		return err
 	}
-	finished, err := e.phaseFinished(ctx, tx, *issue)
+	finished, err := e.phaseFinished(ctx, tx, issue)
 	if err != nil || finished {
 		return err
 	}
@@ -311,14 +370,14 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, fact intake.Cla
 		return err
 	}
 	if OwedEntry(run, *root, row.Entry) {
-		if err := e.SendOwedEntry(ctx, tx, *issue, role, row); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
-	resume, err := e.ResumeTask(ctx, tx, *issue)
+	resume, err := e.ResumeTask(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -326,22 +385,24 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, fact intake.Cla
 		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true}); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with nothing pending is given its phase's task",
+	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch)
 	return nil
 }
 
-// treeCatchUp is what issue's architect owns as the record holds it. A tree root's architect owns
-// its whole tree: the catch-up says whether a hand-over created the root at this generation, and
-// whether its old root's gate came with it, and each design-gate step the root must hold open, its
-// document (stepDocuments, the start task's reading of the same rows: a dispatch:// link on the
-// issue whose document the step's row is bound to, the old root's for a row a carried gate
-// brought, or the bare artifact reference where the record does not say that issue, which the
-// outbox names from Dispatch when it publishes the catch-up, NameCatchUpDocuments) and
-// how it stands. The steps are the ones the tree is gated on (classify.TreeSteps), so a criteria
-// row the architect registered beside a deployment that gates spec and not criteria is listed
-// after the spec, gated as the spec is. A child's architect owns the child and every issue whose
-// recorded parent chain reaches it (record.Beneath), at the child's own generation: a child
+// TreeCatchUp is what issue's architect owns as the record holds it, the record half of a
+// catch-up (record.CatchUpTree). A tree root's architect owns its whole tree: the catch-up says
+// whether a hand-over created the root at this generation, and whether its old root's gate came
+// with it, and each design-gate step the root must hold open, its document (stepDocuments, the
+// start task's reading of the same rows: a dispatch:// link on the issue whose document the
+// step's row is bound to, the old root's for a row a carried gate brought, or the bare artifact
+// reference where the record does not say that issue, which the outbox names from Dispatch when
+// it publishes the catch-up, NameCatchUpDocuments) and how it stands, with the ancestor's
+// approval a step stands open on or the ancestor's request it waits on (record.CatchUpGate.Basis,
+// Pending). The steps are the ones the tree's work waits on (record.TreeGate.Required), so a
+// criteria row the architect registered beside a deployment that gates spec and not criteria is
+// listed after the spec, gated as the spec is. A child's architect owns the child and every issue
+// whose recorded parent chain reaches it (record.Beneath), at the child's own generation: a child
 // registers no gate and no hand-over creates one, so its catch-up states no step and is neither
 // handed over nor carried.
 //
@@ -354,33 +415,54 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, fact intake.Cla
 // went past its failed architect to the architect above it (the owner walk). So an architect that
 // comes back learns of the wait from its catch-up alone, and the list says what is the
 // architect's own to do.
-func treeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (texts.CatchUpFacts, error) {
-	catchUp := texts.CatchUpFacts{Generation: issue.Generation, Gates: []texts.CatchUpGate{}}
+//
+// It names too, for each listed issue still in the workflow, in key order, the roots that rest on
+// its approval and are still in the workflow (record.RestingRoots, dispatch://INFRA-3320 R8),
+// read for all of them at once (record.RestingRootsOn), each with the steps of it that rest and
+// the phase it stands in (record.CatchUpResting): their work holds that issue's acceptance and its
+// close, and a resting-root notice that told of one is ended undelivered when the architect's
+// claim has failed, as the phase-finished notice is, so the catch-up names them beside the
+// accepting list.
+//
+// It is a pure read of the record in tx and writes nothing: the generation and the launch, and the
+// kept decisions a catch-up names and claims, are QueueCatchUp's. It is called twice for one
+// catch-up, each time for the issue the row is queued on: where the row is queued (QueueCatchUp),
+// and where the outbox delivers it (the daemon's readNoticeTree, inside the delivery's own read of
+// the tree), so what the architect reads is the record at the moment of delivery rather than at
+// the moment the row was written (dispatch://INFRA-2819).
+func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, error) {
+	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		handed, err := ArchitectCarried(ctx, tx, store, issue)
 		if err != nil {
-			return texts.CatchUpFacts{}, err
+			return record.CatchUpTree{}, err
 		}
 		if handed != nil {
 			catchUp.HandedOver, catchUp.Carried = true, handed.GateCarried
 		}
 		gates, err := store.GatesOf(ctx, tx, issue.Key)
 		if err != nil {
-			return texts.CatchUpFacts{}, err
+			return record.CatchUpTree{}, err
 		}
 		documents, err := stepDocuments(ctx, tx, store, gates)
 		if err != nil {
-			return texts.CatchUpFacts{}, err
+			return record.CatchUpTree{}, err
 		}
 		gated := classify.TreeSteps(steps, gates)
-		required := classify.RequiredSteps(gated)
-		catchUp.Gates = make([]texts.CatchUpGate, 0, len(required))
+		required := record.TreeGate{Steps: steps, Rows: gates}.Required()
+		catchUp.Gates = make([]record.CatchUpGate, 0, len(required))
 		for _, step := range required {
-			stated := texts.CatchUpGate{Step: string(step), Gated: slices.Contains(gated, step), Document: stepRef(issue.Key, step)}
+			stated := record.CatchUpGate{Step: step, Gated: slices.Contains(gated, step), Document: stepRef(issue.Key, step)}
 			if recorded, ok := gates[step]; ok {
 				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, classify.DesignGateOpen(recorded)
-				if recorded.ApprovedVersion != nil {
+				// A step open on an ancestor's approval holds the version the root registered as
+				// its ApprovedVersion, which no person approved, so it states no approved version:
+				// the basis beside it is what opened the step (dispatch://INFRA-3320, R2).
+				if recorded.ApprovedVersion != nil && !recorded.OnBasis() {
 					stated.Approved = *recorded.ApprovedVersion
+				}
+				if recorded.Basis != nil {
+					stated.Pending, stated.Basis = recorded.PendingOnBasis(), record.CatchUpBasisOf(*recorded.Basis)
 				}
 				stated.Document = documents[step]
 			} else {
@@ -391,14 +473,15 @@ func treeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	members, err := store.TreeIssues(ctx, tx, issue.Tree)
 	if err != nil {
-		return texts.CatchUpFacts{}, err
+		return record.CatchUpTree{}, err
 	}
 	owned := map[string]bool{issue.Key: true}
 	for _, under := range record.Beneath(issue, members) {
 		owned[under.Key] = true
 	}
-	catchUp.Issues = make([]texts.CatchUpIssue, 0, len(owned))
+	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
+	var live []string
 	for _, member := range members {
 		if !owned[member.Key] {
 			continue
@@ -407,20 +490,37 @@ func treeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			catchUp.Done = append(catchUp.Done, member.Key)
 			continue
 		}
-		listed := texts.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
+		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent
 		}
 		catchUp.Issues = append(catchUp.Issues, listed)
-		if member.Phase == phase.Accepting && record.InWorkflow(member) {
+		if !record.InWorkflow(member) {
+			continue
+		}
+		if member.Phase == phase.Accepting {
 			accepting = append(accepting, member)
 		}
+		live = append(live, member.Key)
 	}
 	if catchUp.Unreleased, err = unreleasedChildren(ctx, tx, store, issue.Project, owned, members); err != nil {
-		return texts.CatchUpFacts{}, err
+		return record.CatchUpTree{}, err
 	}
 	if catchUp.Accepting, err = awaitingAcceptance(ctx, tx, store, issue, accepting); err != nil {
-		return texts.CatchUpFacts{}, err
+		return record.CatchUpTree{}, err
+	}
+	resting, err := record.RestingRootsOn(ctx, tx, store, live)
+	if err != nil {
+		return record.CatchUpTree{}, err
+	}
+	// Each resting root is named on the issue whose approval it rests on: the daemon refuses the
+	// sign-off and the close of that issue, and holds its retro where its task has no acceptance
+	// step, while any of them is in the workflow; each root's own architect, or a person, moves it,
+	// which the architect's prompt says.
+	for _, key := range live {
+		for _, root := range resting[key] {
+			catchUp.Resting = append(catchUp.Resting, record.CatchUpResting{Root: root.Key, On: key, Steps: root.Steps, Phase: root.Phase})
+		}
 	}
 	return catchUp, nil
 }
@@ -438,7 +538,7 @@ func treeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 // names it from Dispatch when the outbox runs the start row and queues the task (and when rootTask
 // writes a queued task again at its send), when the outbox publishes the catch-up, and when the
 // claim sends a task of news (NameStartDocuments, NameCatchUpDocuments, NameNewsDocuments). The
-// architect-start task (ArchitectStartOf), the catch-up (treeCatchUp) and the news of an approved
+// architect-start task (ArchitectStartOf), the catch-up (TreeCatchUp) and the news of an approved
 // design (GateDocuments) all read it, so they name one document for one row whatever daemon wrote
 // the row.
 func stepDocuments(ctx context.Context, tx pgx.Tx, store record.Store, rows map[record.DesignStep]record.DesignGate) (map[record.DesignStep]string, error) {
@@ -569,9 +669,10 @@ func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, proj
 // the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
 // root's architect is not asked to accept an issue whose own architect, or an architect between
 // the two, holds its role, and is asked to accept one whose architects up to the root have all
-// failed, retired, never started, or been suspended by the workflow or an operator (a claim the
-// idle release suspended still holds its role). An issue whose key makes no claim token has no
-// architect, so the walk makes it the tree root's to accept. No claim is read when nothing waits.
+// failed, retired, never started, or been suspended by anyone but the idle release — the workflow,
+// the operator or the controller alike — whose suspended claim still holds its role
+// (supervise.HoldsRole). An issue whose key makes no claim token has no architect, so the walk
+// makes it the tree root's to accept. No claim is read when nothing waits.
 func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue) ([]string, error) {
 	if len(accepting) == 0 {
 		return nil, nil

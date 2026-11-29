@@ -333,7 +333,7 @@ func TestTheWordsObjectNamesEachWordsFieldByItsPath(t *testing.T) {
 		{"no words", PhaseFinishedRecord{Verdict: "pass"}, nil},
 		{"an escalation", &HeldRecord{Hold: HoldEscalation, Escalation: "It needs a person."}, []string{"escalation"}},
 		{"a changes request", DesignChangesRequestedRecord{Reason: "Use a table."}, []string{"reason"}},
-		{"a parked answer", ParkedDecisionRecord{Answer: "Yes, ship it.", Options: []string{"ship"}}, []string{"answer"}},
+		{"a kept answer", KeptDecisionRecord{Answer: "Yes, ship it.", Options: []string{"ship"}}, []string{"answer"}},
 		{"the second of two kept decisions", CatchUpRecord{CatchUp: &CatchUpFacts{Kept: &KeptFacts{Decisions: []DecisionMark{
 			{Ref: "dispatch://INFRA-1/ask/a", At: at},
 			{Ref: "dispatch://INFRA-2/ask/b", At: at, Answer: "No."},

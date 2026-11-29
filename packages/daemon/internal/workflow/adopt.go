@@ -179,6 +179,11 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 // a move under another live tree is told anew. Nothing else is told: a root that never ran is
 // adopted rather than refused, a parent inside the root's own tree is no move out of it, and a
 // parent whose tree is not live has no architect to tell.
+//
+// The words depend on the parent's Dispatch state: where R1's path is open on the parent
+// (dispatch://INFRA-3320, R1 and R2), they name that path. The engine does no I/O, so this queues
+// the re-parent seed (record.ReparentSeed), whose read of the parent comes back as a fact
+// (intake.ReparentRead) that posts the message and the notice (reparentRead).
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
 	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
@@ -204,14 +209,9 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 		return err
 	}
-	told := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it. It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.",
-		issue.Key, fact.Parent, ran, root.Key, root.Key)
-	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a root that ran was re-parented under a live tree and stays its own tree", "issue", issue.Key,
+	e.logOnCommit(ctx, "workflow: a root that ran was re-parented under a live tree and stays its own tree; the parent is read before it is told", "issue", issue.Key,
 		"parent", fact.Parent, "tree", root.Key, "reason", ran)
-	return e.notice(ctx, tx, root.Key, ReparentedNotice(root.Key, issue.Key, fact.Parent, why))
+	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: fact.Parent, Tree: root.Key, Ran: ran})
 }
 
 // ReparentedNotice is the child-status notice on tree, the root of a live tree, that child, a root
@@ -220,6 +220,65 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 func ReparentedNotice(tree, child, parent, why string) texts.ChildStatusRecord {
 	return texts.ChildStatusRecord{NoticeHead: texts.NoticeHead{Kind: texts.ChildStatus, Issue: tree}, Change: texts.ChangeReparented,
 		Child: child, Parent: parent, StaysOwn: why}
+}
+
+// staysOwnWord is the texts.StaysOwn word whose sentence (ranAsRoot) is ran, the reason a
+// re-parent seed carries (record.ReparentSeed.Ran); "" for a sentence of no word.
+func staysOwnWord(ran string) string {
+	for word, sentence := range ranAsRoot {
+		if sentence == ran {
+			return word
+		}
+	}
+	return ""
+}
+
+// reparentRead tells what the re-parent seed read of a re-parented root's new parent
+// (intake.ReparentRead): one message on the root, and a child-status notice to the architect of
+// the parent's tree (ReparentedNotice). Only a root still told under that parent is told: a move
+// under another parent since queued a seed of its own. Where the read found R1's path open on the
+// parent and the record does not show the parent accepted (record.Accepted), the message names
+// that path and the notice names the version of the parent's primary document a person approved;
+// otherwise the message is today's words (reparentedWords) and the notice names no version.
+func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
+		return intake.Result{}, err
+	}
+	version := fact.BasisVersion
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if parent != nil && record.Accepted(*parent) {
+		version = 0
+	}
+	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran, version)
+	if err := e.enqueue(ctx, tx, fact.Issue, record.MessagePost{Body: told}); err != nil {
+		return intake.Result{}, err
+	}
+	e.logOnCommit(ctx, "workflow: a re-parented root that ran is told it stays its own tree", "issue", fact.Issue,
+		"parent", fact.Parent, "tree", fact.Tree, "basis_version", version)
+	notice := ReparentedNotice(fact.Tree, fact.Issue, fact.Parent, staysOwnWord(fact.Ran))
+	notice.ParentBasisVersion = version
+	return intake.Result{}, e.notice(ctx, tx, fact.Tree, notice)
+}
+
+// reparentedWords is what a root that ran is told when a person makes it a child of parent, in
+// the live tree of tree: it stays a tree of its own, for the reason ran. Where version is set,
+// R1's path is open on parent at that version of its primary document, and the words name that
+// path: the root can be written as a view on parent and register its design gate on that approval.
+// Otherwise the root's work reaches the tree only through that tree's own issues.
+func reparentedWords(issue, parent, tree, ran string, version int) string {
+	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
+		issue, parent, ran, tree)
+	if version == 0 {
+		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
+	}
+	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
+		"A person approved version %d of that document, which is its latest version. So the architect of %s can write it as a view on %s. "+
+		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
+		"with register_gate's basis.", parent, version, issue, parent, issue)
 }
 
 // Adopt moves issue, a recorded root AdoptionRefusal found adoptable into root's live tree, into
@@ -304,7 +363,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
-	if err := e.store.ClearGeneration(ctx, tx, member.Key, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
 		return err
 	}
 	if member.Status == "todo" {
@@ -325,7 +384,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 // already finished without acting. The outbox decides whether a claim still stands in the old tree
 // when it executes the request.
 func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue) error {
-	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree), "")
+	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
 // JoinedTheTreeNotice is the child-status notice an adoption sends about an issue a tree takes:

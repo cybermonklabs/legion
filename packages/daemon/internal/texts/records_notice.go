@@ -79,20 +79,41 @@ type PhaseFinishedRecord struct {
 // off the pod. Death is the first line of the runtime's account of the process's death, where the
 // notice carries no failure record, the claim failed because its process died, and no pod end
 // was read: cut where it is longer than the same bound, which DeathCut marks.
+//
+// A claim that does not start again by itself (NoStartOfItsOwn: one that failed on a refusal no
+// start of the daemon's own gets past) says so. The look of a production check that lost its
+// checking role says whether that look ended (LookEnded), and the checking role's notice says how
+// the check closed (ClosedAs) or, while it is open, the looks that failed (FailedLooks), whether
+// the retry has one attempt left of the budget the failure spent (OneAttemptLeft), and the look
+// that retries (RetryLook) and when (RetryAt), or that the retry comes at the check's bound
+// (RetryAtBound, at RetryAt). A worker whose claim failed while a merge forward was owed of it
+// names the merge forward's base and head (OwedMergeBase, OwedMergeHead), and the worker that
+// merge forward holds (MergeForwardHold).
 // Its builder is workflow's WorkerDied.
 type WorkerDiedRecord struct {
 	NoticeHead
-	Role        claim.Role     `json:"role,omitempty"`
-	Phase       phase.Phase    `json:"phase,omitempty"`
-	Working     phase.Phase    `json:"working,omitempty"`
-	NothingHeld bool           `json:"nothing_held,omitempty"`
-	Look        int            `json:"look,omitempty"`
-	Failure     *NoticeFailure `json:"failure,omitempty"`
-	Detail      string         `json:"detail,omitempty"`
-	DetailCut   bool           `json:"detail_cut,omitempty"`
-	PodEnd      string         `json:"pod_end,omitempty"`
-	Death       string         `json:"death,omitempty"`
-	DeathCut    bool           `json:"death_cut,omitempty"`
+	Role             claim.Role     `json:"role,omitempty"`
+	Phase            phase.Phase    `json:"phase,omitempty"`
+	Working          phase.Phase    `json:"working,omitempty"`
+	NothingHeld      bool           `json:"nothing_held,omitempty"`
+	Look             int            `json:"look,omitempty"`
+	LookEnded        bool           `json:"look_ended,omitempty"`
+	Failure          *NoticeFailure `json:"failure,omitempty"`
+	Detail           string         `json:"detail,omitempty"`
+	DetailCut        bool           `json:"detail_cut,omitempty"`
+	PodEnd           string         `json:"pod_end,omitempty"`
+	Death            string         `json:"death,omitempty"`
+	DeathCut         bool           `json:"death_cut,omitempty"`
+	NoStartOfItsOwn  bool           `json:"no_start_of_its_own,omitempty"`
+	ClosedAs         string         `json:"closed_as,omitempty"`
+	FailedLooks      int            `json:"failed_looks,omitempty"`
+	OneAttemptLeft   bool           `json:"one_attempt_left,omitempty"`
+	RetryLook        int            `json:"retry_look,omitempty"`
+	RetryAt          time.Time      `json:"retry_at,omitzero"`
+	RetryAtBound     bool           `json:"retry_at_bound,omitempty"`
+	OwedMergeBase    string         `json:"owed_merge_base,omitempty"`
+	OwedMergeHead    string         `json:"owed_merge_head,omitempty"`
+	MergeForwardHold claim.Role     `json:"merge_forward_hold,omitempty"`
 }
 
 // The words of what became of a stalled process (WorkerStalledRecord.Stop).
@@ -125,27 +146,35 @@ type WorkerStalledRecord struct {
 	LaunchFailures int        `json:"launch_failures,omitempty"`
 }
 
-// The words of the start a worker-silent notice says the daemon wrote (WorkerSilentRecord.Sent).
+// The words of the start a worker-silent notice says the daemon wrote (WorkerSilentRecord.Sent):
+// the owed entry, the phase's task, or none, for a worker whose issue the daemon released to wait
+// on another issue (ReleasedForWait), which the first sweep after the issue holds a slot again
+// sends its phase's task if it is still quiet.
 const (
 	SentOwedEntry = "owed-entry"
 	SentPhaseTask = "phase-task"
+	SentNone      = "none"
 )
 
 // WorkerSilentRecord is the notice of a phase worker that nothing will prompt (workflow's
 // repairSilence): the role, the phase, when its agent last stepped and for how long it has been
 // silent, the bound (worker_silence_minutes), the start the daemon wrote (one of the Sent words),
-// the phase entry the phase row names and the entry the claim was last given.
-// Its builder is workflow's WorkerSilentNotice.
+// the phase entry the phase row names and the entry the claim was last given, and whether the
+// daemon released the issue to wait on another issue (ReleasedForWait), whose silence is read
+// against WaitSilenceBound and sent no start.
+// Its builders are workflow's WorkerSilentNotice and, for the worker of an issue the daemon
+// released to wait on another issue, WorkerSilentWaitNotice.
 type WorkerSilentRecord struct {
 	NoticeHead
-	Role      claim.Role  `json:"role,omitempty"`
-	Phase     phase.Phase `json:"phase,omitempty"`
-	LastStep  time.Time   `json:"last_step"`
-	SilentFor string      `json:"silent_for"`
-	Bound     string      `json:"bound,omitempty"`
-	Sent      string      `json:"sent"`
-	Entry     int64       `json:"entry,omitempty"`
-	Given     int64       `json:"given,omitempty"`
+	Role            claim.Role  `json:"role,omitempty"`
+	Phase           phase.Phase `json:"phase,omitempty"`
+	LastStep        time.Time   `json:"last_step"`
+	SilentFor       string      `json:"silent_for"`
+	Bound           string      `json:"bound,omitempty"`
+	Sent            string      `json:"sent"`
+	Entry           int64       `json:"entry,omitempty"`
+	Given           int64       `json:"given,omitempty"`
+	ReleasedForWait bool        `json:"released_for_wait,omitempty"`
 }
 
 // WorkerBackgroundStalledRecord is the notice of a phase worker that waits on background work of
@@ -182,13 +211,17 @@ type HeldRecord struct {
 // PRBlockedRecord is the notice that an issue reached the review round cap (workflow's
 // recordRound): the cap, the rounds counted and the conflict rounds not counted, 0 included, since
 // dispatch://INFRA-1442's R5 has the notice name how many conflict rounds were not counted, as
-// main's cap message did on every cap ("%d conflict rounds not counted").
+// main's cap message did on every cap ("%d conflict rounds not counted"), and, where the request
+// for changes that reached the cap moved the issue into awaiting_children, the open Dispatch
+// children that hold the implementing start, so no implementing round started (Children), as
+// main's cap message named them (dispatch://INFRA-3320 R10).
 // Its builder is workflow's PRBlockedNotice.
 type PRBlockedRecord struct {
 	NoticeHead
-	Cap            int `json:"cap"`
-	Counted        int `json:"counted"`
-	ConflictRounds int `json:"conflict_rounds"`
+	Cap            int              `json:"cap"`
+	Counted        int              `json:"counted"`
+	ConflictRounds int              `json:"conflict_rounds"`
+	Children       []OpenChildFacts `json:"children,omitempty"`
 }
 
 // PRMergedRecord is the notice that an issue's pull request merged (workflow's merged and
@@ -299,22 +332,46 @@ type GateDecision struct {
 	At      time.Time `json:"at,omitzero"`
 }
 
+// ReviewMark is where Dispatch recorded a person's review that a notice reports, as the record's
+// event mark encodes it (record.EventMark): the sequence of its event and Dispatch's time of it,
+// each zero where the event or the read gave none.
+type ReviewMark struct {
+	Seq int64
+	At  time.Time
+}
+
 // DesignApprovedRecord is the notice that a design-gate step opened (workflow's gateRegistered
-// and applyArtifact).
+// and applyArtifact): the decision, where Dispatch recorded the approval (Review) and the artifact
+// id of the document approved (Artifact), by which the daemon asks again at the delivery whether
+// the approval is still the person's word (workflow.NoticeSuperseded). A step that an ancestor's
+// approval opened (workflow's tellOpened, which builds the notice with openedOnBasis,
+// dispatch://INFRA-3320 R1 and R2) names that approval in
+// the decision (the version of the ancestor's document a person approved, that person, and the
+// ancestor's document for the step as its reference), the ancestor, and the version of the root's
+// own document the step was registered at (UnapprovedVersion), which no person approved.
 // Its builder is workflow's DesignApprovedNotice.
 type DesignApprovedRecord struct {
 	NoticeHead
 	GateDecision
+	Review            ReviewMark `json:"review,omitzero"`
+	Artifact          string     `json:"artifact,omitempty"`
+	Ancestor          string     `json:"ancestor,omitempty"`
+	UnapprovedVersion int        `json:"unapproved_version,omitempty"`
 }
 
 // DesignChangesRequestedRecord is the notice of a person's changes request on a design-gate step
-// (workflow's tellChanges): the decision, and the person's reason (words, bounded at OneAct).
+// (workflow's tellChanges): the decision, where Dispatch recorded the review (Review) and the
+// artifact id of the document it is of (Artifact), by which the daemon asks again at the delivery
+// whether an approval of that document followed it (workflow.SupersedingApproval), and the
+// person's reason (words, bounded at OneAct).
 // Its builder is workflow's ChangesRequestedNotice.
 type DesignChangesRequestedRecord struct {
 	NoticeHead
 	GateDecision
-	Reason string               `json:"reason,omitempty" texts:"words"`
-	Words  map[string]WordsMeta `json:"words,omitempty"`
+	Review   ReviewMark           `json:"review,omitzero"`
+	Artifact string               `json:"artifact,omitempty"`
+	Reason   string               `json:"reason,omitempty" texts:"words"`
+	Words    map[string]WordsMeta `json:"words,omitempty"`
 }
 
 // CarriedGateOpenedRecord is the notice that a person's approval opened the gate a carried root
@@ -371,7 +428,10 @@ const (
 // every issue it waited on, the root of the closed tree it came from (absent for the admission
 // queue), the status it left with and what that move leaves behind (LeftBehind), the ancestor
 // whose reviewed head the daemon accepted, and, for a reparented root, the root, its new Dispatch
-// parent and why it stays a tree of its own (a StaysOwn word).
+// parent, why it stays a tree of its own (a StaysOwn word) and, where the parent is not accepted
+// and its primary document stands approved, the version of it a person approved
+// (ParentBasisVersion): the root can be written as a view on the parent and register its design
+// gate on that approval (dispatch://INFRA-3320, R1).
 // The notice of a child that left the workflow is built by workflow's ChildLeftNotice.
 type ChildStatusRecord struct {
 	NoticeHead
@@ -383,9 +443,10 @@ type ChildStatusRecord struct {
 	FromTree string      `json:"from_tree,omitempty"`
 	Status   string      `json:"status,omitempty"`
 	LeftBehind
-	AcceptedAncestor string `json:"accepted_ancestor,omitempty"`
-	Parent           string `json:"parent,omitempty"`
-	StaysOwn         string `json:"stays_own,omitempty"`
+	AcceptedAncestor   string `json:"accepted_ancestor,omitempty"`
+	Parent             string `json:"parent,omitempty"`
+	StaysOwn           string `json:"stays_own,omitempty"`
+	ParentBasisVersion int    `json:"parent_basis_version,omitempty"`
 }
 
 // ChildrenFirstRecord is the notice that a parent's own first phase waits for its open children
@@ -418,9 +479,6 @@ const (
 	// StallLetGoNoTodo is a repository the daemon no longer waits for GitHub to answer for,
 	// because no todo issue labelled for Legion or under a parent names it now.
 	StallLetGoNoTodo = "let-go-no-todo"
-	// StallLetGoAnswered is a repository the daemon no longer waits for GitHub to answer for,
-	// because a read GitHub answered for it at another issue's preparation answers for it now.
-	StallLetGoAnswered = "let-go-answered"
 )
 
 // ChildReleaseStalledRecord is the notice that a child a release released is not recorded (api's
@@ -477,7 +535,8 @@ type ChildNotRecordedRecord struct {
 }
 
 // CatchUpRecord is the notice that tells an architect at a launch the issues it owns (workflow's
-// QueueCatchUp): the account of the tree, and what the last let-go of the architect's process
+// QueueCatchUp, which queueCatchUp writes, held where the wake pacing holds the launch's ready):
+// the account of the tree, and what the last let-go of the architect's process
 // ended where the launch's ready carried it.
 type CatchUpRecord struct {
 	NoticeHead
@@ -488,10 +547,11 @@ type CatchUpRecord struct {
 
 // CatchUpFacts is a catch-up's account of the issues an architect owns (the shape of
 // record.CatchUp, whose keys it keeps). It names each issue that is not done with its fields, each
-// done issue by its key alone, each child not yet released whole, and the keys of the issues that
-// wait in accepting for this architect's acceptance. Kept is what a person decided on the tree
-// while nobody could hear it, with the words of each decision. Decided is the text of those
-// decisions that an older daemon wrote, which this daemon writes no more.
+// done issue by its key alone, each child not yet released whole, the keys of the issues that wait
+// in accepting for this architect's acceptance, and each root that rests on the approval of an
+// issue it owns and is still in the workflow (Resting, CatchUpResting). Kept is what a person
+// decided on the tree while nobody could hear it, with the words of each decision. Decided is the
+// text of those decisions that an older daemon wrote, which this daemon writes no more.
 type CatchUpFacts struct {
 	Generation uint64            `json:"generation"`
 	Launch     uint64            `json:"launch"`
@@ -502,24 +562,54 @@ type CatchUpFacts struct {
 	Done       []string          `json:"done,omitempty"`
 	Unreleased []UnreleasedChild `json:"unreleased,omitempty"`
 	Accepting  []string          `json:"accepting,omitempty"`
+	Resting    []CatchUpResting  `json:"resting,omitempty"`
 	Decided    string            `json:"decided,omitempty"`
 	Kept       *KeptFacts        `json:"kept,omitempty"`
+}
+
+// CatchUpResting is one root that rests on the approval of an issue the architect owns, as a
+// catch-up names it (the shape of record.CatchUpResting, dispatch://INFRA-3320 R8): the root, the
+// issue whose approval it rests on, the steps of the root that rest on it and the phase the root
+// stands in. Its work holds that issue's sign-off and close, and its retro where its task has no
+// acceptance step.
+type CatchUpResting struct {
+	Root  string      `json:"root"`
+	On    string      `json:"on"`
+	Steps []string    `json:"steps"`
+	Phase phase.Phase `json:"phase"`
 }
 
 // CatchUpGate is one design-gate step as a catch-up states it (the shape of record.CatchUpGate):
 // the step, whether a person must approve its document, and the document as a dispatch:// link,
 // or as the bare artifact reference (ArtifactReference) where neither the daemon's record nor
 // Dispatch, asked when the daemon published the catch-up, named the issue that holds it, with the
-// artifact it is registered as, its latest version and the version approved.
+// artifact it is registered as, its latest version and the version approved. Pending says that the
+// step waits on an ancestor's open approval request and Basis names that request or the ancestor's
+// approval the step stands open on (CatchUpBasis).
 type CatchUpGate struct {
-	Step         string `json:"step"`
-	Gated        bool   `json:"gated"`
-	Unregistered bool   `json:"unregistered,omitempty"`
-	Document     string `json:"document,omitempty"`
-	Artifact     string `json:"artifact,omitempty"`
-	Version      int    `json:"version,omitempty"`
-	Approved     int    `json:"approved,omitempty"`
-	Open         bool   `json:"open"`
+	Step         string        `json:"step"`
+	Gated        bool          `json:"gated"`
+	Unregistered bool          `json:"unregistered,omitempty"`
+	Document     string        `json:"document,omitempty"`
+	Artifact     string        `json:"artifact,omitempty"`
+	Version      int           `json:"version,omitempty"`
+	Approved     int           `json:"approved,omitempty"`
+	Open         bool          `json:"open"`
+	Pending      bool          `json:"pending,omitempty"`
+	Basis        *CatchUpBasis `json:"basis,omitempty"`
+}
+
+// CatchUpBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
+// request it waits on, as a catch-up names it (record.CatchUpBasis is this type): the ancestor, its
+// document and the version a person approved or is asked to approve; for an approval, who gave it
+// and Dispatch's time of it; for a request, its ask id.
+type CatchUpBasis struct {
+	Issue      string    `json:"issue"`
+	Artifact   string    `json:"artifact"`
+	Version    int       `json:"version"`
+	Approver   string    `json:"approver,omitempty"`
+	ApprovedAt time.Time `json:"approved_at,omitzero"`
+	Ask        string    `json:"ask,omitempty"`
 }
 
 // CatchUpIssue is one issue of the tree as a catch-up names it (record.CatchUpIssue is this
@@ -549,10 +639,12 @@ type KeptFacts struct {
 
 // KeptApproval is the approval a root's re-admission kept for its next architect start (the shape
 // of record.KeptApproval): the step whose document a person approved, that document as a
-// dispatch:// link, the version approved and the version the document has reached since.
+// dispatch:// link, the artifact it was registered as, the version approved and the version the
+// document has reached since.
 type KeptApproval struct {
 	Step     string `json:"step,omitempty"`
 	Document string `json:"document,omitempty"`
+	Artifact string `json:"artifact,omitempty"`
 	Approved int    `json:"approved,omitempty"`
 	Latest   int    `json:"latest,omitempty"`
 }
@@ -563,7 +655,8 @@ type KeptApproval struct {
 // EachOfSeveral each where it names several), when the person wrote them, and whether more follows
 // than the act's event carried (Carry's more). A catch-up gives the count of the rest in its words
 // object, so it leaves Rest, the record's count of what a text had cut off the words before they
-// were kept, empty.
+// were kept, empty. Seq is Dispatch's sequence of the review a spec decision is of, Artifact the
+// document reviewed and Version its version reviewed, which a send asks the gate with.
 type DecisionMark struct {
 	Ref      string    `json:"ref"`
 	At       time.Time `json:"at"`
@@ -575,6 +668,9 @@ type DecisionMark struct {
 	AnswerAt time.Time `json:"answer_at,omitzero"`
 	More     bool      `json:"more,omitempty"`
 	Rest     int       `json:"rest,omitempty"`
+	Seq      int64     `json:"seq,omitempty"`
+	Artifact string    `json:"artifact,omitempty"`
+	Version  int       `json:"version,omitempty"`
 }
 
 // ChecksRedRecord is the notice that the daemon asked a role to merge the base forward onto a
@@ -602,12 +698,13 @@ type ChecksRedRecord struct {
 // The summary words of a review-stuck notice: the fact that wrote it. dispatch://INFRA-3498's R4
 // keeps them, and the architect's prompt reads them.
 const (
-	StuckByCompletion  = "the reviewer's completion"
-	StuckByAnswer      = "the reviewer's review"
-	StuckByOtherReview = "a review that is not the reviewer's answer"
-	StuckByPush        = "a push"
-	StuckByMergeState  = "GitHub's merge state for the head"
-	StuckByMerge       = "the pull request's merge"
+	StuckByCompletion       = "the reviewer's completion"
+	StuckByAnswer           = "the reviewer's review"
+	StuckByOtherReview      = "a review that is not the reviewer's answer"
+	StuckByPush             = "a push"
+	StuckByMergeState       = "GitHub's merge state for the head"
+	StuckByMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	StuckByMerge            = "the pull request's merge"
 )
 
 // The causes of a stuck review round (ReviewStuckRecord.Cause).
@@ -617,38 +714,55 @@ const (
 	CauseMergeState        = "merge-state"
 )
 
+// CompletedAtNone is the word ReviewStuckRecord.CompletedAt gives for a reviewer that completed
+// its round at no head.
+const CompletedAtNone = "none"
+
 // ReviewStuckRecord is the notice of a review round that nothing on its way ends (workflow's
 // settleRound and tellStuckMergeState): the reviewer's role and the phase, the summary words (a
 // StuckBy constant), the reviewer's role topic where the reviewer decides it, the cause (a Cause
-// word), the pull request and the head, the head the reviewer approved where it is not the head,
-// the review that ends the round (EndsRound, which keeps APPROVE of head <sha>), the reason the
-// daemon set a review aside, and, for a head GitHub will not merge, its merge state, the checks and
+// word), the pull request and the head, the head that was approved where it is not the head, a
+// person's approval of it (approved_by_person) with the head the reviewer completed its round at
+// (completed_at, CompletedAtNone for a completion at no head), since the reviewer has not read the
+// code the person approved, the review that ends the round (EndsRound, which keeps APPROVE of head
+// <sha>), the reason the daemon set a review aside, and, for a head GitHub will not merge, its
+// merge state, the checks and
 // the commit statuses of that head that did not pass, the checks of that head GitHub skipped
 // (skipped) with the field that says once that a skipped check ran nothing on the head
 // (each_skipped_check, CheckConclusion), the count of the checks that passed (passed), the count
 // of the commit statuses that passed (passed_statuses, absent where none did) and the command that
-// lists them.
+// lists them. A head GitHub answers `mergeable` null for, which GitHub has not computed whether it
+// merges cleanly (classify.MergeWaitsToldNullMergeable), names how many reads in a row answered so
+// (mergeable_null_reads) and when the first of them was read (mergeable_null_since). A head GitHub
+// holds a review request open on (classify.MergeWaitsToldReviewRequested), a review it asked a
+// person, a team or a code owner for that is not given yet, names how many are open
+// (review_requests_open).
 // Its builder is workflow's ReviewStuckNotice.
 type ReviewStuckRecord struct {
 	NoticeHead
-	Role              claim.Role        `json:"role,omitempty"`
-	Phase             phase.Phase       `json:"phase,omitempty"`
-	Summary           string            `json:"summary,omitempty"`
-	Topic             string            `json:"topic,omitempty"`
-	Cause             string            `json:"cause"`
-	PullRequest       string            `json:"pull_request"`
-	Head              string            `json:"head"`
-	ApprovedHead      string            `json:"approved_head,omitempty"`
-	EndsRound         string            `json:"ends_round,omitempty"`
-	SetAside          string            `json:"set_aside,omitempty"`
-	MergeState        string            `json:"merge_state,omitempty"`
-	NotPassed         []CheckConclusion `json:"not_passed,omitempty"`
-	Skipped           []string          `json:"skipped,omitempty"`
-	EachSkippedCheck  string            `json:"each_skipped_check,omitempty"`
-	NotPassedStatuses []StatusState     `json:"not_passed_statuses,omitempty"`
-	Passed            *int              `json:"passed,omitempty"`
-	PassedStatuses    int               `json:"passed_statuses,omitempty"`
-	ListPassed        string            `json:"list_passed,omitempty"`
+	Role               claim.Role        `json:"role,omitempty"`
+	Phase              phase.Phase       `json:"phase,omitempty"`
+	Summary            string            `json:"summary,omitempty"`
+	Topic              string            `json:"topic,omitempty"`
+	Cause              string            `json:"cause"`
+	PullRequest        string            `json:"pull_request"`
+	Head               string            `json:"head"`
+	ApprovedHead       string            `json:"approved_head,omitempty"`
+	ApprovedByPerson   bool              `json:"approved_by_person,omitempty"`
+	CompletedAt        string            `json:"completed_at,omitempty"`
+	EndsRound          string            `json:"ends_round,omitempty"`
+	SetAside           string            `json:"set_aside,omitempty"`
+	MergeState         string            `json:"merge_state,omitempty"`
+	NotPassed          []CheckConclusion `json:"not_passed,omitempty"`
+	Skipped            []string          `json:"skipped,omitempty"`
+	EachSkippedCheck   string            `json:"each_skipped_check,omitempty"`
+	NotPassedStatuses  []StatusState     `json:"not_passed_statuses,omitempty"`
+	Passed             *int              `json:"passed,omitempty"`
+	PassedStatuses     int               `json:"passed_statuses,omitempty"`
+	ListPassed         string            `json:"list_passed,omitempty"`
+	MergeableNullReads int               `json:"mergeable_null_reads,omitempty"`
+	MergeableNullSince time.Time         `json:"mergeable_null_since,omitzero"`
+	ReviewRequestsOpen int               `json:"review_requests_open,omitempty"`
 }
 
 // StatusReassertedRecord is the notice that a session wrote a lifecycle status and the daemon set
@@ -851,39 +965,355 @@ const (
 // PLAN_NOT_TAKEN, and the architect's prompt says to give it none.
 type PlanNotTakenRecord struct {
 	NoticeHead
-	Why          string             `json:"why"`
-	NotTaken     []PlanVersionFacts `json:"not_taken"`
-	Runs         string             `json:"runs"`
-	RunsVersion  int                `json:"runs_version,omitempty"`
-	RunsArtifact string             `json:"runs_artifact,omitempty"`
-	RunsGivenBy  string             `json:"runs_given_by,omitempty"`
-	Experiment   string             `json:"experiment,omitempty"`
-	Variant      string             `json:"variant,omitempty"`
+	Why               string             `json:"why"`
+	NotTaken          []PlanVersionFacts `json:"not_taken"`
+	Runs              string             `json:"runs"`
+	RunsVersion       int                `json:"runs_version,omitempty"`
+	RunsArtifact      string             `json:"runs_artifact,omitempty"`
+	RunsGivenBy       string             `json:"runs_given_by,omitempty"`
+	RunsEarlierGivers []string           `json:"runs_earlier_givers,omitempty"`
+	Experiment        string             `json:"experiment,omitempty"`
+	Variant           string             `json:"variant,omitempty"`
 }
 
 // PlanVersionFacts is one version of an owner's plan as a notice names it: its version, the
-// Dispatch artifact of its document, and the architect claim that gave it (record.PlanVersion).
+// Dispatch artifact of its document, the architect claim that gave it last (GivenBy) and every
+// architect claim that gave it before that one (EarlierGivers), in the order the store holds
+// them (record.PlanVersion). A notice names the version that runs the same way (RunsGivenBy,
+// RunsEarlierGivers).
 type PlanVersionFacts struct {
-	Version  int    `json:"version"`
-	Artifact string `json:"artifact"`
-	GivenBy  string `json:"given_by"`
+	Version       int      `json:"version"`
+	Artifact      string   `json:"artifact"`
+	GivenBy       string   `json:"given_by"`
+	EarlierGivers []string `json:"earlier_givers,omitempty"`
 }
 
 // RetroHeldRecord is the notice that the issue, a parent whose task's last step is not the owner's
 // acceptance, passed its last step and is held before its retro while issues beneath it are still
-// in the workflow (workflow's retroHeldNotice, record.HoldForChildren): the retro and the
-// implementer whose work the hold keeps (Phase, Role), each issue beneath it still in the workflow,
-// which the retro waits for (WaitingFor), and, since the notice tells the architect to end a
-// child, the two texts dispatch://INFRA-3178's R6 has such a notice say, word for word as main's
-// notice gave them, which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet
-// (StatusNotTakenYet) and the eight things of record.EndChildRule (EndChildRule). The daemon
-// starts the retro by itself when the last of them leaves the workflow (workflow's
-// releaseHeldParents).
+// in the workflow, or while roots resting on its approval or open children of it hold it
+// (workflow's retroHeldNotice, record.HoldForChildren): the retro and the implementer whose work
+// the hold keeps (Phase, Role), what holds it (Hold, the code of the hold: an issue beneath it,
+// a root resting on its approval, or an open child), each issue the retro waits for
+// (WaitingFor), whether the parent came back to its retro by a move back (MovedBack), and, since
+// the notice tells the architect to end a child, the two texts dispatch://INFRA-3178's R6 has such
+// a notice say, word for word as main's notice gave them, which R8 of dispatch://INFRA-3686 keeps:
+// record.StatusNotTakenYet (StatusNotTakenYet) and the eight things of record.EndChildRule
+// (EndChildRule). The daemon starts the retro by itself when the last of them leaves the workflow
+// (workflow's releaseHeldParents).
 type RetroHeldRecord struct {
 	NoticeHead
 	Role              claim.Role  `json:"role,omitempty"`
 	Phase             phase.Phase `json:"phase,omitempty"`
+	Hold              string      `json:"hold,omitempty"`
 	WaitingFor        []string    `json:"waiting_for"`
-	StatusNotTakenYet string      `json:"status_not_taken_yet"`
-	EndChildRule      string      `json:"end_child_rule"`
+	MovedBack         bool        `json:"moved_back,omitempty"`
+	StatusNotTakenYet string      `json:"status_not_taken_yet,omitempty"`
+	EndChildRule      string      `json:"end_child_rule,omitempty"`
 }
+
+// ProviderErrorsRecord is the notice that a role ended turns in a row in a provider error
+// (supervise's tellOfProviderErrors): the role, the count of those turns, the model, the HTTP
+// status the provider answered, Oh My Pi's class of the last of those errors where it is one the
+// daemon names (Code: cyber_policy, OpenAI's refusal of the session's content, or cost_cap, the
+// session's cost cap, which a person raises), and what the daemon does about the last of those
+// turns. Where that turn ran a prompt of the daemon's, the daemon keeps its task and sends it
+// again, and RetryEvery names how often at most. Where it ran none — a phase reminder, an Envoy
+// message or a background job's result — LastTurnUnprompted says so, and the notice names no
+// RetryEvery: the daemon has no task to send again for that turn. Main's notice (1e54a54b) said
+// each in its reason ("%d turns in a row%s ended in %s; %s", the last part either "the daemon keeps
+// the task and sends it again every %s at most" or "the last of them ran no prompt of the daemon's
+// (a phase reminder, an Envoy message or a background job's result), so the daemon sends no task
+// again for it"), and R8 of dispatch://INFRA-3686 keeps each fact as a field. It reaches the
+// controller and, for a run of a phase worker's claim or of a child's own architect's claim, the
+// architect that owns the issue (the daemon's providerErrorRunReached): what each does for it is
+// its prompt's (roles/controller-root.md, go/architect-common.md).
+type ProviderErrorsRecord struct {
+	NoticeHead
+	Role               claim.Role `json:"role,omitempty"`
+	Turns              int        `json:"turns"`
+	Model              string     `json:"model,omitempty"`
+	HTTPStatus         int        `json:"http_status,omitempty"`
+	Code               string     `json:"code,omitempty"`
+	RetryEvery         string     `json:"retry_every,omitempty"`
+	LastTurnUnprompted bool       `json:"last_turn_unprompted,omitempty"`
+}
+
+// AwaitingChildrenRecord is the notice of a parent that an open Dispatch child holds in
+// awaiting_children (workflow's awaitingChildrenNotice), and of its return from there to a phase
+// of the architect's own (workflow's ReturnFromChildren). The move in names the phase it left
+// (Phase), the start the wait holds (HeldStart) and what that start was for (HeldFor), the step the
+// return starts instead where the pull request has not merged by then (ReturnsTo, absent where it
+// is the held start), each open child with its Dispatch status, whether it was released and the
+// issue above it that a blocked_by link of its own names (Children), and what the phase-finished
+// notice it replaces carried: the worker's summary, by that worker, and the tester's verdict. Since
+// the notice tells the architect to act on its children, it carries the rules for ending a child
+// word for word as main's notice gave them (record.EndChildRule), which R8 of dispatch://INFRA-3686
+// keeps. The return names the phase it left (Phase, awaiting_children), the phase the parent is
+// back in (To), the start the wait held (HeldStart) and why the return took it there (Why, a
+// ReturnWhy word). What the wait does and what ends it are the architect's prompt's.
+type AwaitingChildrenRecord struct {
+	NoticeHead
+	Phase        phase.Phase          `json:"phase,omitempty"`
+	To           phase.Phase          `json:"to,omitempty"`
+	HeldStart    phase.Phase          `json:"held_start,omitempty"`
+	HeldFor      string               `json:"held_for,omitempty"`
+	ReturnsTo    phase.Phase          `json:"returns_to,omitempty"`
+	Why          string               `json:"why,omitempty"`
+	Children     []OpenChildFacts     `json:"children,omitempty"`
+	Summary      string               `json:"summary,omitempty" texts:"words"`
+	Verdict      string               `json:"verdict,omitempty"`
+	EndChildRule string               `json:"end_child_rule,omitempty"`
+	Words        map[string]WordsMeta `json:"words,omitempty"`
+}
+
+// The words of why a parent's return out of awaiting_children took it to a phase of the
+// architect's own, where no worker starts (AwaitingChildrenRecord.Why): its pull request merged
+// during the wait, or its walk holds no step between the implementer's and the held start.
+const (
+	ReturnMerged        = "merged"
+	ReturnNoStepBetween = "no-step-between"
+)
+
+// BasisEnd is what ended a root's step's wait on an ancestor's approval request, as the
+// basis-ended notice and the resting-root notice of that end name it (workflow's basisAct): a
+// BasisEnded word (EndedBy), and the facts of that act. NewerVersion is a version of the
+// ancestor's document newer than the version the request asks a person to approve. OwnVersion is
+// the version of the root's own document an act on it names: the version a person approved or asked
+// changes on, or a version newer than the one the step was registered at. RequestState is the state
+// a closed request was closed as. AcceptedBy, AncestorStatus and AncestorPhase say how the ancestor
+// was accepted, where that ended the wait: Dispatch showed it in an accepted status, or the daemon
+// records it done or in an accepted phase, or the daemon moved it into one (an AcceptedBy word).
+type BasisEnd struct {
+	EndedBy        string      `json:"ended_by,omitempty"`
+	NewerVersion   int         `json:"newer_version,omitempty"`
+	OwnVersion     int         `json:"own_version,omitempty"`
+	RequestState   string      `json:"request_state,omitempty"`
+	AcceptedBy     string      `json:"accepted_by,omitempty"`
+	AncestorStatus string      `json:"ancestor_status,omitempty"`
+	AncestorPhase  phase.Phase `json:"ancestor_phase,omitempty"`
+}
+
+// The words of what ended a step's wait on an ancestor's approval request (BasisEnd.EndedBy).
+const (
+	// EndedByNewerVersion is a version of the ancestor's document newer than the one the request
+	// asks a person to approve (NewerVersion).
+	EndedByNewerVersion = "newer-version"
+	// EndedByApprovedByNoPerson is an approval of the version by an actor who is no person.
+	EndedByApprovedByNoPerson = "approved-by-no-person"
+	// EndedByChangesRequested is a person's changes request on the version.
+	EndedByChangesRequested = "changes-requested"
+	// EndedByRequestClosed is the request closed with no approval of the version (RequestState).
+	EndedByRequestClosed = "request-closed"
+	// EndedByAncestorAccepted is the ancestor accepted (AcceptedBy).
+	EndedByAncestorAccepted = "ancestor-accepted"
+	// EndedByAncestorUnlabelled is the ancestor no longer carrying the legion label.
+	EndedByAncestorUnlabelled = "ancestor-unlabelled"
+	// EndedByOwnApproved is a person's approval of the root's own document (OwnVersion), which
+	// opened the step.
+	EndedByOwnApproved = "own-approved"
+	// EndedByOwnChangesRequested is a person's changes request on the root's own document.
+	EndedByOwnChangesRequested = "own-changes-requested"
+	// EndedByOwnNewerVersion is a version of the root's own document newer than the one the step
+	// was registered at (OwnVersion).
+	EndedByOwnNewerVersion = "own-newer-version"
+	// EndedByRegisteredAgain is the root's registration of its step again with no basis on the
+	// ancestor, which only the resting-root notice tells: the root's own architect made it.
+	EndedByRegisteredAgain = "registered-again"
+)
+
+// The words of how an ancestor was accepted (BasisEnd.AcceptedBy): Dispatch shows it in an
+// accepted status (AncestorStatus); the daemon records it done (AncestorStatus) or in an accepted
+// phase (AncestorPhase); or the daemon moved it into retro or merging (AncestorPhase).
+const (
+	AcceptedByDispatch = "dispatch"
+	AcceptedByRecord   = "record"
+	AcceptedByMove     = "move"
+)
+
+// BasisEndedRecord is the notice to a root's architect that its step's wait on an ancestor's
+// approval request ended without opening the step (workflow's tellPendingEnded, which builds the
+// notice with endedNotice): the version of
+// the ancestor's document the request asks a person to approve (Version), who made the act that
+// ended it (Actor), the ancestor's document for the step (Ref, a dispatch:// link), the ancestor,
+// the request (Ask), what ended the wait (BasisEnd), and the person's words of a changes request
+// that ended it, by that person, bounded at OneAct. The step stays closed, registered on the root's
+// own document with no basis: that is the architect's prompt's.
+type BasisEndedRecord struct {
+	NoticeHead
+	GateDecision
+	Ancestor string `json:"ancestor"`
+	Ask      string `json:"ask,omitempty"`
+	BasisEnd
+	Reason string               `json:"reason,omitempty" texts:"words"`
+	Words  map[string]WordsMeta `json:"words,omitempty"`
+}
+
+// BasisChangesRequestedRecord is the notice of a person's changes request on the version of an
+// ancestor's document that a root's step stands open on, made after the approval the step opened
+// on (workflow's tellBasisChanges): to the root's architect, keyed by the root, and to the
+// ancestor's architect, keyed by the ancestor. It names the version (Version), the person (Actor),
+// the ancestor's document for the step (Ref, a dispatch:// link) and Dispatch's time of the review
+// (At), Dispatch's mark of the review and the document reviewed (Review, Artifact), the ancestor
+// and the root (RestingRoot), the ancestor's requirements the root's checks serve (Serves, on the
+// ancestor's copy), and the person's reason, by that person, bounded at OneAct, where the read
+// gave one. The step stays open.
+type BasisChangesRequestedRecord struct {
+	NoticeHead
+	GateDecision
+	Review      ReviewMark           `json:"review,omitzero"`
+	Artifact    string               `json:"artifact,omitempty"`
+	Ancestor    string               `json:"ancestor"`
+	RestingRoot string               `json:"resting_root"`
+	Serves      []string             `json:"serves,omitempty"`
+	Reason      string               `json:"reason,omitempty" texts:"words"`
+	Words       map[string]WordsMeta `json:"words,omitempty"`
+}
+
+// RestingRootRecord is the notice to the architect that owns an ancestor of an event of a root
+// whose design-gate step rests on, or waits on, the ancestor's approval (workflow's
+// tellRestingRoot): the event (Change, a Resting word), the root (RestingRoot) and its steps that
+// rest there (Steps), the version of the ancestor's document the step rests or waits on (Version)
+// and that document (Ref, a dispatch:// link), the request a pending step waits on (Ask), the
+// root's status where it left the workflow (Status), the ancestor's requirements the root's checks
+// serve (Serves, absent where the daemon records none), and, for the end of a wait, what ended it
+// (BasisEnd, Actor) with the person's words of a changes request. The holds the root puts on the
+// ancestor's sign-off, close and retro are the architect's prompt's.
+type RestingRootRecord struct {
+	NoticeHead
+	Change      string   `json:"change"`
+	RestingRoot string   `json:"resting_root"`
+	Steps       []string `json:"steps"`
+	GateDecision
+	Ask    string   `json:"ask,omitempty"`
+	Status string   `json:"status,omitempty"`
+	Serves []string `json:"serves,omitempty"`
+	BasisEnd
+	Reason string               `json:"reason,omitempty" texts:"words"`
+	Words  map[string]WordsMeta `json:"words,omitempty"`
+}
+
+// MergeHoldsChangedRecord is the notice to the architect of an issue in accepting that the merge
+// holds document of the issue's project changed (workflow's mergeHoldsChanged): the project, the
+// document (a dispatch:// link) and the phase. It names no hold: the document is the whole hold.
+// What the architect does with it is its prompt's.
+type MergeHoldsChangedRecord struct {
+	NoticeHead
+	Phase    phase.Phase `json:"phase,omitempty"`
+	Project  string      `json:"project"`
+	Document string      `json:"document"`
+}
+
+// HookPromptUndeliveredRecord is the notice to the issue's architect of a hook's prompt to a role
+// of the issue that ended with no session of that role handed it (the daemon's
+// tellHookPromptUndelivered): the hook, the role, why (Why, an Undelivered word) with the claim's
+// state where it failed or was retired (ClaimState) or the moment the prompt's hour was counted
+// from where it passed (Since), and when the message on the issue that names it with its words
+// posts (MessagePosts).
+type HookPromptUndeliveredRecord struct {
+	NoticeHead
+	Hook         string     `json:"hook"`
+	Role         claim.Role `json:"role,omitempty"`
+	Why          string     `json:"why"`
+	ClaimState   string     `json:"claim_state,omitempty"`
+	Since        time.Time  `json:"since,omitzero"`
+	MessagePosts time.Time  `json:"message_posts"`
+}
+
+// The words of why a hook's prompt was not delivered (HookPromptUndeliveredRecord.Why): the
+// role's claim failed or was retired, so no session of it will hold the role again, or the hour
+// after the prompt was made, or after the role's last ready, passed and no session of the role
+// took it.
+const (
+	UndeliveredClaimEnded = "claim-ended"
+	UndeliveredHourPassed = "hour-passed"
+)
+
+// ClaimState is one claim of an issue that a notice of its pod names: its role and its state.
+type ClaimState struct {
+	Role  claim.Role `json:"role"`
+	State string     `json:"state"`
+}
+
+// WorkFound is what a read of an issue's workspace found that no branch or tag on origin holds,
+// as a notice of its pod names it: whether the working copy holds a change (Changed) with the
+// commit it sits on (Head), the count of the commits on a working copy or a bookmark that origin
+// does not hold (Commits) and their ids (CommitIDs), the first ones the read names, with the count
+// of the others where the read named fewer than the count (MoreCommitIDs). A read that failed
+// names none of them and gives its error (ReadError, the far side's text, bounded and quoted).
+type WorkFound struct {
+	Changed       bool     `json:"changed,omitempty"`
+	Head          string   `json:"head,omitempty"`
+	Commits       int      `json:"commits,omitempty"`
+	CommitIDs     []string `json:"commit_ids,omitempty"`
+	MoreCommitIDs int      `json:"more_commit_ids,omitempty"`
+	ReadError     string   `json:"read_error,omitempty"`
+}
+
+// WorkspaceKeptRecord is the notice that the daemon keeps an issue's pod for its disk, because a
+// read of its workspace found work that no branch or tag on origin holds, or could not be made
+// (the daemon's keptNotice, roundKeptNotice): what made the read (Keep, a Keep word), the pod, the
+// drift the update round was opened for, or the drift the daemon reads of the pod for a read made
+// again (Drift, absent where the daemon recorded none), what the read found (WorkFound), and the
+// state of each claim of the issue (Claims, absent where the daemon holds none). It goes to the
+// issue's architect, or to the project's controller where that architect will not hold its role
+// again (the daemon's tellControllerOfKeptPod). What ends the keep and how the work is pushed are
+// the readers' prompts'.
+type WorkspaceKeptRecord struct {
+	NoticeHead
+	Keep  string `json:"keep"`
+	Pod   string `json:"pod,omitempty"`
+	Drift string `json:"drift,omitempty"`
+	WorkFound
+	Claims []ClaimState `json:"claims,omitempty"`
+}
+
+// The words of what made the read that kept a pod (WorkspaceKeptRecord.Keep): the pod's launcher,
+// since no role process runs in the pod; an update round, before its replacement; or a read made
+// again after a turn, with no round, of a pod an earlier read kept.
+const (
+	KeepLauncher  = "launcher"
+	KeepRound     = "round"
+	KeepReadAgain = "read-again"
+)
+
+// WorkspaceTakenRecord is the notice that a replacement of an issue's pod took a disk that may
+// hold work no branch or tag on origin holds (the daemon's workspaceTakenNotice,
+// launchTakenNotice): what made it (TakenBy, a Taken word), the pod, and what the read before it
+// found (WorkFound). An update round's replacement names the round and its drift, whether that
+// drift breaks the pod (BreaksPod), whether the disk is a kept volume that is still there
+// (VolumeKept), and each role that had not answered the round and whose process did not run in the
+// pod (NotAnswered). A launch's names the role whose launch made it and why (Why), and, for an act
+// that took the issue's kept volume, the Sandbox it deleted (Sandbox) and whether the pod went with
+// it (WithPod); the pod is then the last pod known to have used the volume. Repo is the repository
+// whose branches and tags the read checked, where it is not the issue's origin now or the daemon
+// cannot tell: the repository the round's pod was built from, where the issue's record has moved
+// to another (MovedTo, or MovedToUnread where the record could not be read), with the path of its
+// workspace on a kept volume (OldWorkspace); and a launch's pod repository. It goes to the issue's
+// architect, or to the project's controller where that architect will not hold its role again.
+// Where the work is and how a role keeps it are the readers' prompts'.
+type WorkspaceTakenRecord struct {
+	NoticeHead
+	TakenBy     string       `json:"taken_by"`
+	Pod         string       `json:"pod,omitempty"`
+	Round       string       `json:"round,omitempty"`
+	Drift       string       `json:"drift,omitempty"`
+	BreaksPod   bool         `json:"breaks_pod,omitempty"`
+	VolumeKept  bool         `json:"volume_kept,omitempty"`
+	NotAnswered []ClaimState `json:"not_answered,omitempty"`
+	Role        claim.Role   `json:"role,omitempty"`
+	Why         string       `json:"why,omitempty"`
+	Sandbox     string       `json:"sandbox,omitempty"`
+	WithPod     bool         `json:"with_pod,omitempty"`
+	WorkFound
+	Repo          string `json:"repo,omitempty"`
+	MovedTo       string `json:"moved_to,omitempty"`
+	MovedToUnread bool   `json:"moved_to_unread,omitempty"`
+	OldWorkspace  string `json:"old_workspace,omitempty"`
+}
+
+// The words of what replaced a pod (WorkspaceTakenRecord.TakenBy): an update round, or a launch
+// on its own account.
+const (
+	TakenByRound  = "round"
+	TakenByLaunch = "launch"
+)

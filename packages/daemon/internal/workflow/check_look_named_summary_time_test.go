@@ -18,6 +18,7 @@ import (
 // time of that report.
 // The check's ReportedAt is when the daemon recorded that report: the block's time must be it.
 func TestTheNamedLooksSummaryBlockNamesTheTimeOfTheReport(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer} {
 		issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 		reported := checkOpened.Add(26*time.Hour + 17*time.Minute)

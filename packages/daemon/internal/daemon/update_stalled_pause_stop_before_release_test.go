@@ -35,6 +35,7 @@ import (
 // tester `suspended_by: released`, an idle release that suspended the implementer and never the
 // tester.
 func TestAnUpdateStalledNoticeNamesThePauseForAClaimALaterReleaseDidNotSuspend(t *testing.T) {
+	t.Parallel()
 	const idleRole = claim.RoleTester
 	rig := newPodUpdateRig(t,
 		podlessMember(idleRole, supervise.StateSuspended, supervise.SuspendedByReleased, true),

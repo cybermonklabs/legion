@@ -32,6 +32,7 @@ const noticeKindsSource = "../texts/kinds.go"
 // names its kind by the list's constant, so the list is the code's and not a copy of it. The
 // control is a writer taken out of its record doc, which this test then names.
 func TestEveryNoticeWriterIsNamedInItsKindsParagraph(t *testing.T) {
+	t.Parallel()
 	writers := noticeWriters(t)
 	paragraphs := noticeParagraphs(t)
 	if len(writers["plan-not-taken"]) == 0 || paragraphs["plan-not-taken"] == "" {

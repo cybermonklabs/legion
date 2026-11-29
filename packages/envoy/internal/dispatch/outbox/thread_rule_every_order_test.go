@@ -398,7 +398,7 @@ func (w *replyOrder) read() {
 	if _, err := scanBatch(w.ctx, w.deps, unfenced{}, w.instance); err != nil {
 		w.t.Fatalf("scan batch: %v", err)
 	}
-	publishFallbackCopies(w.ctx, w.deps, unfenced{}, w.instance)
+	bareOutbox(w.deps, w.instance).publishFallbackCopies(w.ctx, unfenced{})
 }
 
 // settle reads until every event is published and every fallback row settled, and fails the case
