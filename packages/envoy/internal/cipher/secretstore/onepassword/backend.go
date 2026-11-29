@@ -7,9 +7,11 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // RereadBudget is the whole fleet's budget of POST /v1/secrets/{name}/reread on the 1Password store:
@@ -39,22 +41,31 @@ func (Backend) Variables() []string {
 // OpenStore reads the service account token from the file cfg names, once, and opens the vault
 // through the 1Password SDK signed in with it, spending from the deployment's daily budget of
 // requests, which env's database counts for every replica (NewBudget).
+//
+// None of its failures prints the token file's path, the file's contents or the SDK's own text: a
+// setting that names a secret's file is where a person who pasted the secret itself puts it, and
+// the broker logs a failure here as its fatal line. A failed read is worded by redact.File, a blank
+// file and a token holding white space by the variable alone, and a failed sign-in by failure,
+// which names its class.
 func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config, env secretstore.OpenEnv) (secretstore.Opened, error) {
 	c := cfg.(config)
 	raw, err := os.ReadFile(c.tokenFile)
 	if err != nil {
-		return secretstore.Opened{}, fmt.Errorf("read %s: %w", tokenFileVariable, err)
+		return secretstore.Opened{}, fmt.Errorf("read the file %s names: %w", tokenFileVariable, redact.File(err))
 	}
 	token := strings.TrimSpace(string(raw))
 	if token == "" {
-		return secretstore.Opened{}, fmt.Errorf("%s names %s, which holds no token", tokenFileVariable, c.tokenFile)
+		return secretstore.Opened{}, fmt.Errorf("the file %s names holds no token", tokenFileVariable)
+	}
+	if strings.ContainsFunc(token, unicode.IsSpace) {
+		return secretstore.Opened{}, fmt.Errorf("the file %s names holds white space inside its token, which a service account token never does; it is not printed", tokenFileVariable)
 	}
 	if env.Database == nil {
 		return secretstore.Opened{}, errors.New("the 1Password store counts its requests in the broker's database, and the broker gave it none")
 	}
 	client, err := NewSDKClient(ctx, token, c.vault)
 	if err != nil {
-		return secretstore.Opened{}, err
+		return secretstore.Opened{}, failure("sign in to 1Password with the token "+tokenFileVariable+" names", err)
 	}
 	budget := NewBudget(env.Database, c.dailyRequests, env.Now, env.Log)
 	return secretstore.Opened{Store: New(client, c.vault, budget, env.Now), Credentials: "service account token file"}, nil

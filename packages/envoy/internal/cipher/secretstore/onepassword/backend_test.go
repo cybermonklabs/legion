@@ -92,26 +92,50 @@ func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	}
 }
 
-// TestOpenStoreRefusesATokenFileItCannotUse: a token file that cannot be read, and one that holds
-// only white space, are refused naming BROKER_ONEPASSWORD_TOKEN_FILE, before any 1Password call.
-func TestOpenStoreRefusesATokenFileItCannotUse(t *testing.T) {
+// TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt: a token file that cannot be read, a
+// blank one, and one whose token holds white space are each refused naming
+// BROKER_ONEPASSWORD_TOKEN_FILE, before any 1Password call, and the refusal prints neither the
+// file's path nor its contents. The variable names a secret's file, and a person who pasted the
+// token itself into it is the case that matters: the broker logs this refusal as its fatal line.
+//
+// The token-shaped rows are the control: the variable set to a token, which is read as a path
+// that does not exist, and a file holding a token with a line break inside it. Each is a value
+// the old wording would have printed, so a refusal that names it fails here.
+func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
+	const token = "ops_eyJzaWduSW5BZGRyZXNzIjoiZXhhbXBsZS4xcGFzc3dvcmQuY29tIn0"
 	dir := t.TempDir()
 	blank := filepath.Join(dir, "blank")
 	if err := os.WriteFile(blank, []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	broken := filepath.Join(dir, "broken")
+	if err := os.WriteFile(broken, []byte(token[:20]+"\n"+token[20:]), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	missing := filepath.Join(dir, "missing")
-	for file, want := range map[string]string{
-		missing: "read BROKER_ONEPASSWORD_TOKEN_FILE: open " + missing + ": no such file or directory",
-		blank:   "BROKER_ONEPASSWORD_TOKEN_FILE names " + blank + ", which holds no token",
+	for _, row := range []struct {
+		name, file, want string
+		secrets          []string
+	}{
+		{"a file that does not exist", missing, "read the file BROKER_ONEPASSWORD_TOKEN_FILE names", []string{missing, dir}},
+		{"the token itself, pasted where its path belongs", token, "read the file BROKER_ONEPASSWORD_TOKEN_FILE names", []string{token, token[:20]}},
+		{"a blank file", blank, "the file BROKER_ONEPASSWORD_TOKEN_FILE names holds no token", []string{blank, dir}},
+		{"a token with a line break inside it", broken, "holds white space inside its token", []string{broken, token[:20], token[20:]}},
 	} {
-		vars := map[string]string{"BROKER_ONEPASSWORD_VAULT": testVault, "BROKER_ONEPASSWORD_TOKEN_FILE": file, "BROKER_ONEPASSWORD_DAILY_REQUESTS": "900"}
+		vars := map[string]string{"BROKER_ONEPASSWORD_VAULT": testVault, "BROKER_ONEPASSWORD_TOKEN_FILE": row.file, "BROKER_ONEPASSWORD_DAILY_REQUESTS": "900"}
 		cfg, err := onepassword.Backend{}.ParseConfig(testPrefix, func(n string) string { return vars[n] })
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: ParseConfig: %v", row.name, err)
 		}
-		if _, err := (onepassword.Backend{}).OpenStore(context.Background(), cfg, secretstore.OpenEnv{}); err == nil || err.Error() != want {
-			t.Errorf("OpenStore with the token file %s = %v, want %q", file, err, want)
+		_, err = (onepassword.Backend{}).OpenStore(context.Background(), cfg, secretstore.OpenEnv{})
+		if err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: OpenStore = %v, want a refusal saying %q", row.name, err, row.want)
+			continue
+		}
+		for _, secret := range row.secrets {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: the refusal %q prints %q, which the token file's variable may hold", row.name, err, secret)
+			}
 		}
 	}
 }
