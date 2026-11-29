@@ -196,6 +196,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"doc_conditional_edit_queue": {RowSecurityThroughDocument, reasonThroughDocument},
 	"document_search":            {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_closed_edit_sources":    {RowSecurityThroughDocument, reasonThroughDocument},
+	"doc_retired_clients":        {RowSecurityThroughDocument, reasonThroughDocument},
 	"user_document_reads":        {RowSecurityThroughDocument, reasonThroughDocument},
 
 	// C: through a comment.
