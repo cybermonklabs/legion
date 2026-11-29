@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -168,17 +169,20 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 // a shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter
 // lock_timeout after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and
 // no assertion that ends sooner fails on each of those. So the test waits out every attempt's 5 s,
-// an exception to the 1 s bar: migrate gives up no sooner than every attempt's 5 s after it began,
-// read on the wall clock, which each of those fails, and no later than 10 s past them, which a
-// longer bound fails. Each give-up is a fact the runner reports: after each attempt but the last,
-// the pause it arms on the store's clock once the attempt has timed out (awaitThePause), which the
-// test moves past and which takes no wall time, and after the last, its error. A runner whose lock
-// waits nothing bounds never arms that pause, and the test's wait for it gives up at the test
-// binary's deadline less testwait's margin, naming it.
+// an exception to the 1 s bar: read on the database's clock from the moment pg_locks gives as the
+// start of the first attempt's wait for the table (lockWaitBegan) to migrate's return
+// (waitedSince), migrate gives up no sooner than every attempt's 5 s after that wait began, which
+// each of those fails, and no later than 10 s past them, which a longer bound fails. The wall clock
+// from migrate's start would not do: it also counts what the runner does before that wait begins,
+// so a slow start lets a shorter wait pass. Each give-up is a fact the runner reports: after each
+// attempt but the last, the pause it arms on the store's clock once the attempt has timed out
+// (awaitThePause), which the test moves past and which takes no wall time, and after the last, its
+// error. A runner whose lock waits nothing bounds never arms that pause, and the test's wait for it
+// gives up at the test binary's deadline less testwait's margin, naming it.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
-	// Not parallel: it holds migrate's give-up to a wall-clock bound, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch.
-	// Every attempt waits out the lock timeout on the wall clock; the pauses between them run on
-	// the store's fake clock.
+	// Not parallel: it holds migrate's give-up to a bound on the database's clock, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch.
+	// Every attempt waits out the lock timeout, which the server counts from the moment that
+	// attempt's wait began; the pauses between them run on the store's fake clock.
 	gaveUp := pgmigrate.LockTimeoutAttempts * pgmigrate.LockTimeout
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
@@ -206,13 +210,16 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
-	started := time.Now()
 	go func() { migrated <- store.migrate(ctx, set) }()
+	// The first attempt's wait for the table, which the runner's pause after it, or migrate's
+	// return, says is over.
+	pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause)
+	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	everyAttemptTimesOut(t, store, fake, "guard_held", "AccessExclusiveLock")
 	err = testwait.Receive(t, "migrate to give up after its last attempt", migrated)
-	waited := time.Since(started)
+	waited := waitedSince(t, store, began)
 	if err == nil {
-		t.Fatalf("migrate applied a migration whose lock another transaction held, after %s", waited.Round(time.Millisecond))
+		t.Fatalf("migrate applied a migration whose lock another transaction held, %s after its first wait for that lock began, on the database's clock", waited.Round(time.Millisecond))
 	}
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts:", pgmigrate.LockTimeoutAttempts)) {
@@ -222,9 +229,9 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 		t.Errorf("the migration gave up under a lock_timeout of %v, want the store's, %v", lockTimeout.Timeout, pgmigrate.LockTimeout)
 	}
 	if waited < gaveUp || waited > gaveUp+10*time.Second {
-		t.Errorf("migrate gave up after %s, want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), gaveUp, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeout)
+		t.Errorf("migrate gave up %s after its first wait for the lock began, on the database's clock; want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), gaveUp, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeout)
 	}
-	t.Logf("migrate gave up after %s: %v", waited.Round(time.Millisecond), err)
+	t.Logf("migrate gave up %s after its first wait for the lock began, on the database's clock: %v", waited.Round(time.Millisecond), err)
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
 	for _, want := range []string{"0001_widen_held.up.sql", "AccessExclusiveLock", "guard_held", "pid " + holderPID, "pg_stat_activity"} {
 		if !strings.Contains(err.Error(), want) {
