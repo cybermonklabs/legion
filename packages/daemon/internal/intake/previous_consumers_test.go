@@ -186,10 +186,23 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			_, err := OpenConsumers(boot, js, pool, spec)
 			done <- err
 		}()
+		// A start that ends before NATS refuses its delete sent no delete that could wait, and
+		// fails the row at once rather than holding the wait to the binary's deadline.
 		subject := consumerDeleteSubject(earlier[0])
-		testwait.Eventually(t, "the daemon's line naming the refused delete, which then waits for its answer", func() bool {
-			return logLine(logs.String(), "NATS refused the daemon a permission", subject) != ""
+		var ended error
+		endedFirst := false
+		testwait.Eventually(t, "the daemon's line naming the refused delete, which then waits for its answer, or the start's end", func() bool {
+			select {
+			case ended = <-done:
+				endedFirst = true
+				return true
+			default:
+				return logLine(logs.String(), "NATS refused the daemon a permission", subject) != ""
+			}
 		})
+		if endedFirst {
+			t.Fatalf("the start ended (error: %v) before NATS refused its delete of %s: it sent no delete that waits", ended, earlier[0])
+		}
 		cancel()
 		cut := time.Now()
 		if err := testwait.Receive(t, "the start's end once its context ended", done); err != nil {
