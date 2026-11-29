@@ -691,3 +691,95 @@ func TestDaemonSignalDeadlineLive(t *testing.T) {
 	stop()
 	testwait.Receive(t, "the signal deadline's runtime to end at the daemon's stop", done)
 }
+
+// failsFirstDeadlineRead is a record store whose first read of the signal deadline fails, as a
+// read at a daemon's boot fails while its database does not answer for a moment, and whose later
+// reads answer. first is closed at that failed read.
+type failsFirstDeadlineRead struct {
+	record.Store
+	mu     sync.Mutex
+	failed bool
+	first  chan struct{}
+}
+
+func (s *failsFirstDeadlineRead) SignalDeadline(ctx context.Context, tx pgx.Tx, project string) (record.SignalDeadline, error) {
+	s.mu.Lock()
+	fail := !s.failed
+	s.failed = true
+	s.mu.Unlock()
+	if fail {
+		close(s.first)
+		return record.SignalDeadline{}, errors.New("the database did not answer the boot's read of the signal deadline")
+	}
+	return s.Store.SignalDeadline(ctx, tx, project)
+}
+
+// S5: the daemon keeps one timer for each project, and its firing runs an admission pass. A
+// daemon that boots again over a committed deadline, and whose boot's read of that deadline fails
+// once, still fires it at its moment: its boot's pass computes the same deadline and so changes
+// nothing, and the timer must be armed for the committed deadline all the same, or the crossing
+// runs no pass until some other fact changes the deadline.
+func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
+	t.Parallel()
+	r := newSignalRig(t, map[string]float64{signals.Kills: 1})
+	r.boot(time.Now().Add(-7*time.Hour), time.Now())
+	r.mu.Lock()
+	r.clock = time.Now
+	r.mu.Unlock()
+	if err := r.kills.killed(context.Background(), memoryGuardIssue, hostToken(t, memoryGuardIssue, claim.RoleTester), "pod-1",
+		shimwire.LauncherMemoryKill{Guard: "guard-1", Sequence: 1, PID: 4242, Executable: "python3", LimitBytes: 4 << 30,
+			At: time.Now().Add(-signals.KillSpan + 3*time.Second)}); err != nil {
+		t.Fatalf("apply the kill: %v", err)
+	}
+	committed := r.committed()
+	if !committed.Set {
+		t.Fatalf("the kill committed no deadline: %+v", committed)
+	}
+	// The first daemon stops, and its timer with it.
+	r.w.signalTimer.Stop()
+
+	// The second daemon, over the same database, built as newSignalRig builds one, with a store
+	// whose first read of the deadline, the boot's, fails.
+	records := record.NewStore()
+	reads := &failsFirstDeadlineRead{Store: records, first: make(chan struct{})}
+	engine := workflow.New(records, workflow.Config{Project: killsProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	admission := admit.New(records, engine, 2, killsProject, quietLogger())
+	admission.UseClock(time.Now)
+	admission.UseModelRequests(6000, nil)
+	w := &workflowRuntime{pool: r.pool, records: reads, admission: admission, dispatchProject: killsProject, log: quietLogger(),
+		signalDue: make(chan record.SignalDeadline, 1)}
+	w.signalTimer = admit.NewDeadlineTimer(w.signalDeadlineDue)
+	admission.UseLiveSignals(admit.StoreSignalSettings{}, api.ModelRequestsContract(), w.signalTimer.Arm)
+	var mu sync.Mutex
+	var passes []signals.PassKind
+	admission.UsePassObserver(func(view admit.PassView) {
+		mu.Lock()
+		defer mu.Unlock()
+		passes = append(passes, view.Kind)
+	})
+	w.handlers = admit.Handlers(records, killsProject, engine, admission)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.runSignalDeadline(store.ForConcurrentWorker(ctx))
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the second daemon's signal deadline runtime to end at its stop", done)
+	}()
+	testwait.Receive(t, "the second daemon's boot read of the signal deadline", reads.first)
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "daemon", "boot-again", intake.DaemonBooted{Boot: 2}, w.handlers...); err != nil {
+		t.Fatalf("apply the second daemon's boot: %v", err)
+	}
+	if got := r.committed(); got != committed {
+		t.Fatalf("after the second boot's pass the committed deadline is %+v, want %+v as it stood", got, committed)
+	}
+	testwait.WithinPolling(t, time.Until(committed.Due)+10*time.Second, 50*time.Millisecond,
+		fmt.Sprintf("the deadline's pass at the committed deadline %s, after a boot whose read of it failed once", committed.Due.Format(time.RFC3339)),
+		func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Contains(passes, signals.PassDeadline)
+		})
+}
