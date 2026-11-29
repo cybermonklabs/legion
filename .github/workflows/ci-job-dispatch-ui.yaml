@@ -33,7 +33,7 @@ on:
 # package's is the same text, so no step runs a command the script does not, and a command the
 # script gains fails there rather than running in neither job. Each value is split on spaces into
 # the `bun run`'s arguments. The third runs web/src/app-sign-out.test.tsx alone under a guard of
-# its own, and the second runs the rest of web/src (package.json's `"//"` note says why).
+# its own, and the second runs the rest of web/src (the package's `"//"` note says why).
 env:
   DISPATCH_TEST_BUILD: build:contracts
   DISPATCH_TEST_WEB: test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx
