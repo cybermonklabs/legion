@@ -140,7 +140,7 @@ func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition), termLine("heartbeat", heartbeat)))
 	reviseDocument(t, tree.handler, terms.ID, termLine("heartbeat", heartbeat), termLine("lease", leaseDefinition), 2)
 	reviseDocument(t, tree.handler, terms.ID, termLine("session", sessionDefinition), termLine("session", otherSession), 3)
-	tree.awaitSettled(t, terms.ID)
+	awaitSettled(t, tree.database, terms.ID)
 	issue := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approved := []specFormTerm{
 		{Term: "heartbeat", Definition: heartbeat, Document: "terms.md", Version: 1, Issue: "ACME-1"},
@@ -183,7 +183,7 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	tree.awaitSettled(t, change.PrimaryArtifactID)
+	awaitSettled(t, tree.database, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -196,7 +196,7 @@ func TestADocumentReplacingItsOwnApprovedTermsIsNotRefused(t *testing.T) {
 		specWithTerms(termLine("lease", leaseDefinition))+"\n:::requirement{#store-comment}\nDispatch stores each comment.\n:::\n")
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
-	tree.awaitSettled(t, change.PrimaryArtifactID)
+	awaitSettled(t, tree.database, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -207,7 +207,7 @@ func TestTermsMdItselfMayChangeADefinition(t *testing.T) {
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	reviseDocument(t, tree.handler, terms.ID, termLine("session", sessionDefinition), termLine("session", otherSession), 2)
-	tree.awaitSettled(t, terms.ID)
+	awaitSettled(t, tree.database, terms.ID)
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, terms.ID, nil)).Ask.ID
 	requireTerms(t, tree.handler, terms.ID, specFormTerm{Term: "session", Definition: sessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
 	if response := answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
@@ -249,10 +249,8 @@ func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 // document that defines it.
 func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 	t.Parallel()
-	documentClock := clocktest.New(time.Now())
-	f := newRepairFixtureFrom(t, "ACME-1", documentClock)
+	f := newRepairFixtureFrom(t, "ACME-1", clocktest.New(time.Now()))
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
-	tree.documentClock = documentClock
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	withdrawn := withdrawnByAnOlderRelease(t, f, tree, secondSession.document(secondSession.broken))
 	if repair := repairNow(t, f); repair.Restored != 0 || repair.LeftResolved != 1 {
@@ -286,7 +284,7 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 		t.Fatalf("reopen %s: status=%d body=%s", change.Key, response.Code, response.Body.String())
 	}
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	tree.awaitSettled(t, change.PrimaryArtifactID)
+	awaitSettled(t, tree.database, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -411,7 +409,7 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 		t.Fatalf("the read of A = findings %#v, want the line of gale, which %s defines", read.Findings, where)
 	}
 	reviseDocument(t, tree.handler, a.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
-	tree.awaitSettled(t, a.PrimaryArtifactID)
+	awaitSettled(t, tree.database, a.PrimaryArtifactID)
 	finding := termLineFinding("spec.md", a.PrimaryArtifactID, 2, "gale", cold, where)
 	requireFormRefusal(t, "the next request of A", requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
@@ -564,14 +562,14 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 		t.Fatalf("the read of the later spec = findings %#v, want %#v", read.Findings, []specFormFinding{finding})
 	}
 	reviseDocument(t, tree.handler, later.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
-	tree.awaitSettled(t, later.PrimaryArtifactID)
+	awaitSettled(t, tree.database, later.PrimaryArtifactID)
 	finding = definitionFinding("spec.md", later.PrimaryArtifactID, 2, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+first.Key))
 	requireFormRefusal(t, "request of the later spec", requestFormApproval(t, tree.handler, later.PrimaryArtifactID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 	const changedLease = "The time for which one session may hold one work unit."
 	reviseDocument(t, tree.handler, first.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", changedLease), 2)
-	tree.awaitSettled(t, first.PrimaryArtifactID)
+	awaitSettled(t, tree.database, first.PrimaryArtifactID)
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil)).Ask.ID
 	if response := answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
 		t.Fatalf("approve the first spec's version 2: status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -607,7 +605,7 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 				reparentFormIssue(t, tree.handler, b.Key, tree.root)
 			}
 			reviseDocument(t, tree.handler, a.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("sirocco", sirocco), 2)
-			tree.awaitSettled(t, a.PrimaryArtifactID)
+			awaitSettled(t, tree.database, a.PrimaryArtifactID)
 			verification := uploadFormDocument(t, tree.handler, a.Key, "verification.md", "# Verification\n\n## Terms\n\n"+termList([]string{termLine("lease", thirdLease)}))
 			finding := definitionFinding("verification.md", verification.ID, 1, "lease", thirdLease, "term-second-definition",
 				alreadyDefines("spec.md version 1 of "+b.Key))
@@ -654,7 +652,7 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 		t.Fatalf("control: the list holds session %d times, as %#v; want once, from terms.md", count, got)
 	}
 	uploadFormDocument(t, tree.handler, tree.root, "terms.md", termsMd(termLine("gale", "A strong wind."))+"\n# Notes\n\n- "+termLine("session", sessionDefinition)+"\n")
-	tree.awaitSettled(t, terms.ID)
+	awaitSettled(t, tree.database, terms.ID)
 	finding := termLineFinding("terms.md", terms.ID, 2, "session", sessionDefinition, "spec.md version 1 of "+b2.Key)
 	requireFormRefusal(t, "request of terms.md, which drops session", requestFormApproval(t, tree.handler, terms.ID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
@@ -665,7 +663,7 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 func approveRevisionThrough(t *testing.T, tree specFormTree, handler http.Handler, issue formIssue, find, with string, number int) {
 	t.Helper()
 	reviseDocument(t, tree.handler, issue.PrimaryArtifactID, find, with, number)
-	tree.awaitSettled(t, issue.PrimaryArtifactID)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 	approveFormDocument(t, handler, issue.PrimaryArtifactID)
 }
 
@@ -977,16 +975,12 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 // olderBuild is a server of this release on tree's database whose setting names no root of The
 // Spec. To the list of terms it does what the release before this one does with a move: it
 // writes the issue and its events, takes no lock of a list and writes nothing else, since it
-// knows no root. Its document service settles on the tree's fake clock (documentClock), so the
-// tree's waits for a settled fact move the settlements of both servers; for a tree on the real
-// clock, it settles on the real clock too.
+// knows no root. Its document service settles on a fake clock of its own, and the server
+// registers on tree's database, so awaitSettled on that database moves its clock beside the
+// tree's server's.
 func olderBuild(t *testing.T, tree specFormTree) http.Handler {
 	t.Helper()
-	options := testServerOptions{store: tree.database}
-	if tree.documentClock != nil {
-		options.documentClock = tree.documentClock
-	}
-	handler, _, _ := newTestServer(t, options)
+	handler, _, _ := newTestServer(t, testServerOptions{store: tree.database, documentClock: clocktest.New(time.Now())})
 	return handler
 }
 
@@ -1112,7 +1106,7 @@ func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 	y := createFormIssue(t, tree.handler, tree.root, "Y", specWithTerms(termLine("gale", "A strong wind of one coast.")))
 	reviseDocument(t, tree.handler, x.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	tree.awaitSettled(t, x.PrimaryArtifactID, y.PrimaryArtifactID)
+	awaitSettled(t, tree.database, x.PrimaryArtifactID, y.PrimaryArtifactID)
 	if read := specFormReadOf(t, tree.handler, y.PrimaryArtifactID); !slices.ContainsFunc(read.Terms, func(term specFormTerm) bool { return term.Term == "lease" }) {
 		t.Fatalf("setup: the list of the read of Y = %#v, want lease of %s", read.Terms, x.Key)
 	}

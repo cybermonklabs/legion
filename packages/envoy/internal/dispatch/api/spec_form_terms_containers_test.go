@@ -301,7 +301,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 			requireNewTermOpens("C defines gale", "gale")
 			if row.movesFirst {
 				reviseDocument(t, tree.handler, a.PrimaryArtifactID, termLine("lease", second), termLine("lease", third), 3)
-				tree.awaitSettled(t, a.PrimaryArtifactID)
+				awaitSettled(t, tree.database, a.PrimaryArtifactID)
 				refused := requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil)
 				byB := func(finding specFormFinding) bool {
 					return finding.Node == "lease" && finding.Rule == "term-second-definition" &&
@@ -344,7 +344,7 @@ func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.
 	approveFormDocument(t, tree.handler, y.PrimaryArtifactID)
 	reviseDocument(t, tree.handler, x.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
 	reviseDocument(t, tree.handler, y.PrimaryArtifactID, "Terms", "Winds", 2)
-	tree.awaitSettled(t, x.PrimaryArtifactID, y.PrimaryArtifactID)
+	awaitSettled(t, tree.database, x.PrimaryArtifactID, y.PrimaryArtifactID)
 	storeUnreadableVersion(t, tree.database, x.PrimaryArtifactID, 1)
 	storeUnreadableVersion(t, tree.database, y.PrimaryArtifactID, 1)
 
@@ -419,7 +419,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 			}
 		})
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, leaseDefinition, otherLease, 2)
-		tree.awaitSettled(t, d.PrimaryArtifactID)
+		awaitSettled(t, tree.database, d.PrimaryArtifactID)
 		t.Run("the read at the newer version, which --terms prints", func(t *testing.T) {
 			read := specFormReadOf(t, tree.handler, d.PrimaryArtifactID)
 			if read.Version != 2 || !slices.Equal(read.Terms, []specFormTerm{session}) || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
@@ -441,7 +441,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		d := createFormIssue(t, tree.handler, tree.root, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, fault.clean, fault.broken, 2)
-		tree.awaitSettled(t, d.PrimaryArtifactID)
+		awaitSettled(t, tree.database, d.PrimaryArtifactID)
 		storeUnreadableVersion(t, tree.database, d.PrimaryArtifactID, 1)
 		lines := append(fault.lines(2), latestUnreadLine("spec.md", 1, d.Key))
 		t.Run("the refusal of the request", func(t *testing.T) {
@@ -460,7 +460,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		d := createFormIssue(t, tree.handler, tree.outside, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, fault.clean, fault.broken, 2)
-		tree.awaitSettled(t, d.PrimaryArtifactID)
+		awaitSettled(t, tree.database, d.PrimaryArtifactID)
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, d.PrimaryArtifactID, nil)).Ask.ID
 		storeUnreadableVersion(t, tree.database, d.PrimaryArtifactID, 1)
 		reparentFormIssue(t, tree.handler, d.Key, tree.root)

@@ -368,10 +368,8 @@ func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 	// settles on a fake clock that the test never moves, so the timer that the edit armed is still
 	// armed at the departure, and the departure's settlement is the only one: no timer settles on a
 	// goroutine of its own and lets closeAndWait return before version 2 is stored.
-	documentClock := clocktest.New(time.Now())
-	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: documentClock})
+	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: clocktest.New(time.Now())})
 	tree := seedSpecFormTree(t, handler, database, deps)
-	tree.documentClock = documentClock
 	issue := createFormIssue(t, tree.handler, tree.root, "A spec that a browser edits", "# Spec\n\n"+
 		formRequirement("clean", "Dispatch shows each record.")+"\n- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n")
 	peer := connectBrowserPeer(t, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)

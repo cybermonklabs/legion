@@ -66,7 +66,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 				closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
 				closed := closedEditFixture{handler: tree.handler, database: tree.database, documents: documents, spec: issue.PrimaryArtifactID, peer: peer}
-				version := tree.settleClosedEdit(t, closed, edited(fault.broken))
+				version := settleClosedEdit(t, closed, edited(fault.broken))
 				if named := readCarriedAsk(t, tree.handler, request).Approval.Version; version != 2 || named != 1 {
 					t.Fatalf("the closed issue's settlement wrote version %d, and the request names version %d; want version 2 and a request at version 1", version, named)
 				}
@@ -95,6 +95,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				}
 				if broken {
 					requireLeftResolved(t, tree.handler, tree.database, issue.Key, seq, request, strings.Join(fault.lines(2), "\n"), actor)
+					awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 					if after := readFormState(t, tree.database, issue.Key).reviews; after != reviews {
 						t.Fatalf("the restore that left the request resolved wrote %d reviews", after-reviews)
 					}
@@ -131,14 +132,14 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 					awaitIndexedAskBlock(t, tree.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 					requireBlockAsk(t, tree.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 				}
-				tree.awaitSettled(t, issue.PrimaryArtifactID)
+				awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 				request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 				peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 				closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
 				change := edited(edit)
 				if unsettled {
-					// The browser's edit arms its settlement on the tree's fake clock, which no wait
-					// moves until the explicit settlement after the reopen: the reopen finds it unsettled.
+					// The browser's edit arms its settlement on the fake clock of the tree's server, which
+					// no wait moves until the explicit settlement after the reopen: the reopen finds it unsettled.
 					stored := storedUpdateCount(t, tree.database, issue.PrimaryArtifactID)
 					peer.edit(t, change)
 					peer.barrier(t)
@@ -147,14 +148,14 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 					if err := documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
 						t.Fatal(err)
 					}
-					tree.awaitSettled(t, issue.PrimaryArtifactID)
-					tree.settleClosedEdit(t, closedEditFixture{handler: tree.handler, database: tree.database, documents: documents, spec: issue.PrimaryArtifactID, peer: peer}, change)
+					awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+					settleClosedEdit(t, closedEditFixture{handler: tree.handler, database: tree.database, documents: documents, spec: issue.PrimaryArtifactID, peer: peer}, change)
 				}
 				if response := dispatchRequest(t, tree.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 					t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 				}
-				// The settlement that the reopen leaves owed waits on the tree's fake clock, which
-				// moves only in the awaitSettled below, so the request reads as the reopen left it.
+				// The settlement that the reopen leaves owed waits on the fake clock of the tree's server,
+				// which moves only in the awaitSettled below, so the request reads as the reopen left it.
 				if state, named := readBlockAsk(t, tree.handler, request).State, readCarriedAsk(t, tree.handler, request).Approval.Version; state != "open" || named != 1 {
 					t.Fatalf("after the reopen the request is %s at version %d, want open at version 1, the clean version that the reopen judged", state, named)
 				}
@@ -167,7 +168,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				tree.awaitSettled(t, issue.PrimaryArtifactID)
+				awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 				moved := readBlockAsk(t, tree.handler, request)
 				named := readCarriedAsk(t, tree.handler, request).Approval.Version
 				latest := readApproval(t, tree.handler, issue.PrimaryArtifactID).Approval.LatestVersion
@@ -185,22 +186,4 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			})
 		}
 	}
-}
-
-// settleClosedEdit is settleClosedEdit (closed_settlement_reopen_approval_test.go) on the tree's
-// fake settle clock: alice's browser makes edit in the spec of the closed issue, the test waits
-// until the store holds it, which leaves the spec owed, and the resumption arms the spec's
-// settlement, through which the test moves the clock (awaitSettled). It answers the spec's latest
-// version once the spec owes nothing.
-func (tree specFormTree) settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) error) int {
-	t.Helper()
-	stored := storedUpdateCount(t, f.database, f.spec)
-	f.peer.edit(t, edit)
-	f.peer.barrier(t)
-	awaitStoredUpdates(t, f.database, f.spec, stored+1)
-	if err := f.documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
-		t.Fatalf("resume the closed issue's owed settlements: %v", err)
-	}
-	tree.awaitSettled(t, f.spec)
-	return readApproval(t, f.handler, f.spec).Approval.LatestVersion
 }

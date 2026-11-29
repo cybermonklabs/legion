@@ -64,7 +64,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	t.Helper()
 	// The broken text in the spec's first version, with no request open: paths 1, 3 and 4.
 	first := createFormIssue(t, tree.handler, tree.root, "Broken at first: "+fault.name, fault.document(fault.broken))
-	tree.awaitSettled(t, first.PrimaryArtifactID)
+	awaitSettled(t, tree.database, first.PrimaryArtifactID)
 	before := readFormState(t, tree.database, first.Key)
 	lines := fault.lines(1)
 	requireFormRefusal(t, "path 1, open a request", requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil),
@@ -73,6 +73,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		specform.ActApproval, lines, fault.findings(first, 1)...)
 	requireFormRefusal(t, "path 4 with no request open", reviewFormVersion(t, tree.handler, first.PrimaryArtifactID, 1, "approved"),
 		specform.ActApproval, lines, fault.findings(first, 1)...)
+	awaitSettled(t, tree.database, first.PrimaryArtifactID)
 	if after := readFormState(t, tree.database, first.Key); after != before {
 		t.Fatalf("the refused writes on the first version changed %+v to %+v", before, after)
 	}
@@ -82,7 +83,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	moved := createFormIssue(t, tree.handler, tree.root, "Broken by an edit: "+fault.name, fault.document(fault.clean))
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil)).Ask.ID
 	fault.revise(t, tree.handler, moved)
-	tree.awaitSettled(t, moved.PrimaryArtifactID)
+	awaitSettled(t, tree.database, moved.PrimaryArtifactID)
 	before = readFormState(t, tree.database, moved.Key)
 	lines = fault.lines(2)
 	requireFormRefusal(t, "path 2, hand the moved request back", requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil),
@@ -93,6 +94,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		specform.ActApproval, lines, fault.findings(moved, 2)...)
 	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""),
 		specform.ActApproval, lines, fault.findings(moved, 2)...)
+	awaitSettled(t, tree.database, moved.PrimaryArtifactID)
 	if after := readFormState(t, tree.database, moved.Key); after != before {
 		t.Fatalf("the refused writes on the moved request changed %+v to %+v", before, after)
 	}
@@ -107,10 +109,11 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		t.Fatalf("a request outside the root answered spec_form %#v, want none", opened.SpecForm)
 	}
 	reparentFormIssue(t, tree.handler, reparented.Key, tree.root)
-	tree.awaitSettled(t, reparented.PrimaryArtifactID)
+	awaitSettled(t, tree.database, reparented.PrimaryArtifactID)
 	before = readFormState(t, tree.database, reparented.Key)
 	requireFormRefusal(t, "path 5 on a request moved under the root", answerFormApproval(t, tree.handler, opened.Ask.ID, docs.ApprovalOptionApprove, ""),
 		specform.ActApproval, fault.lines(1), fault.findings(reparented, 1)...)
+	awaitSettled(t, tree.database, reparented.PrimaryArtifactID)
 	if after := readFormState(t, tree.database, reparented.Key); after != before {
 		t.Fatalf("the refused answer changed %+v to %+v", before, after)
 	}
@@ -123,12 +126,14 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	seq := reopenFormIssue(t, tree, reopened.Key)
 	requireLeftResolved(t, tree.handler, tree.database, reopened.Key, seq, request, strings.Join(fault.lines(1), "\n"), model.Actor{Kind: "user", ID: "alice"})
 	requireRestoredOpen(t, tree, reopened.Key, seq, question)
+	awaitSettled(t, tree.database, reopened.PrimaryArtifactID)
 	reviews := readFormState(t, tree.database, reopened.Key).reviews
 	answered := answerFormApproval(t, tree.handler, request, docs.ApprovalOptionApprove, "")
 	if answered.Code != http.StatusConflict || strings.Contains(answered.Body.String(), "SPEC_FORM") {
 		t.Fatalf("approve the request the reopen left resolved: status=%d body=%s, want 409 for a request that is not open",
 			answered.Code, answered.Body.String())
 	}
+	awaitSettled(t, tree.database, reopened.PrimaryArtifactID)
 	if after := readFormState(t, tree.database, reopened.Key).reviews; after != reviews {
 		t.Fatalf("the refused answer wrote %d reviews", after-reviews)
 	}
@@ -144,10 +149,8 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 // it is taken.
 func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	t.Parallel()
-	documentClock := clocktest.New(time.Now())
-	f := newRepairFixtureFrom(t, "ACME-1", documentClock)
+	f := newRepairFixtureFrom(t, "ACME-1", clocktest.New(time.Now()))
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
-	tree.documentClock = documentClock
 	reopener := repairActor("session-reopener")
 	// repaired opens a request of document under the root, closes the issue, reopens it as a
 	// release older than the restore does, and runs the repair pass once.
@@ -171,12 +174,14 @@ func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 			if again := repairNow(t, f); again != (IssueAskRepair{}) {
 				t.Fatalf("second repair = %+v, want nothing found", again)
 			}
+			awaitSettled(t, f.database, issue.PrimaryArtifactID)
 			reviews := readFormState(t, f.database, issue.Key).reviews
 			answered := answerFormApproval(t, f.handler, request, docs.ApprovalOptionApprove, "")
 			if answered.Code != http.StatusConflict || strings.Contains(answered.Body.String(), "SPEC_FORM") {
 				t.Fatalf("approve the request the repair left resolved: status=%d body=%s, want 409 for a request that is not open",
 					answered.Code, answered.Body.String())
 			}
+			awaitSettled(t, f.database, issue.PrimaryArtifactID)
 			if after := readFormState(t, f.database, issue.Key).reviews; after != reviews {
 				t.Fatalf("the refused answer wrote %d reviews", after-reviews)
 			}
@@ -471,9 +476,11 @@ func TestAMovedRequestIsRefusedAtTheApproval(t *testing.T) {
 	issue := createFormIssue(t, tree.handler, tree.root, "Moved before the approval", fault.document(fault.clean))
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 	reviseDocument(t, tree.handler, issue.PrimaryArtifactID, fault.clean, fault.broken, 2)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 	before := readFormState(t, tree.database, issue.Key)
 	requireFormRefusal(t, "approve", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""),
 		specform.ActApproval, fault.lines(2), fault.findings(issue, 2)...)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 	if after := readFormState(t, tree.database, issue.Key); after != before || after.reviews != 0 {
 		t.Fatalf("the refused approval changed %+v to %+v, want no review", before, after)
 	}
@@ -514,6 +521,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	fault := formFaults[0]
 	issue := createFormIssue(t, tree.handler, tree.root, "Read before a request", fault.document(fault.broken))
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 	before := readFormState(t, tree.database, issue.Key)
 	read := specFormReadOf(t, tree.handler, issue.PrimaryArtifactID)
 	want := specFormRead{
@@ -533,6 +541,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	if !reflect.DeepEqual(read, want) {
 		t.Fatalf("read =\n%#v\nwant\n%#v", read, want)
 	}
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 	if after := readFormState(t, tree.database, issue.Key); after != before {
 		t.Fatalf("the read changed %+v to %+v", before, after)
 	}
@@ -624,10 +633,8 @@ func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) 
 // live while the test runs, and it knows people, so the browser's socket is let in.
 func TestTheGateReadsTheNamedVersion(t *testing.T) {
 	t.Parallel()
-	documentClock := clocktest.New(time.Now())
-	f := newRepairFixtureFrom(t, "ACME-1", documentClock)
+	f := newRepairFixtureFrom(t, "ACME-1", clocktest.New(time.Now()))
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
-	tree.documentClock = documentClock
 	documentService := f.documents
 	fault := formFaults[0]
 	clean := createFormIssue(t, tree.handler, tree.root, "Clean version, broken live text", fault.document(fault.clean))

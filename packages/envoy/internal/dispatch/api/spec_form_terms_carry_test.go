@@ -44,9 +44,12 @@ func carriedSpec(term, definition string, wind bool) string {
 func answerAtTheEnd(t *testing.T, tree specFormTree, issue formIssue, chosen string, options ...string) {
 	t.Helper()
 	const question = "Which wind does this spec use?"
-	asks := tree.insertDecisionBlocks(t, issue.Key, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2, map[string]string{"wind": question})
+	insertDecisionMarkdown(t, tree.handler, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+	asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wind": question})
 	answerDecisionBlock(t, tree.handler, asks["wind"], "alice", []string{chosen}, "", nil)
-	tree.awaitVersion(t, issue.PrimaryArtifactID, 3)
+	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+	waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 3)
 }
 
 // requireNoCarryOverATerm fails t unless the only approved version of the document is version 1
@@ -194,9 +197,11 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 
 			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."),
 				map[string]string{"op": "insert", "after": "end", "markdown": waveAsk})
-			asks := tree.indexedDecisionBlocks(t, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
+			awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+			asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
 			answerDecisionBlock(t, tree.handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-			tree.awaitVersion(t, issue.PrimaryArtifactID, 4)
+			awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+			waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 4)
 
 			state := readBlockAsk(t, tree.handler, request.ID).State
 			if !test.breaks {

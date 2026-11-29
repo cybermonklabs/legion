@@ -207,7 +207,7 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 		}
 		for _, name := range []string{"first", "second"} {
 			document := createFormIssue(t, tree.handler, root.Key, fmt.Sprintf("The %s document of %d terms", name, size), spec.String())
-			tree.awaitSettled(t, document.PrimaryArtifactID)
+			awaitSettled(t, tree.database, document.PrimaryArtifactID)
 			approveFormDocument(t, tree.handler, document.PrimaryArtifactID)
 		}
 		reads[index] = func() int {

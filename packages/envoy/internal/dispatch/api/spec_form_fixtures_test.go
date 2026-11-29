@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,81 +35,12 @@ type specFormTree struct {
 	deps     Deps
 	root     string
 	outside  string
-	// documentClock is the fake clock the tree's document service settles on
-	// (testServerOptions.documentClock), which the tree's waits for a settled fact move
-	// (awaitSettled, awaitVersion, indexedDecisionBlocks); nil for a tree on the real clock, whose
-	// waits then move no clock and wait on awaitSettledOn's real-clock path (settleClocks).
-	documentClock *clocktest.Fake
 }
 
-// newSpecFormTree is a server built from options, seeded as seedSpecFormTree seeds it. Where
-// options.documentClock is a clocktest fake, the tree holds it (documentClock); a tree built with
-// no documentClock, as spec_form_bound_test.go builds its trees, settles on the real clock.
 func newSpecFormTree(t *testing.T, options testServerOptions) specFormTree {
 	t.Helper()
 	handler, database, deps := newTestServer(t, options)
-	tree := seedSpecFormTree(t, handler, database, deps)
-	tree.documentClock, _ = options.documentClock.(*clocktest.Fake)
-	return tree
-}
-
-// settleClocks is the clocks the tree's waits move (awaitSettledOn): its documentClock, or none
-// for a tree on the real clock, so that awaitSettledOn waits on the real clock there rather than
-// moving a nil fake.
-func (tree specFormTree) settleClocks() []*clocktest.Fake {
-	if tree.documentClock == nil {
-		return nil
-	}
-	return []*clocktest.Fake{tree.documentClock}
-}
-
-// awaitSettled waits until none of documents owes a settlement, the count awaitSettled
-// (issue_close_asks_test.go) reads, moving the tree's fake settle clock through each settlement
-// armed on it within reach as it waits (awaitSettledOn): the settlements of documents, and every
-// other one the tree's writes armed, as time passing would run them.
-func (tree specFormTree) awaitSettled(t *testing.T, documents ...string) {
-	t.Helper()
-	awaitSettledOn(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
-		var pending int
-		if err := tree.database.Pool.QueryRow(context.Background(), `
-			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
-		`, documents).Scan(&pending); err != nil {
-			t.Fatalf("read pending settlements: %v", err)
-		}
-		return pending, pending == 0
-	}, tree.settleClocks()...)
-}
-
-// awaitVersion waits until version number of artifactID reads, which waitForArtifactVersion
-// (interactions_test.go) waits for, moving the tree's fake settle clock through each settlement
-// armed on it within reach as it waits (awaitSettledOn): it is the wait for a version that a
-// settlement writes, such as the version of the person's answer to a decision block.
-func (tree specFormTree) awaitVersion(t *testing.T, artifactID string, number int) {
-	t.Helper()
-	awaitSettledOn(t, fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID), func() (int, bool) {
-		version := dispatchRequest(t, tree.handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
-		return version.Code, version.Code == http.StatusOK
-	}, tree.settleClocks()...)
-}
-
-// indexedDecisionBlocks is indexedDecisionBlocks (approval_carry_test.go) on the tree's fake
-// settle clock: it first moves the clock through the settlement that indexes the blocks of the
-// document's last edit (awaitSettled), which deletes the document's pending settlement in the
-// transaction that writes the blocks' asks, so the inbox lists each block when the helper reads it.
-func (tree specFormTree) indexedDecisionBlocks(t *testing.T, issueKey, artifactID string, blocks map[string]string) map[string]string {
-	t.Helper()
-	tree.awaitSettled(t, artifactID)
-	return indexedDecisionBlocks(t, tree.handler, issueKey, artifactID, blocks)
-}
-
-// insertDecisionBlocks is insertDecisionBlocks (approval_carry_test.go) on the tree's settle
-// clock: it inserts markdown at the end of the document as the asking agent
-// (insertDecisionMarkdown), then moves the clock through the settlement that indexes its blocks
-// (indexedDecisionBlocks) and returns each block's ask id by block id.
-func (tree specFormTree) insertDecisionBlocks(t *testing.T, issueKey, artifactID, markdown string, number int, blocks map[string]string) map[string]string {
-	t.Helper()
-	insertDecisionMarkdown(t, tree.handler, artifactID, markdown, number)
-	return tree.indexedDecisionBlocks(t, issueKey, artifactID, blocks)
+	return seedSpecFormTree(t, handler, database, deps)
 }
 
 // seedSpecFormTree writes the project ACME, its first issue ACME-1, a top issue beside it, and the

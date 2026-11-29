@@ -79,7 +79,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 					fmt.Fprintf(&spec, "\n:::requirement{#statement-%d}\n%s\n:::\n", index, test.body)
 				}
 				issues[count] = createFormIssue(t, tree.handler, tree.root, fmt.Sprintf("Level two sized, %d statements: %s", count, test.name), spec.String())
-				tree.awaitSettled(t, issues[count].PrimaryArtifactID)
+				awaitSettled(t, tree.database, issues[count].PrimaryArtifactID)
 			}
 			statements := map[int]int{}
 			judge := func(count int) func() {
@@ -133,7 +133,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 		for ; approved < count; approved++ {
 			spec := fmt.Sprintf("# Components\n\n## Part %d (component `part-%d`)\n\nThe server keeps each issue and each document.\n", approved, approved)
 			issue := createFormIssue(t, tree.handler, tree.root, fmt.Sprintf("Approved %d", approved), spec)
-			tree.awaitSettled(t, issue.PrimaryArtifactID)
+			awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 			if response := reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""); response.Code != http.StatusCreated {
 				t.Fatalf("approve document %d: status=%d body=%s", approved, response.Code, response.Body.String())
 			}
@@ -141,7 +141,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 	}
 	judged := createFormIssue(t, tree.handler, tree.root, "The judged document",
 		"# Spec\n\n:::requirement{#judged}\nDispatch shows the person each question.\n:::\n")
-	tree.awaitSettled(t, judged.PrimaryArtifactID)
+	awaitSettled(t, tree.database, judged.PrimaryArtifactID)
 	documents := []model.AskApprovalDocument{{ArtifactID: judged.PrimaryArtifactID, Name: "spec.md", Version: 1}}
 	sent := map[int]int{}
 	for _, count := range []int{1, 4, 7} {
