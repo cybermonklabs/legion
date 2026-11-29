@@ -1279,12 +1279,12 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // safe. No verdict reads how long the server took. Where the short ack wait can fire on a path the
 // row needs not to fire on, the attempt reads that as no result and goes again, never as a pass: a
 // machine that holds the server past the ack wait between its first deliveries of the message and
-// the control has the message handed over again ahead of the control's first delivery; a machine
-// that holds a round past the ack wait lets the server deliver the message again lawfully, ahead of
-// the control; and a control the server has not handed over again twice in inProgressRounds rounds
-// ran on a timer that late. The next attempt then runs on a session of its own, through the shared
-// wait. And the shared wait's give-up names each attempt that decided nothing, and why
-// (untilAnAttemptDecides).
+// the control can have the message handed over again ahead of the control's first delivery; a
+// machine that holds a round past the ack wait lets the server deliver the message again lawfully,
+// ahead of the control; and a control the server has not handed over again twice in
+// inProgressRounds rounds ran on a timer that late. The next attempt then runs on a session of its
+// own, through the shared wait. And the shared wait's give-up names each attempt that decided
+// nothing, and why (untilAnAttemptDecides).
 //
 // The consumer must carry the shortened ack wait the row sets (requireAckWait): on the default
 // SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
