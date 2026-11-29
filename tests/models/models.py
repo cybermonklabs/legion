@@ -387,7 +387,11 @@ def quint_verdict(output, prop, *, tlc=False):
     else:
         if tlc:
             # Quint passes one property per run. verify.js wraps it in q::inv, or q::temporalProps.
-            violated = (re.search(r'^Error: Temporal properties were violated\b', text, re.M)
+            # The TLC inside Apalache 0.62.4's jar names the one temporal property it found violated
+            # ("Error: Temporal property q_temporalProps was violated."); other TLC builds print
+            # "Error: Temporal properties were violated." Both are a counterexample of this run's one property.
+            violated = (re.search(rf'^Error: Temporal (?:property (?:q_temporalProps|{quoted}) was|properties were) violated\b',
+                                  text, re.M)
                         if prop.get('temporal') else re.search(
                             rf'^Error: Invariant (?:q_inv|{quoted}) is violated\b', text, re.M))
         else:

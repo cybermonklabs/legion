@@ -112,9 +112,17 @@ class QuintVerdictTest(unittest.TestCase):
                 self.assertNotEqual(models.fault_verdict(verdict).status, 'PASS')
 
     def test_tlc_temporal_violation_is_not_an_invariant_violation(self):
-        text = 'Error: Temporal properties were violated.\n[violation] Found an issue (2ms).\n'
-        self.assertEqual(self.verdict(text, tlc=True).status, 'NORESULT')
-        self.assertEqual(self.verdict(text, dict(self.hold, temporal=True), tlc=True).status, 'FAIL')
+        # The first wording is what the TLC inside Apalache 0.62.4's jar prints for Quint 0.35.0.
+        for line in ('Error: Temporal property q_temporalProps was violated.',
+                     'Error: Temporal properties were violated.'):
+            with self.subTest(line=line):
+                text = line + '\n[violation] Found an issue (2ms).\n'
+                temporal = dict(self.hold, temporal=True)
+                self.assertEqual(self.verdict(text, tlc=True).status, 'NORESULT')
+                self.assertEqual(self.verdict(text, temporal, tlc=True).status, 'FAIL')
+                self.assertEqual(self.verdict(text, dict(temporal, kind='violate'), tlc=True).status, 'PASS')
+        other = 'Error: Temporal property q_other was violated.\n[violation] Found an issue (2ms).\n'
+        self.assertEqual(self.verdict(other, dict(self.hold, temporal=True), tlc=True).status, 'NORESULT')
 
     def test_observed(self):
         text = '[observed] Observed bothEntered, which stopped the run (2ms).\n'
