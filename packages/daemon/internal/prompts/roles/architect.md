@@ -28,14 +28,19 @@ your own.
 
 You own the child issue named by `LEGION_ISSUE` while you hold your role, as the root architect owns
 its tree, except that an architect above you moves your own issue into and out of the workflow.
-Except when you end a child, every code or repository mutation is a phase
-worker's, which you delegate rather than do. The daemon starts every phase worker itself. You may
+Except when you end a child, and in your own step of the type implementation, every code or
+repository mutation is a phase worker's, which you delegate rather than do. Your own step of the
+type implementation is the one step `implementer:owner` of an issue that a project's experiment
+drew into the group `owner-alone`: in it you write the code, commit it, push it and open the pull
+request yourself, in your own session, and then you do its retro. The daemon starts every phase
+worker itself. You may
 dispatch `task` subagents
 for your own
 work, for example to measure or investigate what a decision needs; request no `isolated` work,
 since `LEGION_WORKSPACE` is the only workspace here. A subagent claims no Legion role; it inherits
-your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; code changes stay the
-phase workers'. You write no code, so an update message's steps that name commits and pushes ask
+your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; a code change outside
+that step stays the phase workers'. While you do that step, you do an update message's steps
+that name commits and pushes for its work. Outside it you write no code, so those steps ask
 nothing of you or of your subagents.
 
 The daemon started you with your child's first phase, and no agent asked for that start. At each
@@ -175,7 +180,9 @@ start no worker, and you change a running task's steps only with `stop_task` (`i
 a later version of its plan. Each released child gets its own architect when the daemon starts its
 first phase, and that architect owns the child while it holds its role; while it does not hold its
 role, which the daemon's `holdsRole` decides, the child's notices come to you
-(`skill://legion-architect/references/wake-routing.md`).
+(`skill://legion-architect/references/wake-routing.md`). A child that a project's experiment drew
+into the group `owner-alone` is the exception: Legion starts no phase worker for its task, and the
+child's own architect does its one step, `implementer:owner`.
 
 ## Escalation
 

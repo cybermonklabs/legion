@@ -699,8 +699,8 @@ What each part is for:
   An issue of `owner-alone` runs one task, `default`, of one step, `implementer:owner`: the
   issue's owner, the architect that owns it, does the whole issue itself in that step, in its own
   session, and then does the issue's retro.
-  Legion starts no planner, implementer, tester or reviewer for it; Legion's merger merges it, and
-  the production check after the merge runs, as for every issue.
+  Legion starts no planner, implementer, tester or reviewer for its task; Legion's merger merges
+  it, and the production check after the merge runs, as for every issue.
   From the owner of an issue of `default` or `owner-alone`, Legion takes only a version that
   changes nothing but the text of its running task `default`.
   Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its

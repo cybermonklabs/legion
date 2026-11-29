@@ -17,9 +17,12 @@ import (
 )
 
 // An owner's step is a step of the key owner, of any role, or a retro the owner does: the issue's
-// own architect (record.OwnerClaim) does it, and no worker runs it. On the default steps and on
-// each plan this release takes, the one such step is the acceptance `acceptance:owner`, which the
-// owner ends with sign_off or request_backward_move. Its start tells that architect the step once,
+// own architect (record.OwnerClaim) does it, and no worker runs it. The owner's steps today are
+// the acceptance `acceptance:owner` of the default steps and of each plan this release takes,
+// which the owner ends with sign_off or request_backward_move, and the one step
+// `implementer:owner` of the task Legion writes for an issue of the group owner-alone, which the
+// owner reports with complete_step. That step is its task's last of the type implementation, so
+// the task's retro is the owner's too. Each one's start tells that architect the step once,
 // as the notice owner-step with the task a worker of the step would get (startStep, from every
 // start path: a transition, a task started again, a held retro, a return out of
 // awaiting_children and a re-admission's promotion), beside the reviewer's phase-finished at an
@@ -318,9 +321,11 @@ func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // ownerToldAgainLine is the line each telling again of an owner's step logs as its fact commits
-// (tellOwedStep), which names the issue, the run and the path that told it. The check of the
-// release in production reads it, for the acceptance, the owner's step on the default steps, so
-// its words are the ones that check reads.
+// (tellOwedStep), which names the issue, the run and the path that told it. It covers each step
+// the owner does: the acceptance `acceptance:owner`, and the one step `implementer:owner` of an
+// issue of the group owner-alone with its retro, the retro after the issue's close among them.
+// Its words name the acceptance alone because the check of the release in production reads them
+// as they are, so they stay those words.
 const ownerToldAgainLine = "workflow: the owner of an acceptance that no turn heard is told it again"
 
 // tellOwedStep tells the owner of issue again the step owed names, with the task a resumed agent of

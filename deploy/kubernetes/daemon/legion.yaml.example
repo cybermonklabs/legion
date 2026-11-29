@@ -191,11 +191,11 @@ projects:
   #                                    # each run one step, implementer:owner, in which the
   #                                    # architect that owns the issue does the whole issue
   #                                    # itself, then the issue's retro; Legion starts no
-  #                                    # planner, implementer, tester or reviewer for it, and its
-  #                                    # merger merges it. From the owner of an issue of default
-  #                                    # or owner-alone, Legion takes only a version that changes
-  #                                    # nothing but the text of the running task default. Once
-  #                                    # the daemon records such an issue, every other
+  #                                    # planner, implementer, tester or reviewer for its task, and
+  #                                    # its merger merges it. From the owner of an issue of
+  #                                    # default or owner-alone, Legion takes only a version that
+  #                                    # changes nothing but the text of the running task default.
+  #                                    # Once the daemon records such an issue, every other
   #                                    # register_plan and every stop_task of its owner are
   #                                    # answered 409 PLAN_NOT_TAKEN. Every arm of it names plan,
   #                                    # it is unit: issue, and no other experiment of the

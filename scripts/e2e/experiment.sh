@@ -64,9 +64,9 @@
 # installed with `go install`. EXPERIMENT_EVIDENCE_DIR (default a fresh directory under TMPDIR, or
 # /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
-# deployed Dispatch. A measured run in a build Job on 2026-11-29 took 46 seconds: 6 for the
-# prerequisites, 24 to build the driver and 14 for the proof, with its three boots. The run around
-# the driver is lib/live-daemon-proof.sh's.
+# deployed Dispatch. A measured run in a build Job took 46 seconds: 6 for the prerequisites, 24 to
+# build the driver and 14 for the proof, with its three boots. The run around the driver is
+# lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

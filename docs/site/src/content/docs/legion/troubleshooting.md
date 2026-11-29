@@ -1404,6 +1404,9 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
 An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
+The line names an acceptance, but the daemon writes it for every step the architect does itself.
+It tells again, by the same paths, the one step `implementer:owner` of an issue of the group `owner-alone` and that step's retro, the retro after the issue's close among them.
+Only the boot's repair is for acceptances alone.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 To stop it, the architect above stops the child's task with `stop_task`; where the child's experiment's group is `default` or `owner-alone`, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above moves the child to `backlog` instead.

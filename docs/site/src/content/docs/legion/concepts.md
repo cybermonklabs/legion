@@ -128,8 +128,12 @@ admission to close. The architect:
 5. decides what to do when a phase gets stuck, a review round cap is reached, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge then closes it. An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to retro without one.
 
-The architect writes no code. A child issue runs the steps its own plan names, or the default
-steps, as its root does, with a pull request of its own, inside the same tree.
+The architect writes no code, except in its own step of the type implementation: the one step
+`implementer:owner` of an issue that a project's experiment drew into the group `owner-alone`
+([The plan of an issue](#the-plan-of-an-issue)), where it writes, commits and pushes the issue's
+code itself. Every other code change is a phase worker's. A child issue runs the steps its own
+plan names, or the default steps, as its root does, with a pull request of its own, inside the
+same tree.
 
 Size pull requests to deliver the work most efficiently and reliably, with no preference on their number.
 Each round tests a large pull request whole again; one failure holds all the work, and the request merges late.
@@ -196,12 +200,12 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
 | `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
-| `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
+| `implementing` | implementer, or the owner in its own step `implementer:owner` | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the pull request and submits an approval of the head, or changes requested. | review App |
 | `step` | the role of the deployment or of the issue's plan the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below) or the issue's plan defines (a `plan_role` block, below). Its agent does what its `prompt_file` or its block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | for a role of the deployment, the App its `github_app` names, the review App by default; for a role of the plan, the implement App for the type implementation and the review App for any other |
 | `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the handoff of each tester step and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or to retro where the acceptance is its last step) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow (`SIGNOFF_CHILD_IN_WORKFLOW`), and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
-| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing. | implement App |
+| `retro` | the agent of the task's last step of the type implementation: the implementer, or the owner where that step is its own | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing. | implement App |
 | `merging` | merger | Reads the pull request and merges it itself, at the head it read and under a message it writes, which GitHub completes under the base branch's own rules. The merge closes the issue; a root whose tree still runs records the merge and stays here until the last other issue of its tree is done or parked. | implement App |
 
 A failed test, a review that requests changes or the fail of a step of a role of the deployment
@@ -282,8 +286,8 @@ runs the task `default` on those steps.
 An issue of the group whose owner does the whole issue itself (an arm's `plan: owner-alone`) runs
 the task `default` with one step, `implementer:owner`: its owner does the whole issue in that step,
 in its own session, and then does the issue's retro.
-Legion starts no planner, implementer, tester or reviewer for it; Legion's merger merges it, and
-the production check after the merge runs, as for every issue.
+Legion starts no planner, implementer, tester or reviewer for its task; Legion's merger merges it,
+and the production check after the merge runs, as for every issue.
 The owner of an issue of either group can give a version that changes nothing but the text of
 that running task, which Legion takes as for any issue, and which keeps the plan's source
 `default`.

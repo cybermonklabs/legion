@@ -1106,7 +1106,7 @@ export function createLegionTool(deps: {
         "Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and the same plan given " +
         "again gets the same answer. An issue of owner-alone runs one task, default, of one step, implementer:owner: you, its " +
         "owner, do the whole issue yourself in that step, in your own session, and then you do its retro; Legion starts no " +
-        "planner, implementer, tester or reviewer for it. " +
+        "planner, implementer, tester or reviewer for its task. " +
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
         "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
         "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +

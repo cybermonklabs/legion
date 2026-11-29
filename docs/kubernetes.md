@@ -3468,14 +3468,15 @@ Where taking the arm out would leave the experiment one arm under a mode other t
 A rollback below the release whose experiment sets how each issue is done takes that release's step instead, which takes `plan` out of every arm ([Rolling back the release whose experiment sets how each issue is done](#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done)).
 
 Each issue keeps its row of `experiment_assignments`: no statement deletes or rewrites it.
-What the rollback costs: the earlier release reads no group from a row whose `plan` is `owner-alone`, so it runs such an issue as an issue of no experiment.
-It takes each later plan the issue's owner gives with `register_plan`, and each `stop_task` of its owner.
+What the rollback costs: the earlier release reads the group of a row whose `plan` is `owner-alone`, but it carries out no rule for that word, only the rule of `default`.
+So it takes from the owner of such an issue each later plan given with `register_plan` and each `stop_task`, as for an issue of the group `owner`.
+The issue keeps its arm: its row and the step records of its runs still name its variant.
 A run whose first step already ran keeps its one step, `implementer:owner`, since its first step does not run again, until its owner stops that task and gives a plan that replaces it.
 A run whose first step has not run takes the newest plan its owner gave, or the project's default steps where its owner gave none.
 The earlier release draws each new issue from the file it reads, so it draws no issue into `owner-alone`.
 
 Rolling forward again does not undo what the earlier release took.
-An issue's row reads `owner-alone` again, so Legion again takes from its owner no `stop_task` and no plan but a version that changes nothing but the text of a running task; each other version and each stop is answered `409 PLAN_NOT_TAKEN`.
+Legion again carries out the rule of `owner-alone` for an issue whose row reads it, so it takes from its owner no `stop_task` and no plan but a version that changes nothing but the text of a running task; each other version and each stop is answered `409 PLAN_NOT_TAKEN`.
 A plan its owner gave while the earlier release ran, and that a run took, goes on with that run, since its first step does not run again, and so does a run that release started on the project's default steps.
 That lasts until the issue's next run, whose first step passes the owner's plans over and runs the one step `implementer:owner`, or until the issue leaves the workflow, which ends the run.
 Put the `owner-alone` arm back in `legion.yaml` to draw new issues into it again.
@@ -12151,7 +12152,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, `default`'s issues run the project's `default_steps`, and `owner-alone`'s issues each run one task, `default`, of one step, `implementer:owner`.
-  In that step the issue's owner, the architect that owns it, does the whole issue itself, in its own session, and then does the issue's retro: Legion starts no planner, implementer, tester or reviewer for it, and Legion's merger merges it and the production check after the merge runs as for every issue.
+  In that step the issue's owner, the architect that owns it, does the whole issue itself, in its own session, and then does the issue's retro: Legion starts no planner, implementer, tester or reviewer for its task, and Legion's merger merges it and the production check after the merge runs as for every issue.
   Legion takes from the owner of a `default` or an `owner-alone` issue only a version that changes nothing but the text of its running task `default`.
   Once the daemon records an issue drawn into `default` or `owner-alone`, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`, with a sentence that names the group.
   A plan its owner gave before is passed over at the issue's first step and told in a `plan-not-taken` notice.

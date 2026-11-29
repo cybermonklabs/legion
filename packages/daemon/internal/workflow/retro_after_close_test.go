@@ -1026,8 +1026,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	// tells it the retro as one owner-step (form (A)) and keeps its claim, and the owner's rated
 	// report, the fact complete_step builds from that owner-step's fields, is taken on the done
 	// issue. The rows of the group owner-alone seed no plan rows: their run walks the plan Legion
-	// writes for that group, whose one step is the owner's
-	// (dispatch://INFRA-4360/artifact/verification-md, check v-owner-alone-retro-after-close).
+	// writes for that group, whose one step is the owner's.
 	// Every other row seeds its plan rows, since no plan this release takes reaches the owner's
 	// retro or two agents of one role.
 	for _, child := range []bool{true, false} {

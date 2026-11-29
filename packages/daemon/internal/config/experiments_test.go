@@ -347,10 +347,9 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 
 // Each rule of `plan` refuses its own fault with its own words: a word that is none of the three,
 // a word of the words' own grammar that is none of them (lower-case letters, digits and `-`, as
-// `owner-alone` is, so a typo of it is named as written, as R1 of dispatch://INFRA-4360/spec says),
-// an arm that names none beside an arm that does, an experiment that sets it and draws for a
-// whole tree, and two experiments of one project that both set it. Each row's control is its file
-// with the fault taken out, which loads.
+// `owner-alone` is, so a typo of it is named as written), an arm that names none beside an arm
+// that does, an experiment that sets it and draws for a whole tree, and two experiments of one
+// project that both set it. Each row's control is its file with the fault taken out, which loads.
 func TestThePlanOfAVariantIsRefused(t *testing.T) {
 	cases := []struct{ name, block, fixed, want string }{
 		{name: "a word that is none of the three",
