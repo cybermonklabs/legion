@@ -4,7 +4,8 @@ body: |-
   The config loader reads and checks an `answers` block: the model providers and their keys, the model prices, the conversation store, the bounds and `web_search`.
   It warns, and leaves the loop off, when the block names no provider, names no conversation store under `runtime: kubernetes`, or stands beside `dispatch_token_broker: true`.
   The loader also reads and checks `runtime.tmux.session_store` (`files` or `postgres`) and `runtime.tmux.session_dsn_file`.
-  Migrations 20261129042000 to 20261129042007 add the tables `answer_tool_calls`, `agent_conversations`, `answer_questions` and `answer_spend`, and add the kind `agent_message` to the outbox's kind check.
+  Migrations 20261129042000 to 20261129042008 add the tables `answer_tool_calls`, `agent_conversations`, `answer_questions` and `answer_spend`, and 20261129042008 adds the kind `agent_message` to the outbox's kind check.
+  A rollback below 20261129042008 runs the way back in its header first, which deletes each queued `agent_message` row and that version's row, so that the roll forward after a rollback past the run retros' 20261126164240 applies 20261129042008's kind list again after that migration's, which names no `agent_message`.
   Migration 20261129042006 adds `claims.cyber_policy_sessions`, the sessions of a claim whose content OpenAI refused under its cyber policy.
   On upgrade it fills the column from each claim's abandoned session where the release before left that session behind after such a refusal.
   New code that nothing calls yet: the Dispatch reply methods (`internal/dispatch/replies.go`), the agent registry writer (`internal/registrywrite`), the record of each agent's conversations and its mirror to the Envoy listener's agent registry (`internal/agenthistory`), `notify.Send`, and the tmux runtime's resume of an Oh My Pi session from a Postgres session table.

@@ -695,10 +695,10 @@ type Message struct {
 // too, so the listener hands the answer to the asker's own daemon (handOffToLegion) in place of
 // refusing it. The one place that hand-off could reach is the loop that sent it, as a message
 // from an agent, which the loop would otherwise answer; the answer carries the loop's
-// `<!-- legion-answer:<id> -->` marker, which the loop reads before any model call
-// (answerloop.Classify), so that hand-off is never answered and reaches the asking agent's
-// conversation instead. The marker is relied on rather than the field, because the answer must
-// reach the stopped asker and `"handoff": false` is exactly the refusal of that.
+// `<!-- legion-answer:<id> -->` marker, which the loop's classifier reads before any model call,
+// so that hand-off is never answered and reaches the asking agent's conversation instead. The
+// marker is relied on rather than the field, because the answer must reach the stopped asker and
+// `"handoff": false` is exactly the refusal of that.
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{

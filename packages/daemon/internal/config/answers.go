@@ -142,8 +142,8 @@ type ConversationStore struct {
 // and how many tokens each may write; how long one `gh` or `dispatch` call may run and how much of
 // its output, or of a web search's result, the model reads; how many gh and dispatch calls one
 // answer may make, counted per tool (at most GHCalls gh calls, and apart from them at most GHCalls
-// dispatch calls; a web search has a bound of its own, websearch.MaxSearches); how many questions
-// the project answers at once; and how many USD the project spends a UTC day.
+// dispatch calls; a web search has a bound of its own, which the loop's web search tool holds);
+// how many questions the project answers at once; and how many USD the project spends a UTC day.
 type AnswerBounds struct {
 	Answer        time.Duration
 	ModelCalls    int

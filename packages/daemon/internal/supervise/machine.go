@@ -224,9 +224,9 @@ type Claim struct {
 	// conversation stays in the daemon's history under the same token, and the answer loop can be
 	// asked to answer from it: a person's reply to an ask that session opened, or a role message
 	// sent before the new session registers. So the loop calls no model for a session this lists
-	// (SessionHeldForCyberPolicy, the daemon's answerGate). The claim store writes it as the union
-	// of the stored list and this one (internal/store's upsertClaim), so no write of an older copy
-	// of the claim drops a session.
+	// (SessionHeldForCyberPolicy). The claim store writes it as the union of the stored list and
+	// this one (internal/store's upsertClaim), so no write of an older copy of the claim drops a
+	// session.
 	CyberPolicySessions []string
 	// SessionRun is what the record says of the recorded session since it last finished a turn:
 	// how many of its launches ended in one of the three ways counted (SessionRun's doc), how the

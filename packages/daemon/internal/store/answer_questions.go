@@ -34,8 +34,8 @@ const (
 	// ForwardDelivered.
 	QuestionForwarded QuestionState = "forwarded"
 	// QuestionWoken is a question of an agent whose claim is released, given to that agent through
-	// the daemon's wake row (answerloop.Wakes) in place of a reply the loop does not post: nothing
-	// is posted and the controller is told nothing, and the woken agent answers it.
+	// the daemon's wake row (record.AgentMessage) in place of a reply the loop does not post:
+	// nothing is posted and the controller is told nothing, and the woken agent answers it.
 	QuestionWoken QuestionState = "woken"
 	// QuestionDropped is a question the loop ended with nothing posted.
 	QuestionDropped QuestionState = "dropped"
@@ -62,16 +62,16 @@ const (
 // HoldsDecision is set where the question is recorded and never changed: its hand-off carries a
 // person's decision on the agent's ask, and the agent's claim was released then, so the loop gave
 // the decision to nobody else and holds it for the agent's wake (Wake). The wake row then carries
-// the decision (answerloop.Wake.Decision), which goes to the architect or the controller if the
-// claim fails or retires before the row wakes it (internal/daemon's agentMessage).
+// the decision (record.AgentMessage's Decision), which goes to the architect or the controller if
+// the claim fails or retires before the row wakes it.
 //
 // DecisionRelayed is set with HoldsDecision and never changed either: whether sjawhar/legion#2163's
 // parked-decision relay carries the held decision itself, as the loop read it where it recorded
-// the question (answerloop.Decisions.Relayed), since that relay acts when the person decides. The
-// wake row carries it with the decision (record.AgentMessageDecision.Relayed), and a pass of the
-// decision, the row's or the loop's own for a claim held since (answerloop's passHeld), goes by it
-// rather than by the tree as it stands at the pass. A question recorded before the column existed
-// reads false, and its decision is passed on as the agent-decision notice.
+// the question (workflow.RelaysDecision), since that relay acts when the person decides. The wake
+// row carries it with the decision (record.AgentMessageDecision.Relayed), and a pass of the
+// decision, the row's or the loop's own for a claim held since, goes by it rather than by the tree
+// as it stands at the pass. A question recorded before the column existed reads false, and its
+// decision is passed on as the agent-decision notice.
 type AnswerQuestion struct {
 	ID               string
 	Project          string
@@ -220,7 +220,7 @@ func (s *Store) AnswerToolCalls(ctx context.Context, question string) ([]AnswerT
 }
 
 // AnswerToolCallArgsTx is every recorded tool call of each of questions, read through tx, by
-// question and in seq order, holding what a gh write is read from (ghtool.Writes) and nothing else:
+// question and in seq order, holding what the loop reads a gh write from and nothing else:
 // its question, seq, tool, arguments, owner and exit. Its result, the output the model read, which
 // runs to gh_output_chars, is not read, and neither is the rest of its row. A question with no
 // recorded call has none.

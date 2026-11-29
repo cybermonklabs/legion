@@ -66,7 +66,7 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 // The answer loop asks it of the ask's own issue — the issue the relay reads, which is not the
 // stopped agent's conversation issue when the agent opened its ask elsewhere — and passes on
 // exactly the decisions it answers false for, so a person's decision reaches one of the two and
-// never nobody (the daemon's routedDecisions).
+// never nobody.
 func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
 	root, err := treeRootOf(ctx, tx, store, key)
 	if err != nil || root == nil {

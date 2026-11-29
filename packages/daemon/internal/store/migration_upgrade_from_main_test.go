@@ -666,13 +666,13 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 // check (the run retros' list of 20261126164240, retro_bound and the three state kinds among its
 // thirty-seven), and a claim whose retry forgot the session OpenAI refused for cyber policy, which
 // the claim still names as its abandoned session under the sentence classifyProviderError gives
-// the refusal. The upgrade applies the eight migrations numbered above main's newest,
-// 20261129042000 through 20261129042007: 20261129042005 rewrites the kind check over the queued
-// rows, and 20261129042006 adds claims.cyber_policy_sessions and backfills it from the abandoned
-// session. After the upgrade every seeded row stands, the outbox takes an agent_message row, and
-// the claim records the refused session among its cyber-policy sessions.
+// the refusal. The upgrade applies the nine migrations numbered above main's newest,
+// 20261129042000 through 20261129042008: 20261129042006 adds claims.cyber_policy_sessions and
+// backfills it from the abandoned session, and 20261129042008 rewrites the kind check over the
+// queued rows. After the upgrade every seeded row stands, the outbox takes an agent_message row,
+// and the claim records the refused session among its cyber-policy sessions.
 //
-// The negative controls: 20261129042005's list without retro_bound, which main's daemon queues for
+// The negative controls: 20261129042008's list without retro_bound, which main's daemon queues for
 // a retro after a close nobody reported, fails the upgrade on the seeded retro_bound row (SQLSTATE
 // 23514); its list without agent_message refuses the row queued after the upgrade; and
 // 20261129042006 without its update leaves the claim with no cyber-policy session.
@@ -688,16 +688,11 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 		name:   "main at b46f26ad862d",
 		newest: claimLeftVersion,
 		seed: func(t *testing.T, store *Store) {
-			var check string
-			if err := store.pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
-				where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&check); err != nil {
-				t.Fatalf("read the kind check main's database stands on: %v", err)
-			}
-			for _, kind := range regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(check, -1) {
-				if err := queueRowOfKind(store, kind[1]); err != nil {
-					t.Fatalf("queue the %s row main's kind check admits: %v", kind[1], err)
+			seeded = admittedOutboxKinds(t, store)
+			for _, kind := range seeded {
+				if err := queueRowOfKind(store, kind); err != nil {
+					t.Fatalf("queue the %s row main's kind check admits: %v", kind, err)
 				}
-				seeded = append(seeded, kind[1])
 			}
 			if !slices.Contains(seeded, "retro_bound") {
 				t.Fatalf("main's kind check admits %v, want retro_bound among them: the check is not the run retros' list", seeded)

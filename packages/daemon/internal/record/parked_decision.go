@@ -75,7 +75,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // the one predicate that says a person's decision on an ask of that tree is the parked-decision
 // relay's to send to the project's controller (RelayParkedDecision answers RelaySent for it,
 // sjawhar/legion#2163's dispatchAskReply and dispatchAskClosed), and so the one the answer loop
-// reads to send no second notice of its own for the same decision (the daemon's routedDecisions).
+// reads to send no second notice of its own for the same decision.
 // A lingering root someone has moved back into the workflow is no parked tree, and the relay
 // sends nothing for it (RelayNotParked).
 func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
@@ -85,9 +85,9 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 // (workflow's dispatchAskClosed). An approval request's answer reaches the tree again as its
 // document's review, which the design gate relays; an ask of a kind this daemon does not know —
 // a legacy `action` ask (intake's askKind), or an event naming none — is relayed by nothing, so
-// the answer loop passes that decision on itself, to the tree's architect or to the controller
-// (the daemon's routedDecisions). A reply on an ask's thread is relayed whatever the ask's kind
-// (workflow's dispatchAskReply), so no reply asks this.
+// the answer loop passes that decision on itself, to the tree's architect or to the controller.
+// A reply on an ask's thread is relayed whatever the ask's kind (workflow's dispatchAskReply), so
+// no reply asks this.
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
@@ -127,7 +127,7 @@ func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 // Every write is in the caller's transaction, which the caller keys so that a replay writes none of
 // them again. What it makes of a decision before any write is RelayDecisionOutcome, which is the
 // rule itself: a reader that must know whether the relay carries a decision asks that and writes
-// nothing (workflow.RelaysDecision, the answer loop's routedDecisions).
+// nothing (workflow.RelaysDecision).
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
 	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
 	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
@@ -161,7 +161,7 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 // outcomes that carry the decision somewhere — kept for the root's next architect start, and
 // kept and relayed to the controller — so they are what a reader asks for: the answer loop passes
 // a decision on itself exactly when this answers neither, and so no decision reaches nobody and
-// none reaches the controller twice (the daemon's routedDecisions, workflow.RelaysDecision).
+// none reaches the controller twice (workflow.RelaysDecision).
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
 	steps []DesignStep) (RelayOutcome, error) {
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)

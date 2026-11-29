@@ -12,11 +12,11 @@ const releasedAgentMessagesVersion = 20261129042005
 
 // 20261129042005 gives the answer loop what it holds for an agent whose claim the daemon
 // released: answer_questions.wake, false on a question recorded before it and kept as the loop
-// writes it after, the state woken beside every state before it, and the outbox kind
-// agent_message beside every kind the check named before. A state and a kind the daemon does not
-// write are still refused. The negative controls are the woken question and the agent_message row
-// written before the migration, which the two checks refuse. The rows before it are written with
-// SQL that names the columns of the schema the migration finds, as the release before writes them.
+// writes it after, and the state woken beside every state before it. A state the daemon does not
+// write is still refused. The negative control is the woken question written before the
+// migration, which the state check refuses. The rows before it are written with SQL that names
+// the columns of the schema the migration finds, as the release before writes them. The outbox
+// kind agent_message is 20261129042008's (migration_20261129042008_test.go).
 func TestMigrationReleasedAgentMessages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -29,16 +29,8 @@ func TestMigrationReleasedAgentMessages(t *testing.T) {
 			id, string(testerToken), state, at(0))
 		return err
 	}
-	row := func(kind string) error {
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-209', '{}', 0, now(), '')`, kind)
-		return err
-	}
 	if err := question("q-woken-early", "woken"); err == nil || !strings.Contains(err.Error(), "answer_questions_state_check") {
 		t.Fatalf("a woken question recorded before the migration: %v; want the state check to refuse it", err)
-	}
-	if err := row("agent_message"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("an agent_message row queued before the migration: %v; want the kind check to refuse it", err)
 	}
 	if err := question("q-before", "received"); err != nil {
 		t.Fatalf("record the question of the release before: %v", err)
@@ -70,13 +62,5 @@ func TestMigrationReleasedAgentMessages(t *testing.T) {
 	}
 	if err := question("q-lost", "lost"); err == nil || !strings.Contains(err.Error(), "answer_questions_state_check") {
 		t.Errorf("a question in the state lost: %v; want the state check to refuse a state the loop does not write", err)
-	}
-	for _, kind := range []string{"notice", "controller_notice", "hook_prompt", "merge_forward", "design_changes", "agent_message"} {
-		if err := row(kind); err != nil {
-			t.Errorf("a %s row after the migration: %v; want it queued", kind, err)
-		}
-	}
-	if err := row("merge_queue_publish"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Errorf("a merge_queue_publish row after the migration: %v; want the kind check to refuse a kind this release does not write", err)
 	}
 }
