@@ -400,9 +400,9 @@ check "forged refs with a space and a newline: git ignores both" "$(is "$(printf
 echo
 echo "Case 10b: version releases the tag an earlier attempt pushed, else the bump since the newest tag"
 # The stub npm, first on PATH. It logs each call to $NPM_TEST_DIR/npm-calls as
-# one line, each argument in brackets, and answers as npm 10.9 did on
-# 2026-11-29: with --json, the version as a JSON string on stdout, or a failure
-# as a JSON object whose .error.code names it, with its log lines on stderr.
+# one line, each argument in brackets, and answers as npm does with --json: the
+# version as a JSON string on stdout, or a failure as a JSON object whose
+# .error.code names it, on stdout whatever its log lines on stderr show.
 # $NPM_TEST_FAIL picks the failure: 404 (a package npm does not have), 404-silent
 # (the same under loglevel=silent, no log line), 404-color (the same with colour
 # forced on stderr), network (a registry it cannot reach), and bare (no output).
@@ -533,6 +533,34 @@ check "no tag, npm unreachable: the error names npm's own code, then its output"
 NPM_TEST_FAIL=bare version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
 check "no tag, npm failing with no output: exits 1 printing nothing, saying npm gave no code" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh version: npm view @example/pkg failed with no error code in its JSON answer, not E404')" "1||true")"
+# Without jq on PATH nothing can read npm's JSON answer, so npm is never asked: the refusal names
+# the missing tool, never a bad answer from npm, whether npm would have given a version or E404.
+# $work/no-jq holds a link to each command on PATH but jq. The control runs that PATH with a link
+# to jq beside it and releases, so jq is the one command it lacks that this path runs.
+mkdir -p "$work/no-jq" "$work/jq-only"
+IFS=: read -ra path_dirs <<<"$PATH"
+for path_dir in "${path_dirs[@]}"; do
+  [[ $path_dir == /* ]] || continue
+  for path_tool in "$path_dir"/*; do
+    tool_name=${path_tool##*/}
+    if [ "$tool_name" != jq ] && [ -x "$path_tool" ] && [ ! -d "$path_tool" ] && [ ! -L "$work/no-jq/$tool_name" ]; then
+      ln -s "$path_tool" "$work/no-jq/$tool_name"
+    fi
+  done
+done
+ln -s "$(command -v jq)" "$work/jq-only/jq"
+check "no jq on PATH: the PATH under test finds git and no jq" \
+  "$(is "$(PATH="$work/no-jq" command -v git >/dev/null && echo git)|$(PATH="$work/no-jq" command -v jq || echo none)" "git|none")"
+NPM_TEST_VERSION=2.3.4 PATH="$work/no-jq:$work/jq-only" version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
+check "no jq on PATH, control: the same PATH with jq beside it bumps npm's version" \
+  "$(is "$rc|$out" "0|$(outputs 2.3.5 pkg-v2.3.5 false)")"
+for fail in '' 404; do
+  NPM_TEST_FAIL=$fail NPM_TEST_VERSION=2.3.4 PATH="$work/no-jq" version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
+  check "no tag, --first-npm, no jq on PATH (npm answering ${fail:-a version}): exits 1 printing nothing, naming jq" \
+    "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh version: jq is not on PATH, ')" "1||true")"
+  check "no tag, --first-npm, no jq on PATH (npm answering ${fail:-a version}): npm is never asked, nor its answer blamed" \
+    "$(is "$npm_calls|$(contains "$err" 'answered no version string')|$(contains "$err" 'no error code')" "|false|false")"
+done
 # @sjawhar/claude-envoy's own case, which release.yaml's claude_envoy_build runs: npm carries a
 # 0.0.0 placeholder of the package, so npm answers and the fallback above is never reached, and
 # no claude-envoy-v tag exists yet. The first release comes from the whole history of the paths,

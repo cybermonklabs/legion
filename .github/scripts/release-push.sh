@@ -22,7 +22,9 @@
 #            the npm package whose published version stands in for the tag,
 #            over the whole history: 0.0.0 when the error code of npm's JSON
 #            answer (`npm view --json`) is E404, that it has no such package,
-#            and an ::error:: when npm fails any other way. `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
+#            and an ::error:: when npm fails any other way, or when no jq is
+#            on PATH to read that answer, which npm is then not asked for.
+#            `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
 #            commit: a ::notice and a job-summary line) both give skip=true.
 #            --expect <X.Y.Z> is for a publish job checking what its build job
 #            handed it. When the tags now give another version, or nothing to
@@ -1074,7 +1076,11 @@ case "$command" in
         # since its loglevel and colour settings hide or change them. Any other
         # failure, or none it names, gave no version and is refused: read as
         # none, the release would number itself from 0.0.0 over a package npm
-        # may carry.
+        # may carry. jq reads that answer, so a missing jq is one refusal
+        # naming it, before npm is asked: read without it, a version npm gave
+        # would be refused as no version string, and E404 as no error code.
+        command -v jq >/dev/null ||
+          fail_error "jq is not on PATH, and this command reads npm's JSON answer with it, so npm was not asked for $first_npm's version"
         npm_out=$(mktemp)
         on_exit_remove "$npm_out"
         npm_err=$(mktemp)
