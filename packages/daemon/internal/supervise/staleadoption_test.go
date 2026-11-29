@@ -2,6 +2,8 @@ package supervise
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -73,7 +75,11 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // they were. A write of the commit and the new id that the store refuses ends the send
 // (leftEdits): the agent is prompted nothing, no outcome is recorded, one Error line names the
 // commit, and the machine carries the commit across the rebuild, writes it once the window ends,
-// and names it in the next prompt — even if that carried write is refused once more.
+// and names it in the next prompt — even if that carried write is refused once more. An adoption
+// that answers while a read of the claim's row is owed, after a refused claim write whose read
+// failed, touches neither the claim nor the store (rereadWait): it ends the send, one Error line
+// names the commit, and the machine carries the commit until the read lands, writes it once the
+// window after that read ends, and names it in the next prompt.
 func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
@@ -251,6 +257,76 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
 		h.observe(runtime.Alive)
 		if sent := h.wantPrompts(1)[0]; !namesTheEdits(sent.Message) {
+			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
+		}
+	})
+
+	t.Run("an adoption that answers while a read of the row is owed carries the commit until the read lands, and the next prompt names it", func(t *testing.T) {
+		h := adoptingHarness(t)
+		s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+		h.m.deps.Store = s
+		// The task's prompt is lost on the way, so the task waits unsent and its send's goroutine
+		// has ended (h.must waits for it): no send of the harness races the direct call below.
+		h.conn.FailPrompt(errBoom)
+		h.must(task)
+		h.wantPrompts(1)
+
+		// A claim write the store refuses, whose read of the row then fails: the read is owed.
+		h.store.fail("ReadClaim", brokenConnection())
+		s.refuseWhere(func(string, Claim) bool { return true })
+		mark := s.mark()
+		if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+			t.Fatalf("the turn start returned %v, want the store's refusal", err)
+		}
+		s.wantOneRefusalLast(t, mark, "")
+		s.refuseWhere(nil)
+		h.m.mu.Lock()
+		owed := h.m.rereadOwed
+		send := &sending{id: pendingID(h.m.claim.Pending), generation: h.m.claim.Generation}
+		h.m.mu.Unlock()
+		if owed == "" || send.id == "" {
+			t.Fatalf("control: the read owed is %q and the pending task %q; want a read owed over the queued task, or this row proves nothing", owed, send.id)
+		}
+
+		// The adoption of a send of the pending task answers the commit while the read is owed.
+		mark = s.mark()
+		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{staleEditsCommit})
+		if outcome != leftEditsEnded || prompt != "" || !reflect.DeepEqual(next, Delivery{}) {
+			t.Fatalf("leftEdits answered %+v, %q, outcome %d; want an empty delivery and prompt, and the send ended (%d)", next, prompt, outcome, leftEditsEnded)
+		}
+		h.m.mu.Lock()
+		recorded, carried := slices.Clone(h.m.claim.LeftEdits.Commits), slices.Clone(h.m.carriedEdits.commits)
+		h.m.mu.Unlock()
+		if len(recorded) != 0 {
+			t.Fatalf("memory's claim records %v while the read is owed, want no commit", recorded)
+		}
+		if stored := h.store.load(h.token).LeftEdits.Commits; len(stored) != 0 {
+			t.Fatalf("the store's row records %v while the read is owed, want no commit", stored)
+		}
+		if asked := s.since(mark); len(asked) != 0 {
+			t.Fatalf("leftEdits asked for the claim writes %v while the read is owed, want none", asked)
+		}
+		if !slices.Equal(carried, []string{staleEditsCommit}) {
+			t.Fatalf("the machine carries %v, want %s", carried, staleEditsCommit)
+		}
+		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 1 {
+			t.Fatalf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
+		}
+
+		h.store.fail("ReadClaim", nil)
+		h.advance(testProbe) // the read's retry lands, and its window holds the carried write
+		h.advance(testProbe) // the window ends, and the carried write lands
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the window after the read ends")
+		h.m.mu.Lock()
+		carried = slices.Clone(h.m.carriedEdits.commits)
+		h.m.mu.Unlock()
+		if len(carried) != 0 {
+			t.Fatalf("the machine still carries %v once the write holding it landed, want none", carried)
+		}
+		h.conn.FailPrompt(nil)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.observe(runtime.Alive) // the sweep's send
+		if sent := h.wantPrompts(2)[1]; !namesTheEdits(sent.Message) {
 			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
 		}
 	})
