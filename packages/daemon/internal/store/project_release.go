@@ -45,6 +45,31 @@ func projectReleaseRunning(ctx context.Context, tx pgx.Tx, project string) (bool
 	return running, nil
 }
 
+// refuseWhileProjectReleasing is ReleaseIdleIssue's refusal while project has a project release
+// no boot has ended (projectReleaseRunning), read in tx, ReleaseIdleIssue's transaction, after the
+// shared serializer that transaction takes first: errProjectReleaseRunning while one stands, the
+// read's error where the read failed, and nil otherwise.
+//
+// Neither rule's release starts while the project has a project release no boot has ended
+// (project_releases.ended_at null): the transaction refuses with errProjectReleaseRunning before
+// it reads the view or decides anything, since that release holds every pod of the project until
+// the daemon's next boot (dispatch://INFRA-3583 R7).
+func refuseWhileProjectReleasing(ctx context.Context, tx pgx.Tx, project string) error {
+	// A project release no boot has ended holds every pod of the project, and its own start
+	// takes this same serializer (StartProjectRelease), so the two commit in a line: a tick
+	// that read the daemon's mark before the release set it, and reached here after the
+	// release's take-over committed, finds the release's row and starts no idle release
+	// beside it. One that commits first is taken over by the release's own transaction.
+	running, err := projectReleaseRunning(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	if running {
+		return errProjectReleaseRunning
+	}
+	return nil
+}
+
 // ProjectRelease is one project release as its record holds it (project_releases): its id, the
 // project in the claim token's spelling (claims.project), when it started, the time it deletes
 // every pod still waiting (BoundAt), when it finished its acts and when a boot ended it, each zero

@@ -490,14 +490,18 @@ func commitSteps(role claim.Role, push string) (step1, made string) {
 // holds or could not be made (R7 of #5285, internal/daemon's keepPodForRound),
 // and each role works on in that pod; or the round was found open at the daemon's boot over drift
 // the pod's roles keep working under, and each role goes on in the pod it is in with the task the
-// round held (internal/daemon's endRoundOverDrainingDrift). A plugin
+// round held (internal/daemon's endRoundOverDrainingDrift); or the project release leaves the pod,
+// with its disk, for an operator and takes every claim of the pod out of its round, a claim of its
+// stop set there only after it asks an operator's hold of that claim, so the task the round held
+// goes to no role the release is stopping (internal/daemon's projectReleaser.hold). A plugin
 // round an earlier daemon left on the claim: no daemon on this release opens one, since the
 // stale-plugin lane relaunches a stale process rather than asking its worker anything
 // (refreshPlugin), and a claim found in one is taken out of it and left to that lane. A claim in
 // no round at all is decided nothing by this event.
 type PodUpdateEnded struct {
 	Claim claim.Token
-	// Round is the round this end is of, as the sweep read it from the claim. An end for any
+	// Round is the round this end is of, as the sweep read it from the claim, or the project
+	// release's leave of its pod (internal/daemon's projectReleaser.hold) did. An end for any
 	// other round decides nothing: the sweep posts from the claims it read at the start of a
 	// tick, and a round can be replaced by another (openPodUpdate) or ended by a registration at
 	// this daemon's contract (endCurrentPluginRound) before the post is handled, where ending
@@ -3901,10 +3905,19 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 // is launched here, whatever state the claim is in: a claim that failed while the round ran is
 // left failed for the workflow's retry to decide, and sendPending hands a claim with no agent
 // nothing (delivery.go). Leaving the round on it instead would outlive the pod the round was
-// opened over, and the sweep reads the round of every claim. The one round that ends with its pod
-// still there is one found open at the daemon's boot over drift the pod's roles keep working under
-// (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task the
-// round held back is sent to it here.
+// opened over, and the sweep reads the round of every claim. Three kinds of round end with their
+// pod still there:
+//
+//   - One found open at the daemon's boot over drift the pod's roles keep working under
+//     (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task
+//     the round held back is sent to it here.
+//   - One whose read of its pod's workspace found work that no branch or tag on origin holds, or
+//     could not be made (internal/daemon's keepPodForRound): the round keeps the pod, each role
+//     works on in it, and the task the round held back is sent to it here.
+//   - The round of each claim of a pod the project release leaves, with its disk, for an operator
+//     (internal/daemon's projectReleaser.hold): the release asks an operator's hold of each claim
+//     of its stop set there before it ends that claim's round, so the task the round held back
+//     goes to no role the release is stopping.
 //
 // A plugin round is the other round this can find, and it leaves the claim the same way. No
 // daemon on this release opens one — the stale-plugin lane replaces a stale process and asks its
@@ -3933,12 +3946,14 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 // nothing read goes with the mark a restart armed for it (dropUpdateTask), every field the round
 // wrote goes (clearUpdate), the claim is written, and the task the round was holding back is
 // sent. It is the whole of every round's end: a pod's round, whose pod is gone by the time that
-// end is posted, or which was found open at the boot over drift its pod keeps working under
-// (endPodUpdate), and a plugin round, which no daemon on this release opens and
-// which ends wherever an earlier daemon's is found — at a registration that speaks this daemon's
-// contract (endCurrentPluginRound), or at the end the sweep posts. They differ only in what they
-// log. sendPending hands nothing to a claim that is not ready or idle, so a failed or suspended
-// claim is sent nothing by it.
+// end is posted, or which ends with its pod still there (endPodUpdate) — one that kept its pod for
+// the work on its disk (internal/daemon's keepPodForRound), one found open at the boot over drift
+// its pod keeps working under, or one on a claim of a pod the project release leaves with its disk
+// (internal/daemon's projectReleaser.hold) — and a plugin round, which no daemon on this release
+// opens and which ends wherever an earlier daemon's is found: at a registration that speaks this
+// daemon's contract (endCurrentPluginRound), at the end the sweep posts, or at the project
+// release's leave of its pod. They differ only in what they log. sendPending hands nothing to a
+// claim that is not ready or idle, so a failed or suspended claim is sent nothing by it.
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {
 		return err
