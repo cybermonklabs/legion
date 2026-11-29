@@ -111,11 +111,12 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
   let promptOwed = false;
   /** The run going now is a prompt's, up to the end that prompt's result reports. */
   let prompted = false;
-  /** The claim's runs, matched start to end, which tells a republished end (`./turn-end`). */
+  /** The claim's runs' ends, which tell an end the host publishes again (`./turn-end`). */
   const runEnds = createRunEnds();
-  /** Whether the last end this reporter read sent a report (one the host goes on from, refused,
-   * sends none). */
-  let previousEndReported = false;
+  /** Whether the run whose end came last has its outcome reported (sent, or under way): the host's
+   * republish of that end then sends none. A refused end the host goes on from reports nothing, so
+   * its republish reports the run. */
+  let lastRunReported = false;
   /** Whether the host classes `message`, the last of a refused turn, as OpenAI's cyber-policy
    * refusal. A host that cannot answer — its module unread, a pin without the classifier — classes
    * it as none: the turn is still reported, with no code, and the pane says why. */
@@ -149,13 +150,13 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
     report: async (sessionID, event) => {
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
-      const { republished } = runEnds.ended(event);
+      const republished = runEnds.ended(event);
       const goesOn = turnGoesOn(event);
       const unprompted = !prompted;
       // Even a skipped terminal end closes the prompt. The next run belongs to no prompt
       // unless another one arrived.
       if (!goesOn) prompted = false;
-      if (republished && previousEndReported) {
+      if (republished && lastRunReported) {
         deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
         return;
       }
@@ -167,8 +168,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       // (dispatch://INFRA-4508). An end that waits only on a background job's result has settled,
       // so it is reported; so is an answered end the host goes on from, which ends the run of
       // refusals before it.
-      previousEndReported = refusal === undefined || !goesOn;
-      if (!previousEndReported) return;
+      lastRunReported = refusal === undefined || !goesOn;
+      if (!lastRunReported) return;
       // Taken before the first await, so two turns can never take the same number nor take them
       // out of the order they ended in. A generation this producer has not counted within starts
       // the count again, as a fresh launch's does.

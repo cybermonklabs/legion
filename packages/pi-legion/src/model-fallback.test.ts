@@ -580,6 +580,37 @@ describe("a refusal the host did not walk", () => {
     expect(pane.setModelCalls).toEqual([SONNET]);
   });
 
+  // The host can abort the first run for manual compaction without publishing its end.
+  test("a republished async-wait refusal steps down once after a run with no end", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+    pane.runner.runStarted();
+
+    await pane.runner.turnSettled(
+      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect(pane.setModelCalls).toEqual([SONNET]);
+
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
+
+  // A scheduled retry that drops before it starts leaves the original refusal as the terminal end.
+  test("a refusal whose scheduled retry drops steps down only at the terminal end", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.runner.runStarted();
+
+    await pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
+
   // A job's result that wakes the session starts a run of its own, whose refusal is a new one.
   test("a refusal in a new run after an async wait can step down again", async () => {
     const pane = fixture();

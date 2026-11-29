@@ -20,35 +20,35 @@ export function turnGoesOn(event: AgentEndEvent): boolean {
 }
 
 /**
- * Match ends to starts for one pane. Oh My Pi can start an empty-stop retry before it publishes
- * the retried run's end (`session/agent-session.ts:6420-6422,7212-7229` at
- * v18.18.6-sami.20261128-225428). Count every start whose end has not arrived yet.
+ * Tells the host's republished `agent_end` from a run's own end, for one pane. The host saves for
+ * a second publication only an end it goes on from (`willContinue`, `awaitingAsyncWork` among
+ * them, `session/agent-session.ts:7253-7257, 7272-7284` at the pinned tag), and it publishes the
+ * saved end with a copy of its array that holds the same message objects (`:7218, 7282, 7321`).
+ * Every run appends a message of its own, so a run's own end carries a new last message. An end
+ * is thus a republication when the end before it set `willContinue` and both carry the same last
+ * message object, unless a run started between them: the host drops its saved end when a run
+ * starts (`:5756-5761`).
  *
- * An end republishes the previous one only if:
- * - No run is open. A new run clears the deferred end (`:5756-5761`).
- * - The previous end set `willContinue`. Only that path saves an end for republication,
- *   including when it sets `awaitingAsyncWork` (`:7253-7257,7272-7284`).
- * - Both ends have the same last message object. The host copies only the array, not its
- *   messages (`:7218,7282,7321`). A new last message identifies a new run even if its start
- *   has not arrived yet.
+ * It counts no starts against ends, because the two need not pair. A retry's start can reach the
+ * pane before the end it retries (`:6420-6422, 7212-7229`), and a manual compaction of a running
+ * run takes the session off the agent's events before it aborts that run, so that run's end never
+ * comes (`session/session-maintenance.ts:1442-1444`).
  */
 export function createRunEnds() {
-  let open = 0;
-  let previousContinued = false;
-  let previousLast: AgentEndMessage | undefined;
+  /** The last message of the newest end the host went on from, while no run started after it. */
+  let continuingLast: AgentEndMessage | undefined;
 
   return {
+    /** `agent_start`: no end after it republishes one before it. */
     started(): void {
-      open += 1;
+      continuingLast = undefined;
     },
-    ended(event: AgentEndEvent): { republished: boolean; runUnderWay: boolean } {
+    /** `agent_end`: whether this end is the host's republication of the end before it. */
+    ended(event: AgentEndEvent): boolean {
       const last = event.messages?.at(-1);
-      const republished =
-        open === 0 && previousContinued && last !== undefined && last === previousLast;
-      if (open > 0) open -= 1;
-      previousContinued = event.willContinue === true;
-      previousLast = last;
-      return { republished, runUnderWay: open > 0 };
+      const republished = last !== undefined && last === continuingLast;
+      continuingLast = event.willContinue === true ? last : undefined;
+      return republished;
     },
   };
 }

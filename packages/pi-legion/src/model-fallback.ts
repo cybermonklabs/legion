@@ -104,15 +104,17 @@ export interface ModelFallback {
   /** The host's `retry_fallback_applied`: the host walked the chain itself, and its own reason
    * says whether a content filter is what it walked for. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
-  /** The host's `agent_start` of one of this pane's own runs, counted even if the previous run's
-   * end has not reached the pane yet. */
+  /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
+   * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
   readonly runStarted: () => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
    * content filter, or with some other failure. That is every end but one the host goes on from
    * itself; an end that waits only on a background job's result has settled. An end the pinned
-   * host publishes again (`createRunEnds` in `./turn-end`) is not read: reading it would step the
-   * session down a second time for the same refusal. It makes no return: a return the timer found
-   * the pane too busy for is made at the timer's first firing on an idle pane (`maybeRestore`). */
+   * host publishes again (`createRunEnds`) is not read when the end it repeats was read: that
+   * would step the session down a second time for the same refusal. It is read when the end it
+   * repeats went on, as when the host drops the retry it had scheduled for a refusal: it is then
+   * the run's first settled end. It makes no return: a return the timer found the pane too busy for
+   * is made at the timer's first firing on an idle pane (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -333,8 +335,11 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * wrote, and whether the event said what it walked for. An event that named a reason has
    * already answered the refusal it walked, so a filter that settles after it is another one. */
   let appliedThisTurn: { readonly entryId: string; readonly reasoned: boolean } | undefined;
-  /** The pane's runs, matched start to end, which tells a republished end (`./turn-end`). */
+  /** The pane's runs' ends, which tell an end the host publishes again (`./turn-end`). */
   const runEnds = createRunEnds();
+  /** Whether the last end read was a settled one, which this runner read; the host's republish
+   * of that end is then not read again. */
+  let lastEndSettled = false;
 
   /** Keeps the state and persists it, and only when the step changed it: every unchanged step of
    * the machine answers the state it was given. */
@@ -848,7 +853,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     },
     runStarted: runEnds.started,
     turnSettled: async (event, ctx) => {
-      if (runEnds.ended(event).republished) return;
+      if (runEnds.ended(event) && lastEndSettled) return;
+      lastEndSettled = !turnGoesOn(event);
       try {
         await settled(event, ctx);
       } catch (error) {

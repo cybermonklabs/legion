@@ -318,23 +318,19 @@ test("a new run reports after an async wait, but its republished end does not", 
   expect(posted).toHaveLength(2);
 });
 
-// A start can also reach the plugin after its run's end; that end is still the run's own, told
-// from a republish by its new last message object (`createRunEnds`).
-test("a run whose start reaches the plugin after its own end still reports that end", async () => {
+// Manual compaction can abort a run without publishing its end. That missing end must not
+// make the next run's terminal republication count as a second outcome.
+test("a republished async-wait end posts once after a run with no end", async () => {
   const { report, runStarted, posted } = rig();
+  const messages = [{ role: "assistant", stopReason: "error" }];
   runStarted(SESSION);
-  await report(SESSION, {
-    willContinue: true,
-    messages: [{ role: "assistant", stopReason: "stop" }],
-  });
+  runStarted(SESSION);
 
-  // The retry's last message has the same fields but is a new object.
-  await report(SESSION, { messages: [{ role: "assistant", stopReason: "stop" }] });
-  runStarted(SESSION);
-  expect(posted.map((body) => [body.sequence, body.outcome, body.unprompted])).toEqual([
-    [1, "clean", true],
-    [2, "clean", true],
-  ]);
+  await report(SESSION, { messages, willContinue: true, awaitingAsyncWork: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
 });
 
 // The host can start a continuation's run before it publishes the end that run continues: its retry

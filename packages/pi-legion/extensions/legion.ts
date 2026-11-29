@@ -884,11 +884,9 @@ export default function legionExtension(pi: PiApi): void {
     // it sends its first turn and claims its role after it (`src/controller-session.ts`), and
     // this signal reaches a claim session that booted nothing there.
     if (!subagentEvent(context)) claimSession.firstTurnStarted();
-    // Count starts for the same claimed sessions whose ends the model fallback and ladder read.
-    if (await modelFallbackSession(context)) {
-      modelFallback.runStarted();
-      cyberPolicyLadder.runStarted();
-    }
+    // A run of a session whose ends the model fallback reads: no end after this start is the
+    // host's republish of an end before it (`src/turn-end.ts`).
+    if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that

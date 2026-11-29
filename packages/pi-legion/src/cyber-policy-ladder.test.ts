@@ -276,16 +276,16 @@ describe("one pass of the ladder", () => {
     await pane.stop(plain);
     pane.waits.length = 0;
     pane.calls.length = 0;
-    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true });
+    const yielded = refused();
+    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true, messages: [yielded] });
 
-    const result = await pane.stop(plain);
+    const result = await pane.stop(yielded);
     expect({ result, waits: pane.waits, calls: pane.calls }).toEqual({
       result: undefined,
       waits: [],
       calls: [],
     });
 
-    pane.ladder.runStarted();
     expect(await pane.stop(plain)).toEqual({
       continue: true,
       additionalContext: CYBER_POLICY_CONTINUE,
@@ -294,15 +294,14 @@ describe("one pass of the ladder", () => {
     expect(pane.calls).toEqual(["outside false"]);
   });
 
-  // A job's result can start the next run before the yielded end of the run before it reaches the
-  // plugin; the next pass is that new run's own, not the deferred one, so it climbs.
-  test("a run that starts before the previous run's yielded end can climb", async () => {
+  // A job's result starts a run with a new reply. Identical refusal text does not make its
+  // stop pass the deferred pass of the yielded run.
+  test("a new reply after a yielded refusal can climb even with identical text", async () => {
     const pane = rig();
-    pane.ladder.runStarted();
-    pane.ladder.runStarted();
-    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true });
+    const yielded = refused();
+    pane.ladder.runEnded({ willContinue: true, awaitingAsyncWork: true, messages: [yielded] });
 
-    expect(await pane.stop(refused())).toEqual({
+    expect(await pane.stop({ ...yielded })).toEqual({
       continue: true,
       additionalContext: CYBER_POLICY_CONTINUE,
     });
