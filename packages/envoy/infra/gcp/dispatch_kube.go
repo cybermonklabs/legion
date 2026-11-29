@@ -643,6 +643,23 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return err
 	}
 
+	// The merge window's conflict worker, only with mergeWindowImage: one pod of its own
+	// (dispatchMergeWindowPod), its Service, and a policy that admits the app's pods alone, since
+	// the worker's API has no authentication of its own. It holds no Dispatch secret: each request
+	// carries the fetch token it needs.
+	if args.MergeWindowImage != "" {
+		mergeWindowName := dispatchMergeWindowName(s)
+		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+	}
+
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
 	// (newDispatchTailscaleService), the Secret holding the key its pods join the tailnet with, the
 	// children newDispatchFrontDoor builds and renders its pod from (its TLS Secret, its Serve
@@ -782,6 +799,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// front door take neither.
 	appEnv := corev1.EnvVarArray{
 		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+	}
+	// The merge window's worker, where the component runs one (mergeWindowImage).
+	if args.MergeWindowImage != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)

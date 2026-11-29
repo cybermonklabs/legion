@@ -103,9 +103,10 @@ stamp back from the binary and fails without it.
 
 The docker job runs one leg per platform, each on a runner of that architecture, so no build runs
 under emulation (Docker's "Distribute build across multiple runners"). Each leg builds and
-smoke-tests its own platform, pushes it by digest with no tag, and hands the digest over as an
-artifact; image_index joins the two into the `envoy:<sha>` index. A matrix job's outputs keep only
-the last leg's value, so the digests travel as artifacts instead.
+smoke-tests Envoy, then pushes Envoy and the merge window worker (docker/merge-window.Dockerfile)
+by digest without tags. Separate digest artifacts let image_index join each pair into its own
+index, `envoy:<sha>` and `envoy-merge-window:<sha>`. The worker builds on the same builder.
+A matrix job's outputs keep only the last leg's value, so digests travel as artifacts instead.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -139,9 +140,9 @@ a build budget.
 
 ## What mode=min provenance attaches, and what the two env settings drop
 
-The docker job's publish step (`id: build`) sets `provenance: mode=min`, which attaches a BuildKit
-SLSA provenance attestation to each leg's per-platform push, and image_index's index carries both
-legs' attestation manifests. The deployment's post-apply verification reads it
+The docker job's two publish steps (`id: build` and `id: merge-window-build`) set
+`provenance: mode=min`, which attaches a BuildKit SLSA provenance attestation to each platform
+push. Each image index carries its own legs' attestation manifests. The deployment's verification reads it
 (buildDefinition.externalParameters.request.root.request.args["vcs:revision"]) to map the pinned
 digest back to the legion commit it was built from; provenance: false attached none. The builder's
 provenance-add-gha=false, not this "min" level by itself, is what keeps this predicate free of the
@@ -170,8 +171,9 @@ image_index or of one failed leg still finds both legs' digests; the files are e
 
 ## What image_index does, and why it checks each digest
 
-image_index joins the docker legs' per-platform images into the `envoy:<sha>` index with
-`docker buildx imagetools create`, and hands the index's digest to attest and release_publish. This
+image_index joins the docker legs' per-platform images into the `envoy:<sha>` index, and their
+merge-window images into the `envoy-merge-window:<sha>` index, with `docker buildx imagetools
+create`, and hands both indexes' digests to attest and the Envoy one to release_publish. This
 is the third kind of job in this workflow: it holds packages: write and runs no dependency code,
 like neither a build job nor a credentialed one, but its inputs come from jobs that ran dependency
 code. So each digest the legs hand over is checked to be 64 lower-case hex characters before it
@@ -181,7 +183,7 @@ dependency code it ends in no tripwire.
 
 ## What the image attestation proves, and why attest stays in this file
 
-The attest job makes a GitHub artifact attestation of the index image_index wrote, stored with
+The attest job makes a GitHub artifact attestation of each index image_index wrote, stored with
 GitHub. The `envoy:<sha>` tag alone cannot say which run published an image: a workflow_dispatch
 from any branch pushes one too. The attestation's Sigstore certificate carries this workflow file's
 identity, ref and commit from the run's OIDC token, which no workflow edit can change, so a consumer
@@ -193,7 +195,8 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-and adds `--source-digest <the commit its tag names>` to pin the commit as well. The certificate
+and adds `--source-digest <the commit its tag names>` to pin the commit as well; the worker image
+verifies the same way at `ghcr.io/cybermonklabs/legion/envoy-merge-window`. The certificate
 names the workflow whose job signed, so the attest job stays in this file: moved into a called
 workflow, it would name that file and every consumer's check would refuse it. The subject is the
 image index's digest, the one image_index writes with `imagetools create` and a deployment pins; a

@@ -101,7 +101,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one released image, holding the listener, Dispatch, the broker and `agent-secrets`
+- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -146,6 +146,39 @@ skip, except where `CI` is set, where they fail.
 `cmd/spec-check` tests run the repository's `.github/scripts/go-test-reads.sh`, which imports
 PyYAML, so `go test ./cmd/spec-check` needs `python3` with PyYAML (`pip install pyyaml`, or
 the `python3-yaml` package). Without it those tests fail.
+
+## Merge window conflict worker
+
+`cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
+questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
+the layer below it in a stack, adds a conflict to another pull request's head, by the method of
+`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+whether a head's new commits only merge the base in; `GET /livez` answers while it serves. A
+request carries at most 64 questions, and an answer is `clean`, `conflict` (with the files git
+names), `change_conflicts_base` or `error`. The worker keeps up to 200,000 verdicts in memory,
+keyed by `MethodVersion` and the commits, and keeps no `error`: the next request asks git again.
+
+It keeps one bare, blobless clone per repository and fetches only the commits it lacks, then
+merges with `git merge-tree` and checks out no tree. Every git it runs ignores the system and
+global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree
+names can run. After every 256 comparisons it repacks a clone's fetched objects into one pack
+and deletes the loose objects its merges wrote. The method needs git 2.43 or later.
+
+Each request carries the token the fetch uses, and git gets it only through its environment,
+lazy blob reads included: no argument, configuration file or answer holds it. The worker has
+no authentication of its own, so its deployment admits Dispatch's pods alone.
+
+| Setting | Default |
+| --- | --- |
+| `MERGE_WINDOW_LISTEN` | `:8780` |
+| `MERGE_WINDOW_GIT_DIR` | `/var/lib/merge-window` |
+| `MERGE_WINDOW_ORIGIN` | `https://github.com` |
+| `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the CPU count |
+
+The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
+`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
+app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 
 ## The edge listener
 

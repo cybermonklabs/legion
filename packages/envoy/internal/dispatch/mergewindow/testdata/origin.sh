@@ -179,6 +179,6 @@ for sha in "$p11" "$p12" "$p13" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40"
   git_fixture -C "$fixture" push -q "$origin" "$sha:refs/fixture/$sha"
 done
 git_fixture -C "$fixture" push -q "$origin" "$q11:refs/heads/gh-readonly-queue/main/pr-11-$main"
-for name in root main p11 p12 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60 x_one m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep; do
+for name in root main p11 p12 p13 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60 x_one m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep m_unapproved m_queue g20 q11 g21 g22 g30 g31 g_dep; do
   printf "%s %s\n" "$name" "${!name}"
 done
