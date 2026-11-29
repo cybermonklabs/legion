@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -112,9 +113,9 @@ func (m *Machine) oweWrite(method string, err error) {
 // still fails, and its event is still dropped; what the mark adds is that the write itself is not
 // lost with it. A failure the rule does not owe marks no owed write: the server answered and
 // refused the statement, and the daemon does not make it again on its own. Memory still holds the
-// decision, and the row does not, so the claim is marked refusedWrite: the next request a person or
-// the controller asks of the claim makes the write once (remakeRefused), and any claim write that
-// lands before that clears the mark (settleOwedWrite).
+// decision, and the row does not, so the claim is marked refusedWrite: the next request the
+// operator or the controller asks of the claim makes the write once (remakeRefused), and any claim
+// write that lands before that clears the mark (settleOwedWrite).
 func (m *Machine) owes(method string, err error) error {
 	switch {
 	case err == nil:
@@ -130,10 +131,37 @@ func (m *Machine) owes(method string, err error) error {
 // asked again has made (remakeRefused), at Info: the row holds what memory holds again.
 const refusedWriteRemadeLine = "supervise: a claim write the server refused was made for a request asked again"
 
+// askedByAHolder names ev when it is a request a person or the controller asked of the claim: a
+// stop, a suspension, a resume, an asked retry or a forget of its session whose source holds
+// (SuspendSource.Holds: the operator or the controller), or the operator's close. Every other
+// event is the daemon's own (an outbox delivery, start or retry, a rule's resume, a launch, the
+// workflow's close) or the agent's (a registration, a ready, a turn's outcome, an exit), and
+// answers false.
+func askedByAHolder(ev Event) (string, bool) {
+	switch r := ev.(type) {
+	case RequestStop:
+		return "stop", r.By.Holds()
+	case RequestSuspend:
+		return "suspend", r.By.Holds()
+	case RequestResume:
+		return "resume", r.By.Holds()
+	case RequestAskedRetry:
+		return "retry", r.By.Holds()
+	case RequestForgetSession:
+		return "forget-session", r.By.Holds()
+	case RequestOperatorClose:
+		return "close", true
+	}
+	return "", false
+}
+
 // remakeRefused makes, once, the claim write a decision left refused by the server (owes,
-// refusedWrite), when ev is a request — a person's or the controller's — and no write is owed. It
-// runs at the head of the decision, before the repair (Handle), so a repair the server refuses
-// again in this decision is made at the next request rather than a second time in this one.
+// refusedWrite), when ev is a request the operator or the controller asked (askedByAHolder) and
+// no write is owed. It runs at the head of the decision, before the repair (Handle), so a repair
+// the server refuses again in this decision is made at the next such request rather than a second
+// time in this one. The daemon's own events and the agent's never make it: writeOwed's rule makes
+// no judged write again on the daemon's own, and an outbox delivery or a launch is not someone
+// asking for the decision again.
 //
 // It exists for the ends: a stop or a suspension whose write the server refused leaves memory
 // retired or suspended and the row as it was, and the end's own row answers the same request asked
@@ -141,22 +169,24 @@ const refusedWriteRemadeLine = "supervise: a claim write the server refused was 
 // writes a retired claim, so the row kept the claim idle for good: the role-holder publication it
 // queues never ran, Dispatch kept listing the ended session, and a restart read the stopped claim
 // back from that row (v-holders-published of dispatch://INFRA-3994, run with real role sessions).
-// A request asked again is someone asking for the decision a second time, so making its write once
-// for that request is not the daemon repeating a judged statement on its own, which writeOwed's
-// rule forbids. A write that is refused again keeps the mark for the next request.
-func (m *Machine) remakeRefused(ctx context.Context, ev Event) {
+//
+// A remake the store refuses again fails the request with that refusal, and the request's own row
+// does not run: answering the request from memory would tell its asker the end was made while the
+// row still holds the claim as it was. The mark stays for the next such request.
+func (m *Machine) remakeRefused(ctx context.Context, ev Event) error {
 	if !m.refusedWrite || m.owedWrite != nil {
-		return
+		return nil
 	}
-	name, asked := requestName(ev)
+	name, asked := askedByAHolder(ev)
 	if !asked {
-		return
+		return nil
 	}
 	if err := m.owes("PutClaim", m.putClaim(ctx)); err != nil {
-		m.log.Warn("supervise: a claim write the server refused, made for a request asked again, was not taken", "request", name, "error", err)
-		return
+		m.log.Warn("supervise: a claim write the server refused, made for a request asked again, was not taken; the request fails", "request", name, "error", err)
+		return fmt.Errorf("%s %s: the claim write this claim's last decision left refused was refused again: %w", name, m.claim.Token, err)
 	}
 	m.log.Info(refusedWriteRemadeLine, "request", name, "state", m.claim.State)
+	return nil
 }
 
 // oweDurableState keeps the report a decision owed when its own write was left owed, made once
