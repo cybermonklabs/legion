@@ -80,7 +80,7 @@ func TestAShutdownThatLeavesOwedSettlementsRunsNoneAndKeepsTheirRows(t *testing.
 					defer close(done)
 					shutdownErr = service.Shutdown(ctx)
 				}()
-				t.Cleanup(func() { testwait.Receive(t, "Shutdown to return before cleanup", done) })
+				testcleanup.Add(t, func() { testwait.Receive(t, "Shutdown to return before cleanup", done) })
 				testwait.Until(t, "Shutdown to wait for the held append", func() (int, bool) {
 					select {
 					case <-done:
