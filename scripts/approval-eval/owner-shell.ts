@@ -80,15 +80,16 @@ export async function shellReads(
     }
     if (["bash", "sh"].includes(name) && tokens.includes("-c"))
       violations.push(...(await shellReads(tokens[tokens.indexOf("-c") + 1] ?? "", cwd, within)));
-    let redirected = false;
+    let redirected: ">" | "<" | null = null;
     for (const token of tokens) {
       if (token === ">" || token === "<") {
-        redirected = true;
+        redirected = token;
         continue;
       }
       if (redirected) {
-        if (!(await within(token, cwd))) violations.push(token);
-        redirected = false;
+        if (!(redirected === ">" && token === "/dev/null") && !(await within(token, cwd)))
+          violations.push(token);
+        redirected = null;
         continue;
       }
       if (["echo", "printf"].includes(name)) continue;

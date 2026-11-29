@@ -101,6 +101,7 @@ Structured startup, judgement and stop ledger rows are required from the current
 `--homes-root <directory>` places homes outside the experiment's input/result tree; it defaults to `.owner-arms` two directories above `--out`.
 For an experiment rooted at `$R`, use a separate sibling such as `--homes-root "$R/../agent-homes"`.
 Each attempt's full tool-call stream is saved and inspected for out-of-packet reads.
+Only shell output redirections to exactly `/dev/null` are exempt from the path audit, including standard-error output. Input redirections, file reads, other device paths and real outside reads remain audited.
 This is an audited offline replay, not an operating-system security sandbox.
 
 Approvals use the verdict alone for both agreement and vote grouping, just as always-approve does.
@@ -215,6 +216,7 @@ An identical command reuses valid answers without another model call.
 Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
 Two out-of-packet-access attempts stop that judgement early.
 Resuming an exhausted fault continues its attempt numbering; a completed valid judgement is not re-asked.
+Before making a replacement call, the runner re-audits the latest saved access-fault attempt. If its transcript now passes and its served model, response, request-specific checks and required ledger are valid, it records a reusable answer without another model call. Original attempt records remain unchanged.
 A started call without saved output is unknown and must be recovered before resuming.
 Different repetitions have distinct cache keys and homes.
 

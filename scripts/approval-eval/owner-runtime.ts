@@ -376,9 +376,41 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           await unlink(answerPath);
         }
         await mkdir(cache, { recursive: true });
-        const attempts = (await readdir(cache)).filter((name) =>
-          /^attempt-\d+\.json$/.test(name)
-        ).length;
+        const attempts = (await readdir(cache)).reduce(
+          (latest, name) => Math.max(latest, Number(/^attempt-(\d+)\.json$/.exec(name)?.[1] ?? 0)),
+          0
+        );
+        // Re-audit the last recorded access fault before paying to replace an otherwise valid answer.
+        if (attempts > 0) {
+          const saved = Result.parse(
+            await Bun.file(join(cache, `attempt-${attempts}.json`)).json()
+          );
+          const transcript = Bun.file(join(cache, `attempt-${attempts}.jsonl`));
+          if (
+            saved.failure?.startsWith("Out-of-packet access:") &&
+            !(await Bun.file(join(cache, "started.json")).exists()) &&
+            (await transcript.exists()) &&
+            servedModelFault(options.model, saved.model, false) === null &&
+            (await outsideReads(await transcript.text(), request.directory, request.home))
+              .length === 0
+          ) {
+            const restored = { ...saved, failure: null };
+            const ledger = Bun.file(join(request.directory, "ledger.jsonl"));
+            if (
+              (arm !== "skill" || ((await ledger.exists()) && validLedger(await ledger.text()))) &&
+              (format === "comparison"
+                ? proxyVerdict(restored.text) !== null
+                : validProxyAnswer(restored, format === "c8")) &&
+              (!accept || accept(restored))
+            ) {
+              await Bun.write(
+                answerPath,
+                JSON.stringify({ ...restored, revalidatedFromAttempt: attempts }, null, 2)
+              );
+              return restored;
+            }
+          }
+        }
         let privacyFaults = 0;
         for (let index = 1; index <= 3; index++) {
           const attempt = attempts + index,
