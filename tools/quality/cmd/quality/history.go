@@ -33,7 +33,7 @@ func newRuns(stdout io.Writer) *cobra.Command {
 		Short: "Read the newest quality report of each pull request since a day, and print each tool's counts",
 		Long: "runs lists the quality-report artifacts of the repository since --since, fetches each one its store under the cache " +
 			"lacks (and never again), keeps the newest run of each pull request, and prints, for each tool, the pull requests whose " +
-			"run selected it, the FAILED and skipped runs, the sums of new and fixed findings, and the median and largest time. It " +
+			"run selected it, the PARTIAL, FAILED and skipped runs, the sums of new and fixed findings, and the median and largest time. It " +
 			"fetches nothing while 5,000 or fewer calls of the hour's GitHub API budget remain.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {

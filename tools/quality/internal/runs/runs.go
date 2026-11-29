@@ -192,7 +192,7 @@ func Run(ctx context.Context, opts Options) error {
 	})
 	p := textout.Printer{W: opts.Out}
 	for _, tool := range census.ToolNames {
-		var selected, failedPRs, skippedPRs []string
+		var selected, partialPRs, failedPRs, skippedPRs []string
 		var newCount, fixedCount int
 		var times []time.Duration
 		for _, pr := range prs {
@@ -201,12 +201,16 @@ func Run(ctx context.Context, opts Options) error {
 					continue
 				}
 				switch row.Status {
-				case "ran", "FAILED":
+				// A PARTIAL row ran and read some of the change: it counts with ran.
+				case "ran", "PARTIAL", "FAILED":
 					selected = append(selected, prLabel(pr))
 					times = append(times, row.Elapsed)
 					newCount += len(row.Delta.New)
 					fixedCount += len(row.Delta.Fixed)
-					if row.Status == "FAILED" {
+					switch row.Status {
+					case "PARTIAL":
+						partialPRs = append(partialPRs, prLabel(pr))
+					case "FAILED":
 						failedPRs = append(failedPRs, prLabel(pr))
 					}
 				case "skipped":
@@ -215,8 +219,8 @@ func Run(ctx context.Context, opts Options) error {
 			}
 		}
 		median, largest := spread(times)
-		p.Printf("%s: selected in %d pull requests%s, FAILED in %d%s, skipped in %d%s, new %d, fixed %d, time median %s largest %s\n",
-			tool, len(selected), names(selected), len(failedPRs), names(failedPRs), len(skippedPRs), names(skippedPRs),
+		p.Printf("%s: selected in %d pull requests%s, PARTIAL in %d%s, FAILED in %d%s, skipped in %d%s, new %d, fixed %d, time median %s largest %s\n",
+			tool, len(selected), names(selected), len(partialPRs), names(partialPRs), len(failedPRs), names(failedPRs), len(skippedPRs), names(skippedPRs),
 			newCount, fixedCount, median, largest)
 	}
 	p.Printf("fetched %d, stored %d, not fetched %d\n", fetched, storedCount, notFetched)

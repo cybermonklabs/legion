@@ -171,6 +171,24 @@ func report(pr int, rows string) string {
 
 const ranRow = `{"Tool":"ryl","Status":"ran","Delta":{"New":[{"Rule":"truthy"}],"Fixed":null,"Unchanged":null},"Elapsed":2000000000}`
 const failedRow = `{"Tool":"sqruff","Status":"FAILED","Delta":{"New":null,"Fixed":null,"Unchanged":null},"Elapsed":5000000000}`
+const partialRow = `{"Tool":"tsc","Status":"PARTIAL","Unread":["scripts/loose.ts"],"Delta":{"New":[{"Rule":"TS2322"},{"Rule":"TS2532"}],"Fixed":[{"Rule":"TS7006"}],"Unchanged":null},"Elapsed":40000000000}`
+
+// TestRunsCountsAPartialRowAsRunAndListsIt: a PARTIAL row read some of the change, so it counts
+// with ran in every total and time, and a PARTIAL list names its run beside the FAILED one.
+func TestRunsCountsAPartialRowAsRunAndListsIt(t *testing.T) {
+	f := newFixture(t)
+	f.list("9000", art(2, 200, "2026-11-30T02:00:00Z"), art(1, 100, "2026-11-30T01:00:00Z"))
+	f.zipOf(2, report(11, partialRow))
+	f.zipOf(1, report(10, `{"Tool":"tsc","Status":"ran","Delta":{"New":[{"Rule":"TS2322"}],"Fixed":null,"Unchanged":null},"Elapsed":20000000000}`))
+	out, _, err := f.run(day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "tsc: selected in 2 pull requests (#10, #11), PARTIAL in 1 (#11), FAILED in 0, skipped in 0, new 3, fixed 1, time median 40s largest 40s"
+	if !strings.Contains(out, want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+}
 
 var day = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 

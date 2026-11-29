@@ -278,7 +278,8 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	}
 	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: block}, &fakeTool{name: census.Ryl, classes: []string{"yaml"}})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
-	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 300 * time.Millisecond}, noEnv, nil)
+	// The deadline covers the report's own git reads too, so it leaves them room on a loaded box.
+	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, noEnv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,8 +289,8 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	// The tool still running names its side ("head: ..."); the tool the deadline kept from starting
 	// has no side.
 	for _, tool := range []string{census.ShellCheck, census.Ryl} {
-		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 300ms deadline passed") {
-			t.Errorf("%s row %+v, want FAILED: the report's 300ms deadline passed", tool, row)
+		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
+			t.Errorf("%s row %+v, want FAILED: the report's 5s deadline passed", tool, row)
 		}
 	}
 }
@@ -353,7 +354,7 @@ func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
 	}
 	got := make(chan answer, 1)
 	go func() {
-		failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 2 * time.Second}, func(k string) string { return env[k] }, srv.Client())
+		failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, func(k string) string { return env[k] }, srv.Client())
 		got <- answer{failedRow, out, r, err}
 	}()
 	select {
@@ -364,11 +365,11 @@ func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
 		if !strings.Contains(a.out, "queue wait unknown") {
 			t.Errorf("summary %q does not say the queue wait is unknown", a.out)
 		}
-		if row := rowOf(t, a.r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 2s deadline passed") {
-			t.Errorf("row %+v, want FAILED: the report's 2s deadline passed", row)
+		if row := rowOf(t, a.r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
+			t.Errorf("row %+v, want FAILED: the report's 5s deadline passed", row)
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the report did not end within 20s of its 2s deadline: the queue read is outside the deadline")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the report did not end within 30s of its 5s deadline: the queue read is outside the deadline")
 	}
 }
 

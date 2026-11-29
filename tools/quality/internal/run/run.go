@@ -180,7 +180,17 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			return failed(fmt.Sprintf("%s: version %q is not the pin %q", side.Name, res.Version, pin))
 		}
 		if res.Inputs == 0 && len(side.Files) > 0 {
-			return failed(fmt.Sprintf("%s: read 0 inputs, with %d changed files of its classes", side.Name, len(side.Files)))
+			reason := fmt.Sprintf("%s: read 0 inputs, with %d changed files of its classes", side.Name, len(side.Files))
+			var notRead []string
+			for _, f := range side.Files {
+				if slices.Contains(plan.Unread, f) || slices.Contains(res.Unread, f) {
+					notRead = append(notRead, f)
+				}
+			}
+			if len(notRead) > 0 {
+				reason += "; it reads none of " + strings.Join(notRead, ", ")
+			}
+			return failed(reason)
 		}
 		row.Inputs[i] = res.Inputs
 		kept, err := keep(env, t, side.Name, res.Findings)

@@ -148,6 +148,23 @@ func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
 	requireStatus(t, row, StatusFailed)
 }
 
+// TestZeroInputsReasonNamesTheUnreadFiles: when every changed file of a side is one the tool did
+// not read (no tsc program holds any of them), the FAILED reason names those files.
+func TestZeroInputsReasonNamesTheUnreadFiles(t *testing.T) {
+	env := fakeEnv(t, map[string]string{"scripts/a.ts": "typescript", "scripts/b.ts": "typescript"})
+	tool := &fakeTool{name: "tsc", pin: "5.9.3", classes: []string{"typescript"}}
+	tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+		return Plan{Unread: []string{"scripts/a.ts", "scripts/b.ts"}}, nil
+	}
+	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+		return Result{Version: "5.9.3"}, nil
+	}
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "scripts/a.ts"}, {Status: 'M', Path: "scripts/b.ts"}})
+	requireStatus(t, row, StatusFailed)
+	requireReason(t, row, "read 0 inputs")
+	requireReason(t, row, "scripts/a.ts, scripts/b.ts")
+}
+
 func TestNotSelectedToolSaysWhy(t *testing.T) {
 	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0", classes: []string{"go", "go-module"}}
 	env := fakeEnv(t, map[string]string{"README.md": "markdown"})
