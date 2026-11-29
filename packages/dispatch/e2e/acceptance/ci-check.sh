@@ -290,17 +290,19 @@ fake_pull() {
 # merged) at SHA, in the fake and in Dispatch's own head record. The row holds no texts, as a row
 # of the release before holds none, so each reader takes the issue that the row stores until a
 # read of GitHub stores its texts. That read asks the fake, which answers the same pull request,
-# and its title names ISSUE.
+# and its title names ISSUE. attribution_rule mirrors delivery.AttributionRuleVersion (raise it
+# when that constant increases), so a results read that must order this row's merge asks GitHub
+# for it no more than the reads above do (api's fillMergeTimes).
 stage_head() {
   fake_pull "$@"
   sql "$1" "stage pull request $3 of $2" -v repo="$driven_repo" -v number="$3" -v sha="$4" \
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
-  (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', now())
+  (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 10, now())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
-  title = excluded.title, checked_at = excluded.checked_at;
+  title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
 SQL
   pass "$1" "staged pull request $3 of $2, $5 at $4"
 }

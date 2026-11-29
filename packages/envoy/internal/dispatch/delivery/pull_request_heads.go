@@ -25,14 +25,15 @@ import (
 // the merged population delivery_pull_requests keeps. pull_request_texts holds the facts GitHub
 // answered with that head: the head repository, the base, the title, the body, and the commit
 // messages where a read stored them. No writer of those facts decides an issue. One statement
-// gives the issue at each read, from those facts (attributedTerms): the issue that links the pull
-// request's own URL, in any repository, and else the first issue its other ranked sources name
-// that resolves to the repository the pull request is in; and only where the head branch is in
-// the pull request's own repository, never a fork's. Where the commit messages are not read and
-// no higher source decides, the issue is not known. Where no texts describe the stored head, the
-// issue is the one the results row stores (R4's fallback). A child's pull request is attributed
-// to the child, so it answers for the child's own checks alone and never for a check of an issue
-// above it.
+// gives the issue at each read, from those facts (attributedTerms): of the first of the ranked
+// sources that names an issue Dispatch holds, the issue that links the pull request's own URL,
+// in any repository, and else the first that resolves to the repository the pull request is in,
+// and nobody where that source names none that resolves here; and only where the head branch is
+// in the pull request's own repository, never a fork's. Where the commit messages are not read
+// and no source above them names an issue, the issue is not known. Where no texts describe the
+// stored head, the issue is the one the results row stores (R4's fallback). A child's pull
+// request is attributed to the child, so it answers for the child's own checks alone and never
+// for a check of an issue above it.
 //
 // Three writers keep it, and each writes what GitHub itself answers about the pull request: the
 // `pull_request` envelope's handler (intake.go, every action), which takes from the envelope only
@@ -1011,10 +1012,12 @@ type FetchedFacts struct {
 //     name. Where the event-time guard keeps the stored row (a newer answer), the write stores no
 //     texts and the read ends here: the stored texts describe another head.
 //  3. Where the messages are not read, it reads the statement's answer for the pull request
-//     (PullRequestIssues). Where that answer has no facts, no higher source names a held issue:
-//     it pages the messages with token, and writes the texts again with them under canonical.
-//     That is the rule of the release before: a writer reads the messages only where the title,
-//     the body, the branch and the links name nobody the pull request may keep.
+//     (PullRequestIssues). Where that answer has no facts, no source above the commit messages
+//     names an issue Dispatch holds: it pages the messages with token, and writes the texts again
+//     with them under canonical. That is the walk's own rule: the messages are read only where no
+//     earlier source names an issue, so a title, body, branch or link naming an issue of another
+//     repository ends the walk with nobody credited and no commit message is read for it
+//     (attribution.go).
 //  4. A rate limit of that read is returned. Any other failure of it leaves the messages not read:
 //     the answer is not known until a later read stores them.
 //
@@ -1081,7 +1084,7 @@ func (a *Attributor) storePullRequestFacts(
 		return answer(), err
 	}
 	if answers[key].HasFacts {
-		// A higher source decides, so the read read every source it needs.
+		// A source above the commit messages names an issue, so the read read every source it needs.
 		if stampIncomplete || checkedAt == nil {
 			return answer(), nil
 		}
@@ -1160,8 +1163,8 @@ func (a *Attributor) keepFacts(ctx context.Context, f facts, head PullRequestHea
 }
 
 // stampHeadRead stamps the row of head with at, where the row still holds the answer that head
-// wrote: a read that did not page the messages, because a higher source decides, read every
-// source it needs. A row a later answer replaced in between keeps the stamp of that answer.
+// wrote: a read that did not page the messages, because a source above them names an issue, read
+// every source it needs. A row a later answer replaced in between keeps the stamp of that answer.
 func stampHeadRead(ctx context.Context, db refs.Execer, head PullRequestHead, at time.Time, bounded bool) error {
 	if bounded {
 		var cancel context.CancelFunc
@@ -1310,7 +1313,7 @@ func RepositoryUnreadable(err error) bool {
 // Each pull request of the list is stored as every REST reader of GitHub stores one
 // (storePullRequestFacts), from the list's own answer: the one list read is the only read of
 // GitHub's pull requests it makes, and it pages a pull request's commit messages only where no
-// higher source names a held issue. A row whose commit messages could not be read keeps the stamp
+// source above them names an issue. A row whose commit messages could not be read keeps the stamp
 // it had, and the reconcile reads it again rather than this read-through standing as the last
 // word.
 //

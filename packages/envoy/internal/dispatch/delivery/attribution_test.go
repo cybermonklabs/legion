@@ -354,9 +354,9 @@ func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
 // GitHub spells the repository (upper case here) and lowercased, as Dispatch stores a GitHub link,
 // and the link source compares both lowercased. So the statement (attributedTerms) answers every
 // reader alike, the pull request's own answer, the list of an issue's heads and the full ranked
-// list (ResolvedCandidates), for two pull requests whose links were stored in opposite orders, as
-// two databases holding the same links may hold them: the issue whose key sorts first in byte order
-// credits both, and ranks first.
+// list of the first source that names an issue (ResolvedCandidates), for two pull requests whose
+// links were stored in opposite orders, as two databases holding the same links may hold them:
+// the issue whose key sorts first in byte order credits both, and ranks first.
 func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStoredIn(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	statementIssues(t, ctx, pool, "ACME-251", "ACME-252")

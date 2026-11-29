@@ -184,6 +184,17 @@ const pollMs = 250;
  *  made it ended: the server logs a request once it has answered it (resultsAnsweredAt). */
 const requestLogWaitMs = 1_000;
 
+/** Mirrors delivery.AttributionRuleVersion in packages/envoy/internal/dispatch/delivery/attribution.go.
+ *  Raise this version when that constant increases. This build judges no stored row by the
+ *  number: the statement reads a pull request's texts at each read. The fixtures below write a
+ *  row of an older rule, which they hold below this one (olderRuleVersion). */
+const attributionRuleVersion = 10;
+
+/** The rule a fixture stamps on a row "as the release before writes it": a rule older than this
+ *  build's, so a reader that refreshes a merged row an older rule judged takes it (api's
+ *  fillMergeTimes). */
+const olderRuleVersion = 2;
+
 const person = "alice";
 const session = "verification-results-e2e";
 /** The repository the proof's issues resolve to, and the one the App is not installed on. */
@@ -3983,7 +3994,7 @@ async function ruleFixture(): Promise<void> {
        attribution_source, title, url, event_at, checked_at, github_read_at${texts ? "" : ", attribution_rule"}${merges ? ", merge_commit_sha, merged_at" : ""})
      select '${attributionRepo}', n, lpad(to_hex(n), 40, 'f'), 'legion/' || lower((${sqlKeys(B)})[${k}]),
        'main', 'merged', (${sqlKeys(T)})[${k}], 'title_body', 'Change ' || n,
-       'https://github.com/${attributionRepo}/pull/' || n, '${attributionUpdatedAt}', now(), now()${texts ? "" : ", 2"}${merges ? `, lpad(to_hex(n), 40, 'e'), '${attributionUpdatedAt}'` : ""}
+       'https://github.com/${attributionRepo}/pull/' || n, '${attributionUpdatedAt}', now(), now()${texts ? "" : `, ${olderRuleVersion}`}${merges ? `, lpad(to_hex(n), 40, 'e'), '${attributionUpdatedAt}'` : ""}
      from generate_series(10001, 15000) n`
   );
   if (texts) {
@@ -4000,7 +4011,7 @@ async function ruleFixture(): Promise<void> {
   note(
     texts
       ? "rule-reaches-each-row: 5,000 results rows stored as T(k), each with its texts, which the trigger keys"
-      : "rule-reaches-each-row: no texts table (a build before it): 5,000 results rows stored as T(k) by attribution rule 2, with no texts"
+      : `rule-reaches-each-row: no texts table (a build before it): 5,000 results rows stored as T(k) by attribution rule ${olderRuleVersion}, below this build's ${attributionRuleVersion}, with no texts`
   );
   await resetPullReads();
 }

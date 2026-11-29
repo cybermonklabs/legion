@@ -1,0 +1,35 @@
+kind: Fixed
+body: |-
+    A pull request is no longer credited to an unrelated issue that only a later source, or a prose
+    mention, names. The attribution stops at the first of its five sources that names an issue
+    Dispatch holds, and takes the first issue of that source that resolves to the pull request's
+    repository; where that source names none, the pull request is credited to nobody, and the
+    commit messages are read only where no earlier source names an issue. Within the title and
+    body, and within the commit messages, a key on a `Dispatch:` trailer line ranks above every key
+    the same text only mentions; a commit's subject line is no trailer, so a commit titled
+    `dispatch: …` declares no issue. Before, a pull request whose body declared an issue of another
+    repository was credited to whatever issue of its own repository a merge commit's prose, or its
+    own body's prose, mentioned, so every before-merge check of that issue needed a pass at the
+    head of another issue's work. A key that names no issue still does not stop the walk. An issue
+    of another repository whose external link names the pull request still takes it, in any
+    repository, as the link rule of this release says.
+    `AttributionRuleVersion` is 10. Every reader judges a stored row by the rule of the build that
+    reads it, from the texts of its last read of GitHub, so a row an older rule judged is judged
+    again at that read, with no read of GitHub; the number is what the release before this one
+    reads, and a results read that must order a merged row stamped below it refreshes that row
+    once. The trailer keys are the reading's own answer over those texts
+    (`attribution_keys`, migration `20261117122117`), so they reach every stored pull request at
+    its next read and no pull request is read from GitHub again for them. A `pull_request` webhook
+    whose body the listener cut (past 2048 characters) credits no issue of its own either: the
+    intake takes no fact from an envelope and reads the pull request from GitHub, so the whole
+    body credits it at the webhook's own event. A read that could not read every source stores its
+    texts without the commit messages, so the facts line reads that pull request again, a merged
+    row too, and the statement answers that its issue is not known meanwhile rather than keeping an
+    earlier read's credit. An edit of a merged pull request's title or body moves the delivery
+    timeline's credit as well as the head's, since one statement answers both rows from those
+    texts, and a read already under way when the edit arrives does not count as that read. A
+    `pull_request` webhook keyed by a name its repository was renamed away from now reaches the
+    delivery timeline's row under the new name, for an edit and for a merge alike.
+time: 2026-11-28T14:53:38.000000000Z
+custom:
+    Issue: INFRA-3992

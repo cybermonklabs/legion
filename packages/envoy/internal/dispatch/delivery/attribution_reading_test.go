@@ -634,10 +634,12 @@ func TestTheReadingIdentityFollowsTheTrigger(t *testing.T) {
 	if same := currentReading(t, ctx, pool, schema); same != before {
 		t.Fatalf("the control: a replacement of the trigger function with its own text moved the identity from %s to %s", before, same)
 	}
-	if found := strings.Count(definition, "new.body"); found != 1 {
-		t.Fatalf("the trigger function names new.body %d times, want 1", found)
+	// `new.body,` is the call's own argument: `new.body` alone is a prefix of the column
+	// new.body_trailer_keys, which the trigger writes.
+	if found := strings.Count(definition, "new.body,"); found != 1 {
+		t.Fatalf("the trigger function passes new.body %d times, want 1", found)
 	}
-	if _, err := pool.Exec(ctx, strings.Replace(definition, "new.body", "''", 1)); err != nil {
+	if _, err := pool.Exec(ctx, strings.Replace(definition, "new.body,", "'',", 1)); err != nil {
 		t.Fatalf("replace the trigger function's call: %v", err)
 	}
 	if after := currentReading(t, ctx, pool, schema); after == before {

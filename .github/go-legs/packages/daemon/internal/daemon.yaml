@@ -1043,7 +1043,7 @@
   - TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches  # 0.3 s
   - TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp  # 0.5 s
   - TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition  # 0.2 s
-  - TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval  # 1.1 s
+  - TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval  # 1.1 s
   - TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck  # 0.0 s
   - TestRateReadingBoundsEachListAndEachInstallationOnItsOwn  # 0.1 s
   - TestRateReadingFollowsAListThatChangesBetweenPasses  # 0.1 s

@@ -737,14 +737,23 @@ func (in *Intake) oweEnvelopesRead(handling context.Context, raw string) (repo s
 // merge by anyone outside the population costs no GitHub call of its own. It reports whether
 // it stored the pull request's delivery row: a head write is not one, and neither is a row it
 // deleted or a pull request outside the population, so neither ships with anything.
+//
+// The merge keys the delivery row by the repository's canonical name (Attributor.canonical), as
+// the head write keys the head row (recordPullRequestHead): an envelope a publisher keyed by a
+// name the repository was renamed away from would otherwise write a timeline row under the old
+// name, where the boot's rename pass has moved the stored row to the new name, and the timeline
+// would hold the pull request twice. The rename pass moves the excluded repositories and the
+// deploy repository of the settings to the new name as well, so the population checks compare
+// like with like.
 func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
-	repoFull, number, err := pullRequestNamed(payload)
+	given, number, err := pullRequestNamed(payload)
 	if err != nil {
 		return false, err
 	}
+	repoFull := in.attributor.canonical(given)
 	// What the head write read of GitHub, so the merge below reads the same pull request and
 	// pages the same commits once rather than twice.
 	read, headErr := in.recordPullRequestHead(ctx, payload, number)

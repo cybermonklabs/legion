@@ -11,7 +11,7 @@
 --                        ('' where GitHub names none, a deleted fork), the base, the title, the
 --                        body and the commit messages of one read of GitHub, with GitHub's
 --                        updated_at of that read and the moment it was stored. commit_messages is
---                        null where the read did not read the messages. The four key columns and
+--                        null where the read did not read the messages. The six key columns and
 --                        `reading` are what a later migration's trigger computes from the row's
 --                        own texts; until then they hold their defaults.
 --   pull_request_heads.attribution_refused_at, .attribution_absent_at
@@ -167,6 +167,8 @@ create table pull_request_texts (
   cited_issues text[] not null default '{}',
   branch_keys text[] not null default '{}',
   commit_keys text[] not null default '{}',
+  body_trailer_keys text[] not null default '{}',
+  commit_trailer_keys text[] not null default '{}',
   reading text not null default '',
   primary key (repo, number),
   foreign key (repo, number) references pull_request_heads (repo, number) on delete cascade on update cascade

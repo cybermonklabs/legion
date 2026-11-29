@@ -27,7 +27,20 @@
 --                        Go's strings.ToUpper does it for a key: a to z, and the two runes outside
 --                        ASCII that it maps to ASCII letters, ı to I and ſ to S. The commit keys
 --                        are none where the messages are null, which is where a read did not read
---                        them. Each list keeps only entries of at most 1,024 bytes: a GIN entry
+--                        them. The last two lists are the keys the `Dispatch:` trailer lines of
+--                        the body and of the commit messages name, which the attribution ranks
+--                        above every key the same text only mentions (delivery/attribution.go): a
+--                        trailer line starts, after spaces and tabs, with `dispatch:` in any case
+--                        and then a space or a tab, and holds the keys of what follows, as Go's
+--                        `(?im)^[ \t]*dispatch:[ \t]+(.*)$` reads one. In the body any line can be
+--                        a trailer; in a commit message only a line below its subject line can,
+--                        since a subject is the commit's title, so a commit titled `dispatch: …`
+--                        declares no issue. Both lists are in text order, the commits' in commit
+--                        order, with the first place of each entry. Every key of a trailer line is
+--                        a key of the text it stands in, so each trailer list is a subset of the
+--                        title keys or of the commit keys and the index below still holds every
+--                        key a reader by issue looks for (delivery's byIssueJudged).
+--                        Each list keeps only entries of at most 1,024 bytes: a GIN entry
 --                        holds at most 2,712 bytes, and a key or a URL of random characters does
 --                        not compress. It is sql with an SQL-standard body, so its calls bind when
 --                        it is created; each names pg_catalog, and its search path is pg_catalog.
@@ -37,7 +50,7 @@
 --                        20261117111040 admits gives the same keys.
 --   pull_request_texts_keys()
 --                        the trigger function: before each insert and each update of a texts
---                        row, it sets the four key columns from the row's own new texts and
+--                        row, it sets the six key columns from the row's own new texts and
 --                        `reading` to the identity of the reading that runs now. A writer cannot
 --                        store keys; the trigger overwrites any it sends. It is plpgsql, which
 --                        looks a name up when it runs, so it keeps the search path of this
@@ -89,7 +102,8 @@
 -- neither the functions nor the trigger and writes no texts row, so it serves beside this one
 -- unchanged. Rolling back past this migration is an image rollback alone.
 create function attribution_keys(repo text, head_ref text, title text, body text, messages text[],
-	out title_keys text[], out cited_issues text[], out branch_keys text[], out commit_keys text[])
+	out title_keys text[], out cited_issues text[], out branch_keys text[], out commit_keys text[],
+	out body_trailer_keys text[], out commit_trailer_keys text[])
 language sql immutable parallel safe
 set search_path = pg_catalog
 begin atomic
@@ -104,7 +118,20 @@ select
      where m[4] is not null or pg_catalog.convert_from(pg_catalog.ltrim(pg_catalog.substring(b.bytes, greatest(path_at - 507, 0) + 1, least(path_at, 507)), '\x808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf'::bytea), 'UTF8') collate "C"
        ~ '(?<![A-Za-z0-9.-])[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm](?::[0-9]{1,253})?$') c where pg_catalog.octet_length(c.u) <= 1024 group by u) d),
   (select coalesce(pg_catalog.array_agg(k order by n), '{}') from (select m[1] k, pg_catalog.min(n) n from pg_catalog.regexp_matches(pg_catalog.translate(coalesce(head_ref, '') collate "C", 'abcdefghijklmnopqrstuvwxyzıſ', 'ABCDEFGHIJKLMNOPQRSTUVWXYZIS'), '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n) where pg_catalog.octet_length(m[1]) <= 1024 group by m[1]) t),
-  (select coalesce(pg_catalog.array_agg(k order by n), '{}') from (select m[1] k, pg_catalog.min(n) n from pg_catalog.regexp_matches(pg_catalog.array_to_string(coalesce(messages, '{}'), E'\n') collate "C", '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n) where pg_catalog.octet_length(m[1]) <= 1024 group by m[1]) t);
+  (select coalesce(pg_catalog.array_agg(k order by n), '{}') from (select m[1] k, pg_catalog.min(n) n from pg_catalog.regexp_matches(pg_catalog.array_to_string(coalesce(messages, '{}'), E'\n') collate "C", '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n) where pg_catalog.octet_length(m[1]) <= 1024 group by m[1]) t),
+  (select coalesce(pg_catalog.array_agg(k order by n), '{}') from (select k, pg_catalog.min(n) n from (
+     select m[1] k, pg_catalog.row_number() over (order by l.n, r.n) n
+     from pg_catalog.regexp_matches(coalesce(body, '') collate "C", '(?in)^[ \t]*dispatch:[ \t]+(.*)$', 'g') with ordinality l(line, n)
+       cross join lateral pg_catalog.regexp_matches(l.line[1] collate "C", '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)) p
+     where pg_catalog.octet_length(k) <= 1024 group by k) t),
+  (select coalesce(pg_catalog.array_agg(k order by n), '{}') from (select k, pg_catalog.min(n) n from (
+     select m[1] k, pg_catalog.row_number() over (order by c.n, l.n, r.n) n
+     from pg_catalog.unnest(coalesce(messages, '{}')) with ordinality c(message, n)
+       cross join lateral (select case when pg_catalog.strpos(c.message, E'\n') = 0 then ''
+         else pg_catalog.substr(c.message, pg_catalog.strpos(c.message, E'\n') + 1) end as below) s
+       cross join lateral pg_catalog.regexp_matches(s.below collate "C", '(?in)^[ \t]*dispatch:[ \t]+(.*)$', 'g') with ordinality l(line, n)
+       cross join lateral pg_catalog.regexp_matches(l.line[1] collate "C", '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)) p
+     where pg_catalog.octet_length(k) <= 1024 group by k) t);
 end;
 
 create function pull_request_texts_keys() returns trigger
@@ -112,8 +139,9 @@ language plpgsql
 set search_path from current
 as $body$
 begin
-  select k.title_keys, k.cited_issues, k.branch_keys, k.commit_keys
-    into new.title_keys, new.cited_issues, new.branch_keys, new.commit_keys
+  select k.title_keys, k.cited_issues, k.branch_keys, k.commit_keys, k.body_trailer_keys, k.commit_trailer_keys
+    into new.title_keys, new.cited_issues, new.branch_keys, new.commit_keys,
+         new.body_trailer_keys, new.commit_trailer_keys
     from attribution_keys(new.repo, new.head_ref, new.title, new.body, new.commit_messages) k;
   new.reading := attribution_reading();
   return new;

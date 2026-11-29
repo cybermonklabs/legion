@@ -492,12 +492,15 @@ func TestAPassAppendsNothingForAnAnswerThatStays(t *testing.T) {
 }
 
 // A sync writes nothing for a pull request whose answer is not known. The rows are those of
-// TestAMoveAwayFromAPullRequestWhoseAnswerIsNotKnown, and one pass of the sync stores PRNT-581 in
-// place of the update there. After the move away, one sync queues no move and writes no column of
-// the results row. Then the facts line reads the messages, which name PRNT-582, and the next syncs
-// queue the move from PRNT-581 to PRNT-582 once. Control in the same test: with the messages read,
-// the same move away queues a move to nobody, so the check of the queue can fail. It fails where
-// SyncAttributions writes the not-known answer, nobody, over the stored issue, or queues its move.
+// TestAMoveAwayFromAPullRequestWhoseAnswerIsNotKnown: #581's branch named PRNT-581 and the sync
+// stored it, and then the pull request was pushed to a branch that names no issue, which no read
+// has read the commit messages of. No source above the messages names an issue Dispatch holds
+// (attribution.go), so the answer is not known: one sync then queues no move and writes no column
+// of the results row. Then the facts line reads the messages, which name PRNT-582, and the next
+// syncs queue the move from PRNT-581 to PRNT-582 once. Control in the same test: with the messages
+// read and empty, the same push queues a move to nobody, so the check of the queue can fail. It
+// fails where SyncAttributions writes the not-known answer, nobody, over the stored issue, or
+// queues its move.
 func TestASyncWritesNothingForAnAnswerThatIsNotKnown(t *testing.T) {
 	for _, read := range []bool{false, true} {
 		name := map[bool]string{false: "messages_not_read", true: "control_messages_read"}[read]
@@ -522,7 +525,7 @@ func TestASyncWritesNothingForAnAnswerThatIsNotKnown(t *testing.T) {
 			if stored := storedAttributionOf(t, ctx, pool, "acme/prnt-side", 581); stored != "PRNT-581 by branch" {
 				t.Fatalf("after the first pass the results row stores %s, want PRNT-581 by branch", stored)
 			}
-			execDispatchChange(t, ctx, pool, "move PRNT-581 away from PRNT-180", `update issues set parent_key = null where key = 'PRNT-581'`)
+			pushToABranchNamingNoIssue(t, ctx, pool, "acme/prnt-side", 581)
 			version := rowVersionOf(t, ctx, pool, "acme/prnt-side", 581)
 
 			synced := syncAttributions(t, ctx, pool)
@@ -530,18 +533,18 @@ func TestASyncWritesNothingForAnAnswerThatIsNotKnown(t *testing.T) {
 			stored := storedAttributionOf(t, ctx, pool, "acme/prnt-side", 581)
 			if read {
 				if want := []string{"acme/prnt-side#581 PRNT-581 -> nobody by none"}; synced.Changes != 1 || !slices.Equal(moves, want) {
-					t.Errorf("the control: after the move away one sync upserted %d moves and queued %v, want 1 and %v", synced.Changes, moves, want)
+					t.Errorf("the control: after the push one sync upserted %d moves and queued %v, want 1 and %v", synced.Changes, moves, want)
 				}
 				if stored != "nobody by none" {
-					t.Errorf("the control: after the move away the results row stores %s, want nobody by none", stored)
+					t.Errorf("the control: after the push the results row stores %s, want nobody by none", stored)
 				}
 				return
 			}
 			if synced.Changes != 0 || len(moves) != 0 {
-				t.Errorf("after the move away one sync upserted %d moves and queued %v, want none: the answer is not known", synced.Changes, moves)
+				t.Errorf("after the push one sync upserted %d moves and queued %v, want none: the answer is not known", synced.Changes, moves)
 			}
 			if stored != "PRNT-581 by branch" {
-				t.Errorf("after the move away the results row stores %s, want PRNT-581 by branch, as before the sync", stored)
+				t.Errorf("after the push the results row stores %s, want PRNT-581 by branch, as before the sync", stored)
 			}
 			if after := rowVersionOf(t, ctx, pool, "acme/prnt-side", 581); after != version {
 				t.Errorf("the sync wrote the results row (version %s, then %s), want no write", version, after)
@@ -550,7 +553,7 @@ func TestASyncWritesNothingForAnAnswerThatIsNotKnown(t *testing.T) {
 			fake := newFakeGitHub(t)
 			github := serveBatchGitHub(t, fake)
 			github.set("acme/prnt-side", 581, batchPull{
-				state: "merged", head: headOf(581), branch: "legion/PRNT-581", title: "no key",
+				state: "merged", head: headNamingNoIssue, branch: branchNamingNoIssue, title: "no key",
 				updatedAt: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC), messages: []string{"Work for PRNT-582."},
 			})
 			if _, err := NewReconcile(pool, fake.newTestClient(), broker, unrenamed()).readFactsLine(ctx, &passInstallations{}, &passRateLimit{}); err != nil {

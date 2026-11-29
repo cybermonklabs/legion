@@ -461,13 +461,13 @@ func TestAPullRequestNamingAnIssueOfAnotherRepositoryAttributesNobody(t *testing
 }
 
 // A title that names another repository's issue before this repository's own does not cost the
-// pull request its attribution: the statement ranks every candidate the five sources name
-// (attributedTerms) and takes the first one that resolves to the pull request's own
-// repository (attributionHeld), so the other repository's issue is passed over and the one that
-// belongs here is kept. An attributed head is exactly the basis a `before_merge` result at that
-// head stands at (HeadAttributedTo, the question api/results_comparison.go asks). Both writers
-// of the row answer for it: the `pull_request` envelope's handler, which reads the pull request
-// from GitHub, and the read-through a recorded result makes.
+// pull request its attribution: the statement takes the first held candidate of the first source
+// that names an issue (attributedTerms, attributionHeld), and both keys are in the title, one
+// source, so the other repository's issue is passed over and the one that belongs here is kept.
+// An attributed head is exactly the basis a `before_merge` result at that head stands at
+// (HeadAttributedTo, the question api/results_comparison.go asks). Both writers of the row answer
+// for it: the `pull_request` envelope's handler, which reads the pull request from GitHub, and
+// the read-through a recorded result makes.
 func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -805,6 +805,15 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 	}
 	if unread.CheckedAt == nil || !unread.CheckedAt.Equal(merged) {
 		t.Fatalf("#32's checked_at = %v, want the stamp it had: this read-through was no complete read of it", unread.CheckedAt)
+	}
+	// The stamp decides no read here: the facts line reads every row whose messages are not read,
+	// a merged row among them, so the reconcile reads #32 again (factsLineJudged).
+	line, err := NewReconcile(pool, fake.newTestClient(), nil, unrenamed()).factsEntries(ctx)
+	if err != nil {
+		t.Fatalf("read the facts line: %v", err)
+	}
+	if len(line) != 1 || line[0].target.ref.Number != 32 {
+		t.Fatalf("the facts line = %+v, want #32 alone: a merged row whose messages are not read is read again whatever its issue", line)
 	}
 }
 

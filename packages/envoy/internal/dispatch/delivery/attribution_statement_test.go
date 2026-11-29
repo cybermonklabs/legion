@@ -265,13 +265,17 @@ func TestTheStatementTakesEverySourceInOrder(t *testing.T) {
 	}
 }
 
-// A candidate counts only where its issue resolves to the pull request's repository: a branch
-// that names an issue of another repository is passed over for the title's.
+// A candidate counts only where its issue resolves to the pull request's repository, and the walk
+// stops at the first source that names an issue: a branch that names an issue of another
+// repository credits nobody, and the title's issue, a later source, is never reached (#51). Two
+// keys of one source keep the first held one (#52), which is the same rule read from one source.
 func TestTheStatementHoldsACandidateToThePullRequestsRepository(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	statementIssues(t, ctx, pool, "OTHR-1", "ACME-51")
 	storeStatementRow(t, ctx, pool, statementRow{number: 51, branch: "legion/OTHR-1", title: "feat: ACME-51", texts: readTexts("")})
-	wantAnswer(t, unrenamed(), ctx, pool, statementRepo, 51, "ACME-51 from title_body")
+	wantAnswer(t, unrenamed(), ctx, pool, statementRepo, 51, "nobody from none")
+	storeStatementRow(t, ctx, pool, statementRow{number: 52, branch: "work/none", title: "feat: OTHR-1 and ACME-51", texts: readTexts("")})
+	wantAnswer(t, unrenamed(), ctx, pool, statementRepo, 52, "ACME-51 from title_body")
 }
 
 // The statement reads the first 25 candidates, as the base does: a held key after 25 that are
@@ -655,11 +659,36 @@ func wantKnown(t *testing.T, a *Attributor, ctx context.Context, pool *store.Poo
 	}
 }
 
+// branchNamingNoIssue is a head branch whose name holds no key, and headNamingNoIssue the head
+// commit a push to it leaves: what pushToABranchNamingNoIssue writes.
+const (
+	branchNamingNoIssue = "work/none"
+	headNamingNoIssue   = "cccccccccccccccccccccccccccccccccccccccc"
+)
+
+// pushToABranchNamingNoIssue moves repo#number to branchNamingNoIssue at headNamingNoIssue, in
+// its results row and in the texts of its last read together, as a push to such a branch and the
+// read that stored its texts leave the two rows: the texts still describe the stored head
+// (texts_current), and the messages stay as they were, not read where no read has read them. The
+// write is the one way a test here reaches the state in which no source above the commit messages
+// names an issue Dispatch holds, which is what leaves an answer not known (attribution.go).
+func pushToABranchNamingNoIssue(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
+	t.Helper()
+	for _, table := range []string{"pull_request_heads", "pull_request_texts"} {
+		if _, err := pool.Exec(ctx, `update `+table+` set head_sha = $3, head_ref = $4 where repo = $1 and number = $2`,
+			repo, number, headNamingNoIssue, branchNamingNoIssue); err != nil {
+			t.Fatalf("push %s#%d to %s in %s: %v", repo, number, branchNamingNoIssue, table, err)
+		}
+	}
+}
+
 // A pull request whose texts are current, whose messages are not read and whose texts name no
-// held issue has an answer that is not known. #581's branch names PRNT-581, a child of PRNT-180,
-// whose repository is the pull request's, so the branch's issue is held. Then the results row
-// stores PRNT-581, as the sync or a release before stores it, and PRNT-581 loses its parent. No
-// candidate is held now. The answer is nobody with Known false, and no reader lists #581 under the
+// issue Dispatch holds above the messages has an answer that is not known. #581's branch names
+// PRNT-581, a child of PRNT-180, whose repository is the pull request's, so the branch names it
+// and it is held. Then the results row stores PRNT-581, as the sync or a release before stores
+// it, and the pull request is pushed to a branch that names no issue
+// (pushToABranchNamingNoIssue). No source above the messages names an issue now, and the messages
+// are not read, so the answer is nobody with Known false, and no reader lists #581 under the
 // stored issue. Control in the same test: the same rows with the messages read and empty answer
 // nobody with Known true, so the test can tell the two states apart.
 func TestAMoveAwayFromAPullRequestWhoseAnswerIsNotKnown(t *testing.T) {
@@ -681,7 +710,7 @@ func TestAMoveAwayFromAPullRequestWhoseAnswerIsNotKnown(t *testing.T) {
 			wantKnown(t, unrenamed(), ctx, pool, "acme/prnt-side", 581, true)
 			execDispatchChange(t, ctx, pool, "store the answer as the sync stores it",
 				`update pull_request_heads set issue_key = 'PRNT-581', attribution_source = 'branch' where repo = 'acme/prnt-side' and number = 581`)
-			execDispatchChange(t, ctx, pool, "move PRNT-581 away from PRNT-180", `update issues set parent_key = null where key = 'PRNT-581'`)
+			pushToABranchNamingNoIssue(t, ctx, pool, "acme/prnt-side", 581)
 			if read {
 				wantAnswer(t, unrenamed(), ctx, pool, "acme/prnt-side", 581, "nobody from none")
 				wantKnown(t, unrenamed(), ctx, pool, "acme/prnt-side", 581, true)
