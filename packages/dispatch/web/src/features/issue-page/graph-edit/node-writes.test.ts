@@ -53,6 +53,7 @@ import {
 import {
   drawnRead,
   heldRead,
+  keptUnderDelete,
   type NodeWrites,
   parentRefOf,
   placeNode,
@@ -107,11 +108,16 @@ import { verdictsFor } from "./row-edits";
  *   - `lines: ReadonlyMap<string, { text: string }>`, the line of each row by read id, which a
  *     refusal and a drop write: `refusalLine`'s `text`, then, where moves were dropped, their
  *     count and `ANSWER_LINES.dropped_move` or `dropped_moves` ("2 moves were not sent");
+ *   - `remove(node, expectedCount)` takes the node's row and its held subtree out of the read the
+ *     page draws at its press, but each node Dispatch keeps, which stays drawn under the node's
+ *     parent, at its place, and queues one `DELETE` with `expected_count` and `withIfMatch`;
  *   - `busy(node)`, whether an act of the node of that read id is out or waiting in its queue: from
  *     the press of its first act until its last act is taken, refused or dropped;
- *   - once a node's queue is empty after a taken answer, the hook reads each outline read the page
- *     holds again, its loaded pages included, once; after a 412, a `NODE_GONE` or a 404 it reads
- *     them once too; after any other refusal it reads nothing.
+ *   - once a node's queue is empty after a taken move, or a taken delete whose held subtree holds
+ *     no node Dispatch keeps and as many nodes that are not context as its confirm named, the hook
+ *     reads no outline read (`keptUnderDelete`); after any other taken delete, a taken placing, a
+ *     412, a `NODE_GONE` or a 404 it reads each outline read the page holds again, its loaded
+ *     pages included, once; after any other refusal it reads nothing.
  * - `withIfMatch<T>(request: WriteRequest<T>, placementSeq: number | string): WriteRequest<T>` in
  *   `api/client.ts`: the request with `headers: { "If-Match": '"<placementSeq>"' }`, the one
  *   precondition header the page sends; `api.send` sets each header the request carries, and a
@@ -229,6 +235,11 @@ function heldChildIds(client: QueryClient, parent: string) {
   return (heldRead(client, KEY)?.nodes ?? []).flatMap((node) =>
     node.parent?.id === parent ? [node.id] : []
   );
+}
+
+/** The read ids of `read`'s nodes under `parent`, in the read's order. */
+function childIdsIn(read: TreeAnswer | undefined, parent: string): string[] {
+  return (read?.nodes ?? []).flatMap((node) => (node.parent?.id === parent ? [node.id] : []));
 }
 
 /** The verdicts for the node of read id `node` of `held`, a read of the server with no taken move
@@ -894,6 +905,213 @@ test("a refused move keeps the tree and draws one line", async () => {
   // And nothing is read for it: the refusal is no taken write and no stale tree.
   await waitInAct(50);
   expect(reads.cursors).toEqual([]);
+});
+
+/** One `DELETE` as it reached the wire: the node, its `If-Match` and its `expected_count`. */
+interface Delete {
+  readonly id: string;
+  readonly ifMatch: string | null;
+  readonly expected: string | null;
+}
+
+/** Answers each `DELETE` of a node of the issue with the next of `answers`, held until its `gate`
+ *  settles where it has one, and keeps each request as it came. */
+function answerDeletes(...answers: readonly (Exchange & { gate?: Promise<void> })[]): {
+  readonly calls: Delete[];
+} {
+  const calls: Delete[] = [];
+  const pending = [...answers];
+  answerRequests(
+    http.delete(`/api/v1/issues/${KEY}/nodes/:id`, async ({ params, request }) => {
+      calls.push({
+        expected: new URL(request.url).searchParams.get("expected_count"),
+        id: decodeURIComponent(String(params.id)),
+        ifMatch: request.headers.get("If-Match"),
+      });
+      const next = pending.shift();
+      if (next === undefined) throw new Error("a DELETE came that the case answered nothing for");
+      await next.gate;
+      return Response.json(renamed(next.body), { status: next.status });
+    })
+  );
+  return { calls };
+}
+
+/** A taken `DELETE` that took `count` nodes, as the fixture's capture of one answers. */
+function deleteTaken(count: number): Exchange {
+  return { body: { count }, status: fixture.deleted.taken.status };
+}
+
+/** The read ids of the read the page draws (`drawnRead`), in its order. */
+function drawnIds(client: QueryClient): string[] {
+  return (drawnRead(client, KEY)?.nodes ?? []).map((node) => node.id);
+}
+
+/** `held` with its node `id` moved, alone, to stand right after the node `after`, under
+ *  `parent`: a node Dispatch keeps, or one of another issue, put under a node a case deletes. */
+function standingAfter(held: TreeAnswer, id: string, after: string, parent: string): TreeAnswer {
+  const node = nodeOf(held, id);
+  const rest = (held.nodes ?? []).filter((each) => each !== node);
+  const at = rest.indexOf(nodeOf(held, after)) + 1;
+  const moved = { ...node, parent: parentRefOf(nodeOf(held, parent)) };
+  return { ...held, nodes: [...rest.slice(0, at), moved, ...rest.slice(at)] };
+}
+
+// R3: a delete whose held subtree holds no node Dispatch keeps, and whose count of nodes that are
+// not context is the count its confirm named, reads no page of the outline: the second statement
+// and its check, two nodes, leave the drawing at the press and the held read at the answer, and
+// neither Graph's read nor Conversation's, both held, is read while the DELETE is out, nor after.
+test("a taken delete of a whole held subtree reads no outline page", async () => {
+  const NODE = "<statement-2>";
+  const subtree = [NODE, "<check-agent>"];
+  const reads = answerTreeReads();
+  const out = Promise.withResolvers<void>();
+  const deletes = answerDeletes({ ...deleteTaken(subtree.length), gate: out.promise });
+  const { client, writes } = mount();
+  client.setQueryData(outlineQuery(KEY, "conversation").queryKey, converted);
+  expect(heldChildIds(client, NODE), "the second statement holds another node").toEqual(
+    subtree.slice(1)
+  );
+  let removed: Promise<unknown> | undefined;
+  act(() => {
+    removed = writes().remove(NODE, subtree.length);
+  });
+  for (const id of subtree) {
+    expect(drawnIds(client), `${id} was not taken out at the press`).not.toContain(id);
+  }
+  await waitFor(() => expect(deletes.calls).toHaveLength(1));
+  await waitInAct(50);
+  expect(reads.cursors, "the delete read the outline while its DELETE was out").toEqual([]);
+  await act(async () => {
+    out.resolve();
+    expect(await removed).toEqual({ status: "taken" });
+  });
+  await waitInAct(50);
+  expect(reads.cursors, "a taken delete read the outline").toEqual([]);
+  for (const id of subtree) {
+    expect(heldNode(client, id), `the held read keeps ${id}`).toBeUndefined();
+  }
+  expect(drawnRead(client, KEY), "a pending change is still drawn").toBe(heldRead(client, KEY));
+  expect(keptUnderDelete(converted, NODE, subtree.length), "the held subtree keeps a node").toBe(
+    false
+  );
+});
+
+// R3: a delete whose held subtree holds a node Dispatch keeps - a comment, an `:::ask` block - or
+// a node of a child issue, which the dry run does not count, reads the loaded pages once after
+// its answer and none before it, and until that read answers each node Dispatch keeps stays drawn
+// under the deleted node's parent, at its place. The third statement holds a comment; the case
+// stands the question's `:::ask` block under the paragraph of the issue's own fragment, and the
+// child issue's check under the second statement, after its own check.
+test("a delete whose held subtree holds a comment, an ask block or a child issue's check reads the loaded pages once", async () => {
+  const PARAGRAPH = "<tree/paragraph>";
+  const ASK_BLOCK = "<question-block>";
+  const CHILD_CHECK = "<child-check>";
+  const COMMENT = "<comment-on-statement-3>";
+  expect(nodeOf(converted, ASK_BLOCK).supertag, "the question's block is no :::ask block").toBe(
+    "ask"
+  );
+  expect(nodeOf(converted, CHILD_CHECK).issue, "the check is no node of the child issue").toBe(
+    "<child>"
+  );
+  for (const { held, kept, node, count, taken } of [
+    {
+      count: fixture.deleted.dry_run.body.count,
+      held: converted,
+      kept: [COMMENT],
+      node: STATEMENT,
+      taken: ["<lens>", "<risk>", "<finding>"],
+    },
+    {
+      count: 1,
+      held: standingAfter(converted, ASK_BLOCK, PARAGRAPH, PARAGRAPH),
+      kept: [ASK_BLOCK],
+      node: PARAGRAPH,
+      taken: [],
+    },
+    {
+      count: 2,
+      held: standingAfter(converted, CHILD_CHECK, "<check-agent>", "<statement-2>"),
+      kept: [],
+      node: "<statement-2>",
+      taken: ["<check-agent>", CHILD_CHECK],
+    },
+  ]) {
+    const cursors: (string | null)[] = [];
+    answerRequests(
+      http.get(`/api/v1/issues/${KEY}/tree`, ({ request }) => {
+        cursors.push(new URL(request.url).searchParams.get("cursor"));
+        return new Promise<never>(() => {});
+      })
+    );
+    const out = Promise.withResolvers<void>();
+    const deletes = answerDeletes({ ...deleteTaken(count), gate: out.promise });
+    const { client, view, writes } = mount(held);
+    const parent = nodeOf(held, node).parent?.id ?? "";
+    const drawnUnder = childIdsIn(held, parent).flatMap((id) => (id === node ? kept : [id]));
+    let removed: Promise<unknown> | undefined;
+    act(() => {
+      removed = writes().remove(node, count);
+    });
+    for (const id of [node, ...taken]) {
+      expect(drawnIds(client), `${node}: ${id} was not taken out at the press`).not.toContain(id);
+    }
+    expect(
+      childIdsIn(drawnRead(client, KEY), parent),
+      `${node}: a node Dispatch keeps does not stand where the deleted node stood`
+    ).toEqual(drawnUnder);
+    await waitFor(() => expect(deletes.calls, node).toHaveLength(1));
+    await waitInAct(50);
+    expect(cursors, `${node}: the delete read the outline before its answer`).toEqual([]);
+    await act(async () => {
+      out.resolve();
+      expect(await removed, node).toEqual({ status: "taken" });
+    });
+    await waitFor(() =>
+      expect(cursors, `${node}: no read of the loaded pages went`).toEqual([null])
+    );
+    await waitInAct(50);
+    expect(cursors, `${node}: the loaded pages were read more than once`).toEqual([null]);
+    expect(childIdsIn(drawnRead(client, KEY), parent), node).toEqual(drawnUnder);
+    expect(keptUnderDelete(held, node, count), `${node}: the held subtree keeps no node`).toBe(
+      true
+    );
+    view.unmount();
+  }
+});
+
+// This issue's R3, and R8 of the node menu's part: any refusal but a 412, a 409 NODE_GONE and a
+// 404 reads nothing: a refused move stands its row back at its held place, and a refused delete,
+// its rows out of the drawing from its press, draws them again, each with its line, and no page
+// of the outline is read for either.
+test("any other refusal reads nothing", async () => {
+  const NODE = "<statement-2>";
+  const reads = answerTreeReads();
+  answerPatches(refused.INVALID_POINTER);
+  const no = Promise.withResolvers<void>();
+  answerDeletes({ ...fixture.deleted.refused.PARENT_CONTENDED, gate: no.promise });
+  const { client, writes } = mount();
+  await act(async () => {
+    expect(await writes().move(STATEMENT, "indent")).toMatchObject({ status: "refused" });
+  });
+  expect(writes().lines.get(STATEMENT)?.text).toBe(ANSWER_LINES.refused_invalid_pointer);
+  expect(drawnRead(client, KEY), "the refused move is still drawn").toBe(heldRead(client, KEY));
+  let removed: Promise<unknown> | undefined;
+  act(() => {
+    removed = writes().remove(NODE, 2);
+  });
+  expect(drawnIds(client), "the delete was not drawn at its press").not.toContain(NODE);
+  await act(async () => {
+    no.resolve();
+    expect(await removed).toMatchObject({ status: "refused" });
+  });
+  expect(writes().lines.get(NODE)?.text).toBe(ANSWER_LINES.refused_parent_contended);
+  expect(drawnRead(client, KEY), "the refused delete's rows are not drawn again").toBe(
+    heldRead(client, KEY)
+  );
+  expect(drawnIds(client)).toEqual((converted.nodes ?? []).map((node) => node.id));
+  await waitInAct(50);
+  expect(reads.cursors, "a refusal read the outline").toEqual([]);
 });
 
 // ---------------------------------------------------------------------------------------------

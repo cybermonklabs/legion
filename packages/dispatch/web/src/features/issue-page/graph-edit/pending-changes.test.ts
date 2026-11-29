@@ -1,21 +1,28 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { hashKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http } from "msw";
-import { createElement, type ReactNode } from "react";
+import { createElement, type ReactNode, useSyncExternalStore } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock, settle } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
+import { stopTheLateWrite } from "../../../__tests__/stop-late-write";
+import { api, NetworkError } from "../../../api/client";
 import { KEY } from "../decisions-filter/decisions-fixtures";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import { fixture, nodeOf, renamed, signedIn } from "./graph-edit-fixtures";
 import {
+  type DeleteOutcome,
   drawnRead,
   heldRead,
   type MoveOutcome,
   type NodeWrites,
+  serverRead,
+  useDrawnTree,
+  useNodeWriteLine,
   useNodeWrites,
 } from "./node-writes";
 import { subscribeChanges } from "./pending-changes";
@@ -42,12 +49,24 @@ import { subscribeChanges } from "./pending-changes";
  * - `subscribeChanges(client, listener: (issue: string) => void): () => void` in
  *   `pending-changes.ts`: the listener hears each change of an issue's pending and taken changes,
  *   once a change, until the answer is called.
- * - `useNodeWrites(issue).move(node, entry, row?)`, which draws the move at its press.
+ * - `useNodeWrites(issue).move(node, entry, row?)`, which draws the move at its press, and
+ *   `remove(node, expectedCount)`, which takes the node's row and its held subtree out of the
+ *   drawing at its press, but each node Dispatch keeps (an ask, an `:::ask` block, a comment, a
+ *   message, a document, a child issue), which stays drawn under the node's parent, at its place.
+ * - `useDrawnTree(issue, answer)` and `useNodeWriteLine(issue, node)`, the read and the line a
+ *   row of Graph draws: where a case says a refusal is drawn in the render of its answer, it
+ *   renders them and records each render (`recordRenders`).
  */
 
 const converted = renamed(fixture.tree.converted.person.body) as unknown as TreeAnswer;
 const moved = fixture.moved;
 const refused = fixture.refused;
+const deleted = fixture.deleted;
+
+/** The answer of a taken `DELETE` of the statement, as the fixture's capture of one shapes it,
+ *  with the count the dry run answered, which the confirm names: the capture's own delete
+ *  confirmed the count a write under the node had moved it to (`409 DELETE_COUNT_MOVED`). */
+const takenDelete: Exchange = { body: deleted.dry_run.body, status: deleted.taken.status };
 
 /** The statement the fixture's own moves move: the third of the criterion. */
 const STATEMENT = "<statement-3>";
@@ -89,6 +108,34 @@ function answerPatches(...answers: readonly Exchange[]): { readonly calls: Patch
   return { calls };
 }
 
+/** One `DELETE` as it reached the wire: the node, its `If-Match` and its `expected_count`. */
+interface Delete {
+  readonly id: string;
+  readonly ifMatch: string | null;
+  readonly expected: string | null;
+}
+
+/** Answers each `DELETE` of a node of the issue with the next of `answers`, held until its `gate`
+ *  settles, and keeps each request as it came. */
+function answerDeletes(...answers: readonly Exchange[]): { readonly calls: Delete[] } {
+  const calls: Delete[] = [];
+  const waiting = [...answers];
+  answerRequests(
+    http.delete(`/api/v1/issues/${KEY}/nodes/:id`, async ({ params, request }) => {
+      calls.push({
+        expected: new URL(request.url).searchParams.get("expected_count"),
+        id: decodeURIComponent(String(params.id)),
+        ifMatch: request.headers.get("If-Match"),
+      });
+      const next = waiting.shift();
+      if (next === undefined) throw new Error("a DELETE came that the case answered nothing for");
+      await next.gate;
+      return Response.json(renamed(next.body), { status: next.status });
+    })
+  );
+  return { calls };
+}
+
 /** Answers each read of the issue's tree: the first of `pages` where it names no cursor, the page
  *  it names otherwise, once `gate` settles where one is given. Keeps each read's cursor, null
  *  where it names none. */
@@ -108,17 +155,40 @@ function answerTreeReads(
   return { cursors };
 }
 
-/** The page's hook under the page's query client and router, with `held` as Graph's read. */
-function mount(held: TreeAnswer = converted) {
-  const client = signedIn();
-  client.setQueryData(outlineQuery(KEY, "graph").queryKey, held);
-  const wrapper = ({ children }: { children: ReactNode }) =>
+/** Answers each read of the issue's tree with `answer` once `gate` settles, and keeps each read's
+ *  cursor, null where it names none. */
+function answerTreeReadsWith(
+  answer: TreeAnswer,
+  gate: Promise<void>
+): { readonly cursors: (string | null)[] } {
+  const cursors: (string | null)[] = [];
+  answerRequests(
+    http.get(`/api/v1/issues/${KEY}/tree`, async ({ request }) => {
+      cursors.push(new URL(request.url).searchParams.get("cursor"));
+      await gate;
+      return Response.json(answer);
+    })
+  );
+  return { cursors };
+}
+
+/** The page's query client and router, over `client`, as a hook's wrapper. */
+function wrapperOf(client: QueryClient) {
+  return ({ children }: { children: ReactNode }) =>
     createElement(
       QueryClientProvider,
       { client },
       createElement(MemoryRouter, { initialEntries: [`/issues/${KEY}/graph`] }, children)
     );
-  const view = renderHook(() => useNodeWrites({ closed: false, key: KEY }), { wrapper });
+}
+
+/** The page's hook under the page's query client and router, with `held` as Graph's read. */
+function mount(held: TreeAnswer = converted) {
+  const client = signedIn();
+  client.setQueryData(outlineQuery(KEY, "graph").queryKey, held);
+  const view = renderHook(() => useNodeWrites({ closed: false, key: KEY }), {
+    wrapper: wrapperOf(client),
+  });
   return { client, view, writes: (): NodeWrites => view.result.current };
 }
 
@@ -155,6 +225,68 @@ function placesOnEachChange(client: QueryClient, id: string): string[] {
     })
   );
   return places;
+}
+
+/**
+ * Renders what a row of the node `id` draws of Graph: the read Graph draws (`useDrawnTree`) over
+ * Graph's read as `client`'s cache holds it, told of each write of it, and the row's line
+ * (`useNodeWriteLine`). Records, at each render, where that read draws the node (`placeIn`) and,
+ * after a bar, the line, where the row draws one; answers the record, render by render.
+ */
+function recordRenders(client: QueryClient, id: string): string[] {
+  const renders: string[] = [];
+  const outline = hashKey(outlineQuery(KEY, "graph").queryKey);
+  const subscribe = (changed: () => void) =>
+    client.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash === outline) changed();
+    });
+  renderHook(
+    () => {
+      const read = useSyncExternalStore(subscribe, () => serverRead(client, KEY));
+      const drawn = useDrawnTree(KEY, read);
+      const line = useNodeWriteLine(KEY, id);
+      renders.push(
+        line === undefined ? placeIn(drawn, id) : `${placeIn(drawn, id)} | ${line.text}`
+      );
+    },
+    { wrapper: wrapperOf(client) }
+  );
+  return renders;
+}
+
+/** `read` as the server reads it once another writer moved the node `id`, and what stands under
+ *  it, first under `parent`, with `placementSeq`: the parent named as the read names it on a child
+ *  it holds already, every other node as `read` holds it. */
+function movedFirstUnder(
+  read: TreeAnswer,
+  id: string,
+  parent: string,
+  placementSeq: unknown
+): TreeAnswer {
+  const nodes = read.nodes ?? [];
+  const at = nodes.findIndex((node) => node.id === id);
+  const inside = new Set([id]);
+  let end = at + 1;
+  while (end < nodes.length && inside.has(nodes[end]?.parent?.id ?? "")) {
+    inside.add(nodes[end]?.id ?? "");
+    end += 1;
+  }
+  const [top, ...below] = nodes.slice(at, end);
+  const rest = [...nodes.slice(0, at), ...nodes.slice(end)];
+  const under = rest.findIndex((node) => node.id === parent);
+  const ref = rest.find((node) => node.parent?.id === parent)?.parent;
+  if (top === undefined || under < 0 || ref === undefined) {
+    throw new Error(`the read holds no ${id}, or no ${parent} with a child under it`);
+  }
+  const placed = {
+    ...top,
+    parent: ref,
+    placement_seq: placementSeq as TreeAnswerNode["placement_seq"],
+  };
+  return {
+    ...read,
+    nodes: [...rest.slice(0, under + 1), placed, ...below, ...rest.slice(under + 1)],
+  };
 }
 
 const stops: (() => void)[] = [];
@@ -534,4 +666,424 @@ test("a refusal of one node's move leaves another node's pending move drawn", as
   });
   expect(drawnPlace(client, STATEMENT)).toBe(indented);
   expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+});
+
+/** Where the drawn read draws the statement: at its held place, under the criterion; indented,
+ *  first under the second statement; and nowhere. */
+const HELD_PLACE = `1× under ${CRITERION}: <statement-1>, ${STATEMENT_2}, ${STATEMENT}, <prose-under-criterion>`;
+const INDENTED = `1× under ${STATEMENT_2}: ${STATEMENT}, <check-agent>`;
+const NO_PLACE = placeIn(undefined, STATEMENT);
+
+/** Graph's read as the server holds it once another writer's Indent took the statement under the
+ *  second statement: what the read after the fixture's 412 answers, whose If-Match named the
+ *  placement_seq the page read before that Indent. */
+const indentedByAnother = movedFirstUnder(
+  converted,
+  STATEMENT,
+  STATEMENT_2,
+  moved.indent.body.placement_seq
+);
+
+/** The read ids `read` holds, in its order. */
+function idsIn(read: TreeAnswer | undefined): string[] {
+  return (read?.nodes ?? []).map((node) => node.id);
+}
+
+// R1: Delete, at the confirm's press, takes the statement's row out of the drawing and the rows of
+// its held subtree the delete takes - its lens, with the lens's risk and finding - while its one
+// DELETE is out, with the confirm's count and the placement_seq the held read gives the node. The
+// comment on the statement, with its block, is a node Dispatch keeps: it stays drawn under the
+// criterion, at the statement's place, until the one read of the loaded pages after the answer
+// draws it where the server holds it, under the issue. The held read keeps the statement until
+// the answer, and the answer draws nothing again.
+test("a delete takes the row and its held subtree out of the drawing before its answer", async () => {
+  const COMMENT = "<comment-on-statement-3>";
+  const taken = [STATEMENT, "<lens>", "<risk>", "<finding>"];
+  const kept = ["<statement-1>", STATEMENT_2, COMMENT, "<prose-under-criterion>"];
+  const out = Promise.withResolvers<void>();
+  const deletes = answerDeletes({ ...takenDelete, gate: out.promise });
+  const read = Promise.withResolvers<void>();
+  const after = renamed(deleted.tree_after.body) as unknown as TreeAnswer;
+  const reads = answerTreeReadsWith(after, read.promise);
+  const { client, writes } = mount();
+  const count = deleted.dry_run.body.count;
+  let removed: Promise<DeleteOutcome> | undefined;
+  act(() => {
+    removed = writes().remove(STATEMENT, count);
+  });
+  for (const id of taken) {
+    expect(idsIn(drawnRead(client, KEY)), `${id} was not taken out at the press`).not.toContain(id);
+  }
+  expect(
+    childrenIn(drawnRead(client, KEY), CRITERION),
+    "the comment does not stand where the statement stood"
+  ).toEqual(kept);
+  expect(childrenIn(drawnRead(client, KEY), COMMENT)).toEqual(childrenIn(converted, COMMENT));
+  expect(idsIn(heldRead(client, KEY)), "the held read let the statement go").toContain(STATEMENT);
+  await waitFor(() => expect(deletes.calls).toHaveLength(1));
+  expect(deletes.calls[0]).toEqual({
+    expected: String(count),
+    id: STATEMENT,
+    ifMatch: '"<seq:statement-3>"',
+  });
+  await waitInAct(50);
+  for (const id of taken) {
+    expect(idsIn(drawnRead(client, KEY)), `${id} was drawn again before the answer`).not.toContain(
+      id
+    );
+  }
+  expect(reads.cursors, "the delete read the outline before its answer").toEqual([]);
+  const places = placesOnEachChange(client, COMMENT);
+  await act(async () => {
+    out.resolve();
+    expect(await removed).toEqual({ status: "taken" });
+  });
+  expect(places, "the answer drew the comment elsewhere").toEqual([
+    placeIn(drawnRead(client, KEY), COMMENT),
+  ]);
+  expect(childrenIn(drawnRead(client, KEY), CRITERION)).toEqual(kept);
+  expect(drawnRead(client, KEY), "a pending change is still drawn").toBe(heldRead(client, KEY));
+  await waitFor(() => expect(reads.cursors).toEqual([null]));
+  read.resolve();
+  await waitFor(() => expect(nodeIn(drawnRead(client, KEY), COMMENT)?.parent?.id).toBe(KEY));
+  expect(idsIn(drawnRead(client, KEY))).not.toContain(STATEMENT);
+  expect(drawnRead(client, KEY)).toBe(serverRead(client, KEY));
+});
+
+// R2: a 412 takes the move's pending change out of the drawing in the render of its refusal: the
+// first render after the answer draws the statement back at its held place, under the criterion,
+// with the line that says it moved since the page read it, and no render after it draws the row
+// elsewhere or without its line. The one read of the loaded pages the 412 sends is held.
+test("a 412 draws the row at its held place in the render of the refusal", async () => {
+  const no = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...refused.PRECONDITION_FAILED, gate: no.promise });
+  const reads = answerTreeReadsWith(indentedByAnother, Promise.withResolvers<void>().promise);
+  const { client, writes } = mount();
+  const renders = recordRenders(client, STATEMENT);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(STATEMENT, "indent");
+  });
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  expect(patches.calls[0]).toEqual({
+    body: refused.PRECONDITION_FAILED.request.body,
+    id: STATEMENT,
+    ifMatch: refused.PRECONDITION_FAILED.request.if_match,
+  });
+  expect(renders.at(-1), "the indent was not drawn at its press").toBe(INDENTED);
+  const before = renders.length;
+  await act(async () => {
+    no.resolve();
+    expect(await taken).toMatchObject({ status: "refused" });
+  });
+  const back = `${HELD_PLACE} | ${ANSWER_LINES.refused_precondition_failed}`;
+  expect(renders[before], "the render of the refusal did not draw the row back").toBe(back);
+  await waitFor(() => expect(reads.cursors, "the 412 read no page").toEqual([null]));
+  await waitInAct(50);
+  const since = renders.slice(before);
+  expect(since, "a render after the refusal drew the row elsewhere").toEqual(since.map(() => back));
+  expect(reads.cursors, "the 412 read the loaded pages more than once").toEqual([null]);
+  expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+});
+
+// R2: the one read of the loaded pages after a 412 draws the statement where the server holds it,
+// under the second statement, where another writer's Indent took it: the row moves once, from
+// its held place, where the refusal drew it with its line, to that place, and no further.
+test("after a 412 the row moves once when the tree read answers", async () => {
+  const no = Promise.withResolvers<void>();
+  answerPatches({ ...refused.PRECONDITION_FAILED, gate: no.promise });
+  const read = Promise.withResolvers<void>();
+  const reads = answerTreeReadsWith(indentedByAnother, read.promise);
+  const { client, writes } = mount();
+  const renders = recordRenders(client, STATEMENT);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(STATEMENT, "indent");
+  });
+  await act(async () => {
+    no.resolve();
+    await taken;
+  });
+  await waitFor(() => expect(reads.cursors).toEqual([null]));
+  const line = ANSWER_LINES.refused_precondition_failed;
+  const before = renders.length;
+  expect(renders.at(-1)).toBe(`${HELD_PLACE} | ${line}`);
+  read.resolve();
+  await waitFor(() => expect(renders.at(-1)).toBe(`${INDENTED} | ${line}`));
+  await waitInAct(50);
+  const moves = renders
+    .slice(before - 1)
+    .filter((each, at, all) => at === 0 || each !== all[at - 1]);
+  expect(moves, "the row moved more than once").toEqual([
+    `${HELD_PLACE} | ${line}`,
+    `${INDENTED} | ${line}`,
+  ]);
+  expect(reads.cursors, "the read went more than once").toEqual([null]);
+  expect(drawnRead(client, KEY)).toBe(serverRead(client, KEY));
+});
+
+// R2, and R8 of the node menu's part: a 409 NODE_GONE or a 404 takes the row out of the drawing in
+// the render of the refusal, and sends one read of the loaded pages, which draws the tree the
+// server holds - no such node in it, here the read after the statement's delete - and no read
+// follows it.
+test("NODE_GONE and 404 drop the row and read the loaded pages once", async () => {
+  const after = renamed(deleted.tree_after.body) as unknown as TreeAnswer;
+  for (const [exchange, words] of [
+    [refused.NODE_GONE, ANSWER_LINES.refused_node_gone],
+    [refused.NOT_FOUND, ANSWER_LINES.refused_not_found],
+  ] as const) {
+    const code = exchange.body.code;
+    const no = Promise.withResolvers<void>();
+    const patches = answerPatches({ ...exchange, gate: no.promise });
+    const read = Promise.withResolvers<void>();
+    const reads = answerTreeReadsWith(after, read.promise);
+    const { client, view, writes } = mount();
+    const renders = recordRenders(client, STATEMENT);
+    let taken: Promise<MoveOutcome> | undefined;
+    act(() => {
+      taken = writes().move(STATEMENT, "indent");
+    });
+    await waitFor(() => expect(patches.calls, code).toHaveLength(1));
+    expect(renders.at(-1), code).toBe(INDENTED);
+    const before = renders.length;
+    await act(async () => {
+      no.resolve();
+      expect(await taken, code).toMatchObject({ status: "refused" });
+    });
+    expect(renders[before], `${code}: the render of the refusal drew the row`).toBe(
+      `${NO_PLACE} | ${words}`
+    );
+    expect(idsIn(heldRead(client, KEY)), code).not.toContain(STATEMENT);
+    await waitFor(() => expect(reads.cursors, code).toEqual([null]));
+    read.resolve();
+    await waitFor(() => expect(drawnRead(client, KEY), code).toBe(serverRead(client, KEY)));
+    await waitInAct(50);
+    expect(reads.cursors, `${code}: the loaded pages were read more than once`).toEqual([null]);
+    expect(
+      renders.slice(before).filter((each) => !each.startsWith(NO_PLACE)),
+      `${code}: a render drew the row again`
+    ).toEqual([]);
+    view.unmount();
+  }
+});
+
+// R2: a refused move takes each later move of its node out of the drawing and sends none: the
+// statement's Indent, Outdent and Indent again, pressed with no pause, are drawn one from the
+// other, under the second statement at the end; the Indent's refusal draws the row back at its
+// held place, and its line says two moves were not sent.
+test("a refused move drops the later moves of the node", async () => {
+  const no = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...refused.INVALID_POINTER, gate: no.promise });
+  const { client, writes } = mount();
+  let all: Promise<MoveOutcome[]> | undefined;
+  act(() => {
+    all = Promise.all([
+      writes().move(STATEMENT, "indent"),
+      writes().move(STATEMENT, "outdent"),
+      writes().move(STATEMENT, "indent"),
+    ]);
+  });
+  expect(drawnPlace(client, STATEMENT), "the moves were not drawn at their press").toBe(INDENTED);
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  let outcomes: MoveOutcome[] = [];
+  await act(async () => {
+    no.resolve();
+    outcomes = (await all) ?? [];
+  });
+  expect(outcomes).toMatchObject([
+    { status: "refused" },
+    { status: "dropped" },
+    { status: "dropped" },
+  ]);
+  expect(drawnPlace(client, STATEMENT), "the row is not back at its held place").toBe(HELD_PLACE);
+  expect(drawnRead(client, KEY), "a dropped move is still drawn").toBe(heldRead(client, KEY));
+  expect(writes().lines.get(STATEMENT)?.text).toBe(
+    `${ANSWER_LINES.refused_invalid_pointer} 2 ${ANSWER_LINES.dropped_moves}`
+  );
+  await waitInAct(50);
+  expect(patches.calls, "a dropped move was sent").toHaveLength(1);
+});
+
+// R2: a later delete of the node does not depend on the refused move: it stays queued and drawn,
+// the statement's rows out of the drawing before the refusal and after it, and goes once the
+// refusal is in, with the placement_seq the held read gives the node, as its own press confirmed.
+// The read of the loaded pages after it, for the comment on the statement, answers the tree after
+// the delete.
+test("a refused move keeps a later delete of the node", async () => {
+  answerTreeReadsWith(renamed(deleted.tree_after.body) as unknown as TreeAnswer, Promise.resolve());
+  const no = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...refused.INVALID_POINTER, gate: no.promise });
+  const out = Promise.withResolvers<void>();
+  const deletes = answerDeletes({ ...takenDelete, gate: out.promise });
+  const { client, writes } = mount();
+  const count = deleted.dry_run.body.count;
+  let indent: Promise<MoveOutcome> | undefined;
+  let removed: Promise<DeleteOutcome> | undefined;
+  act(() => {
+    indent = writes().move(STATEMENT, "indent");
+    removed = writes().remove(STATEMENT, count);
+  });
+  expect(drawnPlace(client, STATEMENT), "the delete was not drawn at its press").toBe(NO_PLACE);
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  expect(deletes.calls, "the delete went before the move's answer").toEqual([]);
+  await act(async () => {
+    no.resolve();
+    expect(await indent).toMatchObject({ status: "refused" });
+  });
+  expect(drawnPlace(client, STATEMENT), "the refusal drew the deleted row again").toBe(NO_PLACE);
+  expect(writes().lines.get(STATEMENT)?.text).toBe(ANSWER_LINES.refused_invalid_pointer);
+  await waitFor(() => expect(deletes.calls).toHaveLength(1));
+  expect(deletes.calls[0]).toEqual({
+    expected: String(count),
+    id: STATEMENT,
+    ifMatch: '"<seq:statement-3>"',
+  });
+  await act(async () => {
+    out.resolve();
+    expect(await removed).toEqual({ status: "taken" });
+  });
+  expect(drawnPlace(client, STATEMENT)).toBe(NO_PLACE);
+  expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+});
+
+/** A connection that fails at each attempt: what a write meets that gets no answer. */
+const down = new NetworkError(`/api/v1/issues/${KEY}/nodes/x`, new TypeError("Failed to fetch"));
+
+// R2, and R8 of the node menu's part: a PATCH that gets no answer - each attempt fails at the
+// connection until the reader stops it once it is late, as the shell's indicator does - is a
+// refusal: the row stands back at its held place, with the line that the change was not made, and
+// a press on the line makes the change again, drawn at its press, which the server then takes.
+test("a move that gets no answer puts the row back and its line makes the change again", async () => {
+  const send = spyOn(api, "send").mockRejectedValue(down);
+  try {
+    await onFakeClock(async () => {
+      const { client, writes } = mount();
+      let taken: Promise<MoveOutcome> | undefined;
+      act(() => {
+        taken = writes().move(STATEMENT, "indent");
+      });
+      expect(drawnPlace(client, STATEMENT), "the indent was not drawn at its press").toBe(INDENTED);
+      await stopTheLateWrite(client);
+      expect(await taken).toMatchObject({ status: "refused" });
+      expect(drawnPlace(client, STATEMENT), "the row is not back at its held place").toBe(
+        HELD_PLACE
+      );
+      expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+      const line = writes().lines.get(STATEMENT);
+      expect(line?.text).toContain(ANSWER_LINES.not_made);
+      expect(line?.again?.moves, "the line makes no move again").toBe(true);
+      send.mockResolvedValue(moved.indent.body as never);
+      let again: Promise<MoveOutcome | DeleteOutcome> | undefined;
+      act(() => {
+        again = line?.again?.act();
+      });
+      expect(drawnPlace(client, STATEMENT), "the line's press was not drawn").toBe(INDENTED);
+      await settle();
+      expect(await again).toEqual({ status: "taken" });
+      expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+        body: moved.indent.request.body,
+        method: "PATCH",
+      });
+      expect(drawnPlace(client, STATEMENT)).toBe(INDENTED);
+      expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+    });
+  } finally {
+    send.mockRestore();
+  }
+});
+
+// R2, and R8 of the node menu's part: a DELETE that gets no answer is a refusal too: the
+// statement's rows are drawn again, with the line that the change was not made, and a press on
+// the line makes the delete again with the count its confirm named, its rows out of the drawing at
+// that press.
+test("a delete that gets no answer draws its rows again and its line makes the change again", async () => {
+  answerTreeReadsWith(converted, Promise.withResolvers<void>().promise);
+  const send = spyOn(api, "send").mockRejectedValue(down);
+  const count = deleted.dry_run.body.count;
+  try {
+    await onFakeClock(async () => {
+      const { client, writes } = mount();
+      let removed: Promise<DeleteOutcome> | undefined;
+      act(() => {
+        removed = writes().remove(STATEMENT, count);
+      });
+      expect(drawnPlace(client, STATEMENT), "the delete was not drawn at its press").toBe(NO_PLACE);
+      await stopTheLateWrite(client);
+      expect(await removed).toMatchObject({ status: "refused" });
+      expect(drawnRead(client, KEY), "the rows are not drawn again").toBe(heldRead(client, KEY));
+      expect(childrenIn(drawnRead(client, KEY), STATEMENT)).toEqual(
+        childrenIn(converted, STATEMENT)
+      );
+      const line = writes().lines.get(STATEMENT);
+      expect(line?.text).toContain(ANSWER_LINES.not_made);
+      expect(line?.again?.moves, "the line makes a move again").toBe(false);
+      send.mockResolvedValue(takenDelete.body as never);
+      let again: Promise<MoveOutcome | DeleteOutcome> | undefined;
+      act(() => {
+        again = line?.again?.act();
+      });
+      expect(drawnPlace(client, STATEMENT), "the line's press was not drawn").toBe(NO_PLACE);
+      await settle();
+      expect(await again).toEqual({ status: "taken" });
+      expect(send.mock.calls.at(-1)?.[0]).toMatchObject({ method: "DELETE" });
+      expect(String(send.mock.calls.at(-1)?.[0]?.path)).toContain(`expected_count=${count}`);
+      expect(drawnPlace(client, STATEMENT)).toBe(NO_PLACE);
+    });
+  } finally {
+    send.mockRestore();
+  }
+});
+
+// R2: a refused delete draws its rows again in the render of its refusal: a 409 PARENT_CONTENDED
+// with its line, and a 409 DELETE_COUNT_MOVED with none, its outcome naming the count the delete
+// takes now, which the confirm opens with again (`row-edits.tsx`' `DeleteConfirm`). Neither reads
+// the tree.
+test("a refused delete draws its rows again, and DELETE_COUNT_MOVED opens the confirm with the new count", async () => {
+  const reads = answerTreeReads();
+  const contended = Promise.withResolvers<void>();
+  const counted = Promise.withResolvers<void>();
+  const deletes = answerDeletes(
+    { ...deleted.refused.PARENT_CONTENDED, gate: contended.promise },
+    { ...deleted.refused.DELETE_COUNT_MOVED, gate: counted.promise }
+  );
+  const { client, writes } = mount();
+  const renders = recordRenders(client, STATEMENT);
+  const count = deleted.dry_run.body.count;
+  let removed: Promise<DeleteOutcome> | undefined;
+  act(() => {
+    removed = writes().remove(STATEMENT, count);
+  });
+  expect(renders.at(-1), "the delete was not drawn at its press").toBe(NO_PLACE);
+  let before = renders.length;
+  await act(async () => {
+    contended.resolve();
+    expect(await removed).toMatchObject({
+      line: { text: ANSWER_LINES.refused_parent_contended },
+      status: "refused",
+    });
+  });
+  expect(renders[before], "the render of the refusal did not draw the rows").toBe(
+    `${HELD_PLACE} | ${ANSWER_LINES.refused_parent_contended}`
+  );
+  expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+  act(() => {
+    removed = writes().remove(STATEMENT, count);
+  });
+  expect(renders.at(-1), "the second delete was not drawn at its press").toBe(NO_PLACE);
+  before = renders.length;
+  await act(async () => {
+    counted.resolve();
+    expect(await removed).toEqual({
+      count: deleted.refused.DELETE_COUNT_MOVED.body.count,
+      status: "count_moved",
+    });
+  });
+  expect(renders[before], "the render of the count's refusal did not draw the rows").toBe(
+    HELD_PLACE
+  );
+  expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
+  expect(childrenIn(drawnRead(client, KEY), STATEMENT)).toEqual(childrenIn(converted, STATEMENT));
+  expect(deletes.calls.map((each) => each.expected)).toEqual([String(count), String(count)]);
+  await waitInAct(50);
+  expect(reads.cursors, "a refused delete read the tree").toEqual([]);
 });

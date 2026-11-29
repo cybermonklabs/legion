@@ -34,7 +34,9 @@ import {
   repointPending,
   subscribeChanges,
   type TakenEntry,
+  type TakenMove,
   takeAnswer,
+  takeCut,
   useIssueChanges,
 } from "./pending-changes";
 import {
@@ -101,6 +103,19 @@ import {
  * press until the read shows its place (`readForPending`), each page once, as the chain's own
  * reads join them.
  *
+ * A delete is drawn from its confirm's press until its answer the same way (this issue's R1 and
+ * R2, its Design's "Delete"): a pending change cuts its node out of the read the page draws, with
+ * the node's whole held subtree but each node Dispatch keeps - an ask, an `:::ask` block, a
+ * comment, a message, a document, a child issue - which it hangs by rules it alone holds, and
+ * which stands under the node's parent, at its place, until a read of the server draws it where
+ * Dispatch hangs it (`cutForDelete`). A taken delete is kept as a cut of the issue in the same
+ * change of the store that takes the pending one out, so nothing drawn changes (`takeCut`). A
+ * refusal takes its node's pending changes out in one change of the store, once each outcome is
+ * told, so the rows stand back at their held place in the render of the refusal: the refused
+ * act's change and each later move's, which goes unsent, and no later delete's, which stays
+ * queued and drawn. A refusal that says the node is gone (`409 NODE_GONE`, 404) keeps the node cut
+ * in that change instead, until the read it sends answers (`refuse`).
+ *
  * The acts of one node wait in one chain, in press order, whichever hook pressed them. A move's
  * body is made by `placement.ts` again as the move's turn comes, on the held read with the
  * answers before it written in, so no body goes on a guess, with the nodes whose children may go
@@ -135,17 +150,18 @@ import {
  * place the body asked for.
  *
  * A taken move reads no page of the outline: its answer and its body give the node's place, and
- * the rank and the attributes the answer does not give change nothing the page reads. Once a
- * node's chain is empty after a taken move, the page marks stale Conversation's read and each view
- * of the issue, which the write store's hold reads once as it ends where the page draws them, and
- * the rest when a view next draws them (`markOutlinesStale`). Once it is empty after a taken
- * delete, a taken placing, a move that landed with no answer, or a refusal that says the page
- * read a stale tree or a node that is gone (412, `409 NODE_GONE`, 404), the page reads each
- * outline read it holds again, once, its loaded pages included (`readOutlinesAgain`). After any
- * other refusal it reads nothing. A retype, a write of the room that sends no request, has them
- * read again once it is taken, or once its node's chain is empty where one waits
- * (`readAfterRoomWrite`). No word of this file is a literal: each is `ANSWER_LINES`' or
- * `CONTROL_LABELS`', from `page-words-r.ts`.
+ * the rank and the attributes the answer does not give change nothing the page reads. Nor does a
+ * taken delete whose held subtree holds only nodes the delete takes, as many as its confirm named:
+ * its answer takes them all (`keptUnderDelete`). Once a node's chain is empty after either, the
+ * page marks stale Conversation's read and each view of the issue, which the write store's hold
+ * reads once as it ends where the page draws them, and the rest when a view next draws them
+ * (`markOutlinesStale`). Once it is empty after any other taken delete, a taken placing, a move
+ * that landed with no answer, or a refusal that says the page read a stale tree or a node that is
+ * gone (412, `409 NODE_GONE`, 404), the page reads each outline read it holds again, once, its
+ * loaded pages included (`readOutlinesAgain`). After any other refusal it reads nothing. A
+ * retype, a write of the room that sends no request, has them read again once it is taken, or
+ * once its node's chain is empty where one waits (`readAfterRoomWrite`). No word of this file is
+ * a literal: each is `ANSWER_LINES`' or `CONTROL_LABELS`', from `page-words-r.ts`.
  */
 
 /** The route of a node's move and of its delete (the tree model's R7). */
@@ -267,8 +283,10 @@ export interface NodeWrites {
    *  signal's reason, and its answer is dropped. A refusal that says the node is gone reads the
    *  outline reads again. */
   readonly count: (node: string, signal?: AbortSignal) => Promise<DeleteCount>;
-  /** The confirmed delete of the node: sent once each act queued before it has ended, with the
-   *  newest `placement_seq` and `expectedCount` as confirmed. It is never sent again by itself. */
+  /** The confirmed delete of the node: the rows of the node and of its held subtree, each node
+   *  Dispatch keeps aside, leave the drawing at the call (`drawnRead`) and come back where it is
+   *  refused; sent once each act queued before it has ended, with the newest `placement_seq` and
+   *  `expectedCount` as confirmed. It is never sent again by itself. */
   readonly remove: (node: string, expectedCount: number) => Promise<DeleteOutcome>;
   /** The line of each row of the issue a refusal or a drop wrote, by read id, until the next act
    *  of that node. */
@@ -306,6 +324,9 @@ interface DeleteAct {
   readonly kind: "delete";
   readonly count: number;
   readonly done: (outcome: DeleteOutcome) => void;
+  /** The id of the pending change that cuts the node out of the drawing from the confirm's press
+   *  until the answer (`pending-changes.ts`). */
+  readonly pending: number;
 }
 
 /** The one `PATCH` that places a new row's node where R3 puts it (`new-rows.ts`), from the entry
@@ -326,18 +347,19 @@ interface Chain {
   readonly issue: string;
   readonly node: string;
   readonly acts: Act[];
-  /** The last move or placing of the chain the server took (`TakenEntry`), until `advance` reads
+  /** The last move or placing of the chain the server took (`TakenMove`), until `advance` reads
    *  whether Graph's read as the cache holds it shows its place (`shownOn`). The chain reads for
    *  that place before planning its next act or refreshing the outlines; `advance` clears it
    *  where that read shows the place, where it names no next page, or where no read is held, and
    *  `readToPlace` clears it where a page is refused. */
-  place: TakenEntry | undefined;
-  /** Whether a move of the chain was taken: what marks the outline reads stale once the chain is
-   *  empty (`markOutlinesStale`). */
+  place: TakenMove | undefined;
+  /** Whether a move of the chain was taken, or a delete whose answer takes every node of the held
+   *  subtree: what marks the outline reads stale once the chain is empty (`markOutlinesStale`). */
   marks: boolean;
-  /** Whether a delete or a placing of the chain was taken, a move landed with no answer, or an act
-   *  was refused with an answer that says the tree is stale: what reads the outline reads again
-   *  once the chain is empty (`readOutlinesAgain`). */
+  /** Whether a placing of the chain was taken, a delete whose held subtree holds a node Dispatch
+   *  keeps or another count (`keptUnderDelete`), a move landed with no answer, or an act was
+   *  refused with an answer that says the tree is stale: what reads the outline reads again once
+   *  the chain is empty (`readOutlinesAgain`). */
   reads: boolean;
 }
 
@@ -495,7 +517,7 @@ export function serverRead(client: QueryClient, issue: string): TreeAnswer | und
 
 /** Graph's held outline read of `issue`, which each act plans on at its turn: the server's
  *  (`serverRead`) with each move and placing the server took since that read began written over
- *  it (`projected`). */
+ *  it, and each node it took out or said is gone since then cut out of it (`projected`). */
 export function heldRead(client: QueryClient, issue: string): TreeAnswer | undefined {
   const server = serverRead(client, issue);
   return server === undefined ? undefined : projected(server, changesOf(client, issue).taken);
@@ -672,6 +694,75 @@ function cutSubtree(
   };
 }
 
+/** The kinds of node a delete takes nothing of, nor of what stands under one, as the tree read
+ *  names them (the tree model's R7; the server's `keptKinds`, `node_delete.go`): an ask and its
+ *  blocks, a comment, a message and their blocks - another writer's words -, an issue - another
+ *  issue -, and a document and its version, each with a route of its own. */
+const KEPT_KINDS: Readonly<Record<string, true>> = {
+  artifact: true,
+  ask: true,
+  ask_block: true,
+  comment: true,
+  comment_block: true,
+  issue: true,
+  message: true,
+  message_block: true,
+  version: true,
+};
+
+/** Whether a delete of a node above `node` keeps it, with what stands under it: a node of
+ *  `KEPT_KINDS`, or an `:::ask` block, a block the read gives the ask's supertag. */
+function keptByDispatch(node: TreeAnswerNode): boolean {
+  return Object.hasOwn(KEPT_KINDS, node.kind) || (node.kind === "block" && node.supertag === "ask");
+}
+
+/**
+ * Whether a taken delete of the node of read id `node`, confirmed for `count` nodes, leaves a tree
+ * the page cannot draw from its answer alone, and so reads the loaded pages once (this issue's R3,
+ * its Design's "Delete"): where `held`'s subtree of the node, on every page it stands on
+ * (`cutSubtree`), holds a node Dispatch keeps (`keptByDispatch`), which it hangs by rules it alone
+ * holds, or a node of another issue - a child issue's check -, which the dry run does not count; or
+ * where that subtree's nodes that are not context are not `count` nodes, as where it goes on past
+ * the loaded pages. Also where `held` holds no such node. Where none of these holds, the answer
+ * takes each node the page draws of the subtree, and the cut drawn at the press is the tree.
+ */
+export function keptUnderDelete(held: TreeAnswer, node: string, count: number): boolean {
+  const nodes = held.nodes ?? [];
+  const at = nodes.findIndex((each) => each.id === node);
+  if (at < 0) return true;
+  const { subtree } = cutSubtree(nodes, at);
+  const counted = subtree.filter((each) => each.role !== "context");
+  return (
+    counted.length !== count ||
+    subtree.some(
+      (each) => keptByDispatch(each) || (each.issue !== undefined && each.issue !== held.issue)
+    )
+  );
+}
+
+/**
+ * `read`'s nodes with the node of read id `node` cut out as its delete takes it (this issue's R1,
+ * its Design's "Delete"): its whole subtree, on every page it stands on (`cutSubtree`), but each
+ * node Dispatch keeps (`keptByDispatch`) with what stands under it, which stays drawn under the
+ * node's parent, at the node's place, in the walk's order, until a read of the server draws it
+ * where Dispatch hangs it. `read`'s nodes as they are where it holds no such node.
+ */
+function cutForDelete(read: TreeAnswer, node: string): TreeAnswerNode[] {
+  const nodes = read.nodes ?? [];
+  const at = nodes.findIndex((each) => each.id === node);
+  const own = nodes[at];
+  if (own === undefined) return nodes;
+  const { rest, subtree } = cutSubtree(nodes, at);
+  const kept = new Set<string>();
+  const lifted = subtree.slice(1).flatMap((each) => {
+    const under = each.parent !== null && kept.has(each.parent.id);
+    if (!under && !keptByDispatch(each)) return [];
+    kept.add(each.id);
+    return [under ? each : { ...each, parent: own.parent }];
+  });
+  return [...rest.slice(0, at), ...lifted, ...rest.slice(at)];
+}
+
 /** The parent reference the read gives `parent` on a node under it; where it holds none, one made
  *  of the parent's own fields (`parentRefOf`). */
 function parentRef(
@@ -702,32 +793,42 @@ function placeIn(nodes: readonly TreeAnswerNode[], from: number, place: SiblingP
   return place.child === undefined ? subtreeEnd(nodes, from) : nodes.indexOf(place.child);
 }
 
-/** A change the page writes over Graph's read: the read id of its node (`node`), and the place its
- *  answer and its body name (`TakenPlace`) - the server's answer for a move or placing it took
- *  (`TakenEntry`), with its `placement_seq`; none for a change drawn before its answer
- *  (`PendingChange`) or a write that landed with none to give, which stands at the place its body
- *  asked for with the `placement_seq` the read gives it. */
+/** A change the page writes at a place over Graph's read: the read id of its node (`node`), and
+ *  the place its answer and its body name (`TakenPlace`) - the server's answer for a move or
+ *  placing it took (`TakenMove`), with its `placement_seq`; none for a move drawn before its
+ *  answer (`PendingMove`) or a write that landed with none to give, which stands at the place its
+ *  body asked for with the `placement_seq` the read gives it. */
 interface Placed extends TakenPlace {
+  readonly kind: "place";
   readonly answer: NodeMoved | null;
   readonly node: string;
 }
 
-/** `change`, pressed and not answered yet, as the page writes it over the held read: at the place
- *  its body asks for. */
-function pendingPlaced({ body, node }: PendingChange): Placed {
-  return { answer: null, body, node };
+/** A node the page cuts out of Graph's read (`cutForDelete`): one the server holds no more
+ *  (`TakenCut`), or one whose delete is pressed and not answered yet (`PendingCut`). */
+interface Cut {
+  readonly kind: "cut";
+  readonly node: string;
+}
+
+/** A change the page writes over Graph's read, at a place or as a cut. */
+type Written = Placed | Cut;
+
+/** `change`, pressed and not answered yet, as the page writes it over the held read: a move at the
+ *  place its body asks for, a delete as its cut. */
+function pendingWritten(change: PendingChange): Written {
+  if (change.kind === "cut") return change;
+  return { answer: null, body: change.body, kind: "place", node: change.node };
 }
 
 /** The read ids `withoutStaleCopies` reads `server` without the earlier copy of: the node of each
- *  of `entries`, and the issue's memo `server` holds beside it (`placement.ts`' `memoIn`), which a
- *  page read after the node moved before it or past it holds again where the walk stands it. */
-function movedIds(
-  server: TreeAnswer,
-  entries: readonly Pick<Placed, "node">[]
-): ReadonlySet<string> {
+ *  of `entries` written at a place, and the issue's memo `server` holds beside it (`placement.ts`'
+ *  `memoIn`), which a page read after the node moved before it or past it holds again where the
+ *  walk stands it. A node cut out stands nowhere again. */
+function movedIds(server: TreeAnswer, entries: readonly Written[]): ReadonlySet<string> {
   const ids = new Set<string>();
-  for (const { node } of entries) {
-    if (ids.has(node)) continue;
+  for (const { kind, node } of entries) {
+    if (kind === "cut" || ids.has(node)) continue;
     ids.add(node);
     const memo = memoIn(server, node);
     if (memo !== undefined) ids.add(memo.id);
@@ -784,14 +885,15 @@ function placeShown(
 
 /**
  * What the page reads of `entries`, changes of an issue in the order they are written - its taken
- * moves and placings, then, for the read it draws, its pending changes - on one read of the server,
- * without the stale copies of their nodes (`fresh`, `withoutStaleCopies`): by each entry's index,
- * whether that read shows its place (`shown`, `placeShown`), with no node whose latest entry
- * before it the read does not show as evidence; that read with each entry written over it in
- * order (`read`, `movedIn`); and the nodes whose latest entry the read does not show (`unshown`).
+ * entries, then, for the read it draws, its pending changes - on one read of the server, without
+ * the stale copies of their nodes (`fresh`, `withoutStaleCopies`): by each entry's index, whether
+ * that read shows its place (`shown`, `placeShown`), with no node whose latest entry before it the
+ * read does not show as evidence, a cut shown, since it names no place; that read with each entry
+ * written over it in order (`read`, `movedIn`, `cutForDelete`); and the nodes whose latest entry
+ * the read does not show (`unshown`).
  */
 interface Reading {
-  readonly entries: readonly Placed[];
+  readonly entries: readonly Written[];
   readonly fresh: TreeAnswer;
   readonly read: TreeAnswer;
   readonly shown: readonly boolean[];
@@ -811,13 +913,14 @@ const drawings = new WeakMap<TreeAnswer, Reading & { readonly changes: IssueChan
 function writeOver(
   fresh: TreeAnswer,
   from: Pick<Reading, "read" | "unshown">,
-  entries: readonly Placed[]
+  entries: readonly Written[]
 ): Pick<Reading, "read" | "shown" | "unshown"> {
   let { read } = from;
   const unshown = new Set(from.unshown);
   const shown = entries.map((entry) => {
-    const flag = placeShown(fresh, read, entry, unshown);
-    const nodes = movedIn(read, entry, flag);
+    const flag = entry.kind === "cut" || placeShown(fresh, read, entry, unshown);
+    const nodes =
+      entry.kind === "cut" ? cutForDelete(read, entry.node) : movedIn(read, entry, flag);
     if (nodes !== read.nodes) read = { ...fresh, nodes };
     if (flag) unshown.delete(entry.node);
     else unshown.add(entry.node);
@@ -855,7 +958,7 @@ function drawingOf(server: TreeAnswer, changes: IssueChanges): Reading {
   const kept = drawings.get(server);
   if (kept?.changes === changes) return kept;
   const reading = readingOf(server, changes.taken);
-  const pending = changes.pending.map(pendingPlaced);
+  const pending = changes.pending.map(pendingWritten);
   const entries = [...changes.taken, ...pending];
   const fresh = withoutStaleCopies(server, movedIds(server, entries));
   const goesOn = fresh === reading.fresh;
@@ -878,13 +981,13 @@ function drawnOver(server: TreeAnswer, changes: IssueChanges): TreeAnswer {
 }
 
 /** Whether `server`, Graph's read as the cache holds it, shows the place of `entry`: its flag in
- *  the reading of `taken`, the issue's taken moves and placings (`readingOf`). Where `taken` no
- *  longer holds `entry`, a read of the server that began after it was taken has answered
+ *  the reading of `taken`, the issue's taken entries (`readingOf`). Where `taken` no longer holds
+ *  `entry`, a read of the server that began after it was taken has answered
  *  (`pending-changes.ts`' `trustServerReads`): that read stands the node where the server's walk
  *  stands it, but it reads only as many pages as were loaded before it (`readTree`), so it shows
  *  the place where it holds the node, and where it holds the node on no page the chain reads on
  *  for its place. */
-function shownOn(server: TreeAnswer, entry: TakenEntry, taken: readonly TakenEntry[]): boolean {
+function shownOn(server: TreeAnswer, entry: TakenMove, taken: readonly TakenEntry[]): boolean {
   const at = taken.indexOf(entry);
   if (at < 0) return (server.nodes ?? []).some((each) => each.id === entry.node);
   return readingOf(server, taken).shown[at] === true;
@@ -931,10 +1034,10 @@ function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNod
   return [...cut.rest.slice(0, end), ...cut.subtree, ...cut.rest.slice(end)];
 }
 
-/** `server`, Graph's read as the cache holds it, with `taken`, the moves and placings the server
- *  took since that read began, written over it (`Reading.read`): the held read, which each act
- *  plans on at its turn, the same read for the same server read and the same list of entries, and
- *  `server` itself where `taken` holds none. */
+/** `server`, Graph's read as the cache holds it, with `taken`, what the server took since that
+ *  read began, written over it (`Reading.read`): the held read, which each act plans on at its
+ *  turn, the same read for the same server read and the same list of entries, and `server` itself
+ *  where `taken` holds none. */
 function projected(server: TreeAnswer, taken: readonly TakenEntry[]): TreeAnswer {
   return taken.length === 0 ? server : readingOf(server, taken).read;
 }
@@ -944,11 +1047,13 @@ function projected(server: TreeAnswer, taken: readonly TakenEntry[]): TreeAnswer
  *  does not show, right after a sibling that no node of the read the page draws names - one past
  *  the loaded pages - or, with no answer, last in its band (`PlacementInput.placeUnread`): the
  *  node is drawn at the place its body asked for, which says nothing of its siblings past those
- *  pages, so a move that names a sibling reads the next page first (R4). */
+ *  pages, so a move that names a sibling reads the next page first (R4). A node cut out stands at
+ *  no place. */
 function unreadPlace({ entries, read, shown }: Reading, node: string): boolean {
   for (let at = entries.length - 1; at >= 0; at -= 1) {
     const entry = entries[at];
     if (entry?.node !== node) continue;
+    if (entry.kind === "cut") return false;
     const after = entry.answer === null ? entry.body.after : entry.answer.after;
     if (after === null || shown[at] === true) return false;
     return after === undefined || !(read.nodes ?? []).some((each) => names(each, after));
@@ -1009,18 +1114,21 @@ function takeMoves(chain: Chain): MoveAct[] {
   return moves;
 }
 
-/** The ids of the pending changes `acts` draw: each move's that drew one. */
+/** The ids of the pending changes `acts` draw: each delete's, and each move's that drew one. */
 function drawnBy(acts: readonly Act[]): number[] {
   return acts.flatMap((act) =>
-    act.kind === "move" && act.pending !== undefined ? [act.pending] : []
+    act.kind === "place" || act.pending === undefined ? [] : [act.pending]
   );
 }
 
 /** The act whose turn it is was refused, sent or not: it ends with `error`'s line, every move
  *  after it is dropped, and the row says why and how many. The refused act's pending change and
  *  each dropped move's leave the drawing in one change of the store, once each outcome is told,
- *  so the row stands at its held place in the render of the refusal; a later delete stays queued,
- *  and no other node's change leaves. */
+ *  so the rows stand at their held place in the render of the refusal; a later delete stays
+ *  queued and drawn, and no other node's change leaves. A refusal that says the node is gone
+ *  (`409 NODE_GONE`, 404) cuts the node out of the held read in that same change instead
+ *  (`takeCut`), so its rows leave the drawing, or stay out of it, until the read it sends answers:
+ *  the server holds no such node. */
 function refuse(client: QueryClient, chain: Chain, error: unknown): void {
   const act = chain.acts.shift();
   if (act === undefined) return;
@@ -1029,7 +1137,9 @@ function refuse(client: QueryClient, chain: Chain, error: unknown): void {
   const dropped = takeMoves(chain);
   act.done({ line, status: "refused" });
   for (const move of dropped) move.done(DROPPED);
-  dropPending(client, chain.issue, drawnBy([act, ...dropped]));
+  const drawn = drawnBy([act, ...dropped]);
+  if (line.gone) takeCut(client, chain.issue, chain.node, drawn);
+  else dropPending(client, chain.issue, drawn);
   if (line.reads) chain.reads = true;
   const again = {
     act:
@@ -1048,29 +1158,37 @@ function refuse(client: QueryClient, chain: Chain, error: unknown): void {
 
 /** The act whose turn it is goes unsent: its entry is grey for `reason`, or the held read no
  *  longer holds its node (no reason). It and every move after it are dropped, and their pending
- *  changes leave the drawing in one change of the store; a new row's placing (`PlaceAct`) answers
- *  as a move does. */
+ *  changes - a dropped delete's too - leave the drawing in one change of the store; a new row's
+ *  placing (`PlaceAct`) answers as a move does. */
 function drop(client: QueryClient, chain: Chain, reason: GreyReason | undefined): void {
   const act = chain.acts.shift();
   if (act === undefined) return;
-  const dropped = [...(act.kind === "delete" ? [] : [act]), ...takeMoves(chain)];
+  const moves = takeMoves(chain);
+  const dropped = act.kind === "delete" ? moves : [act, ...moves];
   if (act.kind === "delete") act.done(DROPPED);
   const outcome: Extract<MoveOutcome, { readonly status: "dropped" }> =
     reason === undefined ? DROPPED : { reason, status: "dropped" };
   for (const move of dropped) move.done(outcome);
-  dropPending(client, chain.issue, drawnBy(dropped));
+  dropPending(client, chain.issue, drawnBy([act, ...moves]));
   const lead = reason === undefined ? undefined : ANSWER_LINES[reason];
   writeLine(client, chain, lead, dropped.length);
 }
 
 /** What the act whose turn it is does, from the node's planning on the held read now
- *  (`planningOf`), with the answers before it written in, so no body goes on a guess. */
+ *  (`planningOf`), with the answers before it written in, so no body goes on a guess. A node the
+ *  held read lacks is read for on the next page, but where the server took it out or said it is
+ *  gone (`TakenCut`): no page holds it. */
 function nextOf(client: QueryClient, chain: Chain, act: Act): Next {
   const planning = planningOf(client, chain.issue, chain.node);
   if (planning === undefined) return GONE;
   const { held } = planning;
   const node = held.nodes?.find((each) => each.id === chain.node);
-  if (node === undefined) return nextTreeCursor(held) === undefined ? GONE : READ_NEXT;
+  if (node === undefined) {
+    const cut = changesOf(client, chain.issue).taken.some(
+      (entry) => entry.kind === "cut" && entry.node === chain.node
+    );
+    return cut || nextTreeCursor(held) === undefined ? GONE : READ_NEXT;
+  }
   if (act.kind === "delete") {
     const query = { expected_count: act.count };
     const request = placed(deleteRequest(chain.issue, chain.node, query), node);
@@ -1191,8 +1309,9 @@ function writeOf<T>(chain: Chain, label: string, request: WriteRequest<T>) {
  * and at the end of the issue's own blocks after it is on none. TanStack's `cancelQueries` ends
  * it at once, its request aborted and the answer held before it put back (`revert`), so the write
  * goes in the same turn, and nothing is done where no read is out. The read given up stays owed,
- * marked stale: the read after a taken delete or placing (R7) reads the tree again, and after a
- * taken move or a refused act the read the settle of the issue's writes makes reads it
+ * marked stale: the read after a taken placing, or a taken delete whose held subtree holds what
+ * its answer does not take (`keptUnderDelete`), reads the tree again, and after any other taken
+ * act or a refused one the read the settle of the issue's writes makes reads it
  * (`subscribeTreeFreshness`), which reads each marked tree read the page draws.
  */
 function giveUpGraphRead(client: QueryClient, issue: string): void {
@@ -1218,7 +1337,7 @@ function drawAtTurn(client: QueryClient, chain: Chain, act: MoveAct, body: MoveB
   const drawn = changesOf(client, chain.issue).pending.find((change) => change.id === pending);
   // Absent and null `after` are two places, so they compare as they are.
   if (
-    drawn !== undefined &&
+    drawn?.kind === "place" &&
     (drawn.provisional || drawn.body.parent !== body.parent || drawn.body.after !== body.after)
   ) {
     repointPending(client, chain.issue, pending, body);
@@ -1284,6 +1403,14 @@ function sendMove(
   );
 }
 
+/** The `DELETE` of `act`'s node, its rows out of the drawing since its confirm's press
+ *  (`pressDelete`), under the `placement_seq` and with the count `request` carries. A taken
+ *  answer keeps the node cut out of the held read and takes the pending cut out in one change of
+ *  the store (`takeCut`), so nothing drawn changes; once the chain is empty, the page reads the
+ *  loaded pages once where the held subtree holds what the answer does not take
+ *  (`keptUnderDelete`), and marks the other outline reads stale where it does not (`advance`). A
+ *  `409 DELETE_COUNT_MOVED` draws the rows again and answers the server's count, which the
+ *  confirm opens with again; any other refusal ends as `refuse` ends it. */
 function sendDelete(
   client: QueryClient,
   chain: Chain,
@@ -1295,13 +1422,16 @@ function sendDelete(
   void sent.then(
     () => {
       chain.acts.shift();
-      chain.reads = true;
+      const held = heldRead(client, chain.issue);
+      if (held === undefined || keptUnderDelete(held, chain.node, act.count)) chain.reads = true;
+      else chain.marks = true;
       act.done(TAKEN);
+      takeCut(client, chain.issue, chain.node, [act.pending]);
       advance(client, chain);
     },
     (error: unknown) => {
-      // The count moved: the confirm opens again with the server's count, and nothing more is
-      // sent for it until the reader confirms that one.
+      // The count moved: the rows are drawn again and the confirm opens again with the server's
+      // count, and nothing more is sent for it until the reader confirms that one.
       if (
         error instanceof ApiError &&
         error.code === DELETE_COUNT_MOVED &&
@@ -1309,6 +1439,7 @@ function sendDelete(
       ) {
         chain.acts.shift();
         act.done({ count: error.count, status: "count_moved" });
+        dropPending(client, chain.issue, [act.pending]);
       } else {
         refuse(client, chain, error);
       }
@@ -1407,7 +1538,9 @@ function readForPending(client: QueryClient, issue: string, node: string, id: nu
   const changes = changesOf(client, issue);
   const change = changes.pending.find((each) => each.id === id);
   const server = serverRead(client, issue);
-  if (change === undefined || server === undefined || nextTreeCursor(server) === undefined) return;
+  if (change?.kind !== "place" || server === undefined || nextTreeCursor(server) === undefined) {
+    return;
+  }
   const at = changes.taken.length + changes.pending.indexOf(change);
   if (!change.provisional && drawingOf(server, changes).shown[at] === true) return;
   void readNextTreePage(client, issue, "graph").then(
@@ -1430,7 +1563,9 @@ function readForPending(client: QueryClient, issue: string, node: string, id: nu
  * next page stays drawn where it is, and one that is grey there is judged at its turn.
  */
 function replanProvisional(client: QueryClient, issue: string): void {
-  const provisional = changesOf(client, issue).pending.filter((change) => change.provisional);
+  const provisional = changesOf(client, issue).pending.filter(
+    (change) => change.kind === "place" && change.provisional
+  );
   for (const { id, node } of provisional) {
     const server = serverRead(client, issue);
     const changes = changesOf(client, issue);
@@ -1451,6 +1586,10 @@ function replanProvisional(client: QueryClient, issue: string): void {
   }
 }
 
+/** Queues the delete of the node of read id `node` of `issue`, confirmed for `count` nodes, on the
+ *  node's chain, and draws it from the confirm's press until its answer (this issue's R1): a
+ *  pending change cuts the node's rows and its held subtree's out of the read the page draws,
+ *  each node Dispatch keeps aside (`cutForDelete`). Answers how the delete ended. */
 function pressDelete(
   client: QueryClient,
   issue: string,
@@ -1458,7 +1597,8 @@ function pressDelete(
   count: number
 ): Promise<DeleteOutcome> {
   const { promise, resolve } = Promise.withResolvers<DeleteOutcome>();
-  press(client, issue, node, { count, done: resolve, kind: "delete" });
+  const pending = addPending(client, issue, { kind: "cut", node });
+  press(client, issue, node, { count, done: resolve, kind: "delete", pending });
   return promise;
 }
 

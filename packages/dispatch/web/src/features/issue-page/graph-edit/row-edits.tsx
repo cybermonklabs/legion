@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 import { ConfirmDialog } from "../../project/ConfirmDialog";
@@ -8,7 +8,6 @@ import type { LensAct } from "../lenses/LensMenu";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import type { DrawnRow } from "../tree-fold";
 import { readNextTreePage, type TreeAnswer } from "../tree-read/tree-read";
-import { READER_ACTS } from "../useNodeEditing";
 import {
   drawnPlanningOf,
   drawnRead,
@@ -37,13 +36,13 @@ import {
 
 /** One open delete confirm's hold on where its row stands in the outline (`RowReveal.deleting`),
  *  so the outline can move the focus to the nearest surviving row once the delete takes the row
- *  out, whether the row drops before or after the confirm closes. */
+ *  out of the drawing at the confirm's press (this issue's R1), whether a read drops the row
+ *  before the confirm closes or the press does after. */
 export interface RowDelete {
-  /** The confirm closed on a cancel or a refusal that keeps the row: drop the hold and move no
-   *  focus. */
+  /** The confirm closed on a cancel: drop the hold and move no focus. */
   readonly cancel: () => void;
-  /** The delete was taken, or answered gone (`409 NODE_GONE` or `404`), and the confirm has
-   *  closed: move the focus to the nearest surviving row now, or as soon as a read drops it. */
+  /** The confirm's Delete was pressed, and the confirm has closed: move the focus to the nearest
+   *  surviving row now where the row is out of the drawing already, or as soon as it leaves. */
   readonly gone: () => void;
 }
 
@@ -56,11 +55,11 @@ export interface RowReveal {
    *  the tree that draws it (R4). */
   readonly moved: (id: string, parents: readonly string[]) => void;
   /** Keeps the focus the reader holds on a row of the node of read id `node` on the node's own
-   *  row, after a write of it that was refused or dropped: once a read draws that row under
-   *  another key - the node where the server holds it, under another parent - it takes the focus
-   *  there, unfolding what stands above it, unless the reader acts first; a read that lacks the
-   *  node leaves the focus to the outline's drop rule (R8). Nothing where the focus is on no row
-   *  of the node. */
+   *  row, after a write of it that was refused or dropped: each time the outline draws that row
+   *  under another key - back at its held place at the refusal of a move drawn at its new place,
+   *  then where the server holds it once a read answers - it takes the focus there, unfolding what
+   *  stands above it, until the reader acts; a read that lacks the node leaves the focus to the
+   *  outline's drop rule (R8). Nothing where the focus is on no row of the node. */
   readonly kept: (node: string) => void;
   /** Begins tracking the focused row of the node of read id `node` while its delete confirm is
    *  open, so `RowDelete.gone` still knows where the row stood if a read drops or redraws the tree
@@ -286,7 +285,8 @@ export function rowsUnit(count: number): string {
 }
 
 /** A delete the reader picked, which its confirm names: the node's read id and the count the dry
- *  run answered. Each pick is a new one, and its confirm is drawn anew. */
+ *  run answered, or the count a `409 DELETE_COUNT_MOVED` answered since. Each pick is a new one,
+ *  and so is each count the server moved it to, and its confirm is drawn anew. */
 interface DeleteAsk {
   readonly id: number;
   readonly hold: RowDelete | undefined;
@@ -355,53 +355,36 @@ export function useRowEdits({
         ask={asked}
         issue={outline.issue}
         key={asked.id}
+        onCountMoved={confirmDelete}
         onDone={done}
-        reveal={outline.reveal}
       />
     );
   return { confirm, editOf };
 }
 
 /**
- * A counted delete keeps its confirm open until the answer. If the count changes, the reader
- * confirms the new count or cancels. The dialog restores focus on close, but the row might
- * already be gone, or `IssueTree` might have forgotten its position while the dialog had focus.
- * After the dialog restores focus, a successful delete or a gone refusal uses the saved position
- * to hand focus on when the row is gone. Other outcomes keep their existing focus policy.
+ * A counted delete's confirm, which closes at its Delete's press (this issue's R1): the dialog
+ * gives the focus back to the row as it closes, and the delete takes the row out of the drawing
+ * at that same press (`node-writes.ts`' `remove`), so the outline's hold on where the row stood
+ * (`RowDelete.gone`) hands the focus to the nearest row as the row leaves. The outcome comes once
+ * the confirm is gone, so the confirm reads none of it but one: a `409 DELETE_COUNT_MOVED` draws
+ * the rows again and opens a confirm again with the server's count (`onCountMoved`), which the
+ * reader confirms or cancels. A refusal draws the rows again with their line, and leaves the
+ * focus where it is.
  */
 function DeleteConfirm({
   ask,
   issue,
+  onCountMoved,
   onDone,
-  reveal,
 }: {
   ask: DeleteAsk;
   issue: NodeWritesIssue;
+  onCountMoved: (node: string, count: number) => void;
   onDone: (ask: DeleteAsk) => void;
-  reveal: RowReveal | undefined;
 }): ReactNode {
   const writes = useNodeActs(issue);
-  const [count, setCount] = useState(ask.count);
-  const sending = useRef(false);
   const closed = useRef(false);
-  const portal = useRef<HTMLDivElement>(null);
-  const actedOutside = useRef(false);
-  useLayoutEffect(() => {
-    closed.current = false;
-    const listening = new AbortController();
-    const outside = (event: Event) => {
-      if (event.target instanceof Node && !portal.current?.contains(event.target)) {
-        actedOutside.current = true;
-      }
-    };
-    for (const type of READER_ACTS) {
-      window.addEventListener(type, outside, { capture: true, signal: listening.signal });
-    }
-    return () => {
-      closed.current = true;
-      listening.abort();
-    };
-  }, []);
   const close = () => {
     closed.current = true;
     onDone(ask);
@@ -411,52 +394,22 @@ function DeleteConfirm({
     close();
   };
   const confirm = () => {
-    if (sending.current) return;
-    sending.current = true;
-    void writes.remove(ask.node, count).then((outcome) => {
-      sending.current = false;
-      if (closed.current) {
-        ask.hold?.cancel();
-        return;
-      }
-      if (outcome.status === "count_moved") {
-        setCount(outcome.count);
-        return;
-      }
-      const gone =
-        outcome.status === "taken" || (outcome.status === "refused" && outcome.line.gone);
-      const active = document.activeElement;
-      const outside =
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        !portal.current?.contains(active)
-          ? active
-          : undefined;
-      flushSync(close);
-      if (outside?.isConnected === true) outside.focus({ preventScroll: true });
-      const keepFocus = !actedOutside.current && outside === undefined;
-      if (gone && keepFocus) {
-        ask.hold?.gone();
-        return;
-      }
-      ask.hold?.cancel();
-      if (
-        keepFocus &&
-        (outcome.status === "dropped" || (outcome.status === "refused" && outcome.line.reads))
-      ) {
-        reveal?.kept(ask.node);
-      }
+    if (closed.current) return;
+    flushSync(close);
+    ask.hold?.gone();
+    void writes.remove(ask.node, ask.count).then((outcome) => {
+      if (outcome.status === "count_moved") onCountMoved(ask.node, outcome.count);
     });
   };
-  const unit = rowsUnit(count);
+  const unit = rowsUnit(ask.count);
   // The confirm stands over the page, but in the outline's React tree, where a press on it would
   // bubble to the outline's own press handling (`usePressFocus`) and put off the focus the confirm
   // gives back to the row as it closes: its presses stop at its root.
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing is made interactive here - the handler only keeps the dialog's own presses out of the outline's.
-    <div onMouseDown={(event) => event.stopPropagation()} ref={portal}>
+    <div onMouseDown={(event) => event.stopPropagation()}>
       <ConfirmDialog
-        body={`${ANSWER_LINES.confirm_takes} ${count.toLocaleString()} ${unit}`}
+        body={`${ANSWER_LINES.confirm_takes} ${ask.count.toLocaleString()} ${unit}`}
         confirmLabel={CONTROL_LABELS.confirm_delete}
         onCancel={cancel}
         onConfirm={confirm}

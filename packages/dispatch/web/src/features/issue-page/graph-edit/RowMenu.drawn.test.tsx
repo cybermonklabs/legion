@@ -913,6 +913,66 @@ test("a 412 keeps the focus on the row where the server holds it", async () => {
   expect(reads.outline(), "the refusal did not read the outline once").toBe(2);
 });
 
+/** The row the page draws of `child` right under the row of `parent`, once it is drawn. */
+function drawnUnder(
+  view: RenderResult,
+  parent: TreeAnswerNode,
+  child: TreeAnswerNode
+): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = rowUnder(view, parent, child);
+    if (found === null) throw new Error(`no row of ${child.id} is drawn under ${parent.id}`);
+    return found;
+  });
+}
+
+// R2: the focus follows the row of a refused move through both of its moves. The Indent, picked
+// from the menu with nothing queued behind it, is drawn at its press under the second statement,
+// focused; its 412 draws the row back at its held place, under the criterion, and the focus with
+// it; and the one read of the loaded pages after the refusal draws the row where the server holds
+// it, under the second statement, where another writer's Indent took it, and the focus there
+// too, where it stays. The 412 is the fixture's, as above, and the live feed is up.
+test("a 412 of a move drawn at its new place keeps the focus on the row through its move back and its move where the server holds it", async () => {
+  const user = userEvent.setup();
+  const precondition = fixture.refused.PRECONDITION_FAILED;
+  const read = Promise.withResolvers<void>();
+  const reads = answerTreeReads(
+    converted,
+    read.promise.then(() => movedRead(converted, STATEMENT_3, moved.indent.body))
+  );
+  const out = Promise.withResolvers<void>();
+  const sent = answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [{ ...precondition, gate: out.promise }],
+  });
+  const client = signedIn();
+  liveFeedOn(client);
+  const view = draw(undefined, undefined, client);
+  await openMenu(view, user);
+  await user.click(entry(view, CONTROL_LABELS.edit_indent));
+  await waitFor(() => expect(sent.patches).toHaveLength(1));
+  const pressed = await drawnUnder(view, STATEMENT_2, STATEMENT_3);
+  await waitFor(() => expect(document.activeElement, "the press left the row").toBe(pressed));
+  out.resolve();
+  const back = await drawnUnder(view, CRITERION, STATEMENT_3);
+  await waitFor(() =>
+    expect(document.activeElement, "the focus did not follow the row back").toBe(back)
+  );
+  expect(back.textContent).toContain(ANSWER_LINES.refused_precondition_failed);
+  await waitFor(() => expect(reads.outline(), "the refusal read no outline").toBe(2));
+  read.resolve();
+  const held = await drawnUnder(view, STATEMENT_2, STATEMENT_3);
+  await waitFor(() =>
+    expect(
+      document.activeElement,
+      "the focus did not follow the row where the server holds it"
+    ).toBe(held)
+  );
+  await waitInAct(50);
+  expect(document.activeElement, "the focus left the row").toBe(held);
+  expect(reads.outline(), "the refusal read the outline more than once").toBe(2);
+});
+
 // R6, the dry run's table: closed -> counting -> (failed -> counting) -> ready.
 test("delete reads counting while the dry run is out and asks again after a failed read", async () => {
   const user = userEvent.setup();
@@ -1145,9 +1205,10 @@ test("confirm sends one DELETE with If-Match and expected_count", async () => {
 });
 
 // R6: the nodes the server marks gone leave Graph, and the focus goes to the nearest row, with
-// one re-read of the outline (R7). The re-read answers the tree after the delete, which the
-// fixture holds as `deleted.tree_after`, and so only once the taken delete's answer has gone back
-// to the page. The live feed is up, as on the page, so the refused delete before it reads nothing.
+// one read of the outline after the answer, since the statement holds a comment Dispatch keeps
+// (this issue's R3). The read answers the tree after the delete, which the fixture holds as
+// `deleted.tree_after`, and so only once the taken delete's answer has gone back to the page. The
+// live feed is up, as on the page, so the refused delete before it reads nothing.
 test("a taken delete drops the gone nodes and moves the focus to the nearest row", async () => {
   const user = userEvent.setup();
   const after = renamed(deleted.tree_after.body) as unknown as TreeAnswer;
@@ -1173,7 +1234,7 @@ test("a taken delete drops the gone nodes and moves the focus to the nearest row
   await user.click(confirmButton(dialog));
   // The count moved: the confirm opens again, with the new count, and is confirmed again.
   await waitFor(() =>
-    expect(dialog.textContent ?? "").toContain(
+    expect(document.querySelector('[role="dialog"]')?.textContent ?? "").toContain(
       String(deleted.refused.DELETE_COUNT_MOVED.body.count)
     )
   );
@@ -1266,12 +1327,15 @@ for (const { early, reply, movedOn } of [
     if (early) {
       act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, after));
       await waitFor(() => expect(rowOf(view, STATEMENT_3)).toBeNull());
-      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(dialog.isConnected, "the confirm stayed open after its press").toBe(false);
     }
     await act(async () => out.resolve());
     await waitFor(() => expect(dialog.isConnected).toBe(false));
     await waitFor(() => expect(reads.outline()).toBe(2));
-    if (!early) expect(document.activeElement).toBe(rowOf(view, STATEMENT_3));
+    if (!early) {
+      const rows = view.container.querySelectorAll<HTMLElement>("[data-node-row]");
+      expect(document.activeElement).toBe(rows[Math.min(at, rows.length - 1)]);
+    }
     const elsewhere = rowOf(view, STATEMENT_1);
     if (movedOn) {
       if (elsewhere === null) throw new Error("the first statement has no row");
@@ -1302,12 +1366,17 @@ test("a refused delete keeps the tree and draws its line", async () => {
   await waitFor(() => expect(sent.deletes).toHaveLength(2));
   await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   // The row stands where it did, with its line, and the tree was read no more.
-  const row = rowOf(view, STATEMENT_3);
-  expect(row, "the refused delete took the row away").not.toBeNull();
+  const row = await waitFor(() => {
+    const found = rowOf(view, STATEMENT_3);
+    if (found === null) throw new Error("the refused delete did not draw its row again");
+    return found;
+  });
   await waitFor(() => expect(row?.textContent).toContain(ANSWER_LINES.refused_parent_contended));
   await waitInAct(50);
   expect(reads.outline()).toBe(1);
-  expect(focusedRow()).toBe(rowId(STATEMENT_3));
+  expect(focusedRow(), "the focus left the row the press gave it").toBe(
+    rowId(nodeOf(converted, "<prose-under-criterion>"))
+  );
 });
 
 // R6: the delete takes the placement_seq of the newest answer of the node's moves, and is sent once

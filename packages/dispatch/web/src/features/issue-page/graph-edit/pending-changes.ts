@@ -12,13 +12,15 @@ import type { MoveBody, MoveEntry } from "./placement";
  * The page draws Graph's held read - the server's read with the taken answers written over it -
  * and the pending changes over that (`node-writes.ts`' `heldRead`, `drawnRead`), so a refusal
  * takes out its own node's change and no other, and the held read stays the server's state, which
- * each act plans its body on at its turn.
+ * each act plans its body on at its turn. A change is a move or a placing, drawn at a place
+ * (`"place"`), or a delete, drawn as its node cut out (`"cut"`); the server's answer to a delete
+ * it took, and to a write of a node it holds no more (`409 NODE_GONE`, 404), is a cut too.
  *
  * One record for each query client and issue, replaced at each change and never changed in place,
  * holds both lists, and each change replaces it once and tells each listener once: a taken answer
- * goes in and the pending change it settles goes out in one change (`takeAnswer`), so no render
- * draws the row twice or at its held place between them, whatever React batches. A hook holds one
- * record for one state (`useIssueChanges`).
+ * goes in and the pending change it settles goes out in one change (`takeAnswer`, `takeCut`), so
+ * no render draws the row twice or at its held place between them, whatever React batches. A hook
+ * holds one record for one state (`useIssueChanges`).
  *
  * A leaf module: `node-writes.ts` changes the store and the outline reads it, and each imports
  * this module, which imports neither, since the lint forbids an import cycle.
@@ -27,9 +29,8 @@ import type { MoveBody, MoveEntry } from "./placement";
 /** A move or a new row's placing the server took, kept until a read of Graph's outline that began
  *  after it was taken answers (`trustServerReads`): the read id of its node (`node`), the server's
  *  answer, null where the write landed with no answer to give, the body that asked for it, and the
- *  number the store gave it as it was taken (`at`). `kind` tells it from the entries of other
- *  changes the store may come to keep. */
-export interface TakenEntry {
+ *  number the store gave it as it was taken (`at`). */
+export interface TakenMove {
   readonly kind: "place";
   readonly node: string;
   readonly answer: NodeMoved | null;
@@ -37,12 +38,24 @@ export interface TakenEntry {
   readonly at: number;
 }
 
+/** A node the server holds no more, kept as a move is: one whose delete it took, or one a write
+ *  was refused for as gone (`409 NODE_GONE`, 404). The page draws its read without the node until
+ *  a read that began after it answers, and that read holds no such node. */
+export interface TakenCut {
+  readonly kind: "cut";
+  readonly node: string;
+  readonly at: number;
+}
+
+/** What the server took or said of a node that no read of Graph's outline since holds. */
+export type TakenEntry = TakenMove | TakenCut;
+
 /** A move drawn from its press until its answer: its id in the store (`id`), the read id of its
  *  node, the entry pressed, and the body drawn, absent `after` and null `after` being two places.
  *  `provisional` marks a body made where the place stands past the loaded pages, from the pages
  *  the page holds as if they held every sibling: drawn and never sent, and made again once those
  *  pages are read or at its turn (`node-writes.ts`' `readForPending`). */
-export interface PendingChange {
+export interface PendingMove {
   readonly kind: "place";
   readonly id: number;
   readonly node: string;
@@ -50,6 +63,17 @@ export interface PendingChange {
   readonly body: MoveBody;
   readonly provisional: boolean;
 }
+
+/** A delete drawn from its confirm's press until its answer, its node cut out of the drawing: its
+ *  id in the store and the read id of its node. */
+export interface PendingCut {
+  readonly kind: "cut";
+  readonly id: number;
+  readonly node: string;
+}
+
+/** A change drawn from its press until its answer. */
+export type PendingChange = PendingMove | PendingCut;
 
 /** One issue's changes, in the order taken and in the order pressed: one record for one state. */
 export interface IssueChanges {
@@ -111,7 +135,7 @@ function without(
 export function addPending(
   client: QueryClient,
   issue: string,
-  change: Omit<PendingChange, "id">
+  change: Omit<PendingMove, "id"> | Omit<PendingCut, "id">
 ): number {
   const state = stateOf(client);
   state.seq += 1;
@@ -121,9 +145,9 @@ export function addPending(
   return id;
 }
 
-/** Draws the pending change `id` of `issue` at `body`, a body that goes, no longer provisional:
- *  the one its act made at its turn, where it names another place than the one drawn. Nothing
- *  where no such change is pending. */
+/** Draws the pending move `id` of `issue` at `body`, a body that goes, no longer provisional: the
+ *  one its act made at its turn, where it names another place than the one drawn. Nothing where
+ *  no such move is pending. */
 export function repointPending(
   client: QueryClient,
   issue: string,
@@ -131,11 +155,23 @@ export function repointPending(
   body: MoveBody
 ): void {
   const now = changesOf(client, issue);
-  if (!now.pending.some((change) => change.id === id)) return;
+  if (!now.pending.some((change) => change.id === id && change.kind === "place")) return;
   const pending = now.pending.map((change) =>
-    change.id === id ? { ...change, body, provisional: false } : change
+    change.id === id && change.kind === "place" ? { ...change, body, provisional: false } : change
   );
   replace(stateOf(client), issue, { ...now, pending });
+}
+
+/** Keeps `entry` last among `issue`'s taken entries and takes the pending changes `settles` names
+ *  out, in one change of the record. */
+function keep(
+  state: ChangesState,
+  issue: string,
+  entry: TakenEntry,
+  settles: readonly number[]
+): void {
+  const now = state.issues.get(issue) ?? NO_CHANGES;
+  replace(state, issue, { pending: without(now.pending, settles), taken: [...now.taken, entry] });
 }
 
 /** Keeps `taken`, the move or placing of its node the server took, last among `issue`'s, numbered
@@ -144,15 +180,29 @@ export function repointPending(
 export function takeAnswer(
   client: QueryClient,
   issue: string,
-  taken: Omit<TakenEntry, "at">,
+  taken: Omit<TakenMove, "at">,
   settles: readonly number[]
-): TakenEntry {
+): TakenMove {
   const state = stateOf(client);
   state.seq += 1;
-  const entry: TakenEntry = { ...taken, at: state.seq };
-  const now = changesOf(client, issue);
-  replace(state, issue, { pending: without(now.pending, settles), taken: [...now.taken, entry] });
+  const entry: TakenMove = { ...taken, at: state.seq };
+  keep(state, issue, entry, settles);
   return entry;
+}
+
+/** Keeps the cut of the node of read id `node` of `issue`, one the server holds no more - its
+ *  delete taken, or a write of it refused as gone - last among the issue's taken entries,
+ *  numbered next, and takes the pending changes `settles` names out, in one change of the record:
+ *  the node's rows leave the drawing, or stay out of it, in the render of the answer. */
+export function takeCut(
+  client: QueryClient,
+  issue: string,
+  node: string,
+  settles: readonly number[]
+): void {
+  const state = stateOf(client);
+  state.seq += 1;
+  keep(state, issue, { at: state.seq, kind: "cut", node }, settles);
 }
 
 /** Takes the pending changes `ids` names out of `issue`'s drawing, in one change of the record:
@@ -166,11 +216,11 @@ export function dropPending(client: QueryClient, issue: string, ids: readonly nu
 /** Has `client`'s cache tell `state` of each read of Graph's outline of an issue. A read that
  *  begins (a `fetch`) takes the next number (`ChangesState.started`). Once one answers - a
  *  `success` that no `setQueryData` wrote (`manual`) - or the cache no longer holds that outline,
- *  each taken move or placing of the issue numbered before the last read began is dropped
- *  (`dropTaken`): that read holds the node where the server's walk stands it. A move answered
- *  while the read was out stays until a read that began after it answers. A next page's merge
- *  and an older comment page are written by `setQueryData`, and drop none. A pending change waits
- *  for its own answer whatever a read holds. */
+ *  each taken entry of the issue numbered before the last read began is dropped (`dropTaken`):
+ *  that read holds the node where the server's walk stands it, or holds no node it took out. An
+ *  entry taken while the read was out stays until a read that began after it answers. A next
+ *  page's merge and an older comment page are written by `setQueryData`, and drop none. A pending
+ *  change waits for its own answer whatever a read holds. */
 function trustServerReads(client: QueryClient, state: ChangesState): void {
   client.getQueryCache().subscribe((event) => {
     const begins = event.type === "updated" && event.action.type === "fetch";
@@ -190,8 +240,8 @@ function trustServerReads(client: QueryClient, state: ChangesState): void {
   });
 }
 
-/** Drops each move and placing of `issue` that `state` keeps numbered before `started`, the number
- *  a read of Graph's outline took as it began, and tells each listener where it drops any. */
+/** Drops each taken entry of `issue` that `state` keeps numbered before `started`, the number a
+ *  read of Graph's outline took as it began, and tells each listener where it drops any. */
 function dropTaken(state: ChangesState, issue: string, started: number): void {
   const now = state.issues.get(issue) ?? NO_CHANGES;
   const taken = now.taken.filter((entry) => entry.at > started);
