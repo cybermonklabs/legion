@@ -358,8 +358,8 @@ export function installTypedBlocks(
  * Draws every typed block but `ask` in an editor `installTypedBlocks` set up with the words
  * `names` gives, in place of the schema's tokens (`renderNamedTypedBlock`): the eyebrow's type and
  * each attribute's label. The new issue page calls it on the document it opens in place of its
- * outline (dispatch://INFRA-1196 part N's R12, `features/issue-page/OpenedDocument.tsx`); no other
- * page does, so they draw the tokens as before. Every other node view stays as it was.
+ * outline (part N's R12, `features/issue-page/OpenedDocument.tsx`); no other page does, so they
+ * draw the tokens as before. Every other node view stays as it was.
  */
 export function nameTypedBlocks(
   view: EditorView,

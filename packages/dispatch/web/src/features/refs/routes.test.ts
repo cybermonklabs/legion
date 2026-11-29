@@ -509,8 +509,8 @@ test("artifacts tab has its own issue route", () => {
   expect(buildIssuePath({ key: "CORE-1", kind: "artifacts" })).toBe("/issues/CORE-1/artifacts");
 });
 
-// The new issue page's Documents (dispatch://INFRA-3940 R2, R4) has an address of its own, which
-// is an issue's and not the project's Documents (`/projects/<key>/documents`, kind `documents`).
+// The new issue page's Documents (part N's R2, R4) has an address of its own, which is an issue's
+// and not the project's Documents (`/projects/<key>/documents`, kind `documents`).
 test("`/issues/<key>/documents` is the issue's Documents route, and it builds back", () => {
   const route = { key: "CORE-1", kind: "issue-documents" as const };
 

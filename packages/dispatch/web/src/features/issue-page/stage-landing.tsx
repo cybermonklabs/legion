@@ -36,17 +36,17 @@ import { issueCommentsQuery } from "./useIssueTree";
 import { type ItemLanding, isItemRoute, useItemLanding } from "./useItemLanding";
 
 /**
- * What the stage draws before the outline or a view (dispatch://INFRA-1196 part N's R1, R6), for
- * what `main`'s outline does not land itself: `instead`, the address replaced where it writes an
- * id short beside a view's address (`?ask=`, `?comment=`) or under `?mark=`, with the whole id
- * under the same parameter, and nothing while that id or an ask the address names is still read;
- * `document`, the document or file the address opens in place of the outline and of every view
- * (`OpenedDocument.tsx`); and `outline`, the route the outline is drawn at in place of the
- * address's, which is the issue's own for an approval request's address, whose entry the header
- * draws, so the outline lands on no item of it. None, and the stage draws the outline or the
- * view. Every other item an address names - on screen in the outline, an item of another issue,
- * an id written short on an item's own address, several ids, none, a failed read - is the
- * outline's own landing (`slots/body.tsx`), which this does not do again.
+ * What the stage draws before the outline or a view (part N's R1, R6), for what `main`'s outline
+ * does not land itself: `instead`, the address replaced where it writes an id short beside a view's
+ * address (`?ask=`, `?comment=`) or under `?mark=`, with the whole id under the same parameter, and
+ * nothing while that id or an ask the address names is still read; `document`, the document or file
+ * the address opens in place of the outline and of every view (`OpenedDocument.tsx`); and
+ * `outline`, the route the outline is drawn at in place of the address's, which is the issue's own
+ * for an approval request's address, whose entry the header draws, so the outline lands on no item
+ * of it. None, and the stage draws the outline or the view. Every other item an address names - on
+ * screen in the outline, an item of another issue, an id written short on an item's own address,
+ * several ids, none, a failed read - is the outline's own landing (`slots/body.tsx`), which this
+ * does not do again.
  *
  * It also binds the page's own Escape steps between a caret and the outline (R1,
  * `escape-order.ts`), puts the focus where an opened document's way back says once the page draws
@@ -359,7 +359,7 @@ function landingMark(
 }
 
 /**
- * An address that names a node moves the focus once, onto where it lands (dispatch://INFRA-1196
+ * An address that names a node moves the focus once, onto where it lands (the parts'
  * decision 413): the row the view draws for the node, the outline's row drawn in the view's place,
  * the line there that the issue holds none of it, or a failed read's Retry. Where the view takes
  * the focus on its tab stop as it draws its rows (`ViewStage`), before every read it needs has

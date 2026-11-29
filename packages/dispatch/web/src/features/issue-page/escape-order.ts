@@ -40,8 +40,8 @@ function isDocumentsFilter(element: Element): boolean {
 const TYPING = "input, textarea, select";
 
 /**
- * The page's own Escape steps between a caret and the outline (dispatch://INFRA-1196 part N's R1,
- * R2, the plan's ST-2). One press does the first step whose state holds:
+ * The page's own Escape steps between a caret and the outline (part N's R1, R2, the plan's ST-2).
+ * One press does the first step whose state holds:
  *
  * 1. a caret in a row's editor is left (`useTreeKeymap.ts`'s `tree-leave-caret`), and a caret in
  *    an opened document's text by the document itself (`OpenedDocument.tsx`);

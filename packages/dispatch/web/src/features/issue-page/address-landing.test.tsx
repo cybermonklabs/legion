@@ -15,7 +15,7 @@ import { nodeRowSelectorOf } from "./tree-focus";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
 /**
- * An address that names a node moves the focus once, onto where it lands (dispatch://INFRA-1196
+ * An address that names a node moves the focus once, onto where it lands (the parts'
  * decision 413; part N's plan, ST-4): no view's tab stop and no opening of the outline takes the
  * focus while the address's landing is undecided. Each case reads every `focusin` from the
  * stage's mount until the landing, and two frames after it, and fails on any move before the

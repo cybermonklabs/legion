@@ -1,8 +1,8 @@
 /*
  * What a page offers a reader, for the new issue page's inventory row (`e2e/issue-page-n.ts`) and
- * the recorder of today's page (`e2e/record-page-inventory.e2e.ts`) alike (dispatch://INFRA-1196
- * decision 2). It imports nothing of the new page, so the recorder can run on today's page of the
- * branch's merge-base with `main`, where the new page's modules this branch adds are not.
+ * the recorder of today's page (`e2e/record-page-inventory.e2e.ts`) alike (the parts'
+ * decision 2). It imports nothing of the new page, so the recorder can run on today's page of
+ * the branch's merge-base with `main`, where the new page's modules this branch adds are not.
  */
 
 import { expect, type Locator, type Page } from "@playwright/test";

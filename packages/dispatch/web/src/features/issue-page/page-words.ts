@@ -285,7 +285,7 @@ export function sentenceCase(name: string): string {
  *  page opens on (dispatch://INFRA-5702/spec#b-r-new-page), then Conversation, which is the page
  *  with no filter on, then the four filters in the order of his answer of 2026-11-11 20:57Z, "the
  *  spec, the verification, the plan, the decisions"
- *  (dispatch://INFRA-1098/ask/b1fe0ff5-3b4a-4f6d-9b2a-e1f1e146779b), then Threads and Documents. */
+ *  (the owner's answer), then Threads and Documents. */
 export const PRESET_ORDER = freeze([
   "dashboard",
   "conversation",

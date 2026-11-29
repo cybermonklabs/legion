@@ -27,11 +27,11 @@ import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 const toolbarButton = `refused:cursor-not-allowed refused:opacity-50 ${pageHeaderControl}`;
 
 /**
- * The version control beside the filters (dispatch://INFRA-1196 R2, R3, and the Design's "Where
- * each thing goes": the old spec toolbar's version, name a version, diff, copy link and
- * connection dot): which version of one document the page is reading, the control that gives
- * its current text a version of its own, the comparison of a pinned version with the document
- * as it stands, and a link to it.
+ * The version control beside the filters (the root spec's R2, R3, and the Design's "Where each
+ * thing goes": the old spec toolbar's version, name a version, diff, copy link and connection
+ * dot): which version of one document the page is reading, the control that gives its current
+ * text a version of its own, the comparison of a pinned version with the document as it stands,
+ * and a link to it.
  *
  * It reads the document the reader opened, and with none opened the document the filter is
  * over, which on an issue the conversion has not reached is the document of the filter's role

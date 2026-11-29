@@ -92,14 +92,13 @@ export function ArtifactHeader({
 }: {
   artifact: Artifact;
   /** A line drawn under the name: the new issue page's opened document says which version it
-   *  shows, who wrote it and when (dispatch://INFRA-1196 part N's R2). None by default, which is
-   *  today's header. */
+   *  shows, who wrote it and when (part N's R2). None by default, which is today's header. */
   byline?: ReactNode;
   /** Draw Correct title and Remove where no toolbar is given. With a toolbar the header draws
    *  them beside the document's version controls, as it always has. The new issue page gives its
    *  opened document's header none, since it draws the version controls beside its views
-   *  (`features/issue-page/VersionControl.tsx`), and asks for these two alone (dispatch://INFRA-1196
-   *  part N's R2). Off by default, which is today's header. */
+   *  (`features/issue-page/VersionControl.tsx`), and asks for these two alone (part N's R2). Off
+   *  by default, which is today's header. */
   documentActions?: boolean;
   children: ReactNode;
   highlight: boolean;

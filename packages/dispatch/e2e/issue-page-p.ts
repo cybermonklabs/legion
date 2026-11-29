@@ -666,11 +666,9 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
  * where the issue's project gates two or three steps, since the header then draws one approval
  * entry for each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
  * which takes more than two lines there, root R13's 9 lines and 280 px, whether or not an
- * approval request waits on the reader (the owner's answer
- * dispatch://INFRA-1196/ask/7c644731-f514-498b-b57a-4e76136ce1a3, and decision 612 of
- * dispatch://INFRA-1196/artifact/part-decisions-md: decision 17's 8 lines and 250 px with no
- * request waiting came before that answer, and part N's R23 draws the first label whole on a
- * line of its own). No other width has a limit.
+ * approval request waits on the reader (the owner's answer, and the parts' decision 612:
+ * decision 17's 8 lines and 250 px with no request waiting came before that answer, and
+ * part N's R23 draws the first label whole on a line of its own). No other width has a limit.
  */
 function headerLimit(
   width: number,

@@ -703,8 +703,7 @@ test("pressing Documents while it is active returns to Conversation", async () =
 });
 
 // The row is one tab stop that the arrows, Home and End move along, Documents among the rest,
-// from Dashboard, the row's first control (dispatch://INFRA-5702/spec#b-r-new-page), to
-// Documents, its last.
+// from Dashboard, the row's first control (Dashboard's spec), to Documents, its last.
 test("the arrows move along the row across Documents", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);

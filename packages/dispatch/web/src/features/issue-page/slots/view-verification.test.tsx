@@ -129,12 +129,11 @@ const STATEMENT_ROW = `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(
 // The Verification view lands on the row an address names once every read the tree's rows come
 // from has settled, as the Spec view does. With the messages read out, the view draws its rows
 // from its own reads, and nothing in the stage takes the focus while the address's landing is
-// undecided (decision 413 of dispatch://INFRA-1196/artifact/part-decisions-md: an address moves
-// the focus once): neither the issue's row, the view's tab stop, nor the statement's row. Once the
-// messages answer every read has settled, and the statement's row takes the focus. Drawn again,
-// the reader presses a control outside the stage while the messages are out, and once they answer
-// the control keeps the focus: the landing yields to a reader who acted since they followed the
-// address.
+// undecided (the parts' decision 413: an address moves the focus once): neither the issue's row,
+// the view's tab stop, nor the statement's row. Once the messages answer every read has settled,
+// and the statement's row takes the focus. Drawn again, the reader presses a control outside the
+// stage while the messages are out, and once they answer the control keeps the focus: the landing
+// yields to a reader who acted since they followed the address.
 test("an address naming a statement on the Verification view lands the focus on that statement's row once the reads have settled", async () => {
   answerVerificationReads();
   const address = `#b-${STATEMENT}`;

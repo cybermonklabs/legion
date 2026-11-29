@@ -391,11 +391,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * The labels, in Dispatch's order, as many as fit on what is left of the line once every other
  * property is drawn, and then the count of those left over, which opens Details at its Labels
  * row, where every label is listed with its control. An issue whose labels fit draws them all
- * and no count. The line draws at least the first label whole (R23 of
- * dispatch://INFRA-3940/spec, `#b-r-first-label`): where the box would hold no chip on what is
- * left of the line beside the field before the labels - the first chip does not fit there, or the
- * count beside the box leaves it too little room - the labels start a line of their own, the
- * first chip whole on it and the count after it there where it fits, else on the line under it.
+ * and no count. The line draws at least the first label whole (part N's R23, `#b-r-first-label`):
+ * where the box would hold no chip on what is left of the line beside the field before the labels -
+ * the first chip does not fit there, or the count beside the box leaves it too little room - the
+ * labels start a line of their own, the first chip whole on it and the count after it there where
+ * it fits, else on the line under it.
  *
  * What fits is read off the page, never guessed at a width the typeface decides. For a reading
  * every chip is laid out with the count at its widest, and that layout is read once (`fitOf`):
@@ -426,9 +426,9 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * The count includes every chip removed, and no reading follows. This ends the chain when only
  * the drawn fit narrows the box, as when it brings in a classic scrollbar. Where the trim would
  * take out the first chip, it puts the box on a line of its own at the first chip's width, as
- * `fitOf` does, and draws that chip whole there with the count after it (R23 of
- * dispatch://INFRA-3940/spec, `#b-r-first-label`). The trim records the width it leaves, so its
- * own change starts no reading, and the line then holds still.
+ * `fitOf` does, and draws that chip whole there with the count after it (part N's R23,
+ * `#b-r-first-label`). The trim records the width it leaves, so its own change starts no reading,
+ * and the line then holds still.
  */
 function HeaderLabels({
   labels,
@@ -619,10 +619,10 @@ function HeaderLabels({
 }
 
 /** What the labels' line draws, as a reading decides it (`fitOf`): how many chips; the width the
- *  count keeps if the reading drew it; and, where the labels start a line of their own (R23 of
- *  dispatch://INFRA-3940/spec, `#b-r-first-label`), the box's least width, which takes it there.
- *  If a trim brings back a count the reading did not draw, the count takes its own width and the
- *  trim reads the box's width again after each draw. */
+ *  count keeps if the reading drew it; and, where the labels start a line of their own
+ *  (part N's R23, `#b-r-first-label`), the box's least width, which takes it there. If a trim
+ *  brings back a count the reading did not draw, the count takes its own width and the trim reads
+ *  the box's width again after each draw. */
 interface LabelsFit {
   readonly boxMinWidth?: string;
   readonly countWidth?: number;
@@ -666,9 +666,9 @@ function measured<T>(detail: "reading" | "check", read: () => T): T {
 }
 
 /** The least width, in whole px, that takes the labels' box on to a line of its own with its
- *  first chip whole (R23 of dispatch://INFRA-3940/spec, `#b-r-first-label`): the first chip's
- *  width, and at least the first whole pixel past `room`, the room beside the field before the
- *  box, so the field's line does not hold the box. */
+ *  first chip whole (part N's R23, `#b-r-first-label`): the first chip's width, and at least the
+ *  first whole pixel past `room`, the room beside the field before the box, so the field's line
+ *  does not hold the box. */
 function ownLineLeast(firstEnd: number, room: number): number {
   return Math.max(Math.ceil(firstEnd), Math.ceil(room + FIT_SLACK));
 }
@@ -710,15 +710,15 @@ function countPlaceOf(box: DOMRect, count: DOMRect): CountPlace {
  * it ended.
  *
  * Where the box's first line holds no chip, whether the count stands beside the box or has gone
- * on to the next line, the labels start a line of their own (R23 of dispatch://INFRA-3940/spec,
- * `#b-r-first-label`): the first chip does not fit beside the field before the box, or it does
- * and the count after it does not. The box takes the first chip's width as its least width, or
- * the first whole pixel past the room beside the field where the chip fits that room, and at
- * most the line's width. No room beside the field holds that, so the browser's wrap puts the box
- * on the next line, first on it, and the count after it there where it fits, else on the line
- * under it. There the box is the line less the count and the gap before it where the count fits
- * beside it, and the whole line where it does not, and it draws the chips that end within that:
- * the first chip at least, whole, wherever the line is as wide as that chip.
+ * on to the next line, the labels start a line of their own (part N's R23, `#b-r-first-label`): the
+ * first chip does not fit beside the field before the box, or it does and the count after it does
+ * not. The box takes the first chip's width as its least width, or the first whole pixel past the
+ * room beside the field where the chip fits that room, and at most the line's width. No room beside
+ * the field holds that, so the browser's wrap puts the box on the next line, first on it, and the
+ * count after it there where it fits, else on the line under it. There the box is the line less the
+ * count and the gap before it where the count fits beside it, and the whole line where it does not,
+ * and it draws the chips that end within that: the first chip at least, whole, wherever the line is
+ * as wide as that chip.
  */
 function fitOf(
   box: HTMLElement,

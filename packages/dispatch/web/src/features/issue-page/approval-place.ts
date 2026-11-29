@@ -15,15 +15,15 @@ export interface ApprovalPlace {
 
 /**
  * The approval control is one element that changes place with the width and is never drawn again
- * (R23 of dispatch://INFRA-3940/spec, decision 612). The header draws `HeaderApprovalControl` -
- * the Not requested pill, the document's chip and the gate's steps - once, through a portal, into
- * `holder`, an element made once for the header's life, and this hook moves that element between
- * the two places the header's lines keep for it: row one's from 1024 px up (`onRowOne`, read from
- * `CONTENTS_PANE_QUERY`), the properties line's below. The portal's container never changes, so
- * React keeps the control mounted across the move, and what it holds goes with it: a Request
- * changes dialog the reader has open stays open, with the words typed in it, and a review in
- * flight stays the control's. Two controls, one drawn on each side of 1024 px, would close that
- * dialog and lose its words as the width crossed it.
+ * (part N's R23, decision 612). The header draws `HeaderApprovalControl` - the Not requested pill,
+ * the document's chip and the gate's steps - once, through a portal, into `holder`, an element made
+ * once for the header's life, and this hook moves that element between the two places the header's
+ * lines keep for it: row one's from 1024 px up (`onRowOne`, read from `CONTENTS_PANE_QUERY`), the
+ * properties line's below. The portal's container never changes, so React keeps the control mounted
+ * across the move, and what it holds goes with it: a Request changes dialog the reader has open
+ * stays open, with the words typed in it, and a review in flight stays the control's. Two controls,
+ * one drawn on each side of 1024 px, would close that dialog and lose its words as the width
+ * crossed it.
  *
  * The element and both places are `display: contents`, so the control's parts are items of the
  * line that holds them, as they are when the line draws them itself.

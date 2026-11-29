@@ -4,10 +4,10 @@
  *  version the server writes of its spec. */
 
 /*
- * Part N of dispatch://INFRA-1196 (dispatch://INFRA-3940), R7 and c-inventory: the new page
- * carries every element of the old one, read against the fixture `e2e/record-page-inventory.e2e.ts`
- * wrote, one row per recorded state, and then the writes of that state (c-nothing-lost). The rows
- * were `e2e/issue-page-n.e2e.ts`'s, which keeps part N's other rows.
+ * Part N, R7 and c-inventory: the new page carries every element of the old one, read against
+ * the fixture `e2e/record-page-inventory.e2e.ts` wrote, one row per recorded state, and then the
+ * writes of that state (c-nothing-lost). The rows were `e2e/issue-page-n.e2e.ts`'s, which keeps
+ * part N's other rows.
  */
 
 import { readFile } from "node:fs/promises";
@@ -380,7 +380,7 @@ function inventoryViews(
       await actions.click();
       return true;
     },
-    // The priority row's picker (dispatch://INFRA-2947 R3), which Details' control opens and no
+    // The priority row's picker (the Priorities page's R3), which Details' control opens and no
     // address does: the old page drew that row in its header's rail and its recording opened the
     // picker there (`record-page-inventory.e2e.ts`), and this page draws it in the Details
     // panel's Development section (R13), which a reader opens first (R14). A closed issue's

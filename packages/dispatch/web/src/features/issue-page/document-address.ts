@@ -24,8 +24,8 @@ export interface OpenedAddress {
 }
 
 /**
- * Whether the address opens its document in place of the outline (dispatch://INFRA-1196 R3,
- * R20). A document's own address opens the document, with one exception: an address naming a
+ * Whether the address opens its document in place of the outline (the root spec's R3, R20). A
+ * document's own address opens the document, with one exception: an address naming a
  * block of it that the outline holds as a node - a typed block of a document the outline is
  * built from (`outlined`), which a citation of a check or a plan task names - is where that block
  * now stands, so it opens the outline at that node. A block no node holds opens the document at
@@ -182,7 +182,7 @@ const KEPT_FRAMES = 20;
 
 /**
  * Puts the focus where an opened document's way back says (the location's `chip`,
- * `ReturnFocus`), once the page draws it, as an address's own landing does (dispatch://INFRA-1196
+ * `ReturnFocus`), once the page draws it, as an address's own landing does (the parts'
  * decision 413): in the commit that draws the row, or Documents' list, which may come after the
  * reads it waits for. The way back is the reader's own Escape or press, so where the address it
  * returned to lands on a row of its own after that - the row that holds the chip, which its

@@ -39,11 +39,10 @@ import { CONTROL_LABELS, EMPTY_STATE_LINES } from "./page-words";
 
 /*
  * The whole new issue page, mounted through part A's root (`IssueOutlinePage.tsx`) with every
- * part's slot filled (dispatch://INFRA-1196 part N's c-units). Each case is a case of
- * `features/issue/IssuePage.test.tsx` at the checkpoint 29111db16c41, under its title there, read
- * on the new page: its documents opened in place of the outline, its version control beside the
- * views, and every address of today's page. `main`'s `IssuePage.test.tsx` is today's page's, and
- * does not change.
+ * part's slot filled (part N's c-units). Each case is a case of `features/issue/IssuePage.test.tsx`
+ * at the checkpoint 29111db16c41, under its title there, read on the new page: its documents
+ * opened in place of the outline, its version control beside the views, and every address of
+ * today's page. `main`'s `IssuePage.test.tsx` is today's page's, and does not change.
  */
 
 const issue = {
@@ -178,8 +177,8 @@ const landingAsk: IssueAskThreadRow = {
   },
 };
 
-// INFRA-869. An address may write an item's id short; the page resolves it, opens the item
-// under the whole id, and rewrites the address to it.
+// An address may write an item's id short; the page resolves it, opens the item under the whole
+// id, and rewrites the address to it.
 const WHOLE_ID = "4c9f3e12-1111-4222-8333-444444444444";
 const SHORT_ID = "4c9f3e12";
 
@@ -370,10 +369,10 @@ function renderIssuePage(
 
 /**
  * The control of the filter row the page is on. happy-dom's window is 1024 px wide, which is the
- * width the row of five becomes one control naming the one on (dispatch://INFRA-1196 R2), so
- * that one control is what these tests read and press. The control draws the name and its
- * signal, and so is named by both - a word drawn inside a control belongs in that control's
- * name (WCAG 2.5.3, `IssuePresets.tsx`) - so the name is read from its own part.
+ * width the row of five becomes one control naming the one on (the root spec's R2), so that one
+ * control is what these tests read and press. The control draws the name and its signal, and so is
+ * named by both - a word drawn inside a control belongs in that control's name (WCAG 2.5.3,
+ * `IssuePresets.tsx`) - so the name is read from its own part.
  */
 async function activePreset(): Promise<string> {
   const row = await screen.findByTestId("issue-presets");
@@ -401,10 +400,10 @@ async function openPreset(name: string): Promise<void> {
   await expectPreset(name);
 }
 
-// dispatch://INFRA-1196 R10, R19: a reader who follows a link to a node lands on that node's
-// row, or the chain is out of their reach: the address moving to the Spec filter's `#b-r1` puts
-// the focus on the statement's row, and so does a fresh load of that same address, which is how
-// a citation pasted elsewhere arrives (the reviewer's finding on `/spec#b-<statement>`).
+// The root spec's R10, R19: a reader who follows a link to a node lands on that node's row, or the
+// chain is out of their reach: the address moving to the Spec filter's `#b-r1` puts the focus on
+// the statement's row, and so does a fresh load of that same address, which is how a citation
+// pasted elsewhere arrives (the reviewer's finding on `/spec#b-<statement>`).
 test("IssuePage focuses the node its address names, followed on the page or freshly loaded", async () => {
   const restore = stubIssuePage(issue);
   answerRequests(

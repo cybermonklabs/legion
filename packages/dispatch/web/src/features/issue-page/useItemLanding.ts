@@ -13,8 +13,8 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  * Where an ask's own address (`/issues/KEY/asks/<id>`) lands.
  *
  * - `node` — the ask is this issue's: the page opens the outline on its node, focused,
- *   wherever the ask is anchored, and never the document it sits in (dispatch://INFRA-1196
- *   R20). What the address opens is the address's own to say (`issue-address.ts`).
+ *   wherever the ask is anchored, and never the document it sits in (the root spec's R20).
+ *   What the address opens is the address's own to say (`issue-address.ts`).
  * - `approval` — the ask is an approval request, which the outline draws no node for: the
  *   identity block draws the approval of the document it reviews, and the page puts the focus
  *   on that entry there (`artifactId`).

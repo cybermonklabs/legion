@@ -33,12 +33,11 @@ import { AppProviders, focusedRow, stubReads } from "./slots/stage-fixtures";
 import { blockNodeId } from "./statement-rules";
 
 /**
- * What an address to a block of a document opens (dispatch://INFRA-1196 part N's R6, decision
- * 449): the document in place of the outline, with the focus on the block, where the outline
- * draws no node of that block - a task of a document of tasks that is no plan of the issue,
- * which the outline is not built from - and the outline on the block's node where it does. The
- * stage is drawn at the address, as `opened-document.test.tsx` draws it, with a fake room for
- * the document's editor.
+ * What an address to a block of a document opens (part N's R6, the parts' decision 449): the
+ * document in place of the outline, with the focus on the block, where the outline draws no node
+ * of that block - a task of a document of tasks that is no plan of the issue, which the outline is
+ * not built from - and the outline on the block's node where it does. The stage is drawn at the
+ * address, as `opened-document.test.tsx` draws it, with a fake room for the document's editor.
  */
 
 answerTextReadsWithTheSeededText();

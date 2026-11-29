@@ -86,7 +86,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     route,
     search,
   });
-  // An address that names a node, opening no document, moves the focus once (dispatch://INFRA-1196
+  // An address that names a node, opening no document, moves the focus once (the parts'
   // decision 413): onto its row (`IssueTree`), or onto the line drawn in the outline's place that
   // the issue holds none of it (`useAddressFallback`), which waits for every read to hold. Until
   // then the outline's opening, on a question that waits or on the first row, would move the

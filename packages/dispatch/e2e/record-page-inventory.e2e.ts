@@ -23,23 +23,23 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The recorder of what today's issue page offers (dispatch://INFRA-1196 part N's R7): every
- * landmark and every control of the whole issue under two priorities, one its own and one its
- * parent's (`seedWholeIssueAdvancing`), in four states - open and closed, at 1440x900 and at
- * 390x844 CSS pixels - written to `e2e/fixtures/issue-page-inventory.json`. The new page's own
- * row reads that fixture and asserts the new page still carries all of it
- * (`assertInventoryCarried`, "the new page carries every element of the old one"), so the
- * fixture is the ground truth and has to be recorded against today's page.
+ * The recorder of what today's issue page offers (part N's R7): every landmark and every
+ * control of the whole issue under two priorities, one its own and one its parent's
+ * (`seedWholeIssueAdvancing`), in four states - open and closed, at 1440x900 and at 390x844 CSS
+ * pixels - written to `e2e/fixtures/issue-page-inventory.json`. The new page's own row reads that
+ * fixture and asserts the new page still carries all of it (`assertInventoryCarried`, "the new
+ * page carries every element of the old one"), so the fixture is the ground truth and has to be
+ * recorded against today's page.
  *
  * **It is a recorder and no check of the page it runs against.** It reads the page through the
  * tabs today's page has (`#issue-<tab>-tab`), as `issueTabs` lists them in the checkout it runs
  * in. The fixture describes today's page at the branch's merge-base with `main`, because the
  * part's check `c-inventory` holds the fixture to that commit, and while the branch holds a tab
- * `main` lacks (dispatch://INFRA-5702's Dashboard) its own today's page is not that page. So the
- * recorder runs on today's page of the merge-base: a checkout at that commit, with this branch's
- * e2e files as the patch, and the new page's preference off; `test.skip` leaves it alone
- * everywhere else. Re-run it so after each merge of `main`, because `main` moves and the fixture
- * describes its page; `recordState` holds the tablist the page draws to `issueTabs`' list.
+ * `main` lacks (Dashboard) its own today's page is not that page. So the recorder runs on today's
+ * page of the merge-base: a checkout at that commit, with this branch's e2e files as the patch, and
+ * the new page's preference off; `test.skip` leaves it alone everywhere else. Re-run it so after
+ * each merge of `main`, because `main` moves and the fixture describes its page; `recordState`
+ * holds the tablist the page draws to `issueTabs`' list.
  *
  * Two things it deliberately is not, so neither is decided again:
  *
@@ -64,11 +64,11 @@ import { asUser } from "./users";
  * That page renders only the active tab's panel - every other panel is `hidden`, which the
  * accessibility snapshot leaves out - so a state's inventory is the merge of every tab's panel,
  * each visited in turn at each width, and each panel is asserted to offer a control of its
- * own. The header's Details (`web/src/features/issue/HeaderDetails.tsx`, dispatch://INFRA-5200)
- * is closed until the reader opens it and holds the issue's properties and their controls, so
- * each state opens it before it reads the page (`openIssueDetails`). The priority row's picker
- * is a view of its own too, because no tab holds it: the Advances row's add control in Details
- * opens it, and an open state records the page with it open (`recordPriorityPicker`).
+ * own. The header's Details (`web/src/features/issue/HeaderDetails.tsx`) is closed until the reader
+ * opens it and holds the issue's properties and their controls, so each state opens it before it
+ * reads the page (`openIssueDetails`). The priority row's picker is a view of its own too, because
+ * no tab holds it: the Advances row's add control in Details opens it, and an open state records
+ * the page with it open (`recordPriorityPicker`).
  */
 
 /** The tabs of the issue page, read from `web/src/features/issue/issue-tab-list.ts`'s `issueTabs`
@@ -145,7 +145,7 @@ function named(entry: InventoryEntry): string {
 }
 
 /**
- * The priority row's picker (dispatch://INFRA-2947 R3), which the Advances row's "Edit
+ * The priority row's picker (the Priorities page's R3), which the Advances row's "Edit
  * priorities" control in the header's Details opens (`IssuePriorityLine.tsx`, `MultiSelect` in a
  * portal) and no tab holds: in an open state the page is recorded once more with it open, and it
  * is closed by Escape. A closed issue's row draws the control refused (`disabled`), so a closed

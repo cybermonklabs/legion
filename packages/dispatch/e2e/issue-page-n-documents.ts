@@ -1,12 +1,11 @@
 /*
- * The helpers of piece 7's rows of part N (dispatch://INFRA-6480, under dispatch://INFRA-3940),
- * `e2e/issue-page-n-documents.e2e.ts`: Documents' list and the document it opens, the version
- * control and the filter by words, the filter row as it is drawn, every address of today's page
- * (INV-1), the states and widths of R9 (INV-2) and the log of the focus's moves (decision 413).
- * Each is the helper `e2e/issue-page-n.ts` held, which imports from here the ones its own rows
- * still read. `expectActiveControl`, `ViewRowShape`, `viewRowShape`, `VIEWS_FOCUS` and
- * `rowSelector` are dispatch://INFRA-6478's too, under those names and with these bodies
- * (decision 428). Every other helper is imported from the part that brought it.
+ * The helpers of piece 7's rows of part N, `e2e/issue-page-n-documents.e2e.ts`: Documents' list
+ * and the document it opens, the version control and the filter by words, the filter row as it is
+ * drawn, every address of today's page (INV-1), the states and widths of R9 (INV-2) and the log of
+ * the focus's moves (decision 413). Each is the helper `e2e/issue-page-n.ts` held, which imports
+ * from here the ones its own rows still read. `expectActiveControl`, `ViewRowShape`,
+ * `viewRowShape`, `VIEWS_FOCUS` and `rowSelector` are piece 6's too, under those names and with
+ * these bodies (decision 428). Every other helper is imported from the part that brought it.
  */
 
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -41,7 +40,7 @@ import { type ApiRequests, expectLoadSettled } from "./traffic";
 /** The address that opens an issue's spec with its editor: the spec's own address,
  *  `/issues/KEY/artifacts/<slug>`, which draws it in place of the outline. `/issues/KEY/spec`
  *  is the Spec view and the issue's own address the outline, and neither draws the spec's text
- *  (dispatch://INFRA-1196 R3, R20). The checkpoint's `e2e/editor.ts` held it; no earlier part
+ *  (the root spec's R3, R20). The checkpoint's `e2e/editor.ts` held it; no earlier part
  *  brought it, so it is here (decision 2). */
 export async function specAddress(issueKey: string): Promise<string> {
   const issue = await getIssue(issueKey);
@@ -63,7 +62,7 @@ export const SELECTORS = {
   /** One crumb of the line a zoomed outline draws above its rows; none while it is not zoomed. */
   crumb: "[data-crumb]",
   /** Dashboard, drawn in place of the outline at the issue's own address and at `/dashboard`
-   *  (`slots/view-dashboard.tsx`, dispatch://INFRA-5702). */
+   *  (`slots/view-dashboard.tsx`). */
   dashboard: "[data-dashboard]",
   /** Documents' list, drawn in place of the outline and of every view (`DocumentsList.tsx`). */
   documentsList: "[data-documents-list]",
@@ -123,7 +122,7 @@ export async function openDocuments(page: Page): Promise<void> {
 }
 
 /** Dashboard, the one the stage draws in place of the outline at the issue's own address and at
- *  `/dashboard` (dispatch://INFRA-5702). */
+ *  `/dashboard`. */
 export function dashboardView(page: Page): Locator {
   return issuePage(page).locator(SELECTORS.dashboard);
 }
@@ -183,7 +182,7 @@ export function showMoreControl(scope: Locator): Locator {
  *  `issue-page-i.ts`'s `expectActivePreset`, this accepts a control that draws no count, such as
  *  Conversation or Documents (part N's R4). `timeout`, where given, replaces the project's expect
  *  timeout for each read, for a copy whose view row draws later than that
- *  (`INFRA_663_DRAW_TIMEOUT_MS`). */
+ *  (`MOST_COMMENTS_DRAW_TIMEOUT_MS`). */
 export async function expectActiveControl(
   page: Page,
   preset: Preset,
@@ -691,7 +690,7 @@ export interface AddressSeed {
   readonly daemon: { readonly id: string; readonly words: string };
   /** The id of no ask at all. */
   readonly goneAsk: string;
-  /** A handoff the issue holds (INFRA-4870's view of it). */
+  /** A handoff the issue holds (the Handoffs part's view of it). */
   readonly handoff: string;
   readonly key: string;
   /** The root message of the issue's conversation and its words. */
@@ -758,15 +757,15 @@ export type AddressContent =
   /** The view row's control `name` is the one that is on: the view of a part this branch may not
    *  hold (`PART_ADDRESSES`). */
   | { readonly kind: "control"; readonly name: string }
-  /** The handoff's own view, drawn at its address with no refusal (INFRA-4870). */
+  /** The handoff's own view, drawn at its address with no refusal. */
   | { readonly kind: "handoff" }
   /** The address replaced by `to`, which then opens `lands`: an id written short replaced by the
    *  whole id, and another issue's item at that issue's address. */
   | { readonly kind: "replaced"; readonly lands: AddressContent; readonly to: string };
 
 /** The parts that build a view an address of INV-1 opens, none of which this part builds: each
- *  by its issue or its letter in the plan. */
-export type AddressPart = "INFRA-4870" | "INFRA-5704" | "T";
+ *  by its name or its letter in the plan. */
+export type AddressPart = "Handoffs" | "Threads" | "T";
 
 /** One address of today's page, and what it opens on the new page. */
 export interface AddressCase {
@@ -936,9 +935,9 @@ export const OLD_PAGE_ADDRESSES: Readonly<Record<IssueRoute["kind"], readonly Ad
       opens: () => ({ kind: "view", preset: "conversation" }),
     },
   ],
-  // Dashboard's own address (dispatch://INFRA-5702), a route kind of `IssueRoute` since that part
-  // landed under this branch; the bare address that opens Dashboard too stays in
-  // `PART_ADDRESSES`, since its kind is the issue's own.
+  // Dashboard's own address, a route kind of `IssueRoute` since that part landed under this
+  // branch; the bare address that opens Dashboard too stays in `PART_ADDRESSES`, since its kind
+  // is the issue's own.
   dashboard: [
     {
       address: (seed) => issuePath(seed, "/dashboard"),
@@ -1028,18 +1027,18 @@ export const OLD_PAGE_ADDRESSES: Readonly<Record<IssueRoute["kind"], readonly Ad
       opens: () => ({ kind: "details", part: "steps" }),
     },
   ],
-  // Threads' list and a record's own address (dispatch://INFRA-5704), a route kind of
-  // `IssueRoute` since that part landed on `main`. Each is marked with the part that builds the
-  // view, so the row reads it where the page draws Threads (`drawsPart`).
+  // Threads' list and a record's own address, a route kind of `IssueRoute` since that part
+  // landed on `main`. Each is marked with the part that builds the view, so the row reads it
+  // where the page draws Threads (`drawsPart`).
   threads: [
     {
       address: (seed) => issuePath(seed, "/threads"),
-      builtBy: "INFRA-5704",
+      builtBy: "Threads",
       opens: () => ({ kind: "control", name: "Threads" }),
     },
     {
       address: (seed) => issuePath(seed, `/threads/${seed.message.id}`),
-      builtBy: "INFRA-5704",
+      builtBy: "Threads",
       opens: () => ({ kind: "control", name: "Threads" }),
     },
   ],
@@ -1052,15 +1051,14 @@ export const OLD_PAGE_ADDRESSES: Readonly<Record<IssueRoute["kind"], readonly Ad
 };
 
 /**
- * The addresses of the views that parts other than this one build (R6): Dashboard's bare address
- * (dispatch://INFRA-5702), whose route kind is the issue's own, Graph's (part T) and a handoff's
- * (dispatch://INFRA-4870). None but Dashboard's has a route kind of `IssueRoute` on this branch,
- * so none is a case of `OLD_PAGE_ADDRESSES`, where Dashboard's own `/dashboard` is. Dashboard is
- * under this branch's head and its address is read; each other is marked with the part that
- * builds it, and the row reads it only where the page draws that part (`drawsPart`). Where it
- * does not, the row names the address as not read, and the pull request names it. When a part
- * lands, its kind joins `OLD_PAGE_ADDRESSES` with its cases, as Threads' (dispatch://INFRA-5704)
- * has.
+ * The addresses of the views that parts other than this one build (R6): Dashboard's bare
+ * address, whose route kind is the issue's own, Graph's (part T) and a handoff's. None but
+ * Dashboard's has a route kind of `IssueRoute` on this branch, so none is a case of
+ * `OLD_PAGE_ADDRESSES`, where Dashboard's own `/dashboard` is. Dashboard is under this branch's
+ * head and its address is read; each other is marked with the part that builds it, and the row
+ * reads it only where the page draws that part (`drawsPart`). Where it does not, the row names
+ * the address as not read, and the pull request names it. When a part lands, its kind joins
+ * `OLD_PAGE_ADDRESSES` with its cases, as Threads' has.
  */
 export const PART_ADDRESSES: readonly AddressCase[] = [
   {
@@ -1079,7 +1077,7 @@ export const PART_ADDRESSES: readonly AddressCase[] = [
   },
   {
     address: (seed) => issuePath(seed, `/handoffs/${seed.handoff}`),
-    builtBy: "INFRA-4870",
+    builtBy: "Handoffs",
     opens: () => ({ kind: "handoff" }),
   },
 ];
@@ -1092,9 +1090,9 @@ export const PART_ADDRESSES: readonly AddressCase[] = [
 export function drawsPart(part: AddressPart): boolean {
   const controls: readonly string[] = PRESET_ORDER;
   switch (part) {
-    case "INFRA-4870":
+    case "Handoffs":
       return parseIssuePath("/issues/KEY-1/handoffs/handoff-1") !== undefined;
-    case "INFRA-5704":
+    case "Threads":
       return controls.includes("threads");
     case "T":
       return controls.includes("graph");
@@ -1121,9 +1119,8 @@ export interface StateAtWidth {
 }
 
 /** Each control of the view row on, in the order the row draws them (`PRESET_ORDER`): Dashboard
- *  (dispatch://INFRA-5702, under this branch), no view, each of the four views, Threads
- *  (dispatch://INFRA-5704), which has joined through `PRESET_ORDER`, and Documents' list. Graph
- *  joins through `PRESET_ORDER` once it is on `main`. */
+ *  (under this branch), no view, each of the four views, Threads, which has joined through
+ *  `PRESET_ORDER`, and Documents' list. Graph joins through `PRESET_ORDER` once it is on `main`. */
 const VIEWS: readonly PageState[] = PRESET_ORDER.map((preset) => ({ kind: "view", preset }));
 
 /** Each of `states` at each of `widths`, the widths outermost: the page is resized once for every
@@ -1217,7 +1214,7 @@ export async function openPageState(page: Page, key: string, state: PageState): 
       return;
     case "outline-sheet": {
       // With no view on, the page says which of the two it draws the outline's list in. That is
-      // Conversation's own address: the issue's own draws Dashboard (dispatch://INFRA-5702).
+      // Conversation's own address: the issue's own draws Dashboard.
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectIssuePageDrawn(page);
       await expect.poll(async () => await nodeRows(page).count()).toBeGreaterThan(0);

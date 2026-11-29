@@ -62,8 +62,8 @@ export function IssuePage(): ReactNode {
   // Today's page draws its not-found page for each address of the new issue page alone, as it
   // does on main (dispatch://INFRA-5704 R18); `unknownToShell` lists those addresses.
   if (unknownToShell(pathname)) return <NotFoundPage />;
-  // `/issues/<key>/documents` is the new issue page's Documents (dispatch://INFRA-3940 R2, R12):
-  // this page has no tab there, and draws Not found at it as it did before the route was read.
+  // `/issues/<key>/documents` is the new issue page's Documents (part N's R2, R12): this page has
+  // no tab there, and draws Not found at it as it did before the route was read.
   if (route.kind === "issue-documents") {
     return <NotFoundPage />;
   }

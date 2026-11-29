@@ -10,7 +10,7 @@ import { IssueReferenceClosure } from "./IssueReferenceClosure";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 /** The issue's reference closure, which the Artifacts list drew at its head and an issue's
- *  artifact draws on its own page now (dispatch://INFRA-1196 R3). */
+ *  artifact draws on its own page now (the root spec's R3). */
 
 const notes = {
   created_at: "2026-09-09T00:00:00Z",

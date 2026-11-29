@@ -12,11 +12,11 @@ const PAGE_ROOT = "[data-issue-page]";
 const ROW = "[data-node-row]";
 
 /**
- * A chip's follow to a document of the issue (dispatch://INFRA-1196 part N's R1, R2): what the
- * document it opened goes back to by Escape, the view and the row that hold the chip, with the
- * focus on the chip. It names the row and the link, not their elements: the stage draws the
- * document alone, so the row that held the chip leaves the page with the follow, and the row
- * drawn again on the way back is another element.
+ * A chip's follow to a document of the issue (part N's R1, R2): what the document it opened goes
+ * back to by Escape, the view and the row that hold the chip, with the focus on the chip. It names
+ * the row and the link, not their elements: the stage draws the document alone, so the row that
+ * held the chip leaves the page with the follow, and the row drawn again on the way back is
+ * another element.
  */
 export interface ChipRecord {
   /** The address the chip was pressed at, the view and the row that hold it: its path, its

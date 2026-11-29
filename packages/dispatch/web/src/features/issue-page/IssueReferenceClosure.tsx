@@ -55,11 +55,11 @@ function ArtifactOwner({ artifact }: { artifact: Artifact }): ReactNode {
  * The issue's reference closure: every artifact reachable by following references from the
  * issue's own, up to 8 hops - a different thing from one artifact's own "Referenced by" list.
  * It was drawn at the head of the issue's Artifacts list; the spec gives it no home of its own
- * (dispatch://INFRA-1196, the Design's "Where each thing goes" moves an artifact's references to
- * the artifact's own page), so it stays with the issue's artifacts on each one's own page, read
- * only once one is opened: what the opened document references (part N's R2). It is drawn open,
- * as every list beside an opened document is, 20 members at a time, with the control under them
- * that says how many are left and draws the next 20 (part M's `useListPages`, root R40).
+ * (the Design's "Where each thing goes" moves an artifact's references to the artifact's own
+ * page), so it stays with the issue's artifacts on each one's own page, read only once one is
+ * opened: what the opened document references (part N's R2). It is drawn open, as every list
+ * beside an opened document is, 20 members at a time, with the control under them that says how
+ * many are left and draws the next 20 (part M's `useListPages`, root R40).
  */
 export function IssueReferenceClosure({ issueKey }: { issueKey: string }): ReactNode {
   const references = useQuery({

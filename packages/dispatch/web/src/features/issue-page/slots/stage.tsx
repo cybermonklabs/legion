@@ -74,7 +74,7 @@ import { ViewVerificationSlot } from "./view-verification";
  * address under it (`useStageLanding`'s `outline`), as with no view on, and lands on no item.
  * Until the view has told the stage whether its tree draws the node an address names - beside the
  * view's own address, or a block of the spec on the Spec view's address - the address's landing
- * is undecided (dispatch://INFRA-1196 decision 413): the stage marks the box it draws the view in
+ * is undecided (the parts' decision 413): the stage marks the box it draws the view in
  * so (`useLandingMarks`), and the view's tab stop takes no focus meanwhile but where it is the
  * row of that node, whose focus is the landing (`ViewStage`), so the focus moves once, onto where
  * the address lands.

@@ -39,9 +39,9 @@ export type IssueRoute =
   | { key: string; kind: "decisions" }
   | { key: string; kind: "children" }
   | { key: string; kind: "artifacts" }
-  /** The new issue page's Documents (dispatch://INFRA-3940 R2, R4), `/issues/<key>/documents`:
-   *  not `documents`, which a project's route holds (`ProjectRoute`, `isProjectRoute`). Today's
-   *  page has no tab there and draws Not found (`features/issue/IssuePage.tsx`). */
+  /** The new issue page's Documents (part N's R2, R4), `/issues/<key>/documents`: not
+   *  `documents`, which a project's route holds (`ProjectRoute`, `isProjectRoute`). Today's page
+   *  has no tab there and draws Not found (`features/issue/IssuePage.tsx`). */
   | { key: string; kind: "issue-documents" }
   | { key: string; kind: "collaborators" }
   | { key: string; kind: "dashboard" }

@@ -15,11 +15,11 @@ import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { IssuePage } from "./IssuePage";
 
 /**
- * `/issues/<key>/documents` is the new issue page's Documents (dispatch://INFRA-3940 R2, R4), an
- * address `refs/routes.ts` reads as the issue's route `issue-documents`. Today's page has no tab
- * there, and with the setting off it keeps drawing what it drew before the route was read: Not
- * found (R12, root R33). Its file stands here, under the new page's directory, because a new file
- * under `features/issue/` is one that part N's `c-today-unchanged` refuses.
+ * `/issues/<key>/documents` is the new issue page's Documents (part N's R2, R4), an address
+ * `refs/routes.ts` reads as the issue's route `issue-documents`. Today's page has no tab there,
+ * and with the setting off it keeps drawing what it drew before the route was read: Not found
+ * (R12, root R33). Its file stands here, under the new page's directory, because a new file under
+ * `features/issue/` is one that part N's `c-today-unchanged` refuses.
  */
 
 const ISSUE: IssueDetails = issueDetails();

@@ -17,12 +17,12 @@ import { CONTROL_LABELS, EMPTY_STATE_LINES, FILE_WORDS } from "./page-words";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 /**
- * Documents' list (dispatch://INFRA-1196 part N's R2): the issue page has no Artifacts tab and the
- * tree draws no document, so every document and file of the issue is a row of this list, which
- * the stage draws in place of the outline, and the control that makes a document from a title -
- * the Artifacts panel's `New document` (`CreateDocument.tsx`) - stands with it, beside the
- * upload, and reaches the same write. Each case reads the list's rows and its controls, as the
- * list holds no menu (the plan's departure 6).
+ * Documents' list (part N's R2): the issue page has no Artifacts tab and the tree draws no
+ * document, so every document and file of the issue is a row of this list, which the stage draws
+ * in place of the outline, and the control that makes a document from a title - the Artifacts
+ * panel's `New document` (`CreateDocument.tsx`) - stands with it, beside the upload, and reaches
+ * the same write. Each case reads the list's rows and its controls, as the list holds no menu
+ * (the plan's departure 6).
  */
 
 /** A document of the issue: a row of the list, whose title New document refuses, since the

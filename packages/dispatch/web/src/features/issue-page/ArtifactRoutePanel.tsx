@@ -28,10 +28,10 @@ function VersionByline({ version }: { version: Version }): ReactNode {
 
 /**
  * One artifact of an issue, as its own address `/issues/<key>/artifacts/<slug>` opens it: drawn
- * in the issue page's main column in place of the outline (dispatch://INFRA-1196 R3), with its
- * header, its editor or its picture, its versions, their downloads, what references it and what
- * it references - the issue's reference closure, which the Artifacts list it replaces drew at
- * its head - each list drawn open, 20 entries at a time (part N's R2, root R40).
+ * in the issue page's main column in place of the outline (the root spec's R3), with its header,
+ * its editor or its picture, its versions, their downloads, what references it and what it
+ * references - the issue's reference closure, which the Artifacts list it replaces drew at its
+ * head - each list drawn open, 20 entries at a time (part N's R2, root R40).
  *
  * A document's version control is the one beside the views, which reads the document opened
  * here (`VersionControl.tsx`), so its header draws none of its own: it is given no toolbar, and
@@ -42,7 +42,7 @@ function VersionByline({ version }: { version: Version }): ReactNode {
  * R9), and not today's `ArtifactDetails`.
  *
  * `main`'s `features/artifacts/ArtifactRoutePanel.tsx` is today's page's, and does not change
- * (INFRA-1196 R33): this one is the new page's.
+ * (the root spec's R33): this one is the new page's.
  */
 export function ArtifactRoutePanel({
   artifact,

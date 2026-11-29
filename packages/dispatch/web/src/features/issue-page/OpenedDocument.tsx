@@ -46,11 +46,11 @@ const DOCUMENT_FOCUS_FALLBACKS: readonly FocusFallback[] = [headingOf];
 
 /**
  * A document or file of the issue, opened in the main column in place of the outline
- * (dispatch://INFRA-1196 R3): what its own address `/issues/<key>/artifacts/<slug>` draws, and
- * what choosing it in Documents' list, or a chip that names it, opens. A document is drawn with
- * its editor, so the caret, the collaborative cursors and the comment-on-selection chord work in
- * it as they do anywhere a document is edited; its versions, their downloads, what it references
- * and what references it are drawn under it.
+ * (the root spec's R3): what its own address `/issues/<key>/artifacts/<slug>` draws, and what
+ * choosing it in Documents' list, or a chip that names it, opens. A document is drawn with its
+ * editor, so the caret, the collaborative cursors and the comment-on-selection chord work in it as
+ * they do anywhere a document is edited; its versions, their downloads, what it references and
+ * what references it are drawn under it.
  *
  * Its head's "Back to Documents" opens Documents' list at `/issues/<key>/documents` by a push, as
  * a link does, so the browser's Back returns to the document, and the focus goes to the

@@ -3,14 +3,14 @@
  *  page's own carry the server's frames */
 
 /*
- * Piece 7 of part N (dispatch://INFRA-6480, of dispatch://INFRA-3940): the rows of Documents and
- * the document it opens, with its versions, its Rebuild and what it references; of the filter row,
- * the page's own words and its reflow at each control; of every address of today's page and an
- * address that moves the focus once; of the first screen and the first load's budget; and of
- * Escape and `t c` out of a view. Each reads the new page turned on (`withIssuePage`, through
- * `phase` or each row's own context). Each row but the one of Escape and `t c`, which is new, was
- * `e2e/issue-page-n.e2e.ts`'s, under its source's title; that file keeps part N's other rows. The
- * rows' helpers are `e2e/issue-page-n-documents.ts`'s.
+ * Piece 7 of part N: the rows of Documents and the document it opens, with its versions, its
+ * Rebuild and what it references; of the filter row, the page's own words and its reflow at each
+ * control; of every address of today's page and an address that moves the focus once; of the
+ * first screen and the first load's budget; and of Escape and `t c` out of a view. Each reads the
+ * new page turned on (`withIssuePage`, through `phase` or each row's own context). Each row but
+ * the one of Escape and `t c`, which is new, was `e2e/issue-page-n.e2e.ts`'s, under its source's
+ * title; that file keeps part N's other rows. The rows' helpers are
+ * `e2e/issue-page-n-documents.ts`'s.
  */
 
 import type { Artifact } from "../web/src/api/types";
@@ -195,7 +195,7 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
 // ---- from 29111db16c41:packages/dispatch/e2e/issue-layout.e2e.ts
 
 /** The kinds of node the issue holds that are no node of its conversation, so no row of the
- *  outline is one (dispatch://INFRA-1196 R1, R3). */
+ *  outline is one (the root spec's R1, R3). */
 const NOT_CONVERSATION: readonly string[] = ["document", "handoff", "image"];
 
 /** Fails on every row of `rows` that is a document, a file or a handoff of the issue: by its
@@ -284,16 +284,15 @@ test("the first node starts on the first screen, with six nodes in full at 1440 
   });
 });
 
-// Ruling 5 of dispatch://INFRA-1196/artifact/build-rulings-md, "The filter row": one line at
-// every width, from 320 px to 1920 px. Of its eight controls Documents stands after Threads, in
-// the row and in the one control below 1280 px; the two small controls, the version control (with
-// a view on or a document open) and the filter by words, stand at its right end before Keys from
-// 1024 px, each drawn as Keys is, and the words box opens from its control. Below 1024 px, with a
-// view on, they stand in the Outline sheet the Outline control opens; on Documents, and with a
-// document open, the page draws no sheet and the version control stands at the row's end. Each
-// control and the open box is at least 24 px tall, the row is drawn in the page's colours alone,
-// and `t a` and `t f` open Documents' list with the focus on its first row and the box with the
-// caret in it (part N's R4).
+// The build rulings' ruling 5, "The filter row": one line at every width, from 320 px to 1920 px.
+// Of its eight controls Documents stands after Threads, in the row and in the one control below
+// 1280 px; the two small controls, the version control (with a view on or a document open) and
+// the filter by words, stand at its right end before Keys from 1024 px, each drawn as Keys is,
+// and the words box opens from its control. Below 1024 px, with a view on, they stand in the
+// Outline sheet the Outline control opens; on Documents, and with a document open, the page draws
+// no sheet and the version control stands at the row's end. Each control and the open box is at
+// least 24 px tall, the row is drawn in the page's colours alone, and `t a` and `t f` open
+// Documents' list with the focus on its first row and the box with the caret in it (part N's R4).
 test("the filter row is one line at every width @phone", async ({ browser }) => {
   // Measured in the issue pod, alone: 47.0 s on chromium, which reads nine widths of three
   // controls, and 13.4 s on iphone, which reads one; the bound is about three times the longer,
@@ -529,7 +528,7 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
  *  with their replies and the comment anchored to a block, the three messages of the one
  *  conversation, and the children; and the open question and the answered one. The issue is no
  *  row: the header names it (part G's R8). The summary's callout is the head's three sentences
- *  and no row (R8), and no document and no file is a row (dispatch://INFRA-1196 R1, R3). */
+ *  and no row (R8), and no document and no file is a row (the root spec's R1, R3). */
 function rowsOfTheWholeIssue(seeded: WholeIssueSeed): Record<string, number> {
   const checks = seeded.checks.all.length;
   return {
@@ -737,8 +736,7 @@ const DOCUMENTS_SEEDED = 25;
 // c-documents (1), R2, R3, R4 and R16: a document is opened from Documents' list, and no menu, no
 // row of the outline and no view draws one. The seeded issue is today's model, an issue the
 // conversion has not reached, so its spec, plan and verification documents are listed as every
-// other document is; a converted issue's query nodes are owed until dispatch://INFRA-1253 is on
-// `main`.
+// other document is; a converted issue's query nodes are owed until the conversion is on `main`.
 test("documents open from Documents and are never rows of the outline @phone", async ({
   browser,
 }) => {
@@ -935,7 +933,7 @@ test("documents open from Documents and are never rows of the outline @phone", a
       tree(page),
       "Escape on Documents' list after a cold load does not return to Conversation"
     ).toBeVisible();
-    // Conversation's own address: the issue's own draws Dashboard (dispatch://INFRA-5702).
+    // Conversation's own address: the issue's own draws Dashboard.
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/conversation$`));
     await expectActiveControl(page, "conversation");
 
@@ -1258,8 +1256,7 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
       if (state.kind === "view" && state.preset === "threads") {
         // Threads, like Dashboard, draws no outline and so no row for the walk below: its own
         // view - its choices, its list and the record it opens - scrolls down with the page, so
-        // the reading is R9's own, as for Dashboard: nothing in it scrolls sideways
-        // (dispatch://INFRA-3940/comment/6ae85f75-56fc-470c-9794-87baa73e2e22).
+        // the reading is R9's own, as for Dashboard: nothing in it scrolls sideways.
         await assertNoSidewaysScroll(threadsView(page));
         expect(
           await scrollersOutsideAuthorText(page),
@@ -1776,7 +1773,7 @@ const LONG_DOCUMENT_BLOCKS = 500;
  *  Verification, the plan and the decisions documents, whose blocks no load may read until the
  *  reader opens it from Documents (part N's R8). A typed block is what the tree draws a node of,
  *  so a page that built its tree out of every document's blocks would read these on every first
- *  load, as the checkpoint did: 25 of its 47 reads on the recipe's copy of INFRA-1196 were one
+ *  load, as the checkpoint did: 25 of its 47 reads on the recipe's copy of the root issue were one
  *  document's blocks each (the tester's finding F17). */
 async function seedLongDocument(key: string): Promise<SeededDocument> {
   const blocks = Array.from(
@@ -1831,8 +1828,8 @@ test("the first load stays inside its request budget", async ({ browser }) => {
     const slug = await primarySlug(seeded.key);
     const traffic = watchApiRequests(page);
     traffic.reset();
-    // Conversation's own address, whose load reads the tree: the bare address draws Dashboard
-    // (dispatch://INFRA-5702), whose own cold load is read below.
+    // Conversation's own address, whose load reads the tree: the bare address draws Dashboard,
+    // whose own cold load is read below.
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expectTheSeedIsDrawn(page, seeded, slug);
@@ -1900,8 +1897,8 @@ test("the first load stays inside its request budget", async ({ browser }) => {
       `the first load of /spec sent ${traffic.total()} requests under /api/: ${specByRoute}`
     ).toBeLessThanOrEqual(40);
 
-    // The bare address's own cold load, which draws Dashboard (dispatch://INFRA-5702), within the
-    // same ceiling, and no read of the long document's blocks there either.
+    // The bare address's own cold load, which draws Dashboard, within the same ceiling, and no
+    // read of the long document's blocks there either.
     traffic.reset();
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectDashboardDrawn(page, "the bare address");
@@ -2110,8 +2107,8 @@ test("Escape and t c turn a view off and leave the node the reader was on focuse
 
 // ---- from 750e2716:packages/dispatch/e2e/live.e2e.ts
 
-/** A person writing on the issue, whose message is a node of the outline (dispatch://INFRA-1196
- *  R1): an agent's message no person took part in is the history's, in Details (R15). */
+/** A person writing on the issue, whose message is a node of the outline (the root spec's R1): an
+ *  agent's message no person took part in is the history's, in Details (R15). */
 const carol = { login: "carol" };
 
 test("live: a fresh page load opens the socket at the current head and stays within a bounded request budget", async ({
@@ -2161,7 +2158,7 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // the address that is missing or extra instead of leaving a reader to work out which of a
     // count of N dropped.
     // The page pages no event log at all on this address: the history is Details', and it is
-    // drawn only once Details opens at it (dispatch://INFRA-1196 R15).
+    // drawn only once Details opens at it (the root spec's R15).
     //
     // It is the set of addresses, not the list of requests: the page reads an address it has
     // already read when a query of the shell's invalidates, which is that query's business and
@@ -2169,7 +2166,7 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // reason to read on a first load.
     //
     // The last reads of the set are the one tree the page's body is, which every preset is a
-    // query over and which therefore draws on every address (dispatch://INFRA-1196 R1, R3): the
+    // query over and which therefore draws on every address (the root spec's R1, R3): the
     // issue's coverage, its decisions, its check results, its references and the blocks of each
     // of its documents - this issue carries one, whose nodes the tree draws - and the one batched
     // read of every `dispatch://` address the tree holds. That read is one request and not one
@@ -2183,8 +2180,8 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // source: the head read and the reader's state, which the read mark at the outline's end
     // writes, and the active-sessions read, which the box at the foot makes (`slots/foot.tsx`).
     // The one less, the repository mappings, `main`'s page no longer reads. The two more are the
-    // reads of dispatch://INFRA-5702's list of what waits on the reader, a part this branch
-    // holds, which the header's count counts (R5). Each is named where it stood or stands.
+    // reads of Dashboard's list of what waits on the reader, a part this branch holds, which the
+    // header's count counts (R5). Each is named where it stood or stands.
     const firstLoad = [
       "/auth/whoami",
       // The project sidebar's Inbox query, which the margin's open-ask count shares rather than
@@ -2193,7 +2190,7 @@ test("live: a fresh page load opens the socket at the current head and stays wit
       // The Projects query. The sidebar's Pinned list and its Priorities badge
       // (`/api/v1/issues?pinned=true`, `/api/v1/priorities?summary=true`) are not read here: on
       // the issue page the navigation is the icon rail, which draws neither, and the full list
-      // that does is read once the rail's foot control opens it (dispatch://INFRA-1196 R14).
+      // that does is read once the rail's foot control opens it (the root spec's R14).
       "/api/v1/projects",
       "/api/v1/me/state",
       // The issue's detail.
@@ -2209,9 +2206,9 @@ test("live: a fresh page load opens the socket at the current head and stays wit
       // list asked the same route for each ask's thread (`?thread=1`) as a request of its own; the
       // outline draws an ask's replies from the comments above, and that list is gone (R14).
       `/api/v1/issues/${issue.key}/asks?state=all`,
-      // The issue's open asks, one of the two reads of dispatch://INFRA-5702's list of what waits
-      // on the reader (`features/dashboard/useWaitingItems.ts`), whose items the header's count
-      // counts on every view (`IssuePropertiesRow.tsx`, R5): its questions and approval requests.
+      // The issue's open asks, one of the two reads of Dashboard's list of what waits on the
+      // reader (`features/dashboard/useWaitingItems.ts`), whose items the header's count counts
+      // on every view (`IssuePropertiesRow.tsx`, R5): its questions and approval requests.
       `/api/v1/issues/${issue.key}/asks?state=open`,
       // The issue's message threads, which the tree shares.
       `/api/v1/issues/${issue.key}/messages`,
@@ -2237,8 +2234,8 @@ test("live: a fresh page load opens the socket at the current head and stays wit
       // `me/replies?kind=reply,agent&limit=1`, whose total is the other half of that one Inbox
       // number (the sidebar's on desktop, the compact header's on phone).
       "/api/v1/me/replies?kind=reply%2Cagent&limit=1",
-      // The reader's unread threads of the issue, the other read of dispatch://INFRA-5702's list
-      // behind the header's count (R5).
+      // The reader's unread threads of the issue, the other read of Dashboard's list behind the
+      // header's count (R5).
       `/api/v1/me/replies?issue=${issue.key}&state=unread`,
       // No list of the issue's phase handoffs: the list drew them beside the messages, and they
       // are lines of the history now, read with its log.
@@ -2250,7 +2247,7 @@ test("live: a fresh page load opens the socket at the current head and stays wit
       `/api/v1/me/issues/${issue.key}/state`,
       // The tree's own reads, and the blocks of the one document the issue carries, which are
       // the nodes the tree draws of it. The document's *text* is no read of a first load:
-      // nothing on load parses stored markdown any more (dispatch://INFRA-1196 R20). The head's
+      // nothing on load parses stored markdown any more (the root spec's R20). The head's
       // three sentences were read out of the spec's own text at the summary block's span, and
       // R20 replaced both reads with the summary node the tree already carries
       // (`features/issue-page/IssueThreeThings.tsx`); the editor that reads a document's text is
@@ -2369,8 +2366,8 @@ test("a Rebuild by keyboard keeps the focus in the opened document", async ({ br
   });
 });
 
-// Decision 449 of dispatch://INFRA-1196/artifact/part-decisions-md (c-reference-block): a
-// reference to a block of a document the outline does not draw opens that document on the block.
+// The parts' decision 449 (c-reference-block): a reference to a block of a document the outline
+// does not draw opens that document on the block.
 // The issue holds `plan-one-plan.md`, a document of tasks uploaded as an ordinary document and not
 // as the issue's plan, so the outline places none of its tasks (`tree-drafts.ts`'
 // `servePlacements` places the tasks of the plan alone); its one task, far down its text, serves a

@@ -3,12 +3,12 @@
  *  document's live socket carry the server's own frames */
 
 /*
- * Part N of dispatch://INFRA-1196 (dispatch://INFRA-3940): the rows that only the whole new issue
- * page can pass, read with the new page turned on (`withIssuePage`, through `phase` or each row's
- * own context). Each row is its source's, under its source's title: the checkpoint 29111db16c41's
- * `e2e/issue-layout.e2e.ts`, `e2e/artifacts.e2e.ts` and `e2e/keyboard-issue.e2e.ts`, and
- * `750e2716`'s copies of today's rows that the checkpoint put back to `main`'s text. `main`'s
- * files of those rows do not change: they read today's page.
+ * Part N of the root issue: the rows that only the whole new issue page can pass, read with the
+ * new page turned on (`withIssuePage`, through `phase` or each row's own context). Each row is its
+ * source's, under its source's title: the checkpoint 29111db16c41's `e2e/issue-layout.e2e.ts`,
+ * `e2e/artifacts.e2e.ts` and `e2e/keyboard-issue.e2e.ts`, and `750e2716`'s copies of today's rows
+ * that the checkpoint put back to `main`'s text. `main`'s files of those rows do not change: they
+ * read today's page.
  */
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -210,15 +210,15 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
 
 // ---- from 29111db16c41:packages/dispatch/e2e/issue-layout.e2e.ts
 
-// R5 of dispatch://INFRA-3940 (dispatch://INFRA-3678, under R13): the count of what waits on the
-// reader is a control, and its number is the length of Dashboard's list. On the issue this row
-// seeds - one question, one decision to review, an approval request on the spec, a stale approval
-// of the Verification document and two unread threads: six items - a press, or Enter on the count,
-// from an opened document closes it, pushes Dashboard's address and puts the focus on the list's
-// first item. Each press after goes on to the next item, shows the next five past the fifth and
-// comes round to the first, the list showing its first five again, so every item the count counts
-// is reached by presses alone. An approval request alone, at the bare address that draws
-// Dashboard, takes the press as a move of the focus, with no new address.
+// Part N's R5 (under R13): the count of what waits on the reader is a control, and its number is
+// the length of Dashboard's list. On the issue this row seeds - one question, one decision to
+// review, an approval request on the spec, a stale approval of the Verification document and two
+// unread threads: six items - a press, or Enter on the count, from an opened document closes it,
+// pushes Dashboard's address and puts the focus on the list's first item. Each press after goes on
+// to the next item, shows the next five past the fifth and comes round to the first, the list
+// showing its first five again, so every item the count counts is reached by presses alone. An
+// approval request alone, at the bare address that draws Dashboard, takes the press as a move of
+// the focus, with no new address.
 test("the count of what waits on the reader opens the first thing that waits @phone", async ({
   browser,
 }) => {
@@ -345,7 +345,7 @@ async function notesFile(testInfo: TestInfo): Promise<string> {
 }
 
 /** Opens the issue's Documents' list at its own address by a move inside the page, closing
- *  Details first where it covers a phone's page (dispatch://INFRA-1196 R14). The list took the
+ *  Details first where it covers a phone's page (the root spec's R14). The list took the
  *  Artifacts tab's list (part N's R2): each row carries what the tab's row offered beside the
  *  file - the link that opens it, its copy control, its latest version's download and, for a
  *  document the issue can drop, Remove - and the file's versions, its picture and what references
@@ -515,7 +515,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
     await page.getByRole("button", { name: "Close navigation" }).click();
     await navigateInApp(page, `/issues/${issue.key}`);
     // On the issue page the panel is Details, which the header's control opens over the page,
-    // the phone's sheet the whole width (dispatch://INFRA-1196 R14). The header's controls -
+    // the phone's sheet the whole width (the root spec's R14). The header's controls -
     // Open navigation and Details among them - take WCAG 2.2's 24 px target, not the 44 px floor
     // of today's page: the header at 390 px is held to eight lines and 250 px (ruling 8,
     // decision 47, the header's rule in `styles.css`).
@@ -616,9 +616,9 @@ test("the node menu's filter narrows its files by name and kind", async ({ page 
   await expect(notes).toBeVisible();
 });
 
-// Documents' list's upload stages a picked file as the Artifacts list's did (dispatch://INFRA-1196
-// R19, "nothing lost"; part N's R2): the file's name, an optional Summary for the version it makes,
-// and Upload and Cancel. Cancel sends nothing; Upload sends the file with its summary.
+// Documents' list's upload stages a picked file as the Artifacts list's did (the root spec's R19,
+// "nothing lost"; part N's R2): the file's name, an optional Summary for the version it makes, and
+// Upload and Cancel. Cancel sends nothing; Upload sends the file with its summary.
 test("the node menu's upload stages a file with a Summary for its version, and Cancel sends nothing", async ({
   page,
 }, testInfo) => {
@@ -647,7 +647,7 @@ test("the node menu's upload stages a file with a Summary for its version, and C
 // SLOW(>=2s): a real upload the history links, and the keyboard tour of the seven presets with
 // each tab's box measured, at 1440 px and at 390 px.
 //
-// The nine tabs are gone (dispatch://INFRA-1196 R3): the row is the views' controls, Documents
+// The nine tabs are gone (the root spec's R3): the row is the views' controls, Documents
 // among them (part N's R4), and how many artifacts an issue carries is Documents' list's, not a
 // tab's badge, so the `Artifacts (N)` assertions this test carried are retired with it - what
 // they proved, that the live feed refreshes the page's own counts without a reload, is proved
@@ -682,7 +682,7 @@ test("an uploaded document is linked from the history and the presets fit every 
   await page.screenshot({ path: testInfo.outputPath("activity-added-artifact.png") });
 
   // A second upload under the same name is a new version of the document. A document's versions
-  // are its own toolbar's, and the history draws no line for one (dispatch://INFRA-1196 R15,
+  // are its own toolbar's, and the history draws no line for one (the root spec's R15,
   // c-conversation-state), where the Activity list drew `saved <name> v2`: read afresh once
   // Dispatch holds the version, the history still names the document on its one line. It
   // replaces the whole document, so it names the token of the version it replaces.
@@ -756,7 +756,7 @@ test("an uploaded document is linked from the history and the presets fit every 
   // line at most 51 px tall below 1280 px, 8 px above and below its controls, and each of them
   // is at least 24 px tall (part N's R4, ruling 5, the filter row's rule in `styles.css`).
   await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
-  // The history is in Details, which its address opens (dispatch://INFRA-1196 R15) and which on
+  // The history is in Details, which its address opens (the root spec's R15) and which on
   // a phone is a sheet over the whole page, so a reader closes it to reach the filters.
   await closeDetails(page);
   await expect(toggles).toHaveCount(0);
@@ -790,8 +790,8 @@ test("an uploaded document is linked from the history and the presets fit every 
   await expect(page.getByTestId("artifact-header")).toContainText(name);
 });
 
-// The Artifacts tab's badge and its rows' detail lines went with the tab (dispatch://INFRA-1196
-// R3): Documents' list holds one row per file, whose name is never cut, and a file's versions are
+// The Artifacts tab's badge and its rows' detail lines went with the tab (the root spec's R3):
+// Documents' list holds one row per file, whose name is never cut, and a file's versions are
 // drawn open on its own page (part N's R2).
 test("the node menu lists every file of the issue, and an item's name is not truncated @phone", async ({
   page,
@@ -878,8 +878,8 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
     // Conversation's own address, where the outline and its opening are: the issue's own draws
-    // Dashboard (dispatch://INFRA-5702), which draws no outline. The keymap binds only once
-    // sign-in resolves, so the header's title is waited for before a key is pressed.
+    // Dashboard, which draws no outline. The keymap binds only once sign-in resolves, so the
+    // header's title is waited for before a key is pressed.
     await page.goto(presetPath(issue.key, "conversation"));
     await expect(
       page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Keyboard issue" })
@@ -1401,8 +1401,7 @@ test("Escape leaves the caret, then closes a document, then clears the words, th
     await expectActivePreset(page, PRESET_NAMES.spec);
 
     // Then the filter: every filter off, with the reader on the same node of the outline, at
-    // Conversation's own address (`escape-order.ts`): the issue's own draws Dashboard
-    // (dispatch://INFRA-5702).
+    // Conversation's own address (`escape-order.ts`): the issue's own draws Dashboard.
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/conversation$`));
     await expectActivePreset(page, PRESET_NAMES.conversation);
@@ -1510,12 +1509,12 @@ async function seedDaemonTurnAndOwnComment() {
   return { ...seeded, legion: { id: message.id, words } };
 }
 
-// R10 of dispatch://INFRA-3940 (c-carried; new, for part M): a reply from the history and an edit
-// from a node's facts go through part L's box. The Reply of a turn of the thread the Legion daemon
-// began, in Details' history (`history-entries.tsx`), aims the box at that turn, and what the box
-// sends is Dispatch's reply to the turn, drawn in the history under it. The Edit of Details' facts
-// of the row of a comment the reader wrote (`FocusedNodeFacts.tsx`) opens the comment's words in
-// the box, and the words the box saves are the comment's new body in Dispatch and in its row.
+// Part N's R10 (c-carried; new, for part M): a reply from the history and an edit from a node's
+// facts go through part L's box. The Reply of a turn of the thread the Legion daemon began, in
+// Details' history (`history-entries.tsx`), aims the box at that turn, and what the box sends is
+// Dispatch's reply to the turn, drawn in the history under it. The Edit of Details' facts of the
+// row of a comment the reader wrote (`FocusedNodeFacts.tsx`) opens the comment's words in the box,
+// and the words the box saves are the comment's new body in Dispatch and in its row.
 // SLOW(>=2s): a project, an issue and four posts written, two loads of the issue with Details open,
 // and a reply and an edit sent from the box, each read back from Dispatch and from the page.
 test("a reply from the history and an edit from a node's facts go through the box", async ({
@@ -1715,7 +1714,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     const controlSocket = control.waitForEvent("websocket", isLiveSocket);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     // The title is drawn as the page's heading and again as a fact of the focused node
-    // (dispatch://INFRA-1196 R12): the page has loaded when its heading says it.
+    // (the root spec's R12): the page has loaded when its heading says it.
     await expect(
       control.getByRole("heading", { exact: true, name: "Comment request control" })
     ).toBeVisible();
@@ -1897,8 +1896,8 @@ test("a first live socket opening without a change makes no API request", async 
 
 // ---- from 750e2716:packages/dispatch/e2e/live.e2e.ts
 
-/** A person writing on the issue, whose message is a node of the outline (dispatch://INFRA-1196
- *  R1): an agent's message no person took part in is the history's, in Details (R15). */
+/** A person writing on the issue, whose message is a node of the outline (the root spec's R1): an
+ *  agent's message no person took part in is the history's, in Details (R15). */
 const carol = { login: "carol" };
 
 // ---- from 750e2716:packages/dispatch/e2e/phone-landing.e2e.ts
@@ -1909,13 +1908,13 @@ const session = {
 };
 
 // The panel's list of the conversation, which these rows held to opening on its newest message
-// whichever of its reads answered last (INFRA-303), is gone (dispatch://INFRA-1196 R14): the
-// conversation is the outline, read from the same three reads, and what a phone reader must
-// have on the first screen of it is the question that waits on them (R6), clear of the line to
-// write in at the foot (R16). These rows hold that landing to the same three orders and the same
-// failure and absence the list's rows held its own landing to. The issue's own read carries its
-// open questions (`tree-drafts.ts`'s `addAsks`), so a question waiting on the reader is drawn
-// even while the asks read has failed or not answered, and the reader lands on it then too.
+// whichever of its reads answered last, is gone (the root spec's R14): the conversation is the
+// outline, read from the same three reads, and what a phone reader must have on the first screen
+// of it is the question that waits on them (R6), clear of the line to write in at the foot (R16).
+// These rows hold that landing to the same three orders and the same failure and absence the
+// list's rows held its own landing to. The issue's own read carries its open questions
+// (`tree-drafts.ts`'s `addAsks`), so a question waiting on the reader is drawn even while the
+// asks read has failed or not answered, and the reader lands on it then too.
 
 /** Seeds project CORE and an issue titled `title` whose conversation holds an open question
  *  waiting on its person, a root comment a person wrote, and nine messages an agent wrote. */
@@ -1948,7 +1947,7 @@ function questionRow(page: Page, askId: string): Locator {
   return nodeRow(page, askId).first();
 }
 
-/** A new page in `context` at the iPhone 13 viewport INFRA-95 measured the landing fault at
+/** A new page in `context` at the iPhone 13 viewport the landing fault was measured at
  *  (`IPHONE_13`), below the 390x844 `phone` layout `phone-conversation.e2e.ts` uses. */
 async function openPhonePage(context: BrowserContext): Promise<Page> {
   const page = await context.newPage();
@@ -2129,9 +2128,9 @@ test("on a phone, a conversation whose asks read failed opens on its open questi
   }
 });
 
-// INFRA-303: a reader who leaves the conversation while it is still being read was never in it,
-// so coming back is a first open, not a return to a place: they land on the question, which they
-// had on the first screen before the asks read answered too.
+// A reader who leaves the conversation while it is still being read was never in it, so coming
+// back is a first open, not a return to a place: they land on the question, which they had on the
+// first screen before the asks read answered too.
 test("on a phone, a reader who leaves the conversation while it loads lands on its open question when they come back @phone", async ({
   browser,
 }) => {
@@ -2227,7 +2226,7 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
   const comment = await createComment(issue.key, { body: `We take ${reference}.` }, agent);
 
   // An agent wrote the comment, in a thread no person wrote in, so it is a turn of the history,
-  // in Details, which `/activity` opens (dispatch://INFRA-1196 R15).
+  // in Details, which `/activity` opens (the root spec's R15).
   await page.goto(`/issues/${issue.key}/activity`);
   const turns = historyItem(page, comment.id);
   // The link's text is the part's own text, read from the graph, not the reference it was
@@ -2288,7 +2287,7 @@ test("the backlink an ask's option writes names the ask as its source, not an ar
 
   await page.goto(`/issues/${target.key}`);
   // The backlink panel is the References section of the issue page's one panel, Details, where
-  // what references the issue is one of its properties (dispatch://INFRA-1196 R12, R14).
+  // what references the issue is one of its properties (the root spec's R12, R14).
   await openDetails(page);
   const panel = page.locator('[data-margin-section="references"]');
   await panel
@@ -2385,7 +2384,7 @@ test.describe("a bare web address is a link in a document written through the AP
       };
 
       // A person's comment is a node of the outline, drawn with its words in full
-      // (dispatch://INFRA-1196 R1, ruling 1).
+      // (the root spec's R1, ruling 1).
       await page.goto(`/issues/${issue.key}/conversation`);
       await expectRows(nodeRow(page, comment.id).first());
 
@@ -2600,11 +2599,11 @@ async function blockBelowTheFold(world: ReferenceWorld): Promise<string> {
 }
 
 // A `/spec` address naming a comment by `?comment=` opens the issue page on that comment, not the
-// spec it quotes (dispatch://INFRA-1196 R20); written short, the id is resolved first and the
-// address replaced by the whole one. The comment is on the spec's text, which part M's history in
-// Details holds no turn of: the page draws it as a node, and the address focuses that node, on
-// screen, with its text (part N's R6), as today's page opened its item in the margin. Threads
-// lands a comment on text once dispatch://INFRA-5704 is on `main`.
+// spec it quotes (the root spec's R20); written short, the id is resolved first and the address
+// replaced by the whole one. The comment is on the spec's text, which part M's history in Details
+// holds no turn of: the page draws it as a node, and the address focuses that node, on screen,
+// with its text (part N's R6), as today's page opened its item in the margin. Threads lands a
+// comment on text once its part is on `main`.
 test("a spec address that writes an anchored comment's id short opens it and is replaced by the whole id", async ({
   browser,
 }) => {
@@ -2668,8 +2667,8 @@ test("a comment that writes an ask's id short reads as the ask's title, opens it
   try {
     const page = await context.newPage();
     // An agent wrote this comment, in a thread no person wrote in, so it is a turn of the
-    // history, in Details, which `/activity` opens (dispatch://INFRA-1196 R15), marked by part
-    // M's `data-history-item`.
+    // history, in Details, which `/activity` opens (the root spec's R15), marked by part M's
+    // `data-history-item`.
     await page.goto(`/issues/${world.host.key}/activity`);
     const link = historyItem(page, comment.id).locator(
       `a[data-dispatch-ref="${world.items.ask.reference}"]`
@@ -2685,8 +2684,8 @@ test("a comment that writes an ask's id short reads as the ask's title, opens it
 
     await link.click();
     await expect(page).toHaveURL(`/issues/${world.host.key}/asks/${ask.id}`);
-    // The question is a node of the outline (dispatch://INFRA-1196 R1), its row the turn today's
-    // page drew.
+    // The question is a node of the outline (the root spec's R1), its row the turn today's page
+    // drew.
     await expect(nodeRow(page, ask.id).first()).toContainText("Which cache backs the rollout now?");
   } finally {
     await context.close();
@@ -2712,7 +2711,7 @@ test("round-trips through the filters leave one open document connection and the
   try {
     const page = await alice.newPage();
     // Open connections, not connections ever opened: a document opened in place of the outline
-    // is unmounted when the reader leaves it for a filter (dispatch://INFRA-1196 R3), which
+    // is unmounted when the reader leaves it for a filter (the root spec's R3), which
     // closes its socket, and coming back opens one again. What must never happen is a tab that
     // accumulates live rooms.
     const sockets = openDocumentSockets(page);
@@ -2724,7 +2723,7 @@ test("round-trips through the filters leave one open document connection and the
     await expect.poll(sockets).toBe(1);
 
     // The conversation is the outline, at its own address, reached by a move inside the page as
-    // the Conversation tab was (dispatch://INFRA-1196 R1, R20): a fresh load of the address
+    // the Conversation tab was (the root spec's R1, R20): a fresh load of the address
     // would open a second document connection by itself and prove nothing.
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
     await expect(tree(page).getByText("Existing message 29")).toBeVisible();
@@ -2733,7 +2732,7 @@ test("round-trips through the filters leave one open document connection and the
     await expectOpeningLanded(page);
 
     // A round-trip through the filter row: the Spec filter on, then every filter off again with
-    // Conversation (dispatch://INFRA-1196 R2), the outline drawn again at the end of it where the
+    // Conversation (the root spec's R2), the outline drawn again at the end of it where the
     // reader left it (part N's R1). It is made at 390 px, where the view row stays at the top of
     // the screen as the page scrolls, so the reader presses it where they stand. At 1440 px the
     // view row scrolls away with the header, so a press there comes after the reader has scrolled
@@ -3071,16 +3070,15 @@ async function expectFirstLabelWhole(page: Page, width: number): Promise<FirstLa
   return drawn;
 }
 
-// R23 of dispatch://INFRA-3940/spec (`#b-r-first-label`), from decision 608 of
-// dispatch://INFRA-1196/artifact/part-decisions-md (`c-first-label`, the plan's g28): where the
-// issue holds labels, the header's properties line draws at least its first label whole at every
-// width from 360 px up, also a first label of `ISSUE_LABEL_MAX` characters, the most Dispatch
-// takes. The issue's title takes one line, and it holds three labels, that long one first. At
-// the check's widths, 360 and 390 px, each on a load of its own, the first chip is drawn whole and
-// inside the properties line, the count names every label left out, and the labels group stands
-// on a line of its own where its first chip does not fit beside the field before it; at 390 px
-// the header, from the top of the identity block to the top of the filter row, keeps root R13's
-// six lines and 180 px (decision 484), its lines counted as `main`'s header rows count them
+// Part N's R23 (`#b-r-first-label`), from the parts' decision 608 (`c-first-label`, the plan's
+// g28): where the issue holds labels, the header's properties line draws at least its first label
+// whole at every width from 360 px up, also a first label of `ISSUE_LABEL_MAX` characters, the
+// most Dispatch takes. The issue's title takes one line, and it holds three labels, that long one
+// first. At the check's widths, 360 and 390 px, each on a load of its own, the first chip is drawn
+// whole and inside the properties line, the count names every label left out, and the labels group
+// stands on a line of its own where its first chip does not fit beside the field before it; at
+// 390 px the header, from the top of the identity block to the top of the filter row, keeps root
+// R13's six lines and 180 px (decision 484), its lines counted as `main`'s header rows count them
 // (`headerSize`). Then the viewport walks from 360 to 800 px one pixel at a time - where `main`'s
 // rule draws the box empty with the count alone beside it, where R23's threshold falls, and where
 // the header's padding changes at 761 px - and reads 1024, 1440 and 1920 px: at each width the
@@ -3216,18 +3214,17 @@ async function expectDrawnWhole(dialog: Locator, where: string): Promise<void> {
     .toEqual({ covered: [], inWindow: true, where });
 }
 
-// R23 of dispatch://INFRA-3940/spec (`c-approval-place`), on decision 612 of
-// dispatch://INFRA-1196/artifact/part-decisions-md: the header's approval control stands on the
-// identity line from 1024 px up and on the properties line below, one element that changes place
-// with the width and is never drawn again, and each of its dialogs draws whole above the identity
-// band, which stays at the top of the screen from 761 px up. At 1440 px, where the control stands
-// in that band, the Reviews dialog a chip opens is drawn whole - its box inside the window, and
-// the dialog itself topmost at its centre and at the middle of each edge - on an issue that draws
-// the document's one chip and on the large gated root, which draws one step's chip. Then Request
-// changes, opened from the header at 1440 px, is drawn whole; three words typed into its box stay
-// there, with the focus, as the window narrows to 900 px, where the control stands on the
-// properties line and the dialog is still open and still drawn whole; and Escape gives the focus
-// back to the Request changes that opened it, on that line. The first issue's title is the
+// Part N's R23 (`c-approval-place`), on the parts' decision 612: the header's approval control
+// stands on the identity line from 1024 px up and on the properties line below, one element that
+// changes place with the width and is never drawn again, and each of its dialogs draws whole above
+// the identity band, which stays at the top of the screen from 761 px up. At 1440 px, where the
+// control stands in that band, the Reviews dialog a chip opens is drawn whole - its box inside the
+// window, and the dialog itself topmost at its centre and at the middle of each edge - on an issue
+// that draws the document's one chip and on the large gated root, which draws one step's chip.
+// Then Request changes, opened from the header at 1440 px, is drawn whole; three words typed into
+// its box stay there, with the focus, as the window narrows to 900 px, where the control stands on
+// the properties line and the dialog is still open and still drawn whole; and Escape gives the
+// focus back to the Request changes that opened it, on that line. The first issue's title is the
 // measured one, two lines at 900 px, so there the band reaches below the dialog's top edge, and a
 // band stacked above the dialog covers that edge.
 // SLOW(>=2s): two issues written, one a root with 24 children, and three loads at 1440 px.

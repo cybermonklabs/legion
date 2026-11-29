@@ -20,8 +20,8 @@ export interface ViewRowTools {
   readonly active?: Preset;
   readonly filter: string;
   /** How the box writes `?q=`; not given on Documents, which draws no Filter (part N's R4), nor on
-   *  Dashboard (dispatch://INFRA-5702/spec#b-r-new-page) or Threads, which draw no outline, so the
-   *  row draws no box there and still carries the words to the control pressed next. */
+   *  Dashboard (Dashboard's spec) or Threads, which draw no outline, so the row draws no box there
+   *  and still carries the words to the control pressed next. */
   readonly onFilterChange?: (next: string) => void;
   readonly toolbar: ReactNode;
 }
@@ -51,13 +51,13 @@ export function useWriteWords(issueKey: string): (words: string) => void {
 }
 
 /**
- * The view row's two small controls, as `IssuePresets` props (dispatch://INFRA-1196 part N's
- * R3, R4): the filter by words, which writes `?q=` in place (`useWriteWords`); and the version
- * control, which reads the opened document's versions, else the view's document's, else is not
- * drawn. Below 1024 px the row draws the two in the Outline sheet (`slots/view-row.tsx`).
- * Documents, on while its list or a document opened from the list is drawn, draws no Filter, and
- * neither do Dashboard and Threads. With them, the document the address opens
- * (`useOpenedDocument`), which the row reads too and which is no prop of `IssuePresets`.
+ * The view row's two small controls, as `IssuePresets` props (part N's R3, R4): the filter by
+ * words, which writes `?q=` in place (`useWriteWords`); and the version control, which reads the
+ * opened document's versions, else the view's document's, else is not drawn. Below 1024 px the row
+ * draws the two in the Outline sheet (`slots/view-row.tsx`). Documents, on while its list or a
+ * document opened from the list is drawn, draws no Filter, and neither do Dashboard and Threads.
+ * With them, the document the address opens (`useOpenedDocument`), which the row reads too and
+ * which is no prop of `IssuePresets`.
  */
 export function useViewRowTools(
   props: SlotProps

@@ -40,9 +40,8 @@ import { appClient } from "./window-focus-fixture";
 /**
  * Who is reading the new page (`["whoami"]`) is read through one hook, `useIssueTree.ts`'s
  * `useWhoIsReading`, which keeps it fresh by events (`EVENT_FRESH`) and says why once
- * (dispatch://INFRA-3940 R12, INV-6). `choice.ts` is the one file of the page that reads it
- * itself: today's pages call it too (`app.tsx`'s `useIssuePageChoice`), and they keep the app's
- * defaults.
+ * (part N's R12, INV-6). `choice.ts` is the one file of the page that reads it itself: today's
+ * pages call it too (`app.tsx`'s `useIssuePageChoice`), and they keep the app's defaults.
  */
 
 /** The page's own files: each file of this directory but its tests and their fixtures. */

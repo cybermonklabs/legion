@@ -1,10 +1,10 @@
 /*
- * The helpers part N's rows read (dispatch://INFRA-1196 decision 2): each helper of the
- * checkpoint's `e2e/issue-page.ts` that no earlier part's helper file holds, and the inventory
- * row's reading of what the new page carries, over `e2e/page-inventory.ts`, which reads what a
- * page offers for that row and the recorder. The helpers of piece 7's rows (dispatch://INFRA-6480)
- * are in `e2e/issue-page-n-documents.ts`, and this module imports from there those it reads.
- * Every other helper is imported from the part that brought it.
+ * The helpers part N's rows read (the parts' decision 2): each helper of the checkpoint's
+ * `e2e/issue-page.ts` that no earlier part's helper file holds, and the inventory row's reading of
+ * what the new page carries, over `e2e/page-inventory.ts`, which reads what a page offers for that
+ * row and the recorder. The helpers of piece 7's rows are in `e2e/issue-page-n-documents.ts`, and
+ * this module imports from there those it reads. Every other helper is imported from the part
+ * that brought it.
  */
 
 import {
@@ -81,7 +81,7 @@ import {
   measured,
   settled,
 } from "./page-inventory";
-import type { ScaleCopy, ScaleNodes } from "./scale-seed";
+import { SCALE_COPIES, type ScaleCopy, type ScaleNodes } from "./scale-seed";
 import { navigateInApp } from "./sends";
 import { settledValue } from "./settled";
 import {
@@ -238,9 +238,8 @@ export interface CarriedOptions {
    */
   readonly renames: Readonly<Record<string, string>>;
   /** Recorded entries, in the same `role "name"` form, that only a part not yet on the page
-   *  carries (`AWAITING_THREADS`, for Threads, dispatch://INFRA-5704): none is looked for, and
-   *  one the page offers fails the check, since that part's own pull request is what moves it
-   *  back into the reading. */
+   *  carries (`AWAITING_THREADS`, for Threads): none is looked for, and one the page offers fails
+   *  the check, since that part's own pull request is what moves it back into the reading. */
   readonly awaiting?: readonly string[];
   /**
    * The fixture's links carried by a parent row (`ParentRowMapping`), keyed by the recorded
@@ -495,12 +494,12 @@ export async function assertInventoryCarried(
  * renames: tab Artifacts to Documents (R2); part M's four, the Activity tab to History, the
  * Collaborators tab, the Steps tab to the steps in Details and a block's "Referenced by" to
  * "What references this row"; the margin's Comments to the margin beside their node; part L's,
- * today's composer's form to the box at the foot's, Draft; and dispatch://INFRA-5702's (#5545),
- * today's Dashboard tab to the view row's Dashboard control, its first. Each rename's reason is
- * in `INVENTORY_RENAME_REASONS`, under the same key. The fixture is recorded again after each
- * merge of `main`; the table is declared here, so a new recording does not lose it.
+ * today's composer's form to the box at the foot's, Draft; and Dashboard's (#5545), today's
+ * Dashboard tab to the view row's Dashboard control, its first. Each rename's reason is in
+ * `INVENTORY_RENAME_REASONS`, under the same key. The fixture is recorded again after each merge
+ * of `main`; the table is declared here, so a new recording does not lose it.
  *
- * The ask body of dispatch://INFRA-5702, which this stack holds, draws an ask on every surface of
+ * The ask body of Dashboard's part, which this stack holds, draws an ask on every surface of
  * the new page, and since #5545 `main`'s today page draws the same ask body: both pages offer
  * its Decline ("Decline to answer"), Hand on ("Hand this question to"), settled ask's record
  * ("Change answer") and answer box under the options by the same names, so each of its
@@ -574,7 +573,7 @@ const COPY_REFERENCE_REASON =
 /** Why a rename is the same control under a new name, keyed as `INVENTORY_RENAMES` is. */
 export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'tab "Dashboard"':
-    "Today's Dashboard tab (dispatch://INFRA-5702, #5545) is the Dashboard control of the view row, its first control, which the issue's bare address opens (R2, dispatch://INFRA-5702/spec#b-r-new-page): a button in the toolbar and a menu item in the one control.",
+    "Today's Dashboard tab (#5545) is the Dashboard control of the view row, its first control, which the issue's bare address opens (R2, Dashboard's spec): a button in the toolbar and a menu item in the one control.",
   'tab "Spec"':
     "The Spec tab is the Spec view of the view row (R2), a button in the toolbar and a menu item in the one control.",
   'tab "Verification"': "The Verification tab is the Verification view of the view row (R2).",
@@ -604,7 +603,7 @@ export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'button "Write a reply"':
     "A collapsed thread's Write a reply is the Reply of the row that takes a reply, which sets the line of the box at the foot of the page (R16, part L's `IssueComposer`).",
   'form "Comment composer"':
-    "Today's composer is the box at the foot of the page (part L's `IssueComposer`, dispatch://INFRA-3949), whose form a screen reader reads by the page's word for it, Draft (`CONTROL_LABELS.composer_form`, decision 527); its field and its Send keep their names, Comment and Send.",
+    "Today's composer is the box at the foot of the page (part L's `IssueComposer`), whose form a screen reader reads by the page's word for it, Draft (`CONTROL_LABELS.composer_form`, decision 527); its field and its Send keep their names, Comment and Send.",
   'button "Copy reference dispatch://LAY-2/comment/<id>"': COPY_REFERENCE_REASON,
   'button "Copy reference dispatch://LAY-2/message/<id>"': COPY_REFERENCE_REASON,
   'button "Reopen issue"':
@@ -785,15 +784,14 @@ export const INVENTORY_ROWS: Readonly<Record<string, CarriedByRow>> = {
 export const AWAITING_THE_BOX: readonly string[] = [];
 
 /**
- * What only Threads carries (part N's R11), dispatch://INFRA-5704, which follows this part: the
- * names of today's page, as the fixture records them, whose only new home is Threads. The
- * inventory row looks for none of them and fails if the page offers one; Threads' pull request
- * empties this list, and the row then reads each of them again. It is empty: the fixture holds
- * no name that is New thread's alone. New thread, the control that sends a message to an agent
- * with an @ mention from Threads, is a control of the new page that the old page did not draw,
- * so no recording holds it; today's composer, which also sends such a message, is carried by
- * part L's box, which is on `main` and offers its names, so listing them here would make this
- * row fail.
+ * What only Threads carries (part N's R11), which follows this part: the names of today's page,
+ * as the fixture records them, whose only new home is Threads. The inventory row looks for none
+ * of them and fails if the page offers one; Threads' pull request empties this list, and the row
+ * then reads each of them again. It is empty: the fixture holds no name that is New thread's
+ * alone. New thread, the control that sends a message to an agent with an @ mention from
+ * Threads, is a control of the new page that the old page did not draw, so no recording holds
+ * it; today's composer, which also sends such a message, is carried by part L's box, which is on
+ * `main` and offers its names, so listing them here would make this row fail.
  */
 export const AWAITING_THREADS: readonly string[] = [];
 
@@ -991,14 +989,14 @@ const SCALE_LIMITS = {
 
 /**
  * The bounds of R21 that a part's code holds, by the names `AWAITING_SCALE` gives them and a
- * failure prints: Dashboard's list of five (dispatch://INFRA-5702); Documents' list of 20 (R2's);
- * part M's (dispatch://INFRA-3948), the history's 20 entries and Details' lists of 20, which the
- * row reads in Details opened after the Conversation's cold load, since Details draws closed on
- * every load (`openDetails` in `e2e/issue-page.ts`); and part T's (dispatch://INFRA-4062): the
- * comments read 200 at a time and, on each load whose tree holds every comment, its 2 MB, its 40
- * requests and the 200 ms of its names reads (`GET /api/v1/reference-targets`), a node's first 50
- * children and the children's section's 20 rows. Threads' 20 rows wait with `AWAITING_THREADS`
- * (R11): the view row draws no Threads on this branch.
+ * failure prints: Dashboard's list of five; Documents' list of 20 (R2's); part M's, the history's
+ * 20 entries and Details' lists of 20, which the row reads in Details opened after the
+ * Conversation's cold load, since Details draws closed on every load (`openDetails` in
+ * `e2e/issue-page.ts`); and part T's: the comments read 200 at a time and, on each load whose
+ * tree holds every comment, its 2 MB, its 40 requests and the 200 ms of its names reads
+ * (`GET /api/v1/reference-targets`), a node's first 50 children and the children's section's 20
+ * rows. Threads' 20 rows wait with `AWAITING_THREADS` (R11): the view row draws no Threads on
+ * this branch.
  */
 const SCALE_BOUNDS = [
   "Dashboard's list",
@@ -1081,14 +1079,14 @@ const TREE_READ: OwnerSign = {
   route: "/api/v1/issues/:id/tree",
 };
 
-/** Part T of dispatch://INFRA-1196, which brings the tree read. */
-const PART_T = "dispatch://INFRA-4062";
+/** Part T of the root issue, which brings the tree read. */
+const PART_T = "part T";
 
 /**
  * Each bound of R21 whose owner's code is not under the tested head, on `main` or on a branch
  * this part holds, with its owner and its sign (spec version 85's R21). Of the owners INV-7 names,
- * part T's entries alone are here: part M's code and dispatch://INFRA-5702's are under this part's
- * head, so the row reads Dashboard's list, whose sign is the control that draws its next five
+ * part T's entries alone are here: part M's code and Dashboard's are under this part's head, so
+ * the row reads Dashboard's list, whose sign is the control that draws its next five
  * (`dashboardNextFive`), and the history and Details' lists, whose sign is a control of theirs
  * that says how many are left. The row reads no bound listed here, and fails with
  * `AWAITING_SCALE names a bound whose owner is under the head: <bound>` wherever it finds the
@@ -1124,7 +1122,7 @@ export function unheldScaleBounds(): ScaleBound[] {
 
 /** The control under Dashboard's list that draws its next five and says how many are left,
  *  "Show the next five · 1 left" (`WaitingList.tsx`): what the row reads the list's count by, and
- *  dispatch://INFRA-5702's sign. */
+ *  Dashboard's sign. */
 function dashboardNextFive(page: Page): Locator {
   return dashboardWaiting(page).getByRole("button", {
     name: new RegExp(`^${DASHBOARD_WORDS.next_five}\\b`, "u"),
@@ -1283,29 +1281,30 @@ async function failOnOwnerSigns(
 }
 
 /**
- * Draw wait for INFRA-663's copy alone (decision 503): while `main`'s outline still renders all
- * 9,272 rows of its comments read at once (until part T's tree read lands), probe Job
- * `e2e-rows-9pkrd` at `37d1efb9` measured `[data-issue-page]` at 5.0–21.5 s and the view row at
- * 18.7–33.0 s at 1440 px, and 17.9 s and 27.7 s at 390 px (all 9,272 rows drawn). The reads of
- * the active control (`expectActiveControl`) take it too: in run `46010521078` at `d5afe3d2`,
- * shard 1, one `isVisible()` probe of the toolbar answered after 15.0 s while `main`'s outline
- * drew all 9,272 rows (dispatch://INFRA-3940/comment/208a7fd8-bdbe-443b-97eb-73af438c01c0).
- * Every other copy (`INFRA-3149`, `INFRA-1098`) and every other wait keeps the default 15 s.
+ * Draw wait for the copy of the issue with the most comments alone (`SCALE_COPIES[0]`, decision
+ * 503): while `main`'s outline still renders all 9,272 rows of its comments read at once (until
+ * part T's tree read lands), probe Job `e2e-rows-9pkrd` at `37d1efb9` measured
+ * `[data-issue-page]` at 5.0–21.5 s and the view row at 18.7–33.0 s at 1440 px, and 17.9 s and
+ * 27.7 s at 390 px (all 9,272 rows drawn). The reads of the active control
+ * (`expectActiveControl`) take it too: in run `46010521078` at `d5afe3d2`, shard 1, one
+ * `isVisible()` probe of the toolbar answered after 15.0 s while `main`'s outline drew all 9,272
+ * rows. Every other copy (the issue with the most parts, the issue at the 99th percentile) and
+ * every other wait keeps the default 15 s.
  */
-const INFRA_663_DRAW_TIMEOUT_MS = 60_000;
+const MOST_COMMENTS_DRAW_TIMEOUT_MS = 60_000;
 
-/** Opens `path` for `readScaleLoad`: on `INFRA-663`'s copy alone, waits up to
- *  `INFRA_663_DRAW_TIMEOUT_MS` for `[data-issue-page]` and `issueRead`'s column-or-heading at
- *  both widths (decision 503, probe Job `e2e-rows-9pkrd`); every other copy uses `gotoIssue`'s
- *  default 15 s. */
+/** Opens `path` for `readScaleLoad`: on the copy of the issue with the most comments alone, waits
+ *  up to `MOST_COMMENTS_DRAW_TIMEOUT_MS` for `[data-issue-page]` and `issueRead`'s
+ *  column-or-heading at both widths (decision 503, probe Job `e2e-rows-9pkrd`); every other copy
+ *  uses `gotoIssue`'s default 15 s. */
 async function gotoScaleIssue(page: Page, copy: ScaleCopy, path: string): Promise<void> {
-  if (copy.census !== "INFRA-663") {
+  if (copy.census !== SCALE_COPIES[0]) {
     await gotoIssue(page, path);
     return;
   }
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1, {
-    timeout: INFRA_663_DRAW_TIMEOUT_MS,
+    timeout: MOST_COMMENTS_DRAW_TIMEOUT_MS,
   });
   await expect(
     page
@@ -1313,7 +1312,7 @@ async function gotoScaleIssue(page: Page, copy: ScaleCopy, path: string): Promis
       .or(issuePage(page).getByRole("heading", { level: 1 }))
       .first(),
     `${path} is still loading its issue`
-  ).toBeVisible({ timeout: INFRA_663_DRAW_TIMEOUT_MS });
+  ).toBeVisible({ timeout: MOST_COMMENTS_DRAW_TIMEOUT_MS });
 }
 
 /** Waits until the load of `preset` draws what the row reads: Dashboard with its list read
@@ -1338,7 +1337,7 @@ async function expectScaleControlDrawn(
   }
   // Run `46010521078` at `d5afe3d2`, shard 1: one `isVisible()` probe of the toolbar answered
   // after 15.0 s while `main`'s outline drew all 9,272 rows, so the active control's reads take
-  // the view row's wait (dispatch://INFRA-3940/comment/208a7fd8-bdbe-443b-97eb-73af438c01c0).
+  // the view row's wait.
   await expectActiveControl(page, preset, drawTimeoutMs);
   if (preset === "documents") {
     await expect(documentsList(page), `${where} draws no Documents' list`).toBeVisible();
@@ -1564,7 +1563,7 @@ export async function readScaleLoad(
   ).toBe(0);
 
   const load = watchScaleLoad(page);
-  const drawTimeoutMs = copy.census === "INFRA-663" ? INFRA_663_DRAW_TIMEOUT_MS : undefined;
+  const drawTimeoutMs = copy.census === SCALE_COPIES[0] ? MOST_COMMENTS_DRAW_TIMEOUT_MS : undefined;
   await gotoScaleIssue(page, copy, presetPath(copy.key, preset));
   await expectScaleControlDrawn(page, preset, where, drawTimeoutMs);
   await expectLoadSettled(load.api);

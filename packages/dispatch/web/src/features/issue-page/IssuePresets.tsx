@@ -36,8 +36,7 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
  * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads,
  * and part N's Documents; the four filters draw signals, Threads draws its count where it has one
- * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard, Conversation and Documents draw none.
- * Keys sits at the right end.
+ * (Threads' spec), and Dashboard, Conversation and Documents draw none. Keys sits at the right end.
  *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
  * At 760 px and below the row is the one control and Outline,
@@ -99,7 +98,7 @@ export function IssuePresets({
   sheet?: (tools: ReactNode) => ReactNode;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
-   *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor do Conversation and Documents.
+   *  (Dashboard's spec), and nor do Conversation and Documents.
    *  The whole record is undefined until the counts can be read (`slots/view-row.tsx`), and until
    *  then each filter holds its signal's room empty. */
   signals?: Readonly<Record<Filter, PresetSignal>>;

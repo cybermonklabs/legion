@@ -1784,13 +1784,13 @@
         "the new page carries every element of the old one: open at 390 px @phone": 113.96
       },
       "issue-page-n-scale-comments.e2e.ts": {
-        "the page keeps its load bound on the largest issues under each control of the row: INFRA-663 @phone": 248.2
+        "the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone": 248.2
       },
       "issue-page-n-scale-documents.e2e.ts": {
-        "the page keeps its load bound on the largest issues under each control of the row: INFRA-3149 @phone": 69.1
+        "the page keeps its load bound on the largest issues under each control of the row: the documents copy @phone": 69.1
       },
       "issue-page-n-scale-mixed.e2e.ts": {
-        "the page keeps its load bound on the largest issues under each control of the row: INFRA-1098 @phone": 69.31
+        "the page keeps its load bound on the largest issues under each control of the row: the mixed copy @phone": 69.31
       },
       "issue-page-n-waiting.e2e.ts": {
         "the count of what waits on the reader opens the first thing that waits @phone": 11.56
@@ -3179,13 +3179,13 @@
         "the new page carries every element of the old one: open at 390 px @phone": 108.72
       },
       "issue-page-n-scale-comments.e2e.ts": {
-        "the page keeps its load bound on the largest issues under each control of the row: INFRA-663 @phone": 218.68
+        "the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone": 218.68
       },
       "issue-page-n-scale-documents.e2e.ts": {
-        "the page keeps its load bound on the largest issues under each control of the row: INFRA-3149 @phone": 60.8
+        "the page keeps its load bound on the largest issues under each control of the row: the documents copy @phone": 60.8
       },
       "issue-page-n-scale-mixed.e2e.ts": {
-        "the page keeps its load bound on the largest issues under each control of the row: INFRA-1098 @phone": 79.78
+        "the page keeps its load bound on the largest issues under each control of the row: the mixed copy @phone": 79.78
       },
       "issue-page-n-waiting.e2e.ts": {
         "the count of what waits on the reader opens the first thing that waits @phone": 8.02

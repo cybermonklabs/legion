@@ -80,10 +80,9 @@ export interface IssueAddress {
 
 /** Which control each kind of route opens (R20, part N's R4): Dashboard's and Conversation's own
  *  addresses, each filter's, Threads' list and records, `/threads` and `/threads/<id>`
- *  (dispatch://INFRA-5704/spec#b-r-addresses), and Documents' (`/documents` and the old page's
- *  `/artifacts`). Every route not named here is Conversation, but for the issue's own address,
- *  which opens Dashboard where it names no node and no words filter (`issueAddress`,
- *  dispatch://INFRA-5702/spec#b-r-new-page). */
+ *  (Threads' spec), and Documents' (`/documents` and the old page's `/artifacts`). Every route not
+ *  named here is Conversation, but for the issue's own address, which opens Dashboard where it
+ *  names no node and no words filter (`issueAddress`, Dashboard's spec). */
 const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
   artifacts: "documents",
   conversation: "conversation",
@@ -98,8 +97,8 @@ const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
 
 /** The address of `preset` on `key`, which is the address its own control carries (R2, R20):
  *  each filter its old tab's, Conversation `/conversation`, Dashboard `/dashboard`
- *  (dispatch://INFRA-5702/spec#b-r-new-page) and Documents `/documents` (part N's R4). Every
- *  place of the page that writes an address for Conversation writes it through here. */
+ *  (Dashboard's spec) and Documents `/documents` (part N's R4). Every place of the page that
+ *  writes an address for Conversation writes it through here. */
 export function presetPath(key: string, preset: Preset): string {
   if (preset === "documents") return buildIssuePath({ key, kind: "issue-documents" });
   return buildIssuePath({ key, kind: preset });

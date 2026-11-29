@@ -3926,12 +3926,12 @@ const LONG_FIRST_LABELS = [
   "redesign",
 ];
 
-// R23 of dispatch://INFRA-3940/spec (`#b-r-first-label`, the plan's g28): the line draws at least
-// the first label whole. Where its chip does not fit on the row beside the field before the
-// labels, the labels start a row of their own and draw it whole with the count after it, and so
-// they do where the chip fits there but the count after it does not: in 200 px and in 330 px of
-// room, where `main`'s rule drew the box empty with the count alone beside it. Where the chip and
-// the count fit beside the field, in 400 px, the labels stay there.
+// Part N's R23 (`#b-r-first-label`, the plan's g28): the line draws at least the first label
+// whole. Where its chip does not fit on the row beside the field before the labels, the labels
+// start a row of their own and draw it whole with the count after it, and so they do where the
+// chip fits there but the count after it does not: in 200 px and in 330 px of room, where
+// `main`'s rule drew the box empty with the count alone beside it. Where the chip and the count
+// fit beside the field, in 400 px, the labels stay there.
 test("a first label the row beside the field does not hold with the count starts a row of its own, drawn whole with the count after it", async () => {
   const sizes = installResizeObserver();
   const room = { width: 200 };
@@ -4443,8 +4443,8 @@ async function expectLabelsFitAfterInFrameChange() {
     await expectAfterTwoFrames(6, oneChip);
 
     // At 100 px the first chip fits beside the field before the labels, but the count after it
-    // does not: the labels start a row of their own (R23 of dispatch://INFRA-3940/spec,
-    // `#b-r-first-label`), which holds all three and no count.
+    // does not: the labels start a row of their own (part N's R23, `#b-r-first-label`), which
+    // holds all three and no count.
     setRoom(100);
     await nextReadingFrame();
     expect(labelsDrawn(room.width), "the labels start a row of their own at 100 px").toEqual(
@@ -4539,7 +4539,7 @@ async function expectLabelsFitAfterInFrameChange() {
 
     // Both readings find room for all three chips. Only drawing the box narrows it, until the trim
     // would take out the first chip: the box starts a row of its own with that chip and the count
-    // after it (R23 of dispatch://INFRA-3940/spec, `#b-r-first-label`).
+    // after it (part N's R23, `#b-r-first-label`).
     performance.clearMeasures(LABELS_MEASURE);
     room.width = 150;
     room.narrowWhenDrawn = 45;

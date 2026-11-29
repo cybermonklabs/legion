@@ -77,7 +77,7 @@ test("the version control reports whether copying a document link succeeded", as
 });
 
 // No approval beside the filters: the approval entries stay in the identity block
-// (dispatch://INFRA-1196 R31).
+// (the root spec's R31).
 test("the version control draws no approval", () => {
   const view = renderControl(true);
   try {
@@ -451,7 +451,7 @@ test("Compare shows the change view against the current text", async () => {
     await waitFor(() => expect(where).toHaveTextContent("/issues/CORE-1/artifacts/spec?v=1"));
     expect(where).toHaveAttribute("data-diffs", SPEC.id);
     // The spec opened at that version, its change view on, goes back to the outline, at
-    // Conversation's own address (dispatch://INFRA-5702/spec#b-r-new-page).
+    // Conversation's own address (Dashboard's spec).
     expect(where).toHaveAttribute("data-outline", "/issues/CORE-1/conversation");
     expect(
       within(screen.getByTestId("issue-version-control")).getByRole("button", {

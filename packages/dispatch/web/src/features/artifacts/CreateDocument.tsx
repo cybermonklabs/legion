@@ -192,9 +192,9 @@ export interface DocumentCreation {
 /**
  * `CreateDocument`'s making of a document, with no button of its own: the same write under an
  * idempotency key, the same refusal of a title the owner already holds, the same strip, for a
- * control that opens the form from elsewhere (dispatch://INFRA-1196 part N's R2). `CreateDocument`
- * keeps its own copy until today's issue page goes (INFRA-1196's last step), when it can be this
- * behind its button.
+ * control that opens the form from elsewhere (part N's R2). `CreateDocument` keeps its own copy
+ * until today's issue page goes (the root issue's last step), when it can be this behind its
+ * button.
  */
 export function useCreateDocument({
   documents,

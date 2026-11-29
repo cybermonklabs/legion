@@ -507,8 +507,8 @@ test("Dashboard, Threads or Documents drawn, t f turns Conversation on and opens
     ["/issues/CORE-1/dashboard", PHONE_WIDTH, "", "dashboard"],
     ["/issues/CORE-1/threads", PHONE_WIDTH, "", "threads"],
   ] as const) {
-    // The chord lands on Conversation, at its own address (`/conversation`,
-    // dispatch://INFRA-5702/spec#b-r-new-page), whose stage is the outline.
+    // The chord lands on Conversation, at its own address (`/conversation`, Dashboard's spec),
+    // whose stage is the outline.
     const view = drawPage(address, { outline: true, width });
     try {
       if (drawn === "documents") {

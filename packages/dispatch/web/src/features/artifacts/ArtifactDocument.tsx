@@ -76,9 +76,9 @@ function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): Se
 /**
  * `useSelectedItem` for another page that lands an address's item: the new issue page's outline
  * on an ask or a comment `?ask=` or `?comment=` names, and the document it opens on one `?mark=`
- * names (dispatch://INFRA-1196 part N's R6). The item is resolved as a document's address
- * resolves one, and an id written short is replaced with the whole id under `param`, the query
- * parameter the address named it by: its kind's, or `mark`.
+ * names (part N's R6). The item is resolved as a document's address resolves one, and an id
+ * written short is replaced with the whole id under `param`, the query parameter the address
+ * named it by: its kind's, or `mark`.
  */
 export function useAddressedItem(
   owner: MarginOwner,

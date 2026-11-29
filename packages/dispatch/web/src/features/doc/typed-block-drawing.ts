@@ -175,8 +175,8 @@ export function renderTypedBlock(
 
 /** The words a page draws for a typed block's type and for its attributes' names, in place of
  *  the schema's tokens. Today's pages give none and draw the tokens; the new issue page gives its
- *  own words (dispatch://INFRA-1196 part N's R12, `features/issue-page/page-words.ts`), which no
- *  file today's pages load imports. */
+ *  own words (part N's R12, `features/issue-page/page-words.ts`), which no file today's pages
+ *  load imports. */
 export interface TypedBlockNames {
   readonly attribute: (name: string) => string;
   readonly type: (name: string) => string;

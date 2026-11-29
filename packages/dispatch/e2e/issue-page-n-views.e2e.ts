@@ -3,10 +3,9 @@
  *  with `page.route`, and the views and Details are drawn from those answers. */
 
 /*
- * Piece 6 of part N (dispatch://INFRA-6478, of dispatch://INFRA-3940): the row of the views'
- * loading line and the row of Details following the focused row of every view, moved here out of
- * part N's `e2e/issue-page-n.e2e.ts` under their titles. Each reads the new page turned on
- * (`phase`). The helpers they share with piece 7 (dispatch://INFRA-6480) are
+ * Piece 6 of part N: the row of the views' loading line and the row of Details following the
+ * focused row of every view, moved here out of part N's `e2e/issue-page-n.e2e.ts` under their
+ * titles. Each reads the new page turned on (`phase`). The helpers they share with piece 7 are
  * `e2e/issue-page-n-documents.ts`'s, and the hold of a view's reads (`holdReads`), which part N's
  * colour row reads too, is `e2e/issue-page-n.ts`'s.
  */

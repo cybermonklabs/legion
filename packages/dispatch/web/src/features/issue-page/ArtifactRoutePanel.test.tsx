@@ -7,9 +7,9 @@ import { EMPTY_STATE_LINES } from "./page-words";
 
 /**
  * The artifact an `/artifacts/<slug>` address opens is a region named by what it holds
- * (dispatch://INFRA-1196 R3, R21): nothing on the page is named Artifacts, and it is no
- * `tabpanel`, since the issue page has no tablist for one to belong to. A slug the issue does not
- * hold draws the page's own line, never the slug (part N's R2).
+ * (the root spec's R3, R21): nothing on the page is named Artifacts, and it is no `tabpanel`, since
+ * the issue page has no tablist for one to belong to. A slug the issue does not hold draws the
+ * page's own line, never the slug (part N's R2).
  */
 test("an opened artifact the issue does not hold draws the page's line, not its slug, and no tabpanel", () => {
   const view = render(

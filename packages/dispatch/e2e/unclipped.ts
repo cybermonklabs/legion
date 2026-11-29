@@ -79,8 +79,8 @@ export async function assertPageFits(page: Page): Promise<void> {
   }).toPass({ timeout: 5_000 });
 }
 
-// The two readings below are the new issue page's (dispatch://INFRA-1196 part N's R9, R12): each
-// walks the whole subtree of the scope, and every box above it, through `assertUnclipped`.
+// The two readings below are the new issue page's (part N's R9, R12): each walks the whole
+// subtree of the scope, and every box above it, through `assertUnclipped`.
 // `main`'s `assertWhole` above keeps its own walk, one chain from the first leaf up, unchanged.
 
 /**

@@ -192,11 +192,11 @@ export function IssueTree({
    *  editor rather than leaving the row with nothing to put a caret in, and hands that editor to
    *  the row; `undefined` whenever the reader is editing nothing. */
   onEditing: OnEditing;
-  /** Whether the page's opening waits, focusing nothing (dispatch://INFRA-1196 decision 413): an
-   *  address that names a node lands on it once, on its row, on the line drawn in the outline's
-   *  place that the issue holds none of it, or on a failed read's Retry, and until that landing
-   *  says where (`slots/body.tsx`), a question or a first row the opening focused would be a move
-   *  before it. No wait unless the page says otherwise. */
+  /** Whether the page's opening waits, focusing nothing (the parts' decision 413): an address
+   *  that names a node lands on it once, on its row, on the line drawn in the outline's place that
+   *  the issue holds none of it, or on a failed read's Retry, and until that landing says where
+   *  (`slots/body.tsx`), a question or a first row the opening focused would be a move before it.
+   *  No wait unless the page says otherwise. */
   openingWaits?: boolean;
   /** The ids from the issue down to the conversation's current point (`current-point.ts`'s
    *  `useCurrentPoint`, R12), read from the whole tree rather than from the view, so a filter

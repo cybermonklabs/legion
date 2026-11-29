@@ -59,9 +59,9 @@ function latestVersion(versions: readonly Version[] | null): Version | undefined
 }
 
 /**
- * Documents' list (dispatch://INFRA-1196 part N's R1, R2): every document and file of the issue,
- * drawn by the stage in the main column in place of the outline and of every view, at
- * `/issues/<key>/documents` and at today's Artifacts tab's `/artifacts` (`slots/stage.tsx`).
+ * Documents' list (part N's R1, R2): every document and file of the issue, drawn by the stage in
+ * the main column in place of the outline and of every view, at `/issues/<key>/documents` and at
+ * today's Artifacts tab's `/artifacts` (`slots/stage.tsx`).
  *
  * It lists the issue read's `artifacts` and reads nothing of its own: the spec, the plan and the
  * Verification document among them, on today's model as on an issue the conversion has not

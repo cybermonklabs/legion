@@ -9,7 +9,7 @@
  * Piece N3 of part N (dispatch://INFRA-3940, dispatch://INFRA-6230): the row of the count's
  * presses, moved here out of part N's `issue-page-n.e2e.ts` so it lands on `main` alone. The row
  * starts from `/issues/<key>/conversation`, and also from the spec opened in place of the outline
- * at its own address, `/issues/<key>/artifacts/<slug>` (dispatch://INFRA-6480 R5).
+ * at its own address, `/issues/<key>/artifacts/<slug>` (piece 7's R5).
  */
 
 import { PRESET_NAMES, type Preset } from "../web/src/features/issue-page/page-words";
@@ -234,8 +234,8 @@ async function expectActiveControl(page: Page, preset: Preset): Promise<void> {
 // first, the list showing its first five again, so every item the count counts is reached by
 // presses alone. The row also starts from the spec opened in place of the outline: there the first
 // press closes the document, pushes Dashboard's address and puts the focus on the list's first
-// item (dispatch://INFRA-6480 R5). An approval request alone, at the bare address that draws
-// Dashboard, takes the press as a move of the focus, with no new address.
+// item (piece 7's R5). An approval request alone, at the bare address that draws Dashboard, takes
+// the press as a move of the focus, with no new address.
 // SLOW(>=2s): the seed of six items over five kinds, each polled until the server reads it; four
 // loads on chromium and two on iphone, half of them of the opened spec, with eight presses of the
 // count at each width; and the lone approval request's issue, written and loaded.
@@ -321,7 +321,7 @@ test("the count of what waits on the reader opens the first thing that waits @ph
     }
 
     // From the spec opened in place of the outline, the first press closes the document, pushes
-    // Dashboard's address and puts the focus on the list's first item (dispatch://INFRA-6480 R5).
+    // Dashboard's address and puts the focus on the list's first item (piece 7's R5).
     for (const [width, key] of (desktopProject
       ? [
           [1440, "click"],

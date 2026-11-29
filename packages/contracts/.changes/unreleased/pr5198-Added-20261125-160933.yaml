@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DispatchReadingSurface` and `DISPATCH_READING_SURFACES` gain `issue-page-version-summary`: a
+  version's summary, as the new issue page's version control and an opened document's list of
+  versions draw it (`DocumentVersions.tsx`, `VersionControl.tsx`). It is a one-line field its
+  writer fills in, shown as written: no record of Dispatch and not drawn through the renderer.
+time: 2026-11-25T16:09:33Z
+custom:
+    Issue: pr5198
