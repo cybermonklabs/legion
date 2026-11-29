@@ -3,10 +3,15 @@ package docs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,11 +24,14 @@ import (
 // fold-point row and every row younger than the tail: the queue folds a document with at least
 // compactMinRows rows older than the tail after its first, and leaves each younger row as written,
 // byte for byte and under the transaction that wrote it. Each way of writing notes the document
-// itself, so a document written only one way is compacted too.
+// itself, so a document written only one way is compacted too. Each way writes a document of its
+// own, on an issue of its own, through a service of its own, so the three run beside each other on
+// one database, which the test sets up once with their documents.
 func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T) {
 	t.Parallel()
 	agent := model.Actor{Kind: "session", ID: "agent"}
-	for _, writers := range []struct {
+	database := storetest.Open(t)
+	for issue, writers := range []struct {
 		name  string
 		write func(t *testing.T, service *Service, artifactID string, index int)
 	}{
@@ -43,9 +51,10 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 			}
 		}},
 	} {
+		artifactID := createIssueDocument(t, database, issue+1, "# First")
 		t.Run(writers.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			t.Parallel()
+			service := newQueueTestService(t, database, nil)
 			steps := quickCompactionQueue(service, 50*time.Millisecond)
 			seedServiceText(t, service, artifactID, "First.\n")
 			for index := range 20 {
@@ -59,7 +68,10 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 			// let it compact before the rows it folds are read. It is held from here until they are,
 			// which drops what it holds and every note meanwhile; the document is then noted as
 			// the writes' commits noted it.
-			resume := service.compactions.pause(context.Background())
+			var resume func()
+			testwait.Returns(t, "the queue's pause to wait for its step in flight", func() {
+				resume = service.compactions.pause(context.Background())
+			})
 			old := storedRows(t, service.store, artifactID)
 			if len(old) < 1+compactMinRows {
 				t.Fatalf("the writes stored %d rows, want at least %d", len(old), 1+compactMinRows)
@@ -93,12 +105,13 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 // A load notes the document it read, through a room's load or a cold read, and the queue compacts
 // it exactly when it is due: at least compactMinRows rows older than the tail after its first row,
 // or any row after its first older than compactMaxTailAge. A document that is not due keeps its
-// rows as stored, and is checked again when it will be.
+// rows as stored, and is checked again when it will be. Each case loads a document of its own, so
+// the cases run beside each other on the one service.
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, RoomIdleTimeout: time.Hour})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
 		"a room load": func(t *testing.T, artifactID string) { liveTree(t, service, artifactID) },
@@ -123,15 +136,25 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 	} {
 		for loadName, load := range loads {
 			t.Run(test.name+" noted by "+loadName, func(t *testing.T) {
+				t.Parallel()
+				// The check reads the rows' age on the database's clock, read here before they are
+				// stored and aged, and again once the check's step is recorded.
+				aged := databaseClock(t, database)
 				artifactID := storeAgedRows(t, database, test.rows, test.age)
 				before := storedRows(t, database, artifactID)
 				reading := storedReading(t, NewPgVersioned(database), artifactID)
 				from := steps.count()
 				load(t, artifactID)
-				if test.dueIn == 0 {
-					steps.await(t, artifactID, from, "the queue to compact the due document", func(step compactionStepRecord) bool {
-						return step.next.kind == compactionAgain
-					})
+				step := steps.await(t, artifactID, from, "the queue's check of the document", func(step compactionStepRecord) bool {
+					return step.next.kind == compactionLater || step.next.kind == compactionAgain
+				})
+				if step.next.kind == compactionAgain {
+					// The document is due dueIn after its rows were aged, so a stall that long between
+					// the aging and the check makes it due, and the compaction is then the one it is
+					// owed; one that comes before dueIn has passed on that clock comes early.
+					if passed := databaseClock(t, database).Sub(aged); passed < test.dueIn {
+						t.Fatalf("the queue compacted the document %s after its rows were aged, before it was due %s after", passed, test.dueIn)
+					}
 					steps.await(t, artifactID, from, "the queue to drop the compacted document", func(step compactionStepRecord) bool {
 						return step.next.kind == compactionDone
 					})
@@ -144,12 +167,10 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 					}
 					return
 				}
-				step := steps.await(t, artifactID, from, "the queue's check of the document", func(step compactionStepRecord) bool {
-					return step.next.kind == compactionLater
-				})
-				if wait := step.next.after; wait > test.dueIn || wait < test.dueIn-30*time.Second {
-					t.Fatalf("the queue checks the document again in %s, want about %s, when it is due", wait, test.dueIn)
+				if test.dueIn == 0 {
+					t.Fatalf("the queue checks the due document again in %s rather than compacting it", step.next.after)
 				}
+				requireDueIn(t, database, "the document", step.next.after, test.dueIn, aged)
 				requireRowsAsStored(t, database, artifactID, before)
 			})
 		}
@@ -158,12 +179,17 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 
 // A document whose rows are all younger than the tail is checked again when they come of age: the
 // queue schedules it for when its oldest row after the first passes compactMaxTailAge, and that
-// check compacts it.
+// check compacts it. The queue waits for that check on the service's clock, a fake the test moves
+// to the check's time once the queue waits on it.
 func TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	fake := clocktest.New(queueClockStart)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newQueueTestService(t, database, fake)
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
+	// The rows are written, each created on the database's clock, after this read of it.
+	written := databaseClock(t, database)
 	seedServiceText(t, service, artifactID, "First.\n")
 	for _, paragraph := range []string{"Second.\n", "Third.\n", "Fourth.\n"} {
 		editLiveTree(t, service, artifactID, appendBlocks(t, paragraph))
@@ -172,20 +198,19 @@ func TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge(t *testing.T
 	step := steps.await(t, artifactID, 0, "the queue's check of the young rows", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionLater
 	})
-	if wait := step.next.after; wait > compactMaxTailAge || wait < compactMaxTailAge-time.Minute {
-		t.Fatalf("the queue checks the young rows again in %s, want about %s", wait, compactMaxTailAge)
+	requireDueIn(t, service.store, "the young rows", step.next.after, compactMaxTailAge, written)
+	// Every write noted the document, and each check of it scheduled the next for when it said the
+	// rows come of age, the last of them standing. The queue then runs no step until the test moves
+	// its clock, so the rows are read and aged between two of its steps.
+	next := steps.scheduled(t, fake, service, artifactID)
+	if next.last.next.kind != compactionLater || next.wait != next.last.next.after {
+		t.Fatalf("the queue checks the young rows again %s after a step that decided %v, want when that check said they are due", next.wait, next.last)
 	}
-	// The step is recorded before it settles, and recheckNow reaches only a room the queue has
-	// scheduled again: a recheck sent while the step is still settling misses the room, which then
-	// waits out the young rows' check, minutes away.
-	waitFor(t, 10*time.Second, "the queue to schedule the young rows' check", func() bool {
-		return queueWaitsOn(service, artifactID)
-	})
 	before := storedRows(t, service.store, artifactID)
 
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, compactMaxTailAge+time.Minute)
 	from := steps.count()
-	recheckNow(service)
+	fake.Set(next.at)
 	steps.await(t, artifactID, from, "the queue to compact the rows come of age", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionAgain
 	})
@@ -196,13 +221,14 @@ func TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge(t *testing.T
 }
 
 // A compaction another writer drops - a prune between its read and its write - is retried after the
-// queue's backoff, and the retry folds the rows the prune left.
+// queue's backoff, on the service's clock, and the retry folds the rows the prune left.
 func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(queueClockStart)
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour, Clock: fake})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	backoff := 50 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
 	artifactID := storeAgedRows(t, database, 6, 20*time.Minute)
@@ -220,6 +246,9 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	if _, err := persist.Load(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
+	if next := steps.stepWhenDue(t, fake, service, artifactID); next.wait != backoff || next.last.next.kind != compactionRetry {
+		t.Fatalf("the queue retries the dropped compaction %s after a step that decided %v, want %s after a retry", next.wait, next.last, backoff)
+	}
 	steps.await(t, artifactID, 0, "the queue to drop the compacted document", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionDone
 	})
@@ -229,7 +258,7 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 		{room: artifactID, retry: backoff, next: compactionNext{kind: compactionAgain}},
 		{room: artifactID, next: compactionNext{kind: compactionDone}},
 	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("the queue's steps = %v, want the dropped compaction retried after %s and then compacted: %v", got, backoff, want)
 	}
 	if after := storedRows(t, database, artifactID); len(after) != 1 || after[0].version != 4 {
@@ -241,13 +270,15 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	}
 }
 
-// A document whose lock another holder has is retried, the backoff doubling to its cap, and
-// compacts on the first retry after the lock is free.
+// A document whose lock another holder has is retried, the backoff doubling to its cap and staying
+// there, each retry that backoff after the step before it on the service's clock, and compacts on
+// the first retry after the lock is free.
 func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(queueClockStart)
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Clock: fake})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	backoff := 20 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
 	artifactID := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -255,6 +286,11 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 	unlock := holdDocumentLock(t, database, artifactID)
 
 	loadStored(t, service, artifactID)
+	for index, want := range []time.Duration{backoff, 2 * backoff, 4 * backoff} {
+		if next := steps.stepWhenDue(t, fake, service, artifactID); next.wait != want || next.last.next.kind != compactionRetry {
+			t.Fatalf("retry %d of the busy document comes %s after a step that decided %v, want %s after a retry", index+1, next.wait, next.last, want)
+		}
+	}
 	steps.await(t, artifactID, 0, "four retries of the busy document", func(step compactionStepRecord) bool {
 		return step.retry == 4*backoff && step.next.kind == compactionRetry
 	})
@@ -263,12 +299,15 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 	for _, step := range steps.of(artifactID) {
 		retries = append(retries, step.retry)
 	}
-	if want := []time.Duration{0, backoff, 2 * backoff, 4 * backoff}; fmt.Sprint(retries[:4]) != fmt.Sprint(want) {
+	if want := []time.Duration{0, backoff, 2 * backoff, 4 * backoff}; fmt.Sprint(retries) != fmt.Sprint(want) {
 		t.Fatalf("the busy document's steps ran after backoffs %v, want %v", retries, want)
 	}
 
 	from := steps.count()
 	unlock()
+	if next := steps.stepWhenDue(t, fake, service, artifactID); next.wait != 4*backoff || next.last.retry != 4*backoff {
+		t.Fatalf("the retry after the lock is free comes %s after a step that decided %v, want the backoff's cap, %s, after a retry under it", next.wait, next.last, 4*backoff)
+	}
 	steps.await(t, artifactID, from, "the retry after the lock is free to compact", func(step compactionStepRecord) bool {
 		return step.retry > 0 && step.next.kind == compactionAgain
 	})
@@ -282,44 +321,50 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 // document again for when they come due, which compacts it.
 func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(queueClockStart)
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	steps := quickCompactionQueue(service, 20*time.Millisecond)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Clock: fake})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
+	backoff := 20 * time.Millisecond
+	steps := quickCompactionQueue(service, backoff)
 	artifactID := storeAgedRows(t, database, 4, 20*time.Minute)
 	unlock := holdDocumentLock(t, database, artifactID)
 
-	// The rows are made young only between two steps of the queue: a step checks the room
-	// (tryCompaction) and then reads its fold point (readCompaction) in a snapshot of its own, so
-	// rows made young between those two reads leave the read no fold point, and the step ends the
-	// room as done and drops it, which no later note undoes. The worker is held in afterStep, after
-	// the first retry and before the queue settles it, while the rows are changed: the retry is
-	// recorded before the hold stops the worker, and no step settles or runs until release.
-	release := holdAfterStep(t, service, artifactID, func(step compactionStepRecord) bool {
-		return step.retry > 0 && step.next.kind == compactionRetry
-	})
 	loadStored(t, service, artifactID)
+	if next := steps.stepWhenDue(t, fake, service, artifactID); next.wait != backoff || next.last.next.kind != compactionRetry {
+		t.Fatalf("the busy document's first retry comes %s after a step that decided %v, want %s after a retry", next.wait, next.last, backoff)
+	}
 	steps.await(t, artifactID, 0, "a retry of the busy document", func(step compactionStepRecord) bool {
 		return step.retry > 0 && step.next.kind == compactionRetry
 	})
+	// The rows are made young only between two steps of the queue: a step checks the room
+	// (tryCompaction) and then reads its fold point (readCompaction) in a snapshot of its own, so
+	// rows made young between those two reads leave the read no fold point, and the step ends the
+	// room as done and drops it, which no later note undoes. Once the queue waits on its clock for
+	// the second retry it runs no step until the test moves that clock.
+	next := steps.scheduled(t, fake, service, artifactID)
+	if next.wait != 2*backoff || next.last.retry != backoff || next.last.next.kind != compactionRetry {
+		t.Fatalf("the busy document's second retry comes %s after a step that decided %v, want %s after the first retry", next.wait, next.last, 2*backoff)
+	}
+	aged := databaseClock(t, database)
 	ageUpdatesThrough(t, database, artifactID, everyVersion, 0)
 	young := storedRows(t, database, artifactID)
-	release()
+	fake.Set(next.at)
 	step := steps.await(t, artifactID, 0, "the retry that finds no old row to check the document again later", func(step compactionStepRecord) bool {
 		return step.retry > 0 && step.next.kind == compactionLater
 	})
-	if wait := step.next.after; wait > compactMaxTailAge || wait < compactMaxTailAge-time.Minute {
-		t.Fatalf("the queue checks the young rows again in %s, want about %s, when they are due", wait, compactMaxTailAge)
-	}
-	waitFor(t, 10*time.Second, "the queue to schedule the document's check", func() bool {
-		return queueWaitsOn(service, artifactID)
-	})
+	requireDueIn(t, database, "the young rows", step.next.after, compactMaxTailAge, aged)
 	requireRowsAsStored(t, database, artifactID, young)
 
+	// The retry that found no old row left the document scheduled for when it said they come due.
+	next = steps.scheduled(t, fake, service, artifactID)
+	if next.wait != step.next.after || next.last != step {
+		t.Fatalf("the queue checks the young rows again %s after a step that decided %v, want %s after the retry that found them young (%v)", next.wait, next.last, step.next.after, step)
+	}
 	unlock()
 	ageUpdatesThrough(t, database, artifactID, everyVersion, 20*time.Minute)
 	from := steps.count()
-	recheckNow(service)
+	fake.Set(next.at)
 	steps.await(t, artifactID, from, "the check once the rows are due to compact them", func(step compactionStepRecord) bool {
 		return step.retry == 0 && step.next.kind == compactionAgain
 	})
@@ -333,10 +378,11 @@ func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t 
 // queue check the document again, and once the appended row is due that check compacts it.
 func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(queueClockStart)
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour, Clock: fake})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "renoted")
 	writer := newProofHistory(t, 101)
@@ -358,6 +404,8 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 		record(room, retry, next)
 	}
 
+	// The appended row is created on the database's clock after this read of it.
+	noted := databaseClock(t, database)
 	loadStored(t, service, artifactID)
 	steps.await(t, artifactID, 0, "the queue to compact the document", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionAgain
@@ -365,18 +413,17 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 	steps.await(t, artifactID, 0, "the check after the compaction to find no row after the first", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionDone
 	})
-	if err := <-appended; err != nil {
+	if err := testwait.Receive(t, "the append made while the step was in flight", appended); err != nil {
 		t.Fatalf("append while the step was in flight: %v", err)
 	}
 	step := steps.await(t, artifactID, 0, "the check the note in flight queued", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionLater
 	})
-	if wait := step.next.after; wait > compactMaxTailAge || wait < compactMaxTailAge-time.Minute {
-		t.Fatalf("the queue checks the appended row again in %s, want about %s, when it is due", wait, compactMaxTailAge)
+	requireDueIn(t, database, "the appended row", step.next.after, compactMaxTailAge, noted)
+	next := steps.scheduled(t, fake, service, artifactID)
+	if next.wait != step.next.after || next.last != step {
+		t.Fatalf("the queue checks the appended row again %s after a step that decided %v, want %s after the check the note in flight queued (%v)", next.wait, next.last, step.next.after, step)
 	}
-	waitFor(t, 10*time.Second, "the queue to schedule the document's check", func() bool {
-		return queueWaitsOn(service, artifactID)
-	})
 	before := storedRows(t, database, artifactID)
 	if len(before) != 2 {
 		t.Fatalf("the document holds rows %v, want the compacted row and the appended one", rowVersions(before))
@@ -384,7 +431,7 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 
 	ageUpdatesThrough(t, database, artifactID, everyVersion, 20*time.Minute)
 	from := steps.count()
-	recheckNow(service)
+	fake.Set(next.at)
 	steps.await(t, artifactID, from, "the check once the appended row is due to compact it", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionAgain
 	})
@@ -403,7 +450,7 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "burst")
 	writer := newProofHistory(t, 101)
@@ -411,17 +458,20 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	for index := range 4 {
 		appendUpdates(t, quiet, artifactID, writer.write(fmt.Sprintf("Quiet %d.\n", index)))
 	}
-	ageUpdatesThrough(t, database, artifactID, everyVersion, 5*time.Minute)
+	// The quiet rows are made five minutes old after this read of the database's clock: the oldest
+	// row's age rule makes the document due compactMaxTailAge after its oldest row.
+	const quietAge = 5 * time.Minute
+	aged := databaseClock(t, database)
+	ageUpdatesThrough(t, database, artifactID, everyVersion, quietAge)
 
 	loadStored(t, service, artifactID)
 	step := steps.await(t, artifactID, 0, "the quiet check", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionLater
 	})
-	if wait := step.next.after; wait < 9*time.Minute {
-		t.Fatalf("the quiet check schedules the next in %s, want about 10 minutes, the oldest row's age rule", wait)
-	}
-	waitFor(t, 10*time.Second, "the queue to schedule the quiet document's check", func() bool {
-		return queueWaitsOn(service, artifactID)
+	requireDueIn(t, database, "the quiet document", step.next.after, compactMaxTailAge-quietAge, aged)
+	testwait.Until(t, "the queue to schedule the quiet document's check (last read: whether it waits on it)", func() (bool, bool) {
+		waits := queueWaitsOn(service, artifactID)
+		return waits, waits
 	})
 
 	// Every note of the burst brings the check forward, so the compaction may come from the check of
@@ -443,11 +493,14 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 
 // The queue's compaction never runs on a request: a joined write and a browser's edit of the
 // document each return while the queue's compaction of it is held inside its fold, and the
-// compaction then folds the rows it read beneath theirs.
+// compaction then folds the rows it read beneath theirs. The compaction is the check the queue
+// scheduled for the young rows, which runs on the service's clock once the test moves it there.
 func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	fake := clocktest.New(queueClockStart)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newQueueTestService(t, database, fake)
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	persist := service.persistence.(*PgVersioned)
 	held, release := holdCompactionFold(t, persist, artifactID)
@@ -457,24 +510,22 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 	steps.await(t, artifactID, 0, "the queue's check of the young rows", func(step compactionStepRecord) bool {
 		return step.next.kind == compactionLater
 	})
+	// Each write noted the document, and each check of it scheduled the next: once the queue waits on
+	// its clock for the last of them, no check reads the rows while they are aged.
+	next := steps.scheduled(t, fake, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, 20*time.Minute)
 	rows := storedRows(t, service.store, artifactID)
 	foldPoint := rows[len(rows)-1].version
 
-	recheckNow(service)
-	<-held
+	fake.Set(next.at)
+	testwait.Receive(t, "the queue's compaction to reach its fold", held)
 	wrote := make(chan error, 1)
 	go func() {
 		_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
 		wrote <- err
 	}()
-	select {
-	case err := <-wrote:
-		if err != nil {
-			t.Fatalf("the joined write: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the joined write did not return while the queue's compaction was inside its fold")
+	if err := testwait.Receive(t, "the joined write to return while the queue's compaction is inside its fold", wrote); err != nil {
+		t.Fatalf("the joined write: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "After.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -495,13 +546,16 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 }
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
-// once it has begun, and returns only once the queue's worker has.
+// once it has begun, and returns only once the queue's worker has. That Shutdown waits is read
+// from the order of events, not from a span it held still for: it runs on a goroutine of its own
+// and records, as it returns, whether the test had let the compaction go of its fold by then, the
+// compaction's step had ended and the worker had returned (returnWhileHeld).
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -511,13 +565,14 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	if _, err := persist.Load(context.Background(), compacting); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
-	<-held
-	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(context.Background()) }()
-	waitFor(t, 10*time.Second, "Shutdown to stop the queue's intake", func() bool {
+	testwait.Receive(t, "the queue's compaction to reach its fold", held)
+	var released atomic.Bool
+	ctx := testwait.Context(t)
+	shutdown := returnWhileHeld(service, steps, compacting, &released, func() error { return service.Shutdown(ctx) })
+	testwait.Until(t, "Shutdown to stop the queue's intake (last read: whether it has)", func() (bool, bool) {
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
-		return service.compactions.shut
+		return service.compactions.shut, service.compactions.shut
 	})
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document: %v", err)
@@ -526,24 +581,25 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 		t.Fatal("the queue took a note after Shutdown began")
 	}
 	select {
-	case err := <-shutdown:
-		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
-	case <-time.After(200 * time.Millisecond):
+	case returned := <-shutdown:
+		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", returned.err)
+	default:
 	}
 
+	released.Store(true)
 	release()
-	select {
-	case err := <-shutdown:
-		if err != nil {
-			t.Fatalf("shutdown: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Shutdown did not return once the queue's compaction was released")
+	returned := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown)
+	if returned.err != nil {
+		t.Fatalf("shutdown: %v", returned.err)
 	}
-	select {
-	case <-service.compactions.done:
-	default:
-		t.Fatal("the queue's worker is still running after Shutdown returned")
+	if !returned.afterRelease {
+		t.Fatal("Shutdown returned while the queue's compaction was inside its fold")
+	}
+	if got := returned.compacted; len(got) != 1 || got[0].next.kind != compactionAgain {
+		t.Fatalf("the queue's steps of the compacted document as Shutdown returned = %v, want its one compaction ended", got)
+	}
+	if !returned.stopped {
+		t.Fatal("the queue's worker was still running as Shutdown returned")
 	}
 	if rows := storedUpdateCount(t, database, compacting); rows != 1 {
 		t.Fatalf("the document held %d rows when Shutdown returned, want the compaction in flight committed", rows)
@@ -555,13 +611,14 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 }
 
 // Quiesce waits for the queue's compaction in flight, takes no note while it runs and drops what the
-// queue held, and the queue takes notes again once it returns.
+// queue held, and the queue takes notes again once it returns. That Quiesce waits is read from the
+// order of events, as Shutdown's is (returnWhileHeld).
 func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
 	young := storeAgedRows(t, database, 4, 0)
@@ -577,13 +634,21 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	if _, err := persist.Load(context.Background(), compacting); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
-	<-held
-	quiesced := make(chan error, 1)
-	go func() { quiesced <- service.Quiesce(context.Background()) }()
-	waitFor(t, 10*time.Second, "Quiesce to pause the queue", func() bool {
+	testwait.Receive(t, "the queue's compaction to reach its fold", held)
+	var released atomic.Bool
+	ctx := testwait.Context(t)
+	quiesced := returnWhileHeld(service, steps, compacting, &released, func() error { return service.Quiesce(ctx) })
+	// Quiesce clears the flag this reads as it returns, so a Quiesce that returned would leave the
+	// wait asking for a flag it had cleared: a return seen here ends the test at once.
+	testwait.Until(t, "Quiesce to pause the queue (last read: whether it has)", func() (bool, bool) {
+		select {
+		case returned := <-quiesced:
+			t.Fatalf("Quiesce returned (%v) while the queue's compaction was inside its fold", returned.err)
+		default:
+		}
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
-		return service.compactions.paused
+		return service.compactions.paused, service.compactions.paused
 	})
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document: %v", err)
@@ -592,19 +657,22 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 		t.Fatal("the queue took a note while Quiesce ran")
 	}
 	select {
-	case err := <-quiesced:
-		t.Fatalf("Quiesce returned (%v) while the queue's compaction was inside its fold", err)
-	case <-time.After(200 * time.Millisecond):
+	case returned := <-quiesced:
+		t.Fatalf("Quiesce returned (%v) while the queue's compaction was inside its fold", returned.err)
+	default:
 	}
 
+	released.Store(true)
 	release()
-	select {
-	case err := <-quiesced:
-		if err != nil {
-			t.Fatalf("quiesce: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Quiesce did not return once the queue's compaction was released")
+	returned := testwait.Receive(t, "Quiesce to return once the queue's compaction was released", quiesced)
+	if returned.err != nil {
+		t.Fatalf("quiesce: %v", returned.err)
+	}
+	if !returned.afterRelease {
+		t.Fatal("Quiesce returned while the queue's compaction was inside its fold")
+	}
+	if got := returned.compacted; len(got) != 1 || got[0].next.kind != compactionAgain {
+		t.Fatalf("the queue's steps of the compacted document as Quiesce returned = %v, want its one compaction ended", got)
 	}
 	if rows := storedUpdateCount(t, database, compacting); rows != 1 {
 		t.Fatalf("the document held %d rows when Quiesce returned, want the compaction in flight committed", rows)
@@ -619,19 +687,21 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document after Quiesce: %v", err)
 	}
-	waitFor(t, 30*time.Second, "the queue to compact a document noted after Quiesce", func() bool {
-		return storedUpdateCount(t, database, later) == 1
+	testwait.Until(t, "the queue to compact a document noted after Quiesce (last read: its rows)", func() (int, bool) {
+		rows := storedUpdateCount(t, database, later)
+		return rows, rows == 1
 	})
 }
 
 // The rooms Shutdown closes compact as they close, and leave every row younger than the tail as
-// written, byte for byte and under the transaction that wrote it.
+// written, byte for byte and under the transaction that wrote it. No room idles out during the
+// run, so the rooms' one close is Shutdown's.
 func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, RoomIdleTimeout: time.Hour})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -645,7 +715,7 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 		t.Fatalf("the young edits stored %d rows, want two", len(young))
 	}
 
-	if err := service.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
 	after := storedRows(t, database, artifactID)
@@ -663,12 +733,54 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	}
 }
 
+// queueClockStart is where the fake clock of a test that runs the compaction queue on one starts:
+// a fixed moment, since nothing the queue does compares its clock's moments with another clock's.
+var queueClockStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+
+// newQueueTestService is a document service on database as newTestServiceOn builds one, on c (the
+// real clock when c is nil), with settlement left to the test (Settle an hour ahead) and no room
+// idling out during a run, so neither a settlement nor a room's close folds rows the queue is to.
+// It is shut down when the test ends, on the shared wait's context: on a fake that nothing moves by
+// then, the shutdown's drain budget never ends, and that context is its one end.
+func newQueueTestService(t *testing.T, database *store.Store, c clock.Clock) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.RoomIdleTimeout, deps.Clock = time.Hour, time.Hour, c
+	service := New(deps)
+	service.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	return service
+}
+
 // compactionStepRecord is one step the compaction queue ran: its room, the backoff it retried
 // under (zero for a check), and what it decided.
 type compactionStepRecord struct {
 	room  string
 	retry time.Duration
 	next  compactionNext
+}
+
+// compactionNextNames names each compactionNextKind as a step's String reads it.
+var compactionNextNames = map[compactionNextKind]string{
+	compactionDone:  "done",
+	compactionAgain: "compacted",
+	compactionLater: "later",
+	compactionRetry: "retry",
+}
+
+// String is the step as a failure reads it: the backoff it retried under and what it decided, with
+// how long until the room is due for a later check. Its room is left out: every list of steps a
+// failure prints is one room's.
+func (s compactionStepRecord) String() string {
+	decided := compactionNextNames[s.next.kind]
+	if s.next.kind == compactionLater {
+		decided += " in " + s.next.after.String()
+	}
+	return fmt.Sprintf("{retry %s: %s}", s.retry, decided)
 }
 
 // compactionSteps is every step a service's compaction queue has run, in order.
@@ -678,8 +790,8 @@ type compactionSteps struct {
 }
 
 // quickCompactionQueue makes the service's compaction queue check a noted room at once and retry
-// after backoff, doubling to four times it, and returns the record of its steps. It runs before
-// anything notes a room, so the worker reads none of it before it is set.
+// after backoff on the service's clock, doubling to four times it, and returns the record of its
+// steps. It runs before anything notes a room, so the worker reads none of it before it is set.
 func quickCompactionQueue(service *Service, backoff time.Duration) *compactionSteps {
 	steps := &compactionSteps{}
 	q := service.compactions
@@ -714,48 +826,96 @@ func (s *compactionSteps) of(room string) []compactionStepRecord {
 }
 
 // await waits for a step of room at or after index from that want accepts, and returns it. A wait
-// that gives up logs every step the queue ran for room (gaveUp).
+// that gives up reads every step the queue ran for room, so its failure says what the queue
+// decided instead of only that nothing it decided was wanted.
 func (s *compactionSteps) await(t *testing.T, room string, from int, description string, want func(compactionStepRecord) bool) compactionStepRecord {
 	t.Helper()
 	var found compactionStepRecord
-	if !testwait.Holds(30*time.Second, 5*time.Millisecond, func() bool {
+	testwait.Until(t, description+" (last read: every step the queue ran for the room)", func() ([]compactionStepRecord, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		for _, step := range s.steps[min(from, len(s.steps)):] {
-			if step.room == room && want(step) {
-				found = step
-				return true
+		var ran []compactionStepRecord
+		for index, step := range s.steps {
+			if step.room != room {
+				continue
 			}
+			if index >= from && want(step) {
+				found = step
+				return nil, true
+			}
+			ran = append(ran, step)
 		}
-		return false
-	}) {
-		s.gaveUp(t, room, description)
-	}
+		return ran, false
+	})
 	return found
 }
 
-// gaveUp fails the test for a wait on description that gave up, after logging every step the
-// queue ran for room, so the failure says what the queue decided instead of only that nothing it
-// decided was wanted.
-func (s *compactionSteps) gaveUp(t *testing.T, room, description string) {
-	t.Helper()
-	for index, step := range s.of(room) {
-		t.Logf("the queue's step %d of the room: retry %s, next %+v", index, step.retry, step.next)
-	}
-	t.Fatalf("timed out waiting for %s", description)
+// queueStep is a step the service's compaction queue has scheduled for a room, as scheduled reads
+// it: the moment it is due on the service's clock, the wait the queue armed for it from the clock's
+// moment, and the room's last step, whose end scheduled it.
+type queueStep struct {
+	at   time.Time
+	wait time.Duration
+	last compactionStepRecord
 }
 
-// recheckNow brings every room the service's compaction queue waits on to its check now, as the
-// time the queue scheduled it for would once it came.
-func recheckNow(service *Service) {
+// scheduled waits until the service's compaction queue, on fake, has room's next step scheduled,
+// no step in flight, and its worker waiting on its timer for the earliest step, and returns that
+// step. From then until the test moves fake or notes a room the queue runs no step, so the test
+// may change the room's rows between two of its steps. Moving fake to the step's moment then runs
+// it, and any step due before it, as that moment's coming runs it; a move made before the worker
+// armed its timer would leave the timer pending past the moment. A wait that gives up reads the
+// room in flight, the rooms due and when, and the deadlines pending on fake.
+func (s *compactionSteps) scheduled(t *testing.T, fake *clocktest.Fake, service *Service, room string) queueStep {
+	t.Helper()
 	q := service.compactions
-	q.mu.Lock()
-	now := time.Now()
-	for _, entry := range q.due {
-		entry.at = now
+	var next queueStep
+	testwait.Until(t, "the compaction queue to schedule a step of "+room+" and its worker to wait on its timer for the earliest step", func() (string, bool) {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		armed := fake.Armed()
+		inFlight := "no room"
+		if q.current != nil {
+			inFlight = q.current.room
+		}
+		due := make([]string, 0, len(q.due))
+		scheduled := false
+		for _, entry := range q.due {
+			due = append(due, entry.room+" at "+entry.at.Format(time.RFC3339Nano))
+			if entry.room == room {
+				next.at, scheduled = entry.at, true
+			}
+		}
+		reading := fmt.Sprintf("%s in flight; due: %v; the fake at %s holds %v pending", inFlight, due, fake.Now().Format(time.RFC3339Nano), armed)
+		return reading, q.current == nil && scheduled && slices.ContainsFunc(armed, q.due[0].at.Equal)
+	})
+	if ran := s.of(room); len(ran) > 0 {
+		next.last = ran[len(ran)-1]
 	}
-	q.mu.Unlock()
-	q.signal()
+	next.wait = next.at.Sub(fake.Now())
+	return next
+}
+
+// stepWhenDue moves fake to the moment of room's next step once the queue waits on fake for it
+// (scheduled), and returns that step.
+func (s *compactionSteps) stepWhenDue(t *testing.T, fake *clocktest.Fake, service *Service, room string) queueStep {
+	t.Helper()
+	next := s.scheduled(t, fake, service, room)
+	fake.Set(next.at)
+	return next
+}
+
+// requireDueIn requires after, the wait a step of the compaction queue read until its room is due,
+// to be due less at most the time the database's clock moved from from, read before the write that
+// set the rows' age, to now, after the step was recorded. The check reads that age against the
+// database's now() (checkCompaction), so a stall anywhere in that span shortens the wait and widens
+// what this accepts by as long as it lasted, rather than failing a correct run.
+func requireDueIn(t *testing.T, database *store.Store, what string, after, due time.Duration, from time.Time) {
+	t.Helper()
+	passed := databaseClock(t, database).Sub(from)
+	if after > due || after < due-passed {
+		t.Fatalf("the queue checks %s again in %s, want %s less at most the %s the database's clock moved between the write of the rows' age and the check", what, after, due, passed)
+	}
 }
 
 // queueHolds reports whether the service's compaction queue holds room.
@@ -794,30 +954,35 @@ func holdCompactionFold(t *testing.T, versioned *PgVersioned, artifactID string)
 	return held, release
 }
 
-// holdAfterStep holds the service's compaction queue's worker after the first step of room that
-// want accepts, from now on, until release, which the test's cleanup calls too. It wraps the
-// recorder quickCompactionQueue set as the queue's afterStep, which the worker calls after each
-// step and before it settles that step or takes the next (compactionQueue.run): the step it holds
-// after is recorded first, so a test awaits that step, and no step of any room runs while it waits.
-// Like quickCompactionQueue, it runs before anything notes a room, so the worker reads none of it
-// before it is set.
-func holdAfterStep(t *testing.T, service *Service, room string, want func(compactionStepRecord) bool) func() {
-	t.Helper()
-	released := make(chan struct{})
-	release := sync.OnceFunc(func() { close(released) })
-	testcleanup.Add(t, release)
-	q := service.compactions
-	record := q.afterStep
-	holding := false
-	q.afterStep = func(stepRoom string, retry time.Duration, next compactionNext) {
-		record(stepRoom, retry, next)
-		if holding || stepRoom != room || !want(compactionStepRecord{room: stepRoom, retry: retry, next: next}) {
-			return
+// heldReturn is what the queue had come to as a call that the test made while it held the queue's
+// compaction of a document inside its fold returned: the call's error, whether the test had let
+// the compaction go by then (afterRelease), the steps the queue had run for the document by then
+// (compacted), and whether the queue's worker had returned by then (stopped).
+type heldReturn struct {
+	err          error
+	afterRelease bool
+	compacted    []compactionStepRecord
+	stopped      bool
+}
+
+// returnWhileHeld runs call on a goroutine of its own while the test holds the queue's compaction
+// of room inside its fold, and answers with what the queue had come to as call returned
+// (heldReturn); the test sets released just before it lets the compaction go. A call that returned
+// before then did not wait for the compaction, however late it returned, and one that returned
+// before the compaction's step was recorded, or the worker returned, did not wait for that.
+func returnWhileHeld(service *Service, steps *compactionSteps, room string, released *atomic.Bool, call func() error) <-chan heldReturn {
+	returned := make(chan heldReturn, 1)
+	go func() {
+		err := call()
+		answer := heldReturn{err: err, afterRelease: released.Load(), compacted: steps.of(room)}
+		select {
+		case <-service.compactions.done:
+			answer.stopped = true
+		default:
 		}
-		holding = true
-		<-released
-	}
-	return release
+		returned <- answer
+	}()
+	return returned
 }
 
 // storeAgedRows stores rows rows of a new document through a store no service notes, each created
