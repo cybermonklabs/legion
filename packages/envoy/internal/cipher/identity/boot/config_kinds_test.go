@@ -60,6 +60,25 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 	}
 }
 
+// TestConfigLoadRefusesAnAccountOfAnOmittedKind is the other half of the omission acceptance,
+// through the path an operator meets: with Google's registration left out of this build,
+// config.Load refuses a BROKER_API_ACCOUNTS entry naming a Google account, and names the setting
+// and the entry. The registry is restored by the seam's own cleanup.
+func TestConfigLoadRefusesAnAccountOfAnOmittedKind(t *testing.T) {
+	const account = "google:example-fleet@example-project.iam.gserviceaccount.com"
+	entry := "listener=" + account
+	boot.WithoutKind(t, "google")
+	_, err := loadWith(t, map[string]string{"BROKER_API_ACCOUNTS": entry})
+	if err == nil {
+		t.Fatalf("config.Load took %s in a build with no google provider, want a refusal", entry)
+	}
+	for _, words := range []string{"BROKER_API_ACCOUNTS", entry} {
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("config.Load refused with %q, which does not name %q", err, words)
+		}
+	}
+}
+
 // TestConfigDeclaresNoProviderKind: `internal/cipher/config`'s non-test files declare no constant
 // of type identity.Kind. A kind named there is a second place that decides which provider an
 // account belongs to, which the registry's own parse already decides, and the two could disagree
