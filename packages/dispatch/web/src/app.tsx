@@ -81,7 +81,9 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { useLaterShellParts } from "./features/shell/later-work";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
+import { preloadable } from "./features/shell/preloadable";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import {
@@ -146,9 +148,14 @@ const IssuePage = lazy(() =>
   import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
 );
 
-const ProjectPage = lazy(() =>
+/** The project page's code, which the page starts loading as it starts on an address of the
+ *  project's Evals tab (`preloadProjectPage`, main.tsx), so that the tab's route draws it in the
+ *  shell's first render (`features/shell/preloadable.ts`). */
+const projectPage = preloadable(() =>
   import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
 );
+export const preloadProjectPage = projectPage.preload;
+const ProjectPage = lazy(projectPage.load);
 const DocumentPage = lazy(() =>
   import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
 );
@@ -719,6 +726,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.kind, user.login, writePin]);
+  // Whether the shell draws its later parts yet: on an address whose route holds them (the Evals
+  // tab's), only once that route's first screen has painted (`features/shell/later-work.ts`).
+  const laterParts = useLaterShellParts();
   const connection = useLiveSocketPill();
   // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
   // waiting on the reader plus the threads they have not read.
@@ -1174,9 +1184,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 <Route element={<ProjectPage />} path="/projects/:key/issues" />
                 <Route element={<ProjectPage />} path="/projects/:key/documents" />
                 {/* The Evals tab's route is under a layout route of its own, which opens the tab's
-                    first views as the route matches, while the page's code loads
-                    (EvalsTabRoute). */}
-                <Route element={<EvalsTabRoute fallback={<IssuePageFallback />} />}>
+                    first views as the route matches, while the page's code loads, and draws the
+                    page as soon as that code is in (EvalsTabRoute). */}
+                <Route
+                  element={<EvalsTabRoute fallback={<IssuePageFallback />} page={projectPage} />}
+                >
                   <Route element={<ProjectPage />} path="/projects/:key/evals" />
                 </Route>
                 <Route element={<ProjectPage />} path="/projects/:key/settings" />
@@ -1198,27 +1210,35 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               the iOS keyboard fit the live route already has, and beside the routes rather than
               under them: a view outlives the address that opened it, so neither leaving the
               live route, nor another page's throw, nor a lazy page suspending may unmount it.
-              The live route's own element renders nothing. */}
-          <MountedLiveViews front={frontLiveView} />
+              The live route's own element renders nothing. They are among the shell's later
+              parts (`useLaterShellParts`), as the margin, the bar, the Inbox drawer, the keyboard
+              help and the reference hover card's host below are. */}
+          {laterParts ? <MountedLiveViews front={frontLiveView} /> : null}
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
+          {laterParts ? (
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          ) : null}
         </ErrorBoundary>
-        <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
-        <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+        {laterParts ? <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} /> : null}
+        {laterParts ? (
+          <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
+        ) : null}
+        {laterParts ? (
+          <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+        ) : null}
         {createOpen ? (
           <CreateIssueDialog
             newPage={issuePageChoice === "outline"}
             onClose={() => setCreateOpen(false)}
           />
         ) : null}
-        <RefPreviewHost surface="reference-hover-card" />
+        {laterParts ? <RefPreviewHost surface="reference-hover-card" /> : null}
       </div>
     </ShellProviders>
   );

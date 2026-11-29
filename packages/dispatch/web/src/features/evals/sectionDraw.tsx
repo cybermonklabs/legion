@@ -68,6 +68,9 @@ interface PlannedSection {
    *  refused, or none is served. A part that still holds its box back (`useHoldBox`) only grows
    *  it, which moves a section below that lies out of the viewport further out. */
   settled: boolean;
+  /** Whether it shows its box: it is settled, and nothing in it holds its box back
+   *  (`useHoldBox`). */
+  shown: boolean;
   /** Whether it shows its box, has not drawn its charts yet, and nothing holds its drawing back
    *  (`useHoldDraw`). */
   waiting: boolean;
@@ -113,16 +116,20 @@ function whenIdle(run: () => void): () => void {
 /**
  * The plan by which the Evals tab draws its sections (INFRA-979's ruling (A)). A section whose
  * views have answered shows its header and its box: everything it draws, each chart's frame at its
- * drawn size, and none of the charts' marks (`ChartsDrawn`). Once every section above it is
- * settled, so that it lies where it stays or only moves down, a section with any part in the
- * viewport draws its charts at once, in the commit that showed its box, before the browser
- * paints. Every other one waits: once every section is settled, or SETTLE_WAIT_MS after the first
- * box was shown while one still is not, the waiting ones draw one at a time in the page's idle
- * time, in the order of the page, each in an idle callback of its own; and one the reader scrolls
- * into view before then draws as it comes into view. Once every section it plans has drawn, the
- * plan says so, once (`everySectionDrawn`), after the task that drew the last of them.
+ * drawn size, and none of the charts' marks (`ChartsDrawn`). The section that leads the page draws
+ * its charts with its box, in the commit that shows it (`useSectionDraw`'s `leads`). Once every
+ * section above it is settled, so that it lies where it stays or only moves down, any other
+ * section with any part in the viewport draws its charts at once, in the commit that showed its
+ * box, before the browser paints. Every other one waits: once every section is settled, or
+ * SETTLE_WAIT_MS after the first box was shown while one still is not, the waiting ones draw one
+ * at a time in the page's idle time, in the order of the page, each in an idle callback of its
+ * own; and one the reader scrolls into view before then draws as it comes into view. The plan
+ * says, once each, after the task that made it so: that the first screen is drawn
+ * (`firstScreenDrawn`), once every section it plans shows its box, each in the viewport drawn
+ * unless its drawing is held (`useHoldDraw`), or once it waits for that no more; and that every
+ * section it plans has drawn (`everySectionDrawn`).
  */
-function createDrawPlan(everySectionDrawn: () => void): DrawPlan {
+function createDrawPlan(firstScreenDrawn: () => void, everySectionDrawn: () => void): DrawPlan {
   const sections = new Set<PlannedSection>();
   let cancelIdle: (() => void) | null = null;
   let observer: IntersectionObserver | null = null;
@@ -130,23 +137,32 @@ function createDrawPlan(everySectionDrawn: () => void): DrawPlan {
   // ones, and the timer that ends that wait.
   let patient = true;
   let patience: ReturnType<typeof setTimeout> | null = null;
-  // Whether the plan has said every section drawn, or is about to see whether it has.
-  let told = false;
+  // Whether the plan has said the first screen drawn, and every section, or is about to see
+  // whether either is.
+  let toldFirstScreen = false;
+  let toldEverySection = false;
   let telling = false;
   const inOrder = () =>
     [...sections].sort((a, b) =>
       a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
     );
-  /** Says every section drawn where it is, once the code under way has run: a commit plans each
-   *  of its sections in a layout effect of its own, so a section drawn in its own effect is seen
-   *  with every section that commit planned. */
+  /** Says the first screen drawn, and every section drawn, where each is, once the code under
+   *  way has run: a commit plans each of its sections in a layout effect of its own, so a section
+   *  planned in its own effect is seen with every section that commit planned, each one in the
+   *  viewport drawn by the last of those effects. */
   const tellOnceDrawn = () => {
-    if (told || telling) return;
+    if (toldEverySection || telling) return;
     telling = true;
     queueMicrotask(() => {
       telling = false;
-      if (told || sections.size === 0 || ![...sections].every((one) => one.drawn)) return;
-      told = true;
+      if (toldEverySection || sections.size === 0) return;
+      const planned = [...sections];
+      if (!toldFirstScreen && (!patient || planned.every((one) => one.shown))) {
+        toldFirstScreen = true;
+        firstScreenDrawn();
+      }
+      if (!planned.every((one) => one.drawn)) return;
+      toldEverySection = true;
       everySectionDrawn();
     });
   };
@@ -199,6 +215,7 @@ function createDrawPlan(everySectionDrawn: () => void): DrawPlan {
       patience = setTimeout(() => {
         patient = false;
         replan();
+        tellOnceDrawn();
       }, SETTLE_WAIT_MS);
   };
   return {
@@ -216,28 +233,38 @@ function createDrawPlan(everySectionDrawn: () => void): DrawPlan {
       observer?.disconnect();
       observer = null;
       sections.clear();
-      told = true;
+      toldFirstScreen = true;
+      toldEverySection = true;
     },
     update: (section) => {
       sections.add(section);
       replan();
+      tellOnceDrawn();
     },
   };
 }
 
 /** Draws the Evals tab's sections inside by one plan (`createDrawPlan`), as INFRA-979's ruling
  *  (A) on where the tab's first paint ends says
- *  (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0), and calls
- *  `onEverySectionDrawn`, as it was when the plan was made, once each section it plans has drawn
- *  its charts. */
+ *  (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0), and calls, each as it
+ *  was when the plan was made, `onFirstScreenDrawn` once the first screen is drawn (every section
+ *  shows its box, each in the viewport its charts) and `onEverySectionDrawn` once each section it
+ *  plans has drawn its charts. */
 export function SectionDrawing({
   children,
   onEverySectionDrawn,
+  onFirstScreenDrawn,
 }: {
   children: ReactNode;
   onEverySectionDrawn?: () => void;
+  onFirstScreenDrawn?: () => void;
 }): ReactNode {
-  const [plan] = useState(() => createDrawPlan(() => onEverySectionDrawn?.()));
+  const [plan] = useState(() =>
+    createDrawPlan(
+      () => onFirstScreenDrawn?.(),
+      () => onEverySectionDrawn?.()
+    )
+  );
   useLayoutEffect(() => () => plan.stop(), [plan]);
   return <SectionDrawPlan.Provider value={plan}>{children}</SectionDrawPlan.Provider>;
 }
@@ -271,16 +298,24 @@ export function SectionCharts({
  * views have answered or been refused, or none is served, and it shows its `box` once it is
  * settled and drawn (not hidden) and nothing in it holds the box back (`useHoldBox`); the plan
  * draws its charts from then on, once nothing in it holds its drawing back (`useHoldDraw`). The
- * commit in which it first shows its box is marked `boxMark` on the page's performance timeline,
- * from its layout effect, as `useDrawnMark` marks a drawing; the mark goes once it stops showing
- * it or unmounts.
+ * section that `leads` the page, the first of its sections, draws its charts from its first
+ * render, so its box and its charts come in one commit: a page opens at its top, where that
+ * section lies, and the plan reads no layout to learn it, nor renders the section a second time
+ * before the browser paints; nothing may hold its drawing back. The commit in which a section
+ * first shows its box is marked `boxMark` on the page's performance timeline, from its layout
+ * effect, as `useDrawnMark` marks a drawing; the mark goes once it stops showing it or unmounts.
  */
 export function useSectionDraw(
   element: RefObject<HTMLElement | null>,
-  { box, boxMark, settled }: { box: boolean; boxMark: string; settled: boolean }
+  {
+    box,
+    boxMark,
+    leads = false,
+    settled,
+  }: { box: boolean; boxMark: string; leads?: boolean; settled: boolean }
 ): SectionDraw {
   const plan = useContext(SectionDrawPlan);
-  const [drawn, setDrawn] = useState(plan === null);
+  const [drawn, setDrawn] = useState(plan === null || leads);
   const boxHolds = useRef(0);
   const drawHolds = useRef(0);
   const [, setReleased] = useState(0);
@@ -314,17 +349,25 @@ export function useSectionDraw(
       if (entry !== null) plan.remove(entry);
       return;
     }
-    const now = { settled, waiting: shown && !drawn && drawHolds.current === 0 };
+    const now = { settled, shown, waiting: shown && !drawn && drawHolds.current === 0 };
     if (
       entry !== null &&
       entry.element === node &&
       entry.settled === now.settled &&
+      entry.shown === now.shown &&
       entry.waiting === now.waiting
     )
       return;
+    // A leading section has drawn its charts once it has shown its box; any other, once the plan
+    // has drawn it.
     if (entry === null)
-      planned.current = { ...now, draw: () => setDrawn(true), drawn, element: node };
-    else Object.assign(entry, now, { element: node });
+      planned.current = {
+        ...now,
+        draw: () => setDrawn(true),
+        drawn: leads ? shown : drawn,
+        element: node,
+      };
+    else Object.assign(entry, now, { drawn: entry.drawn || (leads && shown), element: node });
     if (planned.current !== null) plan.update(planned.current);
   });
   useLayoutEffect(

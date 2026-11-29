@@ -43,8 +43,9 @@ function sectionState(statuses: readonly EvalsViewStatus[]): SectionState {
  * box back (a CI job list still out, `useHoldBox`), the section shows its header and its box:
  * everything it draws, each chart's frame at its drawn size and none of the charts' marks
  * (`ChartsDrawn`), marked `dispatch:evals-section-box:<id>` on the page's performance timeline.
- * It draws its charts when the tab's plan says (`useSectionDraw`: at once where it lies in the
- * viewport, else in the page's idle time or as it is scrolled into view, INFRA-979's ruling (A),
+ * It draws its charts when the tab's plan says (`useSectionDraw`: with its box where it leads the
+ * page (`leads`), at once where it lies in the viewport, else in the page's idle time or as it is
+ * scrolled into view, INFRA-979's ruling (A),
  * dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0), so nothing in its box moves
  * when it does; `data-drawn` says whether it has. The commit in which it first draws every view
  * painted with its charts is marked `dispatch:evals-section:<id>` (`useDrawnMark`).
@@ -53,6 +54,7 @@ export function EvalsSection({
   children,
   id,
   kinds,
+  leads = false,
   scope,
   select,
   title,
@@ -65,6 +67,8 @@ export function EvalsSection({
   id: string;
   /** The kinds of eval the section reads, each its own view. */
   kinds: readonly EvalKind[];
+  /** Whether the section is the page's first, which draws its charts with its box. */
+  leads?: boolean;
   scope: EvalsScope;
   /** What the section keeps of each page; all of it where absent. */
   select?: EvalsViewSelect;
@@ -89,6 +93,7 @@ export function EvalsSection({
   const draw = useSectionDraw(element, {
     box: settled && !hidden,
     boxMark: `dispatch:evals-section-box:${id}`,
+    leads,
     settled,
   });
   useDrawnMark(`dispatch:evals-section:${id}`, state === "painted" && !hidden && draw.drawn);

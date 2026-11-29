@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test as bunTest, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { lazy, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -21,6 +21,7 @@ import type {
   LiveSubscribe,
   ProjectDeliverySettings,
 } from "../../api/types";
+import { preloadable } from "../shell/preloadable";
 import { EvalsTab } from "./EvalsTab";
 import { EvalsTabRoute } from "./EvalsTabRoute";
 import { bootFirstPaint } from "./firstPaintViews";
@@ -286,7 +287,7 @@ test("the route's views take the head's subscriptions over: nothing is subscribe
   expect(head.unsubscribes()).toHaveLength(0);
 });
 
-test("with the first paint's views answered before the tab's code loads, the target cards and every other section's box show in the tab's first commit, and each other section draws only after", async () => {
+test("with the first paint's views answered before the tab's code loads, the target cards draw and every other section's box shows in the tab's first commit, and each other section draws only after", async () => {
   stubReads(
     Promise.withResolvers<LegionSetting | null>().promise,
     Promise.resolve(deliverySettings("ACME"))
@@ -299,19 +300,18 @@ test("with the first paint's views answered before the tab's code loads, the tar
     act(() => socket.receive(snapshotFrame(frame.sub, emptyAnswer(frame))));
   }
 
-  // Each mark the page sets, with whether each section below the cards had drawn then.
+  // Each mark the page sets, with what each section below the cards read then: whether it had
+  // drawn, and its state in the document.
   const later = ["legion", "ci", "deploys", "logged"];
-  const marks: { name: string; drawn: (string | null)[] }[] = [];
+  const marks: { name: string; drawn: (string | null)[]; states: (string | null)[] }[] = [];
   const mark = performance.mark.bind(performance);
+  const read = (attribute: string) =>
+    later.map(
+      (id) => document.querySelector(`[data-section="${id}"]`)?.getAttribute(attribute) ?? null
+    );
   spies.push(
     spyOn(performance, "mark").mockImplementation((name, options) => {
-      marks.push({
-        drawn: later.map(
-          (id) =>
-            document.querySelector(`[data-section="${id}"]`)?.getAttribute("data-drawn") ?? null
-        ),
-        name,
-      });
+      marks.push({ drawn: read("data-drawn"), name, states: read("data-state") });
       return mark(name, options);
     })
   );
@@ -325,16 +325,84 @@ test("with the first paint's views answered before the tab's code loads, the tar
       expect.arrayContaining(later.map((id) => `dispatch:evals-section:${id}`))
     )
   );
+  // The cards draw in the commit that shows their box: the two marks are one section's effects of
+  // one commit, with no other mark between them.
   const cards = at("dispatch:evals-section:cards");
   expect(cards).toBeGreaterThan(-1);
+  expect(at("dispatch:evals-section-box:cards")).toBe(cards - 1);
+  // That commit is the one that shows every other section's box, from the tab's own code: as the
+  // cards' drawing was marked the document held each of them, painted and not drawn, and none had
+  // been marked yet, which each is in the same commit's effects, after the cards'.
+  expect(marks[cards]?.states).toEqual(later.map(() => "painted"));
+  expect(marks[cards]?.drawn).toEqual(later.map(() => "false"));
   for (const id of later) {
-    // Its box shows in the commit the cards' box shows in, before the cards draw, from the tab's
-    // own code: no section below the cards has drawn then.
     const box = at(`dispatch:evals-section-box:${id}`);
-    expect(box, id).toBeGreaterThan(-1);
-    expect(box, id).toBeLessThan(cards);
+    expect(box, id).toBeGreaterThan(cards);
+    expect(box, id).toBeLessThanOrEqual(cards + later.length);
     expect(marks[box]?.drawn, id).toEqual(later.map(() => "false"));
     // It draws once its code has loaded, after its box.
-    expect(at(`dispatch:evals-section:${id}`), id).toBeGreaterThan(cards);
+    expect(at(`dispatch:evals-section:${id}`), id).toBeGreaterThan(cards + later.length);
   }
+});
+
+/** A fallback that counts each time it renders. */
+function countedFallback(): { fallback: ReactNode; renders: () => number } {
+  let renders = 0;
+  function Fallback(): ReactNode {
+    renders += 1;
+    return <p>Loading…</p>;
+  }
+  return { fallback: <Fallback />, renders: () => renders };
+}
+
+function Page(): ReactNode {
+  return <p>the page</p>;
+}
+
+test("a route told its page's code draws its fallback, its views opened, until that code has loaded, then the page in the render that follows, which nothing suspends", async () => {
+  stubReads(
+    Promise.withResolvers<LegionSetting | null>().promise,
+    Promise.resolve(deliverySettings("ACME"))
+  );
+  const code = Promise.withResolvers<{ default: () => ReactNode }>();
+  const page = preloadable(() => code.promise);
+  const Lazy = lazy(page.load);
+  const { fallback, renders } = countedFallback();
+  renderRoutes(
+    <Route element={<EvalsTabRoute fallback={fallback} page={page} />}>
+      <Route element={<Lazy />} path="/projects/:key/evals" />
+    </Route>
+  );
+  await subscribed(7);
+  expect(screen.getByText("Loading…")).toBeInTheDocument();
+  const shown = renders();
+  expect(shown).toBeGreaterThan(0);
+
+  await act(async () => {
+    code.resolve({ default: Page });
+    await code.promise;
+  });
+  expect(await screen.findByText("the page")).toBeInTheDocument();
+  // No boundary showed the fallback again for the page: it drew in the route's next render.
+  expect(renders()).toBe(shown);
+});
+
+test("a route whose page's code had loaded when it first rendered draws the page in that render, and never its fallback", async () => {
+  stubReads(
+    Promise.withResolvers<LegionSetting | null>().promise,
+    Promise.resolve(deliverySettings("ACME"))
+  );
+  const page = preloadable(() => Promise.resolve({ default: Page }));
+  page.preload();
+  await page.load();
+  const Lazy = lazy(page.load);
+  const { fallback, renders } = countedFallback();
+  renderRoutes(
+    <Route element={<EvalsTabRoute fallback={fallback} page={page} />}>
+      <Route element={<Lazy />} path="/projects/:key/evals" />
+    </Route>
+  );
+  expect(screen.getByText("the page")).toBeInTheDocument();
+  expect(renders()).toBe(0);
+  await subscribed(7);
 });

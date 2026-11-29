@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, Suspense, useEffect } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
 
+import type { Preloadable } from "../shell/preloadable";
 import { bootWorkMayRun, holdFirstPaint } from "./firstPaint";
 
 /**
@@ -17,8 +18,22 @@ import { bootWorkMayRun, holdFirstPaint } from "./firstPaint";
  * sees none of its child's params, so this one reads the project's key from the address. As it
  * goes, the page's boot work, which the page holds on the tab's address until the tab has drawn
  * every section (`holdBootWorkForTab`), may run (`bootWorkMayRun`).
+ *
+ * Where the route is told the page's code (`page`, which the router's lazy page loads through),
+ * it draws `fallback` itself until that code has loaded, and the page from the render that
+ * follows, in which the page's lazy code is in: the page never suspends the boundary. A page
+ * suspended there would be drawn no sooner than 300 ms after the boundary's fallback showed, how
+ * long React holds a boundary's retry back, unless something else rendered the route first. Where
+ * the code had loaded by the route's first render, as on an address whose page the entry starts
+ * loading as it starts (`preload`, main.tsx), the page draws in that render.
  */
-export function EvalsTabRoute({ fallback }: { fallback: ReactNode }): ReactNode {
+export function EvalsTabRoute({
+  fallback,
+  page,
+}: {
+  fallback: ReactNode;
+  page?: Preloadable<unknown>;
+}): ReactNode {
   const queryClient = useQueryClient();
   const key = useMatch("/projects/:key/evals")?.params.key ?? "";
   const { search } = useLocation();
@@ -27,6 +42,21 @@ export function EvalsTabRoute({ fallback }: { fallback: ReactNode }): ReactNode 
     [queryClient, key, search]
   );
   useEffect(() => bootWorkMayRun, []);
+  // Whether the page's code has settled, loaded or refused: a refusal draws the page too, whose
+  // lazy code throws it to the error boundary around, as it would have thrown it there anyway.
+  const [settled, setSettled] = useState(() => page?.loaded() ?? true);
+  useEffect(() => {
+    if (settled || page === undefined) return;
+    let mounted = true;
+    const settle = (): void => {
+      if (mounted) setSettled(true);
+    };
+    void page.load().then(settle, settle);
+    return () => {
+      mounted = false;
+    };
+  }, [page, settled]);
+  if (!settled) return fallback;
   return (
     <Suspense fallback={fallback}>
       <Outlet />

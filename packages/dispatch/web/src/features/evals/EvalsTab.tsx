@@ -14,7 +14,7 @@ import { EvalPanelHost } from "./EvalPanel";
 import { EvalsHeader } from "./EvalsHeader";
 import { EvalsSection } from "./EvalsSection";
 import { type EvalsUrlState, useEvalsUrlState } from "./evals-url";
-import { bootWorkMayRun, releaseFirstPaint, releaseJobLists } from "./firstPaint";
+import { bootWorkMayRun, firstScreenDrawn, releaseFirstPaint, releaseJobLists } from "./firstPaint";
 import type * as Later from "./laterSections";
 import { keepLogged } from "./logged";
 import { SectionBox } from "./sectionBoxes";
@@ -284,8 +284,9 @@ function drawSection(
  * first paint (D25 step 2), and draws it once it lands (`useTabScopes`). A card's or a chart's
  * title opens the number's panel (plan D12). Where the server does not serve the tab's views, a
  * server of the release before (`useUnservedViews`), each section says so, and the rest of the
- * app works. Its sections draw by one plan (`SectionDrawing`): those in the first screen draw
- * their charts in the first paint, each other one its header and a box of its drawn size, and
+ * app works. Its sections draw by one plan (`SectionDrawing`): the target cards, which lead the
+ * page, draw their charts with their box, and any other section in the first screen draws its
+ * charts in the first paint; each other one draws its header and a box of its drawn size, and
  * its charts after (INFRA-979's ruling (A) on where the first paint ends). Each section but the
  * target cards shows that box from the tab's own code (`SectionBox`); its own code loads once the
  * tab has committed its first render, and draws it when the plan does (`LaterSection`).
@@ -297,8 +298,9 @@ function drawSection(
  * (`EvalsTabRoute`, `holdFirstPaint`); once it has mounted, its own views hold those it opened, and
  * it lets go of the route's hold of them (`releaseFirstPaint`), from an effect, which runs after
  * its sections' own. The CI section's job lists let go of their own views' hold once they draw;
- * while the tab draws no CI section, it lets go of those too (`releaseJobLists`). Once every
- * section has drawn, the page's boot work, which the page held for the tab, may run
+ * while the tab draws no CI section, it lets go of those too (`releaseJobLists`). Once its first
+ * screen is drawn, the shell's later work, which the page held for the tab, may run
+ * (`firstScreenDrawn`), and once every section has drawn, the rest of the page's boot work
  * (`bootWorkMayRun`).
  */
 export function EvalsTab({ project }: { project: string }): ReactNode {
@@ -336,7 +338,7 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
         ) : null}
       </div>
       <EvalPanelHost kinds={kinds} scope={scope}>
-        <SectionDrawing onEverySectionDrawn={bootWorkMayRun}>
+        <SectionDrawing onEverySectionDrawn={bootWorkMayRun} onFirstScreenDrawn={firstScreenDrawn}>
           {sections.map((section) =>
             section.id === "timeline" ? (
               <TimelineSection
@@ -352,6 +354,8 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
                 id={section.id}
                 key={section.id}
                 kinds={section.kinds}
+                // The target cards are the page's first section wherever it draws them.
+                leads={section.id === "cards"}
                 scope={section.id === "cards" ? cardsScope : scope}
                 select={section.select}
                 title={section.title}

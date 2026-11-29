@@ -1,5 +1,5 @@
-import { test as bunTest, expect } from "bun:test";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { test as bunTest, expect, spyOn } from "bun:test";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
 import {
@@ -14,8 +14,10 @@ import {
 // The holds a part of an Evals tab section takes on it (dispatch://INFRA-2918, T33): one on its
 // box, which keeps the section from showing its box while an answer that sets its size is out,
 // and one on its drawing, which lets the section show its box but keeps the plan from drawing
-// its charts, as while the section's code has not loaded; and the plan's word once every section
-// has drawn, which lets the page's boot work run.
+// its charts, as while the section's code has not loaded; the section that leads the page, which
+// draws its charts with its box; and the plan's two words, once the first screen is drawn, which
+// lets the shell's later work run, and once every section has drawn, which lets the page's boot
+// work run.
 
 /** A row of this file, its sections unmounted inside its body. */
 const test = (name: string, body: () => Promise<void> | void): void =>
@@ -37,18 +39,66 @@ function Part({ box, draw }: { box: boolean; draw: boolean }): ReactNode {
   return <p data-charts-drawn={useChartsDrawn()} />;
 }
 
-/** One section of a plan whose views have answered, holding `Part`. A unit test's DOM lays it out
- *  nowhere, which the plan reads as lying in the first screen. */
-function Section({ box, draw }: { box: boolean; draw: boolean }): ReactNode {
+/** One section of a plan whose views have answered, holding `Part`, the page's first where
+ *  `leads`. A unit test's DOM lays it out nowhere, which the plan reads as lying in the first
+ *  screen; one marked `below` a row may lay out under it (`layBelow`). */
+function Section({
+  below = false,
+  box,
+  draw,
+  leads = false,
+}: {
+  below?: boolean;
+  box: boolean;
+  draw: boolean;
+  leads?: boolean;
+}): ReactNode {
   const element = useRef<HTMLElement>(null);
-  const plan = useSectionDraw(element, { box: true, boxMark: "test:section-box", settled: true });
+  const plan = useSectionDraw(element, {
+    box: true,
+    boxMark: "test:section-box",
+    leads,
+    settled: true,
+  });
   return (
-    <section data-drawn={plan.drawn} ref={element}>
+    <section data-below={below ? "" : undefined} data-drawn={plan.drawn} ref={element}>
       <SectionCharts draw={plan}>
         <Part box={box} draw={draw} />
       </SectionCharts>
     </section>
   );
+}
+
+/** Lays every section marked `below` out under the viewport, and every other element nowhere,
+ *  counting each read of an element's place; the function it returns ends that. */
+function layBelow(): { reads: () => number; restore: () => void } {
+  let reads = 0;
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    reads += 1;
+    return this.hasAttribute("data-below")
+      ? new DOMRect(0, window.innerHeight + 100, 100, 100)
+      : new DOMRect();
+  });
+  return { reads: () => reads, restore: () => spy.mockRestore() };
+}
+
+/** Holds every idle callback the page asks for, for the row to run one at a time; `restore` gives
+ *  the page back what it had. */
+function holdIdleCallbacks(): { run: () => void; restore: () => void } {
+  const held: IdleRequestCallback[] = [];
+  const page = globalThis as { requestIdleCallback?: unknown; cancelIdleCallback?: unknown };
+  const before = { cancel: page.cancelIdleCallback, request: page.requestIdleCallback };
+  page.requestIdleCallback = (run: IdleRequestCallback) => held.push(run);
+  page.cancelIdleCallback = () => undefined;
+  return {
+    restore: () => {
+      page.requestIdleCallback = before.request;
+      page.cancelIdleCallback = before.cancel;
+    },
+    run: () => act(() => held.shift()?.({ didTimeout: false, timeRemaining: () => 50 })),
+  };
 }
 
 function page(holds: { box: boolean; draw: boolean }): ReactNode {
@@ -116,4 +166,102 @@ test("the plan says every section drawn once, after the last of them has drawn",
   rerender(twoSections({ box: false, draw: false }));
   await Promise.resolve();
   expect(told).toEqual(["drawn"]);
+});
+
+test("the section that leads the page draws its charts in the commit that shows its box, and the plan reads no layout for it", () => {
+  performance.clearMarks("test:section-box");
+  const places = layBelow();
+  // Whether the section's charts drew, as the page set each mark.
+  const drawnAtMark: (string | null)[] = [];
+  const mark = performance.mark.bind(performance);
+  const marks = spyOn(performance, "mark").mockImplementation((name, options) => {
+    drawnAtMark.push(document.querySelector("p")?.getAttribute("data-charts-drawn") ?? null);
+    return mark(name, options);
+  });
+  try {
+    const { container } = render(
+      <SectionDrawing>
+        <Section box={false} draw={false} leads />
+      </SectionDrawing>
+    );
+    expect(marked("test:section-box")).toBe(1);
+    expect(drawnAtMark).toEqual(["true"]);
+    expect(container.querySelector("section")).toHaveAttribute("data-drawn", "true");
+    expect(places.reads()).toBe(0);
+  } finally {
+    marks.mockRestore();
+    places.restore();
+  }
+});
+
+test("a section that does not lead the page draws only after its box shows, once the plan has read where it lies", () => {
+  performance.clearMarks("test:section-box");
+  const places = layBelow();
+  const drawnAtMark: (string | null)[] = [];
+  const mark = performance.mark.bind(performance);
+  const marks = spyOn(performance, "mark").mockImplementation((name, options) => {
+    drawnAtMark.push(document.querySelector("p")?.getAttribute("data-charts-drawn") ?? null);
+    return mark(name, options);
+  });
+  try {
+    const { container } = render(page({ box: false, draw: false }));
+    expect(drawnAtMark).toEqual(["false"]);
+    expect(container.querySelector("section")).toHaveAttribute("data-drawn", "true");
+    expect(places.reads()).toBe(1);
+  } finally {
+    marks.mockRestore();
+    places.restore();
+  }
+});
+
+test("the plan says the first screen drawn once every section shows its box, one below the screen still waiting, and every section drawn only once that one has", async () => {
+  const places = layBelow();
+  const idle = holdIdleCallbacks();
+  const told: string[] = [];
+  const twoSections = (below: { box: boolean }) => (
+    <SectionDrawing
+      onEverySectionDrawn={() => told.push("every section")}
+      onFirstScreenDrawn={() => told.push("first screen")}
+    >
+      <Section box={false} draw={false} leads />
+      <Section below box={below.box} draw={false} />
+    </SectionDrawing>
+  );
+  try {
+    // The section below the screen shows no box yet: the first screen is not drawn.
+    const { container, rerender } = render(twoSections({ box: true }));
+    const [first, second] = [...container.querySelectorAll("section")];
+    expect(first).toHaveAttribute("data-drawn", "true");
+    await Promise.resolve();
+    expect(told).toEqual([]);
+
+    // Its box shows: the first screen is drawn, and it waits for the page's idle time.
+    rerender(twoSections({ box: false }));
+    await waitFor(() => expect(told).toEqual(["first screen"]));
+    expect(second).toHaveAttribute("data-drawn", "false");
+
+    idle.run();
+    expect(second).toHaveAttribute("data-drawn", "true");
+    await waitFor(() => expect(told).toEqual(["first screen", "every section"]));
+  } finally {
+    idle.restore();
+    places.restore();
+  }
+});
+
+test("a plan whose one section leads the page says the first screen and every section drawn once that section shows its box", async () => {
+  const told: string[] = [];
+  const leading = (box: boolean) => (
+    <SectionDrawing
+      onEverySectionDrawn={() => told.push("every section")}
+      onFirstScreenDrawn={() => told.push("first screen")}
+    >
+      <Section box={box} draw={false} leads />
+    </SectionDrawing>
+  );
+  const { rerender } = render(leading(true));
+  await Promise.resolve();
+  expect(told).toEqual([]);
+  rerender(leading(false));
+  await waitFor(() => expect(told).toEqual(["first screen", "every section"]));
 });
