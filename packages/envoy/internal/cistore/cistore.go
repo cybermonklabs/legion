@@ -816,8 +816,10 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 }
 
 // storedAt reads key's record as the bucket stored it at revision: the record a row of revision
-// was made from, whole (cachedRecord). It answers nats.ErrKeyNotFound once a later write of the
-// key has replaced that revision, since the bucket keeps one revision of each key.
+// was made from, whole (cachedRecord). It answers nats.ErrKeyNotFound where the server it asked
+// holds no record of key at revision: a later write of the key replaced it, since the bucket keeps
+// one revision of each key, or, on a replicated bucket, the copy that answered the direct get has
+// not stored that revision yet.
 func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	entry, err := s.kv().GetRevision(key, revision)
 	if err != nil {

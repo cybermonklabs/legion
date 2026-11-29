@@ -35,11 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The bounds the listener's CI store keeps its memory to as its bucket grows. A deployment's
-// bucket held 53,232 records and 828,634,651 stored bytes on 2026-11-25, and its listener's live
-// heap then followed the bucket: about 1.2 bytes of heap for each stored byte.
+// The bounds the listener's CI store keeps its memory to as its bucket grows, set from a
+// deployment's bucket of 53,232 records and 828,634,651 stored bytes.
 const (
-	// heapRecords is the deployment's count of 2026-11-25; the test reads at it and at twice it.
+	// heapRecords is that bucket's count; the test reads at it and at twice it.
 	heapRecords = 53_232
 	// todaysMeanBytes is that bucket's stored bytes over its records, rounded up: a fill whose
 	// records store less is smaller than today's records, and reads nothing the bound is about.

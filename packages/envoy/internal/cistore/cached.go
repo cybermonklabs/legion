@@ -13,11 +13,10 @@ import (
 // from the record's check runs, suites and commit statuses -- its snapshot (State.Hash) and whether
 // it can settle (settlementReady) -- but never those runs, suites and statuses themselves.
 //
-// Those are nearly all of a record's bytes: a head of 116 check runs stores about 15 kB, and a copy
-// that kept each record decoded held 1.2 bytes of live heap for each byte the bucket stored, so the
-// listener's memory grew with the bucket (949 MiB at 53,232 records). A row is the same couple of
-// hundred bytes whatever its record holds, so the copy grows with the number of heads, not with
-// their size. The loop reads a record whole from the bucket only where it needs more than a row:
+// Those are nearly all of a record's bytes: a head of 116 check runs stores about 15 kB. A row is
+// the same couple of hundred bytes whatever its record holds, so the copy grows with the number of
+// heads, not with their size. The loop reads a record whole from the bucket only where it needs
+// more than a row:
 // a claim and its publication read it already (casState, ClaimStillHeld), the line that names what
 // holds a head reads the record at the row's revision (logOwed), and a publication after a verify
 // answer reads it from the stream leader (checkVerify).

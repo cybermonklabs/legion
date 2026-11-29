@@ -1,0 +1,189 @@
+package cistore
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// revisionGoneKV is the CI bucket as a copy of a replicated bucket can answer a direct get by
+// revision: once armed, the next GetRevision of key answers that no record is there, after running
+// before, which a test uses to land a later write first; every other call is the bucket's own.
+type revisionGoneKV struct {
+	natsgo.KeyValue
+	key string
+
+	mu     sync.Mutex
+	armed  bool
+	before func()
+	served int
+}
+
+func (kv *revisionGoneKV) arm(before func()) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	kv.armed, kv.before = true, before
+}
+
+func (kv *revisionGoneKV) refused() int {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	return kv.served
+}
+
+func (kv *revisionGoneKV) GetRevision(key string, revision uint64) (natsgo.KeyValueEntry, error) {
+	kv.mu.Lock()
+	gone := key == kv.key && kv.armed
+	before := kv.before
+	if gone {
+		kv.armed, kv.before = false, nil
+		kv.served++
+	}
+	kv.mu.Unlock()
+	if !gone {
+		return kv.KeyValue.GetRevision(key, revision)
+	}
+	if before != nil {
+		before()
+	}
+	return nil, natsgo.ErrKeyNotFound
+}
+
+// stuckHead records a head whose one check run is still running, with its last event past
+// heldAfter, so a summary pass files it stuck and owes its held line, and wraps the store's bucket
+// in a revisionGoneKV.
+func stuckHead(t *testing.T) (*Store, *revisionGoneKV, head) {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	s := openStore(t, conn)
+	h := head{owner: "example-org", repo: "example-repo", number: "77", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "901", "https://example.test/901", "in_progress", "", "2026-11-22T00:05:00Z"); err != nil {
+		t.Fatalf("record the running check: %v", err)
+	}
+	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
+	setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, time.Now().Add(-heldAfter-time.Minute).UnixMilli())
+	gone := &revisionGoneKV{KeyValue: s.watcher.KV().Legacy(), key: h.key()}
+	useKV(t, s, gone)
+	return s, gone, h
+}
+
+// heldLines is each `checks held a head` line logged so far.
+func heldLines(logs *logtest.Buffer) []string {
+	var lines []string
+	for _, line := range strings.Split(logs.Lines("checks held a head"), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// A held line whose record read answers "not found" while the cache still holds the row it was
+// filed by is logged from the row, naming the error: the bucket has not been seen to move on, and
+// on a replicated bucket the answer can be a copy that has not stored that revision yet. Dropping
+// the line there would lose it until the record next changes.
+func TestAHeldLineWhoseReadFindsNoRecordWhileTheRowStandsIsLoggedFromTheRow(t *testing.T) {
+	s, gone, h := stuckHead(t)
+	gone.arm(nil)
+	logs := &logtest.Buffer{}
+	runSummaryTick(s, &recPub{}, time.Second, logging.NewWithWriter("test", logs))
+	if gone.refused() != 1 {
+		t.Fatalf("the held line's read was refused %d times, want once", gone.refused())
+	}
+	lines := heldLines(logs)
+	if len(lines) != 1 {
+		t.Fatalf("logged %d held lines, want one from the row:\n%s", len(lines), logs.String())
+	}
+	var line struct {
+		Level        string `json:"level"`
+		SHA          string `json:"sha"`
+		RecordUnread string `json:"record_unread"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+		t.Fatalf("decode the held line %q: %v", lines[0], err)
+	}
+	if line.Level != "WARN" || line.SHA != h.sha || !strings.Contains(line.RecordUnread, natsgo.ErrKeyNotFound.Error()) {
+		t.Fatalf("the held line is %s, want a WARN for %s naming the read's %q", lines[0], h.sha, natsgo.ErrKeyNotFound)
+	}
+	z := testSummarizer(s, time.Second)
+	z.mu.Lock()
+	_, kept := z.heldLogged[h.key()]
+	z.mu.Unlock()
+	if !kept {
+		t.Fatal("the line logged from the row left no mark, so the same snapshot would be owed again")
+	}
+}
+
+// A held line whose record read answers "not found" because a later write replaced that revision,
+// which the cache has taken, logs nothing, and the later record's filing logs the line once, read
+// whole.
+func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord(t *testing.T) {
+	s, gone, h := stuckHead(t)
+	gone.arm(func() {
+		setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, time.Now().Add(-heldAfter-2*time.Minute).UnixMilli())
+	})
+	logs := &logtest.Buffer{}
+	logger := logging.NewWithWriter("test", logs)
+	runSummaryTick(s, &recPub{}, time.Second, logger)
+	if gone.refused() != 1 {
+		t.Fatalf("the held line's read was refused %d times, want once", gone.refused())
+	}
+	if lines := heldLines(logs); len(lines) != 0 {
+		t.Fatalf("logged %d held lines for a revision a later write replaced, want none:\n%s", len(lines), logs.String())
+	}
+	runSummaryTick(s, &recPub{}, time.Second, logger)
+	lines := heldLines(logs)
+	if len(lines) != 1 || strings.Contains(lines[0], "record_unread") || !strings.Contains(lines[0], `"running":["build:in_progress"]`) {
+		t.Fatalf("the later record logged %d held lines, want one read whole naming the running check:\n%s", len(lines), logs.String())
+	}
+}
+
+// A verify answer whose record the stream leader holds with the claim gone, while the cache's row
+// still carries it, publishes nothing: the settlement is the leader's record, and only under the
+// claim waited on. The wait goes on, its claim untouched.
+func TestAVerifyAnswerWhoseLeaderRecordLostTheClaimPublishesNothing(t *testing.T) {
+	url := testnats.URL(t)
+	writerConn := testnats.Connect(t, url)
+	t.Cleanup(writerConn.Close)
+	storeConn := testnats.Connect(t, url)
+	t.Cleanup(storeConn.Close)
+	s := openVerifyingStore(t, storeConn)
+	writer := dispatchWriter(t, writerConn)
+	readyHead(t, s)
+	z, pub := testSummarizer(s, 0), &recPub{}
+	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
+	answer(t, writer, asked(t, z), s)
+	// The cache stops following the bucket, so its row keeps the claim the leader's record loses.
+	s.StopWatch()
+	st, revision := recordRunsStored(t, s)
+	st.Claim = nil
+	st.Generation++
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("encode the record without its claim: %v", err)
+	}
+	if _, err := writer.store.kv().Update(verifyRecordKey, raw, revision); err != nil {
+		t.Fatalf("take the claim off the leader's record: %v", err)
+	}
+	if row, cached := s.cached(verifyRecordKey); !cached || row.Claim == nil {
+		t.Fatalf("the row lost its claim with the watcher stopped: %+v", row)
+	}
+
+	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
+	if pub.count() != 0 {
+		t.Fatalf("published %d settlements from a leader record that no longer carries the claim", pub.count())
+	}
+	wait, ok := waiting(z)
+	if !ok || wait.retryAt != 0 {
+		t.Fatalf("the wait is %+v (held %t), want it kept as for no answer, with no authorization retry", wait, ok)
+	}
+}
