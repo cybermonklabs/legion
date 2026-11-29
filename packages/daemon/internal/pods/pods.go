@@ -260,15 +260,16 @@ type IdleView struct {
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
 	// message with no claim this pod answers: such a claim comes back only by a start or a resume,
 	// the operator's or the controller's, which brings a pod of its own (store's idleWaitingRow). A
-	// start that waits because the pod lacks the slot of its claim or the role of its step
-	// (StartWaitsForPodPrefix) is no such delivery either: the pod cannot run it, so it is counted
-	// in StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads
-	// only that.
+	// start that waits for the pod (StartWaitsForPodPrefix: the pod lacks the slot of its claim or
+	// the role of its step, its claim's slot runs a launcher from before the credential wait, or the
+	// pod refused its launch) is no such delivery either: the pod cannot run it, so it is counted in
+	// StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads only
+	// that.
 	Waiting bool
 	// StartsWaitingForPod are the roles of the start rows, distinct and in the order the rows were
-	// queued, that wait because the issue's pod lacks the slot of the start's claim or the role of
-	// its step (an outbox start row whose last error begins with StartWaitsForPodPrefix): only the
-	// pod's update round or its release lets them start.
+	// queued, that wait for the issue's pod (an outbox start row whose last error begins with
+	// StartWaitsForPodPrefix, for one of the causes Waiting names): only the pod's update round or its
+	// release lets them start.
 	StartsWaitingForPod []claim.Role
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string

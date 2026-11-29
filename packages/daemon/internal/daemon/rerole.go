@@ -79,23 +79,23 @@ func retroAgentStart(payload record.SuperviseRequest) bool {
 	return payload.RetroRun > 0
 }
 
-// reroleForStep gives machine's claim the role of the work its agent is started for, a step or a
-// look of the issue's production check (readyClaimForStart), and is a wait (wait.ErrWaiting) while
-// the claim still runs a process. That process runs the role it was started with, so the start asks
-// it to suspend, as the daemon and keeping its session, and the start waits on the row's backoff: a
-// claim in a turn holds the suspension for the turn's end and a launching one until its agent is
-// ready (supervise's suspend rows), as stopElsewhere's suspension is held, so the work before it is
-// not cut off mid-turn. Once the claim runs nothing it takes the role (supervise.Machine.Rerole),
-// and the start resumes it on its session with that role. This is the one place a claim's role
-// changes.
+// reroleForStep gives machine's claim the role of the work its agent is started for, a step, a look
+// of the issue's production check or the retro after its close (readyClaimForStart), and is a wait
+// (wait.ErrWaiting) while the claim still runs a process. That process runs the role it was started
+// with, so the start asks it to suspend, as the daemon and keeping its session, and the start waits
+// on the row's backoff: a claim in a turn holds the suspension for the turn's end and a launching
+// one until its agent is ready (supervise's suspend rows), as stopElsewhere's suspension is held, so
+// the work before it is not cut off mid-turn. Once the claim runs nothing it takes the role
+// (supervise.Machine.Rerole), and the start resumes it on its session with that role. This is the
+// one place a claim's role changes.
 //
 // The suspension and the re-role are asked with the start's standing (supervise.Standing,
-// stepStands, lookStands): each is judged under the machine's lock, the first of them to pass
-// commits the start, and a step the issue left, or a look that ended, before it is
-// supervise.ErrStepLeft, with nothing of the claim changed. A suspension the machine holds for the
-// turn's end lands at that end on the judgment it passed when it was asked: a move back in between
-// costs the claim that one suspension, and the move back's own start resumes it on its session in
-// the role it holds.
+// stepStands, lookStands, retroStands): each is judged under the machine's lock, the first of them
+// to pass commits the start, and a step the issue left, a look that ended, or a retro that ended,
+// before it is supervise.ErrStepLeft, with nothing of the claim changed. A suspension the machine
+// holds for the turn's end lands at that end on the judgment it passed when it was asked: a move
+// back in between costs the claim that one suspension, and the move back's own start resumes it on
+// its session in the role it holds.
 func reroleForStep(ctx context.Context, machine *supervise.Machine, token claim.Token, issue string, role claim.Role) error {
 	if held := machine.Claim(); !held.RunsNothing() {
 		err := suspendUntilIdle(ctx, machine, token, fmt.Sprintf("its agent's next work on %s is the %s's", issue, role), func(held supervise.Claim) error {
@@ -135,20 +135,10 @@ func suspendUntilIdle(ctx context.Context, machine *supervise.Machine, token cla
 // its claim judge it again under the machine's lock (supervise.Standing, reroleForStep), since a
 // move or a later entry can commit between the fences' read and that lock.
 func (r *outbox) stepStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
-	stands := false
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, row.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		fence, err := startFenceOf(*issue, payload, func() ([]record.PhaseRow, error) { return r.records.Phases(ctx, tx, row.Issue) })
-		stands = err == nil && fence == fenceHolds
-		return err
+	return r.standsAgain(ctx, row, "step", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+		fence, err := startFenceOf(issue, payload, func() ([]record.PhaseRow, error) { return r.records.Phases(ctx, tx, row.Issue) })
+		return fence == fenceHolds, err
 	})
-	if err != nil {
-		return false, fmt.Errorf("read the step of start row %d of %s again: %w", row.ID, row.Issue, err)
-	}
-	return stands, nil
 }
 
 // lookStands says whether the look a production check's start (payload) is for is still work of
@@ -160,24 +150,14 @@ func (r *outbox) stepStands(ctx context.Context, row record.OutboxRow, payload r
 // (supervise.Standing, reroleForStep), since a report, the look's bound or a new run of the issue
 // can commit between the run's read and that lock.
 func (r *outbox) lookStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
-	stands := false
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, row.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
+	return r.standsAgain(ctx, row, "look", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 		check, err := r.records.ProductionCheck(ctx, tx, row.Issue)
-		if err != nil || lookEnded(*issue, check, payload) != "" {
-			return err
+		if err != nil || lookEnded(issue, check, payload) != "" {
+			return false, err
 		}
 		worker, err := record.ReadWorkerClaim(ctx, r.records, tx, r.project, row.Issue, payload.Role)
-		stands = err == nil && worker == token
-		return err
+		return worker == token, err
 	})
-	if err != nil {
-		return false, fmt.Errorf("read the look of start row %d of %s again: %w", row.ID, row.Issue, err)
-	}
-	return stands, nil
 }
 
 // retroStands says whether the retro after a close a start of its agent (payload) is for is still
@@ -188,31 +168,53 @@ func (r *outbox) lookStands(ctx context.Context, row record.OutboxRow, payload r
 // reroleForStep), since the retro's report, its bound or a todo can commit between the run's read
 // and that lock.
 func (r *outbox) retroStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
+	return r.standsAgain(ctx, row, "retro", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+		retro, err := r.records.RunRetro(ctx, tx, row.Issue, payload.RetroRun)
+		if err != nil {
+			return false, err
+		}
+		return retroEnded(issue, retro, token) == "", nil
+	})
+}
+
+// standsAgain is the one read of a start's standing (stepStands, lookStands, retroStands): judge,
+// asked of the issue of start row row as a read-only transaction reads the record again, holds
+// with no error. An issue the record no longer holds stands for nothing. An error of the read or
+// of judge stands for nothing either, and is answered wrapped with what the start is for (what: a
+// step, a look or a retro).
+func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what string,
+	judge func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)) (bool, error) {
 	stands := false
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, row.Issue)
 		if err != nil || issue == nil {
 			return err
 		}
-		retro, err := r.records.RunRetro(ctx, tx, row.Issue, payload.RetroRun)
-		stands = err == nil && retroEnded(*issue, retro, token) == ""
+		ok, err := judge(ctx, tx, *issue)
+		stands = err == nil && ok
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read the retro of start row %d of %s again: %w", row.ID, row.Issue, err)
+		return false, fmt.Errorf("read the %s of start row %d of %s again: %w", what, row.ID, row.Issue, err)
 	}
 	return stands, nil
 }
 
-// reroleWaitsForCredential is the fence the start of an entry or a look that re-roles its claim,
-// token, carries where the claim's slot in the issue's live pod runs a launcher of an image before the
-// credential wait (runtime.IssuePodRoles' SlotWaitsForCredential): that launcher starts a child at
-// once, though the re-role has just written the new role's credential into the slot (the sandbox
-// runtime's writeLaunchCredential),
-// so the child would act as the App its gh files held, the earlier role's, until the next refresh
-// and the kubelet's sync. It answers a wait, whose text begins with pods.StartWaitsForPodPrefix and
-// which is runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on
-// its own backoff. The wait is what opens the pod's update round: the image of that launcher
+// launchersWaitedForCredential is what a pod whose launcher of a slot starts a child at once was
+// built before, in the words of the wait of a start that re-roles a claim in that slot
+// (reroleWaitsForCredential): its pod-wait-held notice, its row's last error, and the reason of
+// runtime.DriftCredentialWait that wait adds to the pod's round (credentialWaitReason).
+const launchersWaitedForCredential = "its launchers waited for a new role's credential"
+
+// reroleWaitsForCredential is the fence the start of an entry, a look or the retro after a close
+// that re-roles its claim, token, carries where the claim's slot in the issue's live pod runs a
+// launcher of an image before the credential wait (runtime.IssuePodRoles' SlotWaitsForCredential):
+// that launcher starts a child at once, though the re-role has just written the new role's
+// credential into the slot (the sandbox runtime's writeLaunchCredential), so the child would act as
+// the App its gh files held, the earlier role's, until the next refresh and the kubelet's sync. It
+// answers a wait, whose text begins with pods.StartWaitsForPodPrefix and which is
+// runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on its own
+// backoff. The wait is what opens the pod's update round: the image of that launcher
 // drains, so the pod is no drift that opens a round until such a start waits here, and the sweep
 // then opens the round over the pod at once (waitingStartDrift, runtime.DriftCredentialWait), whose
 // replacement, or the pod's release, brings launchers that wait. Where nothing ends the wait, the
@@ -241,10 +243,10 @@ func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.Outbox
 	if waits {
 		return nil
 	}
-	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, "its launchers waited for a new role's credential")
+	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, launchersWaitedForCredential)
 	if err != nil {
 		return err
 	}
-	return wait.Errorf("%s%s of %s: the pod %s was built before its launchers waited for a new role's credential; its update round or its release replaces it: %w",
-		prefix, role, issue.Key, pod, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s: the pod %s was built before %s; its update round or its release replaces it: %w",
+		prefix, role, issue.Key, pod, launchersWaitedForCredential, runtime.ErrAwaitsPodUpdate)
 }

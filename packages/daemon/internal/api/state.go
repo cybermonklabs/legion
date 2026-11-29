@@ -825,11 +825,12 @@ type Issue struct {
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`
-	// StartWaitsForPod are the roles of the starts that wait because the issue's live pod lacks
-	// the slot of the start's claim or the role of its step, the pod having been built before the
-	// deployment defined that name (record.Store.StartsWaitingForPod): a start that creates its
-	// claim has none to show yet, and only the pod's update round or its release lets it start.
-	// Absent where none waits.
+	// StartWaitsForPod are the roles of the starts that wait for the issue's live pod
+	// (record.Store.StartsWaitingForPod): the pod lacks the slot of the start's claim or the role of
+	// its step, built before the deployment defined that name; the start gives its claim another
+	// role in a slot whose launcher was built before the credential wait; or the pod refused the
+	// launch of the start's claim. A start that creates its claim has none to show yet, and only the
+	// pod's update round or its release lets it start. Absent where none waits.
 	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is

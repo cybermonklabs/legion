@@ -208,11 +208,12 @@ func (p *idleRigPods) ghDir(pod, slot string) (string, error) {
 // project writes the gh files of data, the slot's Secret of the pod, into the directory the pod's
 // launcher of that slot reads them from (ghDir), as the kubelet projects a slot's Secret into
 // <roles-dir>/<slot>/gh: each bundle directory's hosts.yml and config.yml
-// (sandbox.GitHubHostsDir, sandbox.GitHubConfigKey), each file replaced whole by a rename, as the
-// kubelet swaps a projection's files at once, so a launcher never reads one half written. It is
-// the Kubernetes stand-in's onSecret, run when the pod is made and after each write of the Secret
-// while the pod lives; a launch into a pod it keeps writes its slot's credential into the Secret
-// and its launcher waits for these files to hold it (internal/launcher's awaitGitHubCredential).
+// (sandbox.GitHubHostsDir, sandbox.GitHubConfigKey), each file replaced whole by a rename
+// (ghconfig.Write), as the kubelet swaps a projection's files at once, so a launcher never reads
+// one half written. It is the Kubernetes stand-in's onSecret, run when the pod is made and after
+// each write of the Secret while the pod lives; a launch into a pod it keeps writes its slot's
+// credential into the Secret and its launcher waits for these files to hold it (internal/launcher's
+// awaitGitHubCredential).
 func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
 	root, err := p.ghDir(pod, slot)
 	if err != nil {
@@ -224,20 +225,10 @@ func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
 		if !ok {
 			continue
 		}
-		for name, content := range map[string][]byte{ghconfig.HostsFile: hosts, ghconfig.ConfigFile: data[sandbox.GitHubConfigKey(dir)]} {
-			path := filepath.Join(root, filepath.FromSlash(dir), name)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
-				return
-			}
-			if err := os.WriteFile(path+".projecting", content, 0o600); err != nil {
-				p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
-				return
-			}
-			if err := os.Rename(path+".projecting", path); err != nil {
-				p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
-				return
-			}
+		rendered := ghconfig.Rendered{Hosts: string(hosts), Config: string(data[sandbox.GitHubConfigKey(dir)])}
+		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered); err != nil {
+			p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
+			return
 		}
 	}
 }

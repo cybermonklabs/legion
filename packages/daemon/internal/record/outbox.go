@@ -225,10 +225,14 @@ type HeldRow struct {
 	WaitsOn int64
 }
 
-// WaitingStart is a supervise start row that waits because its issue's live pod lacks the slot of
-// the start's claim or the role of its step (Store.StartsWaitingForPod): Role is the role of its
-// step, and Claim the claim the row names, "" for a row that names none and so reaches the claim of
-// the worker on Role's step (WorkerClaim).
+// WaitingStart is a supervise start row that waits for its issue's live pod
+// (Store.StartsWaitingForPod): the pod was built before the deployment defined the slot of the
+// start's claim or the role of its step, the start gives its claim another role in a slot whose
+// launcher was built before the credential wait, or the pod refused the launch of the start's claim.
+// Role is the role of its step. Claim is the claim the row names as the store reads it, "" for a row
+// that names none and so reaches the claim of the worker on Role's step (WorkerClaim); the daemon's
+// pod-update sweep names that claim in its place (its reachedClaims), so there Claim is the claim
+// the start reaches, "" only where Role yields no token.
 type WaitingStart struct {
 	Role  claim.Role
 	Claim claim.Token

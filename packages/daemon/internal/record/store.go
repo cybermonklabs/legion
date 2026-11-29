@@ -4318,11 +4318,14 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
-// StartsWaitingForPod is, for each issue of project, the start rows that wait because the issue's
-// pod lacks the slot of the start's claim or the role of its step: a supervise start whose last
-// error begins with pods.StartWaitsForPodPrefix (the outbox's roleWaitsForItsPod writes it; the idle
-// view's startWaitsForPodRow reads the same rows). Each is the row's role and the claim it names
-// ("" where it names none), each pair once, in the order of its rows.
+// StartsWaitingForPod is, for each issue of project, the start rows that wait for the issue's pod: a
+// supervise start whose last error begins with pods.StartWaitsForPodPrefix (the idle view's
+// startWaitsForPodRow reads the same rows). The outbox writes that text where the pod lacks the slot
+// of the start's claim or the role of its step (its roleWaitsForItsPod), where the start gives its
+// claim another role in a slot whose launcher was built before the credential wait (its
+// reroleWaitsForCredential), and where the pod refused the launch of the start's claim. Each is the
+// row's role and the claim it names ("" where it names none), each pair once, in the order of its
+// rows.
 func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where split_part(issue, '-', 1) = $1 and kind = 'supervise' and payload->>'op' = 'start'
