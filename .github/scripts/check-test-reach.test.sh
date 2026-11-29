@@ -2107,4 +2107,31 @@ check "unittest-modules: and is named" \
   "$(contains "$out" '^check-test-reach: script: scripts/measure/stream_test.py:1: stream_test.py: ')"
 check "unittest-modules: and not the modules the step names" "$(is "$(contains "$out" 'pg_test.py\|row_test.py')" false)"
 
+
+# A Bun test step wrapped in .github/scripts/bun_test_run.py (every Bun test step of ci.yaml's run,
+# alone or behind harness-pool.sh start, and with a local variable naming the package script, as
+# ci-job-envoy-client.yaml does) runs its bun test or bun run command.
+echo "case: 6 - bun test and bun run behind bun_test_run.py, harness-pool.sh and a step scalar"
+root=$(fixture bun-test-run-wrapper)
+mkdir -p "$root/packages/wrapped"
+cat > "$root/packages/wrapped/package.json" <<'JSON'
+{ "name": "wrapped", "scripts": { "test:main": "bun test main.test.ts" } }
+JSON
+for f in main.test.ts direct.test.ts; do
+  cat > "$root/packages/wrapped/$f" <<'TS'
+import { expect, test } from "bun:test";
+test("runs", () => { expect(1).toBe(1); });
+TS
+done
+required_job "$root" wrapped '    runs-on: ubuntu-24.04
+    steps:
+      - name: Run wrapped bun scripts
+        run: |
+          main=test:main
+          TMPDIR=/tmp ../../.github/scripts/bun_test_run.py test bun run "$main"
+          ../../.github/scripts/harness-pool.sh start direct ../../.github/scripts/bun_test_run.py direct bun test direct.test.ts
+        working-directory: packages/wrapped'
+run_check "$root"
+passes "bun-test-run-wrapper: bun_test_run.py behind env, harness-pool.sh and a step scalar runs its test files"
+
 summary "check-test-reach.sh"

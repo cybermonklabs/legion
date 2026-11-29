@@ -137,15 +137,20 @@
 # (dispatch-unit-repeat.yaml's lane step runs `exec timeout … bun run test:repeat …`), and
 # `.github/scripts/harness-pool.sh start` with its `--minutes` and the name it gives the command,
 # which the pool runs in the step's directory (envoy-go-checks runs
-# `harness-pool.sh start scripts/approve/ bun test scripts/approve/`). The text of a
-# here-document (`cat > ci.yaml <<'YAML'`) is no command: a harness's fixture runs nothing. A
-# step's `"${NAME[@]}"` word is the words a `read -ra NAME <<< "$VAR"` before it read from the
-# value its env: blocks give VAR, split at blanks, as ci-job-dispatch-ui.yaml's steps run
-# `bun run "${web[@]}"`; an array whose variable no env: block gives a value stays the one word. A
-# `playwright test` runs every spec under its `--config`'s directory that its file filters keep:
-# its `--project`s and `--grep` choose among those specs and are not read, so a spec counts as run
-# by every Playwright step of its config. The Go reader (go_test_steps.py) refuses a line that
-# starts a `go` through such a word by name, rather than reading it as no command.
+# `harness-pool.sh start scripts/approve/ bun test scripts/approve/`), and
+# `.github/scripts/bun_test_run.py <name>`, which runs the `bun test` or `bun run` command behind
+# it and keeps its JUnit report (every Bun test step of ci.yaml's run wraps its command in it).
+# The text of a here-document (`cat > ci.yaml <<'YAML'`) is no command: a harness's fixture runs
+# nothing. A step's `"${NAME[@]}"` word is the words a `read -ra NAME <<< "$VAR"` before it read
+# from the value its env: blocks give VAR, split at blanks, as ci-job-dispatch-ui.yaml's steps
+# run `bun run "${web[@]}"`; an array whose variable no env: block gives a value stays the one
+# word. A bare `"$NAME"` or `"${NAME}"` word is the value of a `NAME=<literal>` command earlier
+# in the same step (ci-job-envoy-client.yaml runs `main=test:main`, then
+# `bun_test_run.py test bun run "$main"`). A `playwright test` runs every spec under its
+# `--config`'s directory that its file filters keep: its `--project`s and `--grep` choose among
+# those specs and are not read, so a spec counts as run by every Playwright step of its config.
+# The Go reader (go_test_steps.py) refuses a line that starts a `go` through such a word by name,
+# rather than reading it as no command.
 #
 # How it reads a gate. A Go file of a test (a `_test.go` file, or one that imports `testing`) is
 # read token by token: each function's reads of os.Getenv and os.LookupEnv, the names that hold a
@@ -2944,16 +2949,21 @@ TIMEOUT_VALUE_OPTIONS = {"-s", "--signal", "-k", "--kill-after"}
 # [<argument>...]` runs the command in the step's directory and environment, and the job's wait
 # step is its verdict.
 HARNESS_POOL = "harness-pool.sh"
+# The wrapper every Bun test step of ci.yaml's run runs its `bun test` or `bun run` under to keep
+# its JUnit report: `bun_test_run.py <name> bun test|run ...` runs that command unchanged.
+BUN_TEST_RUN = "bun_test_run.py"
 
 
 def unwrapped(words: list[str], env: set[str]) -> list[str]:
     """The command a command's words run, after the words that only start it: the variables set
     before it (`NAME=value`, each name added to env), `env`, `exec`, coreutils `timeout` with its
-    options and its duration, and `harness-pool.sh start` with its --minutes and the name it gives
-    the command, in any order. dispatch-unit-repeat.yaml's lane step runs `exec timeout
+    options and its duration, `harness-pool.sh start` with its --minutes and the name it gives
+    the command, and `bun_test_run.py <name>` before `bun test` or `bun run`, in any order.
+    dispatch-unit-repeat.yaml's lane step runs `exec timeout
     --foreground --signal=TERM --kill-after=60 <seconds> bun run test:repeat …`, so a reader that
     reads only words that start with `bun` reads that step as no test command; envoy-go-checks
-    runs `harness-pool.sh start scripts/approve/ bun test scripts/approve/`."""
+    runs `harness-pool.sh start scripts/approve/ bun test scripts/approve/`, and every Bun test
+    step of ci.yaml's run runs `bun_test_run.py <name> bun test|run …`."""
     while words:
         assignment = INLINE.match(words[0])
         if assignment:
@@ -2971,6 +2981,8 @@ def unwrapped(words: list[str], env: set[str]) -> list[str]:
             while index < len(words) and words[index].startswith("--minutes"):
                 index += 1 if "=" in words[index] else 2
             words = words[index + 1:]
+        elif Path(words[0]).name == BUN_TEST_RUN and len(words) >= 3 and words[2] == "bun":
+            words = words[2:]
         else:
             break
     return words
@@ -3016,11 +3028,21 @@ def step_words(step: RunStep) -> list[list[str]]:
     """The words of each command of a step's script, each `"${NAME[@]}"` word replaced by the
     words a `read -a NAME <<< "$VAR"` before it read from the step's env: blocks (read_array). An
     array read from a variable no env: block sets, or never read, stays the one word it is, so the
-    command that hands it on runs no package script and no file this search can name."""
+    command that hands it on runs no package script and no file this search can name. A standalone
+    `NAME=value` command sets a literal scalar (when value contains no `$`) that expands a bare
+    `"$NAME"` or `"${NAME}"` word in later commands of the same step (ci-job-envoy-client.yaml sets
+    `main=test:main` and `long=test:long` and runs `bun_test_run.py test bun run "$main"`)."""
     arrays: dict[str, list[str]] = {}
+    scalars: dict[str, str] = {}
     found = []
     for command in commands(step.script):
         words = words_of(command)
+        if len(words) == 1:
+            assigned = INLINE.match(words[0])
+            if assigned:
+                value = words[0][assigned.end():]
+                if "$" not in value:
+                    scalars[assigned.group(1)] = value
         read = read_array(words, step.values)
         if read is not None:
             name, held = read
@@ -3031,7 +3053,14 @@ def step_words(step: RunStep) -> list[list[str]]:
         expanded = []
         for word in words:
             array = ARRAY_WORD.match(word)
-            expanded += arrays[array.group(1)] if array and array.group(1) in arrays else [word]
+            if array and array.group(1) in arrays:
+                expanded += arrays[array.group(1)]
+                continue
+            scalar = HERE_VARIABLE.match(word)
+            if scalar and (scalar.group(1) or scalar.group(2)) in scalars:
+                expanded.append(scalars[scalar.group(1) or scalar.group(2)])
+                continue
+            expanded.append(word)
         found.append(expanded)
     return found
 
