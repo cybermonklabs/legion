@@ -1232,8 +1232,9 @@ const (
 // text and *wait, the wait before the next try, as retry_in. It returns *wait and doubles *wait up
 // to durableRefusedRetryCap for the step's next refusal (nextRefusedWait), as a refused durable's
 // retries wait; a step of the start and the last-seen bucket's open start *wait at
-// durableBindPoll, and the join of the listener state bucket at twice that, since the start's own
-// ERROR named durableBindPoll as the wait before the join's first try. Every pod of the machine
+// durableBindPoll, and the join of the listener state bucket at twice that, since the join waits
+// durableBindPoll before its first try (its own initial wait) and names twice that as the wait
+// before its next. Every pod of the machine
 // connects as the same NATS user and would be refused alike, and an exit would send each into a
 // crash loop whose backoff delays the recovery by minutes once the grant is fixed. It waits
 // nothing itself: a start step sleeps the wait out (waitOutGrantRefusal), and the lease join and
@@ -1716,7 +1717,6 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 				slog.String("bucket", bus.ListenerStateBucket),
 				slog.String("grant", listenerGrant),
 				slog.String("error", err.Error()),
-				slog.String("retry_in", durableBindPoll.String()),
 			)
 			return nil, conn
 		}
@@ -1749,7 +1749,7 @@ const listenerStateOpenFailedLine = "listener state bucket open failed; retrying
 // whose start the NATS grant refused that bucket (openDeliveryLease), and returns machineID's
 // delivery lease over it once it opens: a grant applied after the pod started is picked up without
 // a restart, as the start rule has it for every dependency that answers late (cmd/listener/README.md,
-// "Start"). It tries again after the start's ERROR's wait (durableBindPoll), and each refusal after
+// "Start"). It tries again after durableBindPoll (its own first wait), and each refusal after
 // the wait logGrantRefusal returns, which logs listenerStateRefusedLine with the wait before the
 // next try, twice durableBindPoll after the first refusal, doubling up to durableRefusedRetryCap;
 // an open the cluster's state answers after the wait logClusterState returns, and any other

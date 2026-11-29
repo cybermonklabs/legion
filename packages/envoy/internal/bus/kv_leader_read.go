@@ -15,8 +15,10 @@
 // alone bounds it), and which session holds a Legion controller's notice lane, which decides a
 // session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders);
 // KeyValue.NewestFromLeader and KeyValue.ReadFromLeader, whose callers decide a delete or the
-// revision a write is fenced on, and who holds a role, for the session relay's judgement of a role
-// message and the kept lane's handover (store.Registry.RoleClaimFromLeader); and
+// revision a write is fenced on, who holds a role, for the session relay's judgement of a role
+// message and the kept lane's handover (store.Registry.RoleClaimFromLeader), and whether a
+// registration write is this session's own newest, to record its server timestamp as the session's
+// last-seen time (session.SessionRegistry.recordSeen); and
 // KeyValue.GetLatestFromLeader, whose one caller, internal/session's readLatest, reads it for the
 // revision a conditional write that lost to another writes at next (session.SessionRegistry's
 // registration writes), for the record each pass of a rewrite of a session's entry decides from

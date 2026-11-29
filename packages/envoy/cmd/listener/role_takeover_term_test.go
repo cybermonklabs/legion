@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,5 +191,37 @@ func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t
 				t.Errorf("the late pass answered %v; want %v", err, bus.ErrTakeoverRecordMoved)
 			}
 		})
+	}
+}
+
+// A takeover copy the kept lane's sweep runs that the receive term ends while it is in flight stops
+// the passes with one INFO line and no WARN: the copy's plain context error is the term's end
+// (takeoverWriteContext), not a copy that failed, so runTakeoverPasses reports the term's end as it
+// does for a pass started past the term. The reference returns the context error from the copy, so
+// the pass logs a WARN "copy pass failed".
+func TestATakeoverCopyCutByTheTermsEndLogsTheStopNotAFailure(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	eventID, stored := startTermTakeover(t, harness)
+
+	// A term whose context is live but whose loss deadline has all but passed: the copy's context,
+	// bounded by that deadline, is over by the time the copy runs, so the term ends while the copy
+	// is in flight rather than before the pass reaches it.
+	relays := &sessionRelays{term: &relayTerm{ctx: context.Background(), untilLoss: func() time.Duration { return time.Nanosecond }}}
+	cfg := keptSweepConfig(harness.config, relays)
+
+	ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
+	defer cancel()
+	handOverSweptLane(ctx, cfg, termRole, []bus.StoredTakeoverRecord{stored})
+
+	if copies := copiesOf(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(termRole)), eventID); copies != 0 {
+		t.Errorf("the role's kept lane holds %d copies of %s after a copy the term cut; want none", copies, eventID)
+	}
+	logs := harness.logs.String()
+	if !strings.Contains(logs, "listener takeover copy passes stopped") {
+		t.Errorf("a copy the term cut logged no INFO that the passes stopped:\n%s", logs)
+	}
+	if strings.Contains(logs, "listener takeover copy pass failed") {
+		t.Errorf("a copy the term cut logged a WARN that a copy pass failed; want the term's end reported:\n%s", logs)
 	}
 }

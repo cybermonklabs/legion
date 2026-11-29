@@ -626,3 +626,28 @@ func TestJoining_APairDeliveredBeforeTheJoinIsNotDeliveredAgainAfterIt(t *testin
 	clock.Advance(DeliveredAge + time.Second)
 	mustAttempt(t, ledger, "publish.delivered", "ses_target", Proceed)
 }
+
+// After the join the Memory is reached only through held, which no Attempt writes to any more, so
+// held sweeps the records made before the join as Attempt would: a record past the longest age it
+// can hold for is gone once held is reached after it, rather than staying for the life of the
+// process.
+func TestJoining_HeldSweepsTheRecordsMadeBeforeTheJoinOnceTheirAgePasses(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	ledger := NewJoining(testTakeoverAfter)
+	ledger.memory.now = clock.Now
+
+	before := Key{DedupeKey: "publish.before", SessionID: "ses_target"}
+	mustAttempt(t, ledger, before.DedupeKey, before.SessionID, Proceed)
+
+	ledger.Join(newTestKV(kv, "boot-a", clock))
+
+	// Past the longest age the attempt can hold for, an Attempt after the join reaches held, which
+	// sweeps the record made before the join out.
+	clock.Advance(max(AttemptedAge, testTakeoverAfter) + sweepEvery + time.Second)
+	mustAttempt(t, ledger, "publish.after", "ses_target", Proceed)
+
+	if _, kept := ledger.memory.records[before]; kept {
+		t.Fatal("the record made before the join was not swept once held was reached past its age")
+	}
+}

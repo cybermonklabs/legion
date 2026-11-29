@@ -777,6 +777,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		stopCopy()
 		if err != nil {
+			// The term ended while this copy was in flight: its plain context error is the term's
+			// end, not a copy that failed, so the pass stops as one started past the term does.
+			if copyCtx.Err() != nil && ctx.Err() == nil {
+				return stored, false, errTakeoverTermOver
+			}
 			return stop(err)
 		}
 		next = message.Sequence + 1
@@ -882,7 +887,12 @@ func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	}
 	writeCtx, cancel := context.WithTimeout(termCtx, takeoverRecordWindow)
 	defer cancel()
-	return cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+	sequence, err := cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+	if err != nil && termCtx.Err() != nil && ctx.Err() == nil {
+		// The term ended while the write was in flight: report its end, not a write that failed.
+		return 0, errTakeoverTermOver
+	}
+	return sequence, err
 }
 
 // errTakeoverTermOver is a write of a takeover pass the kept lane's sweep ran that its term no

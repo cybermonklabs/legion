@@ -31,10 +31,9 @@ func attemptHolds(age time.Duration, kept bool, takeoverAfter time.Duration) boo
 }
 
 // deliveredStops is the rule both ledgers judge a delivered record by: it stops a further
-// delivery of its pair until it is deliveredAge old (DeliveredAge, which a test of the KV ledger
-// shortens through KVConfig). age is how long ago the delivery was recorded. The bound is
-// exclusive, as attemptHolds' is: a record exactly that old stops nothing, and the delivery that
-// finds it proceeds.
+// delivery of its pair until it is deliveredAge old (DeliveredAge). age is how long ago the
+// delivery was recorded. The bound is exclusive, as attemptHolds' is: a record exactly that old
+// stops nothing, and the delivery that finds it proceeds.
 func deliveredStops(age, deliveredAge time.Duration) bool {
 	return age < deliveredAge
 }

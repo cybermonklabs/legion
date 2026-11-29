@@ -119,6 +119,24 @@ func TestMemory_ClearLetsTheNextAttemptProceedAndKeepsADelivery(t *testing.T) {
 	mustAttempt(t, m, "key-1", "ses-A", Delivered)
 }
 
+func TestMemory_AClearFromAnAttemptAnotherTookOverLeavesTheNewRecord(t *testing.T) {
+	clock := newTestClock()
+	m := newTestMemory(clock)
+	first := mustAttempt(t, m, "publish.abc", "ses-A", Proceed)
+
+	// Past the takeover age the first attempt no longer holds, so a second attempt takes the pair
+	// over and holds its own record.
+	clock.Advance(testTakeoverAfter + time.Second)
+	mustAttempt(t, m, "publish.abc", "ses-A", Proceed)
+
+	// A late Clear from the first attempt must leave the second attempt's in-flight record, which
+	// holds another attempt number: without the fence it would drop the newer attempt's record.
+	if err := m.Clear(first); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	mustAttempt(t, m, "publish.abc", "ses-A", InFlight)
+}
+
 func TestMemory_SettlingAnAttemptThatHoldsNothingChangesNothing(t *testing.T) {
 	m := newTestMemory(newTestClock())
 	if err := m.Record(Attempt{}); err != nil {

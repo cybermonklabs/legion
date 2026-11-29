@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// sweepEvery is how often a write sweeps out records past their age.
+// sweepEvery is how often a ledger sweeps out records past their age (Memory.sweepLocked,
+// KV.sweepLocked).
 const sweepEvery = time.Minute
 
 type memoryRecord struct {
@@ -13,15 +14,24 @@ type memoryRecord struct {
 	// kept marks an attempt Keep settled: it holds for AttemptedAge, an unsettled one for the
 	// takeover age.
 	kept bool
-	at   time.Time
+	// attempt is the number Memory gave the attempt this record is of (Memory.attempts), which
+	// that attempt's Clear and Keep act only while the record still holds; zero for a delivered
+	// record, which no settle touches.
+	attempt uint64
+	at      time.Time
 }
 
 // Memory is the delivery ledger of a listener that cannot open the listener state bucket (its
 // NATS user lacks the grant) and so delivers as the machine's one process: it keeps the records
 // in process, and a restart forgets them. No other process writes to it, so it never defers.
 type Memory struct {
-	mu            sync.Mutex
-	records       map[Key]memoryRecord
+	mu      sync.Mutex
+	records map[Key]memoryRecord
+	// attempts counts the attempts Attempt has recorded: each takes the next number, which its
+	// record and its Attempt (revision) carry, so a Clear or Keep of an attempt another attempt
+	// has since taken over finds another number on the record and leaves it, as KV's settles are
+	// fenced by the revision their attempt wrote.
+	attempts      uint64
 	takeoverAfter time.Duration
 	now           func() time.Time
 	lastSweep     time.Time
@@ -45,17 +55,22 @@ func (m *Memory) Attempt(dedupeKey, sessionID string) (Attempt, error) {
 		return attempt, nil
 	}
 	m.sweepLocked(now)
-	m.records[pair] = memoryRecord{at: now}
-	return Attempt{Verdict: Proceed, pair: pair}, nil
+	m.attempts++
+	m.records[pair] = memoryRecord{attempt: m.attempts, at: now}
+	return Attempt{Verdict: Proceed, pair: pair, revision: m.attempts}, nil
 }
 
 // held answers the pair from the record Memory holds of it, without writing one: Delivered or
 // InFlight as Attempt would answer, and false when no record of the pair still stops a delivery
-// (live). Joining asks it before the KV ledger once it has joined.
+// (live). Joining asks it before the KV ledger once it has joined, and from then on makes no
+// Attempt here, so held sweeps as Attempt does (sweepLocked): the records made before the join
+// go once past their age rather than stay for the life of the process.
 func (m *Memory) held(pair Key) (Attempt, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.heldLocked(pair, m.now())
+	now := m.now()
+	m.sweepLocked(now)
+	return m.heldLocked(pair, now)
 }
 
 func (m *Memory) heldLocked(pair Key, now time.Time) (Attempt, bool) {
@@ -80,28 +95,31 @@ func (m *Memory) Record(attempt Attempt) error {
 	return nil
 }
 
-// Clear drops the attempt's pair unless it has since been recorded delivered.
+// Clear drops the attempt's pair unless it has since been recorded delivered or another attempt
+// has taken the pair over (the record holds another attempt number), which a take-over past the
+// takeover age leaves, as KV's Clear is fenced by the revision its attempt wrote.
 func (m *Memory) Clear(attempt Attempt) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if record, ok := m.records[attempt.pair]; ok && !record.delivered {
+	if record, ok := m.records[attempt.pair]; ok && !record.delivered && record.attempt == attempt.revision {
 		delete(m.records, attempt.pair)
 	}
 	return nil
 }
 
 // Keep holds the attempt's pair until the attempt is AttemptedAge old, unless it has since been
-// recorded delivered or dropped.
+// recorded delivered or dropped, or another attempt has taken the pair over (the record holds
+// another attempt number), as KV's Keep is fenced by the revision its attempt wrote.
 func (m *Memory) Keep(attempt Attempt) {
 	if attempt.Verdict != Proceed {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if record, ok := m.records[attempt.pair]; ok && !record.delivered {
+	if record, ok := m.records[attempt.pair]; ok && !record.delivered && record.attempt == attempt.revision {
 		record.kept = true
 		m.records[attempt.pair] = record
 	}
