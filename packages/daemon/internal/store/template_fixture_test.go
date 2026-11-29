@@ -16,19 +16,35 @@ func TestMigratedStoresCopyOneInitialSchemaAndNoTestState(t *testing.T) {
 	testDSN(t)
 	const child = "LEGION_STORE_TEMPLATE_FIXTURE_CHILD"
 	if os.Getenv(child) != "" {
+		ctx := context.Background()
 		first, second := migratedStore(t), migratedStore(t)
-		if first == second {
-			t.Fatal("the two fixtures share a store")
-		}
-		if _, err := first.pool.Exec(context.Background(), "create table fixture_isolation (value integer)"); err != nil {
+		if _, err := first.pool.Exec(ctx, "create table fixture_isolation (value integer)"); err != nil {
 			t.Fatal(err)
 		}
-		var copied *string
-		if err := second.pool.QueryRow(context.Background(), "select to_regclass('fixture_isolation')::text").Scan(&copied); err != nil {
-			t.Fatal(err)
-		}
-		if copied != nil {
-			t.Fatal("the second fixture copied the first test's schema changes")
+		third := migratedStore(t)
+		var databases [3]string
+		for i, s := range [...]*Store{first, second, third} {
+			if err := s.pool.QueryRow(ctx, "select current_database()").Scan(&databases[i]); err != nil {
+				t.Fatal(err)
+			}
+			for _, previous := range databases[:i] {
+				if databases[i] == previous {
+					t.Fatalf("clones share database %q", previous)
+				}
+			}
+			if applied, err := s.Migrate(ctx); err != nil || applied != 0 {
+				t.Fatalf("clone %d needs %d migrations: %v", i, applied, err)
+			}
+			if i == 0 {
+				continue
+			}
+			var copied *string
+			if err := s.pool.QueryRow(ctx, "select to_regclass('fixture_isolation')::text").Scan(&copied); err != nil {
+				t.Fatal(err)
+			}
+			if copied != nil {
+				t.Fatalf("clone %d copied the first test's schema changes", i)
+			}
 		}
 		return
 	}
@@ -40,6 +56,6 @@ func TestMigratedStoresCopyOneInitialSchemaAndNoTestState(t *testing.T) {
 		t.Fatalf("the fixture child failed: %v\n%s%s", err, stdout.String(), stderr.String())
 	}
 	if builds := strings.Count(stderr.String(), "testpg: migrated template"); builds != 1 {
-		t.Fatalf("two migrated fixtures built %d templates, want one; stderr:\n%s", builds, stderr.String())
+		t.Fatalf("three migrated fixtures built %d templates, want one; stderr:\n%s", builds, stderr.String())
 	}
 }

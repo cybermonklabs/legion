@@ -39,7 +39,7 @@ type Template struct {
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	if !s.main {
-		t.Fatal("testdb.Template.Clone needs Template.Main to enclose the package's test run")
+		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {

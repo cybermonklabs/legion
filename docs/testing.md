@@ -91,7 +91,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 (`insufficient_privilege`) and 55006 (`object_in_use`) refusals until its context ends. A test
 that creates one database (`testdb.PlainDatabase` and `internal/store`'s `emptyStore`) takes
 `testwait.TeardownContext(t)` in its cleanup, bounded to stay before go test's alarm and finite
-under `-timeout 0`. A clone teardown after `testpg.Main` takes `testwait.TeardownDeadline`: the
+under `-timeout 0`. A clone teardown after `testdb.Template.Main` takes `testwait.TeardownDeadline`: the
 binary's parsed `-timeout` plus its post-test grace, because Go stops its own alarm when `m.Run`
 returns.
 
@@ -1198,6 +1198,8 @@ callback, and the fixture migrates once, makes separate file-copy clones and wai
 The store's `migratedStore` takes a clone of that initial schema. Its `emptyStore` still creates an
 empty database and runs no migration, so migration, upgrade and rollback tests keep their original
 starting states. `testdb` imports no package of the module except `internal/testwait`.
+A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
+After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless
 the command line names a `-parallel` (`storeTestParallelism`). A pool writes its refusals, and
 `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test

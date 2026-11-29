@@ -3,9 +3,13 @@ package testdb
 import (
 	"context"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
@@ -16,54 +20,91 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	var fixture Template
 	migrations := 0
 	var databases []string
-	code := fixture.Main("legion_testdb_template", func(ctx context.Context, dsn string) error {
-		migrations++
-		pool, err := pgxpool.New(ctx, dsn)
-		if err != nil {
-			return err
+	for range cap(templateDropSlots) {
+		templateDropSlots <- struct{}{}
+	}
+	releaseDrops := sync.OnceFunc(func() {
+		for range cap(templateDropSlots) {
+			<-templateDropSlots
 		}
-		defer pool.Close()
-		_, err = pool.Exec(ctx, "create table template_marker (value integer); insert into template_marker values (1)")
-		return err
-	}, func() int {
-		t.Run("independent clones", func(t *testing.T) {
-			ctx := context.Background()
-			for range 2 {
-				pool, err := pgxpool.New(ctx, fixture.Clone(t, "legion_testdb_template_clone"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(pool.Close)
-				databases = append(databases, pool.Config().ConnConfig.Database)
-				var value int
-				if err := pool.QueryRow(ctx, "select value from template_marker").Scan(&value); err != nil || value != 1 {
-					t.Fatalf("clone's initial value = %d, error = %v; want 1", value, err)
-				}
-				if _, err := pool.Exec(ctx, "update template_marker set value = 2"); err != nil {
-					t.Fatal(err)
-				}
-				var setting, source string
-				if err := pool.QueryRow(ctx, "select setting, source from pg_settings where name = 'jit'").Scan(&setting, &source); err != nil {
-					t.Fatal(err)
-				}
-				if setting != "off" || source != "database" {
-					t.Errorf("clone has jit = %s from %s, want off from database", setting, source)
-				}
+	})
+	t.Cleanup(releaseDrops)
+	clonesClosed := make(chan struct{})
+	completed := make(chan int, 1)
+	go func() {
+		completed <- fixture.Main("legion_testdb_template", func(ctx context.Context, dsn string) error {
+			migrations++
+			pool, err := pgxpool.New(ctx, dsn)
+			if err != nil {
+				return err
 			}
-			var templateOff bool
-			if err := fixture.admin.QueryRow(ctx, `
+			defer pool.Close()
+			_, err = pool.Exec(ctx, "create table template_marker (value integer); insert into template_marker values (1)")
+			return err
+		}, func() int {
+			t.Run("independent clones", func(t *testing.T) {
+				ctx := context.Background()
+				for range 2 {
+					pool, err := pgxpool.New(ctx, fixture.Clone(t, "legion_testdb_template_clone"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(pool.Close)
+					databases = append(databases, pool.Config().ConnConfig.Database)
+					var value int
+					if err := pool.QueryRow(ctx, "select value from template_marker").Scan(&value); err != nil || value != 1 {
+						t.Fatalf("clone's initial value = %d, error = %v; want 1", value, err)
+					}
+					if _, err := pool.Exec(ctx, "update template_marker set value = 2"); err != nil {
+						t.Fatal(err)
+					}
+					var setting, source string
+					if err := pool.QueryRow(ctx, "select setting, source from pg_settings where name = 'jit'").Scan(&setting, &source); err != nil {
+						t.Fatal(err)
+					}
+					if setting != "off" || source != "database" {
+						t.Errorf("clone has jit = %s from %s, want off from database", setting, source)
+					}
+				}
+				var templateOff bool
+				if err := fixture.admin.QueryRow(ctx, `
 				select coalesce(bool_or(setting = 'jit=off'), false)
 				from pg_database d
 				join pg_db_role_setting s on s.setdatabase = d.oid and s.setrole = 0, unnest(s.setconfig) setting
 				where d.datname = $1`, fixture.template).Scan(&templateOff); err != nil {
-				t.Fatal(err)
-			}
-			if !templateOff {
-				t.Error("the template has no database-local jit = off setting")
-			}
+					t.Fatal(err)
+				}
+				if !templateOff {
+					t.Error("the template has no database-local jit = off setting")
+				}
+			})
+			close(clonesClosed)
+			return 0
 		})
-		return 0
-	})
+	}()
+	ctx := testwait.Context(t)
+	select {
+	case <-clonesClosed:
+	case code := <-completed:
+		t.Fatalf("template lifecycle returned %d before its clones closed", code)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var code int
+	returned := false
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case code = <-completed:
+		returned = true
+		t.Error("template lifecycle returned while both clone-drop slots were held")
+	case <-timer.C:
+	}
+	releaseDrops()
+	if !returned {
+		code = testwait.Receive(t, "template lifecycle after releasing clone-drop slots", completed)
+	}
+	fixture.drops.Wait()
 	if code != 0 {
 		t.Errorf("template lifecycle returned %d, want 0", code)
 	}

@@ -27,9 +27,9 @@ var createdWithoutJITExempt = map[string]string{
 // (docs/testing.md, "A database a Go test creates"): a function whose body holds a string literal
 // that opens a database's creation also calls WithoutJIT (internal/testpg/testdb) on it. The check
 // reads every Go file of the module, tests included, so a new helper written without the call, or
-// an edit that drops one, fails here naming its file and function, with no database needed. A
-// function that only returns the statement (a clone's cloneStatement) is a builder, and its
-// caller's database is read by testpg's TestEveryDatabaseRunsWithoutJIT.
+// an edit that drops one, fails here naming its file and function, with no database needed.
+// testdb.Template's integration test also reads JIT's database-local setting on its initial
+// schema and clones.
 func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 	if offences := creationsWithJIT(t, "../..", createdWithoutJITExempt); len(offences) > 0 {
 		t.Fatalf("%d functions create a database and leave JIT on:\n\t%s\n"+
