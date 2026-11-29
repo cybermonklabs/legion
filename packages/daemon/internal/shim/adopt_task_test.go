@@ -17,17 +17,27 @@ import (
 // This release's shim adopts its issue's own branch alone: a frame that names the branch of a task
 // of the issue's plan, a first give of a slug or a later give alike, is refused, and the refusal
 // says that the shim adopts only its issue's own branch and that a task's branch is adopted from a
-// later release on. The shim neither makes the task's working copy nor adopts the issue's own in
-// its place: nothing appears beside the issue's working copy, and that working copy keeps its
+// later release on. The refusal comes before any command runs: with a file in the issue's working
+// copy that its role has not snapshotted, the repository's operation log has not moved after the
+// refused adoptions, and any jj command run there, a read included, would have snapshotted that file
+// and recorded an operation. The shim neither makes the task's working copy nor adopts the issue's
+// own in its place: nothing appears beside the issue's working copy, and that working copy keeps its
 // author.
 //
 // The fault it catches is a shim that adopts the issue's working copy for a task's step, as a shim
 // that reads no branch does (its control: runAdoption without adoptsBranch, which answers ok and
-// authors the issue's working copy with the frame's identity).
+// authors the issue's working copy with the frame's identity), and a shim that refuses only after
+// its first jj read of the working copy (its control: adoptsBranch after describedArgs's read).
 func TestTheAdoptionRefusesATasksBranch(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newIssuePod(t)
 	p := pod.shim(t)
+	// A file the issue's role has not snapshotted yet: any jj command the shim ran in the issue's
+	// working copy, a read included, would snapshot it and record an operation.
+	if err := os.WriteFile(filepath.Join(pod.issue, "unsnapshotted.txt"), []byte("a role's edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := pod.jj(t, pod.issue, "op", "log", "-R", pod.issue, "--ignore-working-copy", "-n", "1", "--no-graph", "-T", "id")
 	for _, branch := range []string{"legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
 		got := pod.adopt(t, p, branch)
 		if got.OK {
@@ -41,6 +51,9 @@ func TestTheAdoptionRefusesATasksBranch(t *testing.T) {
 	}
 	if author := pod.jj(t, pod.issue, "log", "-R", pod.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != pod.email {
 		t.Fatalf("the issue's own working copy is authored by %q after the refused adoptions of two tasks' branches, want %q as it was", author, pod.email)
+	}
+	if after := pod.jj(t, pod.issue, "op", "log", "-R", pod.issue, "--ignore-working-copy", "-n", "1", "--no-graph", "-T", "id"); after != before {
+		t.Fatalf("the refused adoptions ran a jj command in the issue's working copy: its operation moved from %s to %s, want the refusal before any command runs", before, after)
 	}
 	pod.requireNoTaskCopy(t)
 }
