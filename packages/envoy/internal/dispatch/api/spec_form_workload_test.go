@@ -56,6 +56,7 @@ const levelTwoWorkGrowth = 6
 // Through the request route, the broken document of 301 statements is refused, and the clean one
 // opens.
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
+	// Serial: cputest.Growth calls runtime.GC and reads the CPU time of the thread that judges.
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	served := tree.deps.SpecForm
 	const scale = 4
@@ -122,6 +123,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 // a root of 1, and so does one under 7. Each approved document defines one component, and the
 // judgment reads the name of each.
 func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing.T) {
+	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	served := tree.deps.SpecForm
 	approved := 0

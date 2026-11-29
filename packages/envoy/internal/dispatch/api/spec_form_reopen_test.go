@@ -35,6 +35,11 @@ const withdrawnDecision = "\n:::ask{#close-decision urgency=\"med\" multiple=\"f
 // person's approval of a version that breaks the form is refused. The control: a clean edit is
 // approved.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
+	// Serial: a row of a withdrawn block ask reads its request after the reopen and before the
+	// settlement that the reopen leaves owed, which the 20 ms settle delay starts; beside the
+	// other tests of the package that delay passed first, and the request read at version 4.
+	// Those two rows run alone in this test's body, and its other rows run beside each other.
+
 	// edited sets the text of the first paragraph of the first requirement or check block to edit.
 	edited := func(edit string) func(document *pmdoc.Node) error {
 		return func(document *pmdoc.Node) error {
@@ -55,6 +60,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			broken := fault.node != control.node
 			name := path + ", " + fault.name + ", in an edit while the issue is closed"
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
 				documents := tree.deps.Docs.(*docs.Service)
 				issue := createFormIssue(t, tree.handler, tree.root, name, fault.document(fault.clean))
@@ -112,6 +118,9 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				unsettled := owed == "an edit not yet settled"
+				if unsettled {
+					t.Parallel()
+				}
 				settle := 20 * time.Millisecond
 				if unsettled {
 					settle = time.Hour
