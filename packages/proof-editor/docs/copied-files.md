@@ -77,6 +77,8 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 27. The manifest's `since` and `creatable_since`, read by `src/block-schema.ts`, `src/typed-block-commands.ts` and `src/lib.ts`.
     The `BlockSchema` types name the manifest's nodes and marks and each element's numbers.
     A block the editor makes takes no default of an attribute the editor may not create yet (`typedBlockSpec`'s `version`).
+    Such an attribute holds `null`, which y-prosemirror leaves out of the element it writes, where `undefined` would be written as a key with no value, and so does a staged attribute (one whose `creatable_since` is above its `since`) with no default once the editor may create it, so that a build which does not read it is given no key for it (`defaultAttributeValue`, read by `schemaAttrs` and `directiveAttrs`).
+    The markdown a block writes leaves out an attribute that holds `null` (`markdownAttrs`).
     The commands offer, insert, retype into and write only the typed blocks, attributes and enum values the editor may create (`creatable`, `creatableValue`).
     `src/lib.ts`'s `installCreationGate` makes a markdown parse through `parserCtx` (a text/plain paste, a suggestion's accept) and an editable editor's `setMarkdown` throw for content holding a node, mark, typed block, attribute or enum value the editor may not create yet (`assertCreatable`), and puts `creatableDomParser` in `schema.cached`, so an HTML paste or drop reads no such node or mark, and `parsedDomAttrs` reads no typed block's section holding such an attribute or value.
     A read-only editor's `setMarkdown`, the collab sync and the headless engine still read all of them.
