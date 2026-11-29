@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -169,10 +170,11 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 
 // A pull_request event older than the newest one applied, by GitHub's updated_at, writes none of
 // its facts: GitHub does not deliver in order, and a delivery can come again. Equal times apply,
-// and an event with no time applies.
+// and an event with no time applies. The queue place is ordered by queue moves alone: a queue move
+// delivered after a newer event that said nothing of the queue, a label, still applies.
 func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 	t.Parallel()
-	const early, late = "2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z"
+	const early, middle, late = "2026-01-01T00:00:00Z", "2026-01-01T00:02:00Z", "2026-01-01T00:05:00Z"
 	for _, row := range []struct {
 		name   string
 		events []map[string]any
@@ -193,6 +195,12 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 		{"an enqueue, then a dequeue with no time",
 			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1"}},
 			"head=h1 queued=false"},
+		{"an enqueue, a newer label, then the dequeue between them delivered late",
+			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": early}, {"action": "labeled", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1", "updated_at": middle}},
+			"head=h1 queued=false"},
+		{"a dequeue, a newer label, then the enqueue between them delivered late",
+			[]map[string]any{{"action": "dequeued", "head_sha": "h1", "updated_at": early}, {"action": "labeled", "head_sha": "h1", "updated_at": late}, {"action": "enqueued", "head_sha": "h1", "updated_at": middle}},
+			"head=h1 queued=true"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -209,6 +217,32 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 				t.Fatalf("#7's facts = %s, want %s", got, row.want)
 			}
 		})
+	}
+}
+
+// A pull_request event that is too old to apply leaves its row as it found it, its updated_at
+// included: the reconcile writes nothing over a row an event touched after its read began, so a
+// touch by an event that wrote nothing would keep the pass in flight from repairing the row.
+func TestARefusedPullRequestEventLeavesTheRowUntouched(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "labeled", "number": "7", "head_sha": "h2", "base_ref": "main", "updated_at": "2026-01-01T00:05:00Z"})
+	var before time.Time
+	if err := pool.QueryRow(ctx, `select updated_at from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
+		`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"h1","base_ref":"main","updated_at":"2026-01-01T00:00:00Z"}`)
+	if err != nil || wrote {
+		t.Fatalf("a pull_request event older than the one applied: wrote %t, %v; want nothing written", wrote, err)
+	}
+	var after time.Time
+	var head string
+	if err := pool.QueryRow(ctx, `select updated_at, head_sha from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&after, &head); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(before) || head != "h2" {
+		t.Fatalf("after a refused event: updated_at %v (was %v), head %s; want the row as it was, at h2", after, before, head)
 	}
 }
 

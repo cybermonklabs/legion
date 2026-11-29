@@ -6,22 +6,23 @@ import (
 )
 
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
-// checks. A queued pull request is ready whatever else is known, since queued work lands, unless
-// its queue place was not read. Otherwise a draft is not ready, and a state or reviews fact that
-// was not read at the head answers Unread rather than a verdict. An approval counts at Head, or
-// at a commit Head carries by forward merges alone. With one, a checks fact must have been read:
-// a failed check at Head counts only when it is in required and is not CheckRunName, and a failure
-// recorded at an older head, or a check still running, does not hold it. A pull request that is
-// not ready by its approval while its queue place was not read answers Unread: it may be queued.
+// checks. A queued pull request is ready on the "queued" basis whatever else is known, since queued
+// work lands, but only while its queue place was read: a queue place that was not read is never
+// that basis. Otherwise a draft is not ready, and a state or reviews fact that was not read at the
+// head answers Unread rather than a verdict. An approval counts at Head, or at a commit Head
+// carries by forward merges alone. With one, a checks fact must have been read: a failed check at
+// Head counts only when it is in required and is not CheckRunName, and a failure recorded at an
+// older head, or a check still running, does not hold it. A pull request that is not ready by its
+// approval, a draft included, while its queue place was not read answers Unread: it may be queued.
 func Ready(pr PullRequest, required []string) Readiness {
 	queueUnread := slices.Contains(pr.Unread, UnreadQueue)
 	if pr.Queued && !queueUnread {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
-	if pr.Draft {
-		return Readiness{}
+	var readiness Readiness
+	if !pr.Draft {
+		readiness = approvalReadiness(pr, required)
 	}
-	readiness := approvalReadiness(pr, required)
 	if queueUnread && !readiness.Ready && readiness.Unread == "" {
 		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number)}
 	}

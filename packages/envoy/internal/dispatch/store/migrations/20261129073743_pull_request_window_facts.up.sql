@@ -18,7 +18,10 @@
 --   unread           each of 'state', 'reviews', 'checks', 'stack' and 'queue' whose last read
 --                    failed, until a read or an event carries that fact again.
 --   event_at         GitHub's updated_at of the newest pull_request event or read applied: an
---                    older one, delivered late or again, writes none of the facts it carries.
+--                    older one, delivered late or again, writes none of the head, draft, fork and
+--                    stack facts it carries.
+--   queue_event_at   the same time of the newest queue move or read applied: only some events
+--                    carry the queue place, so it is ordered apart from the others.
 --   read_at          when the reconcile last read the pull request.
 --   updated_at       the last write; a reconcile read that began before it writes nothing over it.
 --
@@ -41,6 +44,7 @@ create table pull_request_window_facts (
     stack_read_at timestamptz,
     unread text[] not null default '{}',
     event_at timestamptz,
+    queue_event_at timestamptz,
     read_at timestamptz,
     updated_at timestamptz not null default now(),
     primary key (repo, number)
