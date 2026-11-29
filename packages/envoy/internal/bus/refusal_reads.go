@@ -28,8 +28,7 @@ func jsAPI(kind string, names ...string) string {
 // request publishes to, so a request the connection's grant refuses ends at once with the server's
 // refusal (ErrPublishDenied) rather than at the end of its own wait as a request nothing answered:
 // the requests of a start, a raise or a repair, a durable consumer's create and delete (the
-// listener's start, Dispatch's take-over of a held durable, whose update of a durable it keeps
-// goes through requestConfirmed instead: UpdateExistingConsumer), and a health check's read of a
+// listener's start, Dispatch's take-over of a held durable), and a health check's read of a
 // consumer. It is the one path for those: the client's own JetStream context is one (install,
 // ensureConnWithContext), and EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue, the stream's ensure
 // and the stream's subject read take one over the context their caller hands them. A context
