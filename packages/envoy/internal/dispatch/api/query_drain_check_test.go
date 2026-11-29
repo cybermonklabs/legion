@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,20 @@ func markEventWords(event *int64) string {
 		return "null"
 	}
 	return strconv.FormatInt(*event, 10)
+}
+
+// valueWords is a read whose members are pointers, an approval's version and by among them, as a
+// failure names it: every member by value (its JSON), where %+v would print their addresses; none
+// where nothing was read.
+func valueWords(read any) string {
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return fmt.Sprintf("unprintable (%v)", err)
+	}
+	if string(encoded) == "null" {
+		return "none"
+	}
+	return string(encoded)
 }
 
 // String is a mark as a failure prints it, its greatest_event by value.
@@ -161,7 +176,7 @@ func requireDrainCarriesNoApproval(t *testing.T, handler http.Handler, database 
 	t.Helper()
 	ref := refKeyOf(t, database, artifactID)
 	if reviews := listReviews(t, handler, artifactID); len(reviews) != 1 || reviews[0].ID != approval.ID {
-		t.Errorf("%s: %s holds %d reviews, the newest %+v, want %s's approval %s alone: the drain writes no carried review", what, ref, len(reviews), reviews, approval.Actor.ID, approval.ID)
+		t.Errorf("%s: %s holds %d reviews, the newest %s, want %s's approval %s alone: the drain writes no carried review", what, ref, len(reviews), valueWords(reviews), approval.Actor.ID, approval.ID)
 	}
 	if approved := len(loggedEvents(t, database, "artifact.approved", artifactID)); approved != 1 {
 		t.Errorf("%s: %s holds %d artifact.approved events, want the person's own approval's one", what, ref, approved)
@@ -294,7 +309,7 @@ func requireCutoverCarryFilled(t *testing.T, handler http.Handler, database *sto
 		requireDigestPayload(t, database, "the fill of the cutover carry by "+by.name, digests[0].payload, spec, number, *filled.digest)
 	}
 	if read := readApproval(t, handler, spec).Approval; read == nil || read.State != "approved" || read.Version == nil || *read.Version != number {
-		t.Errorf("the approval of %s reads %+v after the fill, want approved at the converted version %d", refKeyOf(t, database, spec), read, number)
+		t.Errorf("the approval of %s reads %s after the fill, want approved at the converted version %d", refKeyOf(t, database, spec), valueWords(read), number)
 	}
 	current := "none"
 	if read := artifactDigestApproval(t, handler, spec).Approval; read != nil {

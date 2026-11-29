@@ -293,15 +293,15 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 			}
 			row := versionFillRowOf(t, database, spec, number)
 			if row.at == nil || row.readSeq == nil || row.digest != nil || !row.owed {
-				t.Fatalf("the committed version_renders row of version %d holds at %v, read_seq %v, record_sha256 %v and digest_owed %t, want a time, a seq, no digest and digest_owed true",
-					number, row.at, row.readSeq, row.digest, row.owed)
+				t.Fatalf("the committed version_renders row of version %d holds at %s, read_seq %s, record_sha256 %s and digest_owed %t, want a time, a seq, no digest and digest_owed true",
+					number, valueWords(row.at), valueWords(row.readSeq), versionFillWords(row.digest), row.owed)
 			}
 			stored := storedVersionMarkdown(t, database, spec, number)
 			if got, want := versionFillDigest(t, database, spec, number), contentHash(stored); got != want {
 				t.Errorf("artifact_version_text_sha256 answers %s for version %d before the fill, want the stored markdown's %s", got, number, want)
 			}
 			if read := artifactDigestApproval(t, handler, spec).Approval; read == nil || read.DigestOwed == nil || !*read.DigestOwed || read.CurrentSHA256 == nil || *read.CurrentSHA256 != contentHash(stored) {
-				t.Errorf("GET /api/v1/artifacts/%s answers %+v while version %d's fill is held, want digest_owed true and current_sha256 the stored markdown's, %s", spec, read, number, contentHash(stored))
+				t.Errorf("GET /api/v1/artifacts/%s answers %s while version %d's fill is held, want digest_owed true and current_sha256 the stored markdown's, %s", spec, valueWords(read), number, contentHash(stored))
 			}
 			if early := versionFillEvents(published, issue.Key)["artifact.version"]; early > 0 {
 				t.Errorf("artifact.version published locally while its row still owes its digest: version %d of %s, %d events of %s before the fill, want none", number, refKeyOf(t, database, spec), early, issue.Key)
@@ -398,7 +398,7 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 				t.Errorf("the newest review of the spec is %+v, want alice's own %s with no carry row: nothing carries to the version", carried, approval.ID)
 			}
 			if read := readApproval(t, handler, spec).Approval; read == nil || read.State != "approved" || read.Version == nil || *read.Version != number {
-				t.Errorf("the approval of the spec reads %+v, want approved at version %d", read, number)
+				t.Errorf("the approval of the spec reads %s, want approved at version %d", valueWords(read), number)
 			}
 		})
 	}
@@ -436,7 +436,7 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 			requireDigestPayload(t, database, "the fill of a write under an approval, by "+by.name, digests[0].payload, spec, number,
 				versionFillWords(versionFillRowOf(t, database, spec, number).digest))
 			if read := readApproval(t, handler, spec).Approval; read == nil || read.State != "approved" || read.Version == nil || *read.Version != standing.version {
-				t.Errorf("the approval of the spec reads %+v after the fill, want approved at version %d, the one alice approved", read, standing.version)
+				t.Errorf("the approval of the spec reads %s after the fill, want approved at version %d, the one alice approved", valueWords(read), standing.version)
 			}
 		})
 	}
@@ -469,8 +469,8 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 		requireDeferred := func(when string) {
 			t.Helper()
 			if row := versionFillRowOf(t, database, spec, deferred); row.at != nil || row.readSeq != nil || row.digest != nil || row.mismatch {
-				t.Errorf("%s the row of the deferred version %d of the spec holds at %v, read_seq %v, record_sha256 %s and tree_mismatch %t, want no time, no seq, no digest and no mismatch",
-					when, deferred, row.at, row.readSeq, versionFillWords(row.digest), row.mismatch)
+				t.Errorf("%s the row of the deferred version %d of the spec holds at %s, read_seq %s, record_sha256 %s and tree_mismatch %t, want no time, no seq, no digest and no mismatch",
+					when, deferred, valueWords(row.at), valueWords(row.readSeq), versionFillWords(row.digest), row.mismatch)
 			}
 		}
 		requireDeferred("once its upload answered")

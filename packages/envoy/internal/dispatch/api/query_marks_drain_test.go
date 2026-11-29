@@ -535,7 +535,7 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 					}
 					requireNoQueryMark(t, database, "at the publish", key)
 					if len(appended) != 0 {
-						t.Errorf("the drain after %s appended %+v, want no events", kind, appended)
+						t.Errorf("the drain after %s appended %s, want no events", kind, valueWords(appended))
 					}
 				}
 				defer func() { probe.before, probe.after = nil, nil }()
@@ -561,10 +561,10 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 						issue.Key, kind, newest["version"], newest["approval_current"], verificationDigests)
 				}
 				if approval := readApproval(t, handler, verification.id).Approval; approval == nil || approval.State != "approved" || approval.Version == nil || *approval.Version != review.Version {
-					t.Errorf("%s leaves approval %+v, want Alice's approval of version %d still standing", kind, approval, review.Version)
+					t.Errorf("%s leaves approval %s, want Alice's approval of version %d still standing", kind, valueWords(approval), review.Version)
 				}
 				if reviews := listReviews(t, handler, verification.id); len(reviews) != 1 || reviews[0].ID != review.ID {
-					t.Errorf("the reviews after %s are %+v, want only the person's original approval %s", kind, reviews, review.ID)
+					t.Errorf("the reviews after %s are %s, want only the person's original approval %s", kind, valueWords(reviews), review.ID)
 				}
 				if got := len(loggedEvents(t, database, "artifact.approved", verification.id)); got != approvedEvents {
 					t.Errorf("the %s drain left %d artifact.approved events, want %d", kind, got, approvedEvents)
@@ -881,7 +881,7 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 				return ok && digest.Version == version.number
 			})
 			if versionAt < 0 || digestAt < versionAt {
-				t.Errorf("the PATCH's drain answers %+v for the route to publish, want its artifact.version among them and the drained version's artifact.digest after it", appended)
+				t.Errorf("the PATCH's drain answers %s for the route to publish, want its artifact.version among them and the drained version's artifact.digest after it", valueWords(appended))
 			}
 		}
 		t.Cleanup(func() { probe.before, probe.after = nil, nil })
@@ -934,6 +934,9 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select slug from artifacts where id = $1::uuid`, decisions).Scan(&decisionsSlug); err != nil {
 			t.Fatalf("read the slug of the decisions query of %s: %v", key, err)
 		}
+		// An approval request open on the decisions query, which the DELETE's drain moves to the
+		// version it writes, as every drained version advances an open request.
+		decisionsRequest := requestApproval(t, handler, decisions)
 		alice := personCaller(t, handler, "alice")
 		count := deletedCount(t, "the dry run of "+reading, deleteNodeAs(alice, key, reading, true, -1, ""))
 		_, tag := placementOf(t, database, "block", reading)
@@ -951,6 +954,9 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 		// drainCause is what the drained version's facts are caused by: the mark's greatest_event
 		// as the drain read it, graphstore.NoEvent where it holds none.
 		drainCause := graphstore.NoEvent
+		// specVersionEvent is the artifact.version of the spec's version the DELETE itself wrote,
+		// one of the route's own events, which its local publish (api/server.go's publish) sends.
+		var specVersionEvent int64
 		documents.HoldDrains(func(drainedKey string) {
 			if drainedKey != key || committed {
 				return
@@ -968,6 +974,7 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 			if !specHeld {
 				t.Errorf("version %d of the spec, which the DELETE writes, has no artifact.version once the DELETE committed", versions["spec"]+1)
 			}
+			specVersionEvent = specEvent
 			mark, marked := readQueryMarkRow(t, database, key)
 			newest := newestTupleSeq(t, database)
 			switch {
@@ -1054,13 +1061,50 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 			}
 		})
 		t.Cleanup(func() { documents.HoldDrains(nil) })
+		// The DELETE's drain runs inside the ledger's commit, and the route's own drain, which then
+		// finds no mark, returns just before the route's local publish (api/server.go's publish):
+		// read there, as for the PATCH, that the drained version and its artifact.version are
+		// committed, the request on the decisions query names that version and the mark is gone, and
+		// that the route has published none of its own events yet. The ledger published the events it
+		// appended before it returned (Ledger.Commit), so what the read takes off the subscription is
+		// kept for the read after the answer.
+		var drained bool
+		var early []model.Event
+		probe.after = func(drainedKey string, _ []model.Event) {
+			if drainedKey != key {
+				return
+			}
+			drained = true
+			early = append(early, publishedSince(published)...)
+			if slices.ContainsFunc(early, func(event model.Event) bool { return event.ID == specVersionEvent }) {
+				t.Errorf("artifact.version %d of the spec, one of the DELETE's own events, published locally before the DELETE's drain returned", specVersionEvent)
+			}
+			drainedVersion := before.number + 1
+			if version := newestQueryVersion(t, database, decisions); version.number != drainedVersion {
+				t.Errorf("when the DELETE's drain returned, before the route's publish, the decisions query of %s stands at version %d, want %d", key, version.number, drainedVersion)
+			}
+			if _, actor, held := documentEventOf(t, database, "artifact.version", decisions, drainedVersion); !held {
+				t.Errorf("when the DELETE's drain returned, before the route's publish, version %d of the decisions query of %s has no artifact.version", drainedVersion, key)
+			} else if actor.Kind != "user" || actor.ID != "alice" {
+				t.Errorf("when the DELETE's drain returned, before the route's publish, the artifact.version of version %d of the decisions query names %s %s, want user alice, who wrote the tuple at the mark's greatest_seq", drainedVersion, actor.Kind, actor.ID)
+			}
+			if named := requestedVersionOf(t, database, decisionsRequest.ID, decisions); named != drainedVersion {
+				t.Errorf("the request on %s names version %d at the publish of the DELETE, want %d", decisions, named, drainedVersion)
+			}
+			requireNoQueryMark(t, database, "at the publish of the DELETE", drainedKey)
+		}
+		t.Cleanup(func() { probe.before, probe.after = nil, nil })
 		response := deleteNodeAs(alice, key, reading, false, count, tag)
 		documents.HoldDrains(nil)
+		probe.after = nil
 		if response.Code != http.StatusOK {
 			t.Fatalf("the DELETE of %s answered %d %s, want 200", reading, response.Code, response.Body.String())
 		}
 		if !committed {
 			t.Fatalf("the DELETE ran no drain of %s once it committed", key)
+		}
+		if !drained {
+			t.Fatalf("the DELETE's route ran no drain of %s before its publish", key)
 		}
 		version := newestQueryVersion(t, database, decisions)
 		if version.number != before.number+1 {
@@ -1070,7 +1114,7 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 		if actor.ID != "alice" {
 			t.Errorf("the artifact.version of the DELETE's drained version names %+v, want alice, who wrote the tuple at the mark's greatest_seq", actor)
 		}
-		if !slices.ContainsFunc(publishedSince(published), func(event model.Event) bool { return event.ID == versionEvent }) {
+		if !slices.ContainsFunc(append(early, publishedSince(published)...), func(event model.Event) bool { return event.ID == versionEvent }) {
 			t.Errorf("the DELETE's request published no artifact.version %d of the drained version", versionEvent)
 		}
 		requireNoQueryMark(t, database, "once the DELETE answered", key)
@@ -1152,7 +1196,7 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 		case !row.owed:
 			t.Errorf("version %d of the spec owes no digest while the drain's fill waits: something else filled it", owedVersion)
 		default:
-			t.Logf("while the drain's fill waits %s stands marked (greatest_event %v, greatest_seq %d) and version %d of the spec owes its digest", key, mark.event, mark.seq, owedVersion)
+			t.Logf("while the drain's fill waits %s stands marked (greatest_event %s, greatest_seq %d) and version %d of the spec owes its digest", key, markEventWords(mark.event), mark.seq, owedVersion)
 		}
 		if held := newestQueryVersion(t, database, spec); held.number != owedVersion {
 			t.Errorf("the drain revised the spec to version %d while its fill waits, want it at %d", held.number, owedVersion)
