@@ -1,0 +1,12 @@
+{"Package": "models:fixture", "Action": "start"}
+{"Package": "models:fixture", "Test": "mutex", "Action": "run"}
+{"Package": "models:fixture", "Test": "mutex", "Action": "output", "OutputType": "frame", "Output": "=== RUN   mutex\n"}
+{"Package": "models:fixture", "Test": "mutex", "Action": "output", "Output": "PASS fixture mutex simulate: no violation of mutex found [backend=quint 0.35.0 / rust-evaluator 0.8.0; bounds=samples=10000 steps=12 threads=1 main=fixture.qnt module=fixture; seed=0x51a7; completed=yes]\n"}
+{"Package": "models:fixture", "Test": "mutex", "Action": "output", "OutputType": "frame", "Output": "--- PASS: mutex (0.00s)\n"}
+{"Package": "models:fixture", "Test": "mutex", "Action": "pass", "Elapsed": 0}
+{"Package": "models:fixture", "Test": "bothEntered", "Action": "run"}
+{"Package": "models:fixture", "Test": "bothEntered", "Action": "output", "OutputType": "frame", "Output": "=== RUN   bothEntered\n"}
+{"Package": "models:fixture", "Test": "bothEntered", "Action": "output", "Output": "PASS fixture bothEntered simulate: observed bothEntered [backend=quint 0.35.0 / rust-evaluator 0.8.0; bounds=samples=10000 steps=12 threads=1 main=fixture.qnt module=fixture; seed=0x51a7; completed=yes]\n"}
+{"Package": "models:fixture", "Test": "bothEntered", "Action": "output", "OutputType": "frame", "Output": "--- PASS: bothEntered (0.00s)\n"}
+{"Package": "models:fixture", "Test": "bothEntered", "Action": "pass", "Elapsed": 0}
+{"Package": "models:fixture", "Action": "pass", "Elapsed": 0}

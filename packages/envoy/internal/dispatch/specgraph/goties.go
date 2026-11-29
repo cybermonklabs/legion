@@ -80,11 +80,7 @@ func ScriptTestReads(repoRoot string, environ []string) TestReads {
 // a file outside its package: the tie holds what the rows of ci_job_reads.py record, and a row for
 // the target names it.
 func GoTies(checks []Check, workdir string, env []string, reads TestReads) map[string]Tie {
-	type answer struct {
-		tie Tie
-		err error
-	}
-	asked := map[string]answer{}
+	asked := map[string]Tie{}
 	ties := map[string]Tie{}
 	for _, c := range checks {
 		if c.Procedure != ProcedureProgram {
@@ -107,19 +103,25 @@ func GoTies(checks []Check, workdir string, env []string, reads TestReads) map[s
 			ties[c.ID] = Tie{Why: fmt.Sprintf("the selector's path %q starts with \"-\", which go would read as a flag", path)}
 			continue
 		}
-		a, ok := asked[path]
+		tie, ok := asked[path]
 		if !ok {
-			var paths []string
-			if paths, a.err = reads(workdir, []string{path}, env); a.err == nil {
-				a.tie, a.err = NewTie(paths)
-			}
-			asked[path] = a
+			tie = goTestTie(workdir, path, env, reads)
+			asked[path] = tie
 		}
-		if a.err != nil {
-			ties[c.ID] = Tie{Why: a.err.Error()}
-			continue
-		}
-		ties[c.ID] = a.tie
+		ties[c.ID] = tie
 	}
 	return ties
+}
+
+// goTestTie is the read closure of one Go test package.
+func goTestTie(workdir, pkg string, env []string, reads TestReads) Tie {
+	paths, err := reads(workdir, []string{pkg}, env)
+	if err != nil {
+		return Tie{Why: err.Error()}
+	}
+	tie, err := NewTie(paths)
+	if err != nil {
+		return Tie{Why: err.Error()}
+	}
+	return tie
 }

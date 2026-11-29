@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -67,8 +68,9 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	j.sayProblems(stderr)
+	missingModelProperties := refuseMissingModelProperties(stderr, j)
 	switch {
-	case len(j.problems) > 0:
+	case len(j.problems) > 0 || missingModelProperties:
 		say(stdout, "%s: %s; the tree is refused", dir, j.counts())
 		return 1
 	case j.files == 0:
@@ -77,6 +79,48 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 		say(stdout, "%s: %s; the tree is valid", dir, j.counts())
 	}
 	return 0
+}
+
+// refuseMissingModelProperties checks the selectors against the caller's checkout, not the
+// spec-check binary's checkout. A tree with no well-formed models selector needs no manifest.
+func refuseMissingModelProperties(stderr io.Writer, j judged) bool {
+	var code *specgraph.ModelCode
+	refused := false
+	for _, c := range j.tree.Checks {
+		if c.Test == nil || c.Test.Runner != "models" {
+			continue
+		}
+		if _, _, err := specgraph.ParseModelSelector(c.Test.Selector); err != nil {
+			continue // Judge already named the malformed selector.
+		}
+		where := filepath.Join(j.dir, c.Pos.File)
+		if code == nil {
+			root, err := (specgraph.GitHistory{Dir: j.dir}).Top()
+			if err != nil {
+				// An exported tree has no Git work tree. In the standard layout,
+				// the repository root is two directories above the spec files.
+				parent := filepath.Dir(j.dir)
+				if filepath.Base(j.dir) != "spec" || filepath.Base(parent) != ".dispatch" {
+					say(stderr, "%s:%d: %s: cannot locate a repository for models selector %q: %s",
+						where, c.Pos.Line, c.ID, c.Test.Selector, err)
+					return true
+				}
+				root = filepath.Dir(parent)
+			}
+			code = &specgraph.ModelCode{Dir: root}
+		}
+		n, err := code.Find(*c.Test)
+		switch {
+		case err != nil:
+			say(stderr, "%s:%d: %s: cannot look up models selector %q: %s", where, c.Pos.Line, c.ID, c.Test.Selector, err)
+			refused = true
+		case n == 0:
+			say(stderr, "%s:%d: %s: models selector %q names no property in tests/models/manifest.json",
+				where, c.Pos.Line, c.ID, c.Test.Selector)
+			refused = true
+		}
+	}
+	return refused
 }
 
 // readRetired reads the ids of a --retired file: one id a line, white space around it trimmed,
