@@ -32,23 +32,25 @@ const (
 
 // wholeBlockContent is what the typed block of each test below holds between its opening line
 // and its closing one: a paragraph with a link and a dispatch:// reference, and a second
-// paragraph long enough to carry tail past the block's stored excerpt. blockWords drops the
-// link's text and the reference from the first and joins the second onto it, which is the
-// `text` each read has always answered; the tree is the two paragraphs as they stand.
+// paragraph long enough to carry tail past the block's stored excerpt. blockWords keeps the
+// link's text, drops its target, keeps the reference as written and joins the second paragraph
+// onto the first, which is the `text` each read answers; the tree is the two paragraphs as they
+// stand.
 func wholeBlockContent(issueKey, tail string) string {
 	return "Read [the deploy guide](https://example.com/guide) and dispatch://" + issueKey + "/spec#b-r2 first.\n\n" +
 		strings.Repeat("Then **ship** it. ", 30) + tail
 }
 
-// wordsOfWholeBlock is blockWords of wholeBlockContent ending on tail: the link's text without
-// its target (R10 of dispatch://INFRA-4071/spec), and no reference.
-func wordsOfWholeBlock(tail string) string {
-	return "Read the deploy guide and first. " + strings.Repeat("Then ship it. ", 30) + tail
+// wordsOfWholeBlock is blockWords of wholeBlockContent of issueKey ending on tail: the link's
+// text without its target (R10 of dispatch://INFRA-4071/spec), and the reference as written
+// (dispatch://INFRA-6647).
+func wordsOfWholeBlock(issueKey, tail string) string {
+	return "Read the deploy guide and dispatch://" + issueKey + "/spec#b-r2 first. " + strings.Repeat("Then ship it. ", 30) + tail
 }
 
 // requireWholeBlockTree fails unless tree is the display tree of wholeBlockContent ending on
 // tail - the tree a reader of that markdown standing alone is shown - and holds the link's text,
-// the link's address and the dispatch:// reference, which are what the read's `text` leaves out,
+// the link's address, which the read's `text` leaves out, the dispatch:// reference,
 // and tail, which the block's stored excerpt leaves out. No word of a typed block's opening line
 // is in it: the tree is of what the block says, not of its directive.
 func requireWholeBlockTree(t *testing.T, what string, tree json.RawMessage, issueKey, tail string) {
@@ -159,8 +161,8 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	}
 
 	coverage := decodeBody[model.IssueCoverage](t, treesRequest(t, handler, target, true))
-	if got := requirementOf(t, coverage, "r1").Text; got != wordsOfWholeBlock(wholeBlockTail) {
-		t.Errorf("r1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(wholeBlockTail))
+	if got := requirementOf(t, coverage, "r1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
+		t.Errorf("r1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(issue.Key, wholeBlockTail))
 	}
 	requireFootnotedTree(t, "r6's text_tree", treeAt(t, handler, target, "requirements.5.text_tree"),
 		&footnotedReference{label: "1", follows: "Read the note"}, "Read the note", " first.")
@@ -886,8 +888,8 @@ func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 		issue.Key, wholeBlockTail)
 
 	read := decodeBody[issueResults](t, treesRequest(t, handler, target, true))
-	if got := checkOf(t, read, "k1").Text; got != wordsOfWholeBlock(wholeBlockTail) {
-		t.Errorf("k1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(wholeBlockTail))
+	if got := checkOf(t, read, "k1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
+		t.Errorf("k1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(issue.Key, wholeBlockTail))
 	}
 }
 
