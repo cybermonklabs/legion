@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,15 +29,26 @@ import (
 // often a `legion gh` call writes its line while it runs (ghCallReportEvery), as a Go duration.
 const testGhCallReportEveryEnv = "LEGION_TEST_GH_CALL_REPORT_EVERY"
 
+// testGhShimPIDEnv names, to this package's test binary run as `legion` (TestMain), the pid of the
+// one stand-in shim its `legion gh` may write its line on (ghIsShim).
+const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
+
 // ghShimScript is a stand-in for a role's `legion worker-shim`, run as `sh worker-shim <args>` in
-// its own directory so that its argv[1] is `worker-shim`, as the shim's is: it runs `legion gh
-// <args>` with that command's standard output and standard error in files of the test's, as an
-// agent's tool call reads its own pipes, and keeps its own standard error, the container's log, a
-// pipe the test reads. The command runs in a subshell that execs it, since dash applies a simple
-// command's redirections in the shell itself before it forks, and the shim's own standard error
-// would then be the file; the shell waits for the subshell, so the shim stays the command's parent.
+// its own directory so that its argv[1] is `worker-shim`, as the shim's is: it names itself to the
+// command (testGhShimPIDEnv) unless LEGION_TEST_SHIM_UNNAMED is set, and runs `legion gh <args>`
+// with that command's standard output and standard error in files of the test's (both in the
+// output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), as an agent's tool call reads
+// its own pipes, and keeps its own standard error, the container's log, a pipe the test reads. The
+// command runs in a subshell that execs it, since dash applies a simple command's redirections in
+// the shell itself before it forks, and the shim's own standard error would then be the file; the
+// shell waits for the subshell, so the shim stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
-(exec "$LEGION_TEST_SHIM_LEGION" gh "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR")
+[ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
+if [ -n "$LEGION_TEST_SHIM_MERGE" ]; then
+  (exec "$LEGION_TEST_SHIM_LEGION" gh "$@" >"$LEGION_TEST_SHIM_OUT" 2>&1)
+else
+  (exec "$LEGION_TEST_SHIM_LEGION" gh "$@" >"$LEGION_TEST_SHIM_OUT" 2>"$LEGION_TEST_SHIM_ERR")
+fi
 status=$?
 exit $status
 `
@@ -277,8 +289,8 @@ func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 
 // A call that runs a while writes its line while it runs, at most ghCallReportEvery apart (set short
 // here), each with the requests made since the line before: the line written while gh waits counts
-// the requests made before the wait, the last counts the one after it, and the lines' sum is every
-// request once.
+// the requests made before the wait, the lines after it count the one after it, whichever of them
+// was written when it was made, and the lines' sum is every request once.
 func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	t.Parallel()
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
@@ -320,8 +332,13 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	if want := map[string]int{"rest": 2, "graphql": 2, "cached": 1}; !maps.Equal(sum, want) {
 		t.Errorf("the lines count %v in sum, want each request once, %v: %v", sum, want, lines)
 	}
-	if number(last, "rest") != 1 {
-		t.Errorf("the last line counts %d REST requests, want the one made after the wait: %v", number(last, "rest"), last)
+	waiting := slices.IndexFunc(lines, func(line map[string]any) bool { return line["final"] == false && number(line, "rest") == 1 })
+	after := 0
+	for _, line := range lines[waiting+1:] {
+		after += max(0, number(line, "rest"))
+	}
+	if waiting < 0 || after != 1 {
+		t.Errorf("the lines after the one written while gh waited (at %d) count %d REST requests, want the one made after the wait: %v", waiting, after, lines)
 	}
 }
 
@@ -459,10 +476,10 @@ func TestNoContainersLogIsAShimsTerminal(t *testing.T) {
 }
 
 // Through the real gh, against the capture proxy standing in for GitHub, a `legion gh` call's line
-// counts the requests the proxy received from gh, and the guard's own read beside them, and the
-// caller's standard error is what the same gh writes run directly with no GH_DEBUG: gh's own debug
-// framing is what the filter reads, not a stand-in's copy of it. gh's on-disk cache answers a
-// second `gh api --cache` of one path with no request, and that one is counted as cached.
+// counts the requests gh logged, and the guard's own read beside them, and the caller's standard
+// error is what the same gh writes run directly with no GH_DEBUG: gh's own debug framing is what
+// the filter reads, not a stand-in's copy of it. gh's on-disk cache answers a second `gh api
+// --cache` of one path with no request, which gh logs as a request all the same.
 func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Parallel()
 	candidates, named := realGHCandidates()
@@ -528,7 +545,11 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	wantStderr, _ := direct(gh, "api", "repos/acme/widgets/pulls/9")
 	proxy.take()
 
-	type want struct{ rest, cached, guardREST int }
+	// network is how many of gh's logged requests reached the proxy: the second cacheable read is
+	// answered from gh's on-disk cache, which gh logs as a request all the same. Whether the line
+	// counts it as cached rests on the time gh's cache took, which a loaded machine sets; the
+	// filter's own test holds that rule to fixed times.
+	type want struct{ rest, network, guardREST int }
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -536,9 +557,9 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		stderr string
 		want   want
 	}{
-		{name: "a read GitHub refuses", args: []string{"api", "repos/acme/widgets/pulls/9"}, stderr: wantStderr, want: want{rest: 1, guardREST: 1}},
-		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, guardREST: 1}},
-		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, cached: 1, guardREST: 1}},
+		{name: "a read GitHub refuses", args: []string{"api", "repos/acme/widgets/pulls/9"}, stderr: wantStderr, want: want{rest: 1, network: 1, guardREST: 1}},
+		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1, guardREST: 1}},
+		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 0, guardREST: 1}},
 	} {
 		if tc.answer {
 			proxy.answer("GET /repos/acme/widgets/issues/1", `{"number":1,"title":"a title"}`)
@@ -555,12 +576,122 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 			t.Fatalf("%s: the container's log holds %d lines of the call, want 1: %q", tc.name, len(lines), run.log.String())
 		}
 		line := lines[0]
-		got := want{rest: number(line, "rest"), cached: number(line, "cached"), guardREST: max(0, number(line, "guard_rest"))}
+		guardREST := max(0, number(line, "guard_rest"))
+		got := want{rest: number(line, "rest"), network: len(sent) - guardREST, guardREST: guardREST}
 		if got != tc.want || number(line, "graphql") != 0 || number(line, "other_hosts") != 0 {
-			t.Errorf("%s: the line counts %+v, GraphQL %d, other hosts %d; want %+v and none: %v", tc.name, got, number(line, "graphql"), number(line, "other_hosts"), tc.want, line)
+			t.Errorf("%s: the line counts REST %d and the guard's %d, GraphQL %d, other hosts %d, and the proxy received %d of gh's; want %+v and none: %v %+v",
+				tc.name, got.rest, got.guardREST, number(line, "graphql"), number(line, "other_hosts"), got.network, tc.want, line, sent)
 		}
-		if received := got.rest - got.cached + got.guardREST; received != len(sent) {
-			t.Errorf("%s: the line counts %d requests that reached GitHub, and the proxy received %d: %+v", tc.name, received, len(sent), sent)
+		if cached := number(line, "cached"); cached < 0 || cached > got.rest {
+			t.Errorf("%s: the line counts %d cached of %d REST requests", tc.name, cached, got.rest)
 		}
+		t.Logf("%s: cached %d", tc.name, number(line, "cached"))
+	}
+}
+
+// A `legion gh` under a `worker-shim` writes its line there only where the shim is the role's:
+// in the legion binary one above a role's process (ghRoleShim), and in this package's tests only
+// the stand-in the test names, so a test run in a role's pod writes nothing on that pod's log. A
+// stand-in the test does not name takes no line.
+func TestALegionGhCallWritesOnlyOnTheShimItIsGiven(t *testing.T) {
+	t.Parallel()
+	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) || ghRoleShim(map[string]string{}, 2) {
+		t.Errorf("ghRoleShim takes a shim above a role's process %v and above another %v; want the first alone",
+			ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2), ghRoleShim(map[string]string{}, 2))
+	}
+	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env["LEGION_TEST_SHIM_UNNAMED"] = "1"
+	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	run := wait()
+	if run.code != 7 || run.stderr != ghOwnStderrOf {
+		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 7 and %q", run.code, run.stderr, ghOwnStderrOf)
+	}
+	if log := run.log.String(); log != "" {
+		t.Errorf("a shim the test did not name took %q", log)
+	}
+}
+
+// A caller whose standard output and standard error are one file, as under `2>&1`, reads gh's two
+// streams in the order gh wrote them: gh is handed no GH_DEBUG and writes both itself, and the
+// call's line says its count is missing and why.
+func TestALegionGhCallWhoseTwoStreamsAreOneFileIsNotCounted(t *testing.T) {
+	t.Parallel()
+	env, seen := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env["LEGION_TEST_SHIM_MERGE"] = "1"
+	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	run := wait()
+	if run.code != 7 || run.stdout != ghOwnStderrOf {
+		t.Fatalf("legion gh 2>&1 = exit %d, output %q; want gh's exit 7 and %q", run.code, run.stdout, ghOwnStderrOf)
+	}
+	if got := strings.TrimSpace(readRecord(t, seen)); got != "unset" {
+		t.Errorf("gh was handed GH_DEBUG=%q under 2>&1, want none", got)
+	}
+	lines := run.lines(t)
+	if len(lines) != 1 {
+		t.Fatalf("the container's log holds %d lines of the call, want 1: %q", len(lines), run.log.String())
+	}
+	if line := lines[0]; line["counted"] != false || !strings.Contains(line["uncounted"].(string), "one file") || line["rest"] != nil {
+		t.Errorf("the line of a call under 2>&1 is %v, want counted false, why naming the one file, and no count", line)
+	}
+}
+
+// `legion gh auth git-credential` writes a line only where it reads a fork from GitHub, for a
+// fork whose owner the bundle holds no directory for: one REST read of the fork with
+// GH_CONFIG_DIR's token. A repository the bundle serves is answered from its files, with no read
+// and no line.
+func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
+	t.Parallel()
+	root, acme := gitCredentialBundle(t)
+	github := newFakeGitHub(t, "ghs_acme_write", printsAnswer(forkReadFixture(t, "fork-of-a-served-repository.http"), 0))
+	env := map[string]string{
+		"LEGION_GH_PATH": filepath.Join(t.TempDir(), "gh"), "GH_CONFIG_DIR": acme, "LEGION_GH_OWNERS_DIR": root,
+		testCurlEnv: github.program, "LEGION_ROLE": "implementer", "LEGION_ISSUE": "ACME-9",
+	}
+	for _, tc := range []struct {
+		name, path string
+		lines      int
+	}{
+		{name: "a fork", path: "outside-author/sample-project.git", lines: 1},
+		{name: "a served repository", path: "acme/widgets.git", lines: 0},
+	} {
+		_, wait := ghShim(t, t.TempDir(), "", env, forkRequest(tc.path), "auth", "git-credential", "get")
+		run := wait()
+		if run.code != 0 || run.stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
+			t.Fatalf("%s: legion gh auth git-credential get = exit %d, stdout %q, stderr %q; want acme's token", tc.name, run.code, run.stdout, run.stderr)
+		}
+		lines := run.lines(t)
+		if len(lines) != tc.lines {
+			t.Fatalf("%s: the container's log holds %d lines, want %d: %q", tc.name, len(lines), tc.lines, run.log.String())
+		}
+		for _, line := range lines {
+			paths, _ := line["rest_paths"].(map[string]any)
+			if line["command"] != "auth git-credential" || line["repository"] != "outside-author/sample-project" || line["owner"] != "acme" ||
+				number(line, "rest") != 1 || !maps.Equal(paths, map[string]any{"repo": float64(1)}) || number(line, "status") != 0 {
+				t.Errorf("%s: the fork read's line is %v, want `auth git-credential` with one REST read of the fork by acme's token, status 0", tc.name, line)
+			}
+		}
+	}
+	if runs := github.runs(t); len(runs) != 1 {
+		t.Errorf("the fake GitHub ran %d times, want the fork's one read", len(runs))
+	}
+}
+
+// A guard's visibility read that ran past ghCallReportEvery wrote a line of its own with what it
+// had made by then; its hand-over to the call that ran the guard carries only what that line did
+// not, so the sum of the two counts each request once.
+func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "guard-reads")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := &ghCallRecord{env: map[string]string{ghGuardCountsVar: path}, visibilityRead: true}
+	read.gh = ghRequests{rest: map[string]int{"repo": 2}, graphql: 1}
+	read.sentGh = ghRequests{rest: map[string]int{"repo": 1}, graphql: 1}
+	if !read.handGuardCounts() {
+		t.Fatal("the hand-over was not taken")
+	}
+	if got, want := strings.TrimSpace(readRecord(t, path)), `{"rest":1,"graphql":0,"other_hosts":0,"cached":0}`; got != want {
+		t.Errorf("the read handed over %s, want what its own line did not carry, %s", got, want)
 	}
 }

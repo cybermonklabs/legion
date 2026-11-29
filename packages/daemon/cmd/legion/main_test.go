@@ -138,6 +138,10 @@ func TestMain(m *testing.M) {
 			}
 			ghCallReportEvery = d
 		}
+		// The one shim a test's `legion gh` writes its line on: the stand-in whose pid the test
+		// names (ghShimScript), and never a shim above the test itself, such as a role's in the
+		// pod a test runs in. The legion binary's is ghRoleShim.
+		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
 	// A test server's Close leaves alone the connections of every request this process sends on

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -50,8 +52,14 @@ import (
 // The count is made where the caller's standard error is no terminal. A terminal is gh's to read
 // there: its spinner and its colour need one, and a pipe in its place would change what the
 // caller sees. `gh attestation` under a terminal standard output prints more under GH_DEBUG
-// (pkg/cmd/attestation/io/handler.go:56-69), so it is not counted there either. Such a call's line
-// says why its count is missing (uncounted).
+// (pkg/cmd/attestation/io/handler.go:56-69), so it is not counted there either. Nor is a call
+// whose standard output and standard error are one file, as under `2>&1`: gh writes its output
+// there itself and its standard error through this process, so a pipe would let the two reach
+// that file out of the order gh wrote them in. The leak guard's own visibility reads are such
+// calls, since the guard reads gh's two streams through one pipe, and they are counted: gh is
+// handed one pipe for both, which keeps its order whole, and their output is the response's
+// headers and one word, which no debug line rule takes for one of its own. Every other such
+// call's line says why its count is missing (uncounted).
 const ghDebugValue = "1"
 
 // ghCachedBelow is the time under which a request gh logged was answered by gh's own cache: the
@@ -77,7 +85,9 @@ const ghStderrDrain = 2 * time.Second
 const ghLogWriteBound = 2 * time.Second
 
 // ghLineMax is the most a line may be: a write of up to PIPE_BUF bytes to a pipe is never cut
-// between two writers, so no line of the container's log is glued into another.
+// between two writers, so no other writer's bytes land inside the line. A line another writer to
+// the same log left unfinished is still finished by this one, which the launcher's prefix then
+// reads as one line.
 const ghLineMax = 4096
 
 var (
@@ -197,8 +207,10 @@ type ghDebugFilter struct {
 	// first of them, up to ghBegunMax, so a line gh wrote in pieces is read whole where it ends.
 	midLine bool
 	begun   []byte
-	// errorLine is a `* …` line read while a request was open: the error line of a failed round
-	// trip where the line after it is a `took` line, and gh's own otherwise.
+	// errorLine is a `* …` line read at a line's start while a request was open: the error line
+	// of a failed round trip where a `took` line comes before any line of gh's own, and gh's own
+	// otherwise. Request lines of other requests in flight may come between the two: httpretty
+	// writes the lines of concurrent requests one by one.
 	errorLine []byte
 	// dnsHost is the host the last line named as `error connecting to`, whose `lookup` line
 	// GH_DEBUG adds next.
@@ -252,18 +264,16 @@ func (f *ghDebugFilter) finish() {
 }
 
 // partialHold is how many bytes at the end of a partial line could start a debug line, which the
-// filter holds until the line ends.
+// filter holds until the line ends. A start longer than ghHoldMax is no debug line's, and is
+// passed on.
 func (f *ghDebugFilter) partialHold(buf []byte) int {
-	if len(buf) > ghHoldMax {
-		return 0
-	}
-	if !f.midLine {
+	if !f.midLine && len(buf) <= ghHoldMax {
 		if (f.open > 0 && startsOrPrefixes(buf, "* ")) || startsOrPrefixes(buf, "[git") ||
 			(f.dnsHost != "" && startsOrPrefixes(buf, "lookup ")) {
 			return len(buf)
 		}
 	}
-	if at := bytes.Index(buf, []byte(ghDebugRequestPrefix)); at >= 0 {
+	if at := bytes.Index(buf, []byte(ghDebugRequestPrefix)); at >= 0 && len(buf)-at <= ghHoldMax {
 		return len(buf) - at
 	}
 	for n := min(len(ghDebugRequestPrefix)-1, len(buf)); n > 0; n-- {
@@ -285,16 +295,21 @@ func startsOrPrefixes(buf []byte, word string) bool {
 // line reads one line, which ends in its newline.
 func (f *ghDebugFilter) line(seg []byte) {
 	if f.errorLine != nil {
-		if f.requestLine(seg, true) {
-			// The error line, then its request's `took` line: both are gh's debug output.
-			f.errorLine = nil
-			return
+		if bytes.HasPrefix(seg, []byte(ghDebugRequestPrefix)) {
+			if debug, took := f.requestLine(seg, true); debug {
+				// A `took` line closes the held error line as a failed round trip's; another
+				// request's line leaves it held.
+				if took {
+					f.errorLine = nil
+				}
+				return
+			}
 		}
 		f.flushErrorLine()
 	}
 	host := f.dnsHost
 	f.dnsHost = ""
-	if f.requestLine(seg, false) {
+	if debug, _ := f.requestLine(seg, false); debug {
 		return
 	}
 	if !f.midLine {
@@ -309,7 +324,10 @@ func (f *ghDebugFilter) line(seg []byte) {
 		}
 	}
 	f.pass(seg)
-	whole := append(f.begun, seg...)
+	whole := seg
+	if f.midLine {
+		whole = append(f.begun, seg...)
+	}
 	f.midLine, f.begun = false, f.begun[:0]
 	if m := ghDNSError.FindSubmatch(whole); m != nil {
 		f.dnsHost = string(m[1])
@@ -317,41 +335,42 @@ func (f *ghDebugFilter) line(seg []byte) {
 }
 
 // requestLine reads seg as one of httpretty's three request lines at its end, counting it and
-// passing on the bytes before it, and says whether it was one. tookOnly reads it as a `took` line
-// alone.
-func (f *ghDebugFilter) requestLine(seg []byte, tookOnly bool) bool {
+// passing on the bytes before it, and says whether it was one and whether it was a `took` line.
+// failed says a held error line is open, so a `took` line closes a round trip that failed, which
+// no cache answered whatever its time.
+func (f *ghDebugFilter) requestLine(seg []byte, failed bool) (debug, took bool) {
 	at := bytes.Index(seg, []byte(ghDebugRequestPrefix))
-	if at < 0 || (tookOnly && at > 0) {
-		return false
+	if at < 0 {
+		return false, false
 	}
 	end := func(loc []int) bool { return loc != nil && loc[1] == len(seg) }
 	switch {
-	case !tookOnly && end(ghDebugAt.FindIndex(seg)):
+	case end(ghDebugAt.FindIndex(seg)):
 		at = ghDebugAt.FindIndex(seg)[0]
-	case !tookOnly && end(ghDebugTo.FindIndex(seg)):
+	case end(ghDebugTo.FindIndex(seg)):
 		m := ghDebugTo.FindSubmatchIndex(seg)
 		at = m[0]
 		f.open++
 		f.record.countRequest(string(seg[m[2]:m[3]]))
 	case end(ghDebugTook.FindIndex(seg)):
 		m := ghDebugTook.FindSubmatchIndex(seg)
-		took, err := time.ParseDuration(string(seg[m[2]:m[3]]))
-		if err != nil || (tookOnly && m[0] != 0) {
-			return false
+		d, err := time.ParseDuration(string(seg[m[2]:m[3]]))
+		if err != nil {
+			return false, false
 		}
-		at = m[0]
+		at, took = m[0], true
 		f.open = max(0, f.open-1)
-		if took < ghCachedBelow {
+		if d < ghCachedBelow && !failed {
 			f.record.countCached()
 		}
 	default:
-		return false
+		return false, false
 	}
 	if at > 0 {
 		f.pass(seg[:at])
 		f.begin(seg[:at])
 	}
-	return true
+	return true, took
 }
 
 func (f *ghDebugFilter) flushErrorLine() {
@@ -509,16 +528,35 @@ func (c *ghCallRecord) countCached() {
 	c.gh.cached++
 }
 
-// countable says whether gh's requests can be counted for a call of command, and why not where
-// they cannot (ghDebugValue's doc).
-func ghCountable(command []string) (bool, string) {
+// ghCountable says whether gh's requests can be counted for a call of command, whether gh's
+// standard output goes through the filter with its standard error (merged: the guard's own
+// visibility read, whose two streams are one pipe), and why not where they cannot be counted
+// (ghDebugValue's doc).
+func ghCountable(command []string, visibilityRead bool) (counted, merged bool, why string) {
 	if term.IsTerminal(int(os.Stderr.Fd())) {
-		return false, "standard error is a terminal, which gh reads its spinner and colour from"
+		return false, false, "standard error is a terminal, which gh reads its spinner and colour from"
 	}
 	if len(command) > 0 && command[0] == "attestation" && term.IsTerminal(int(os.Stdout.Fd())) {
-		return false, "gh attestation under a terminal prints more under GH_DEBUG"
+		return false, false, "gh attestation under a terminal prints more under GH_DEBUG"
 	}
-	return true, ""
+	// A device that is no terminal, /dev/null under `>/dev/null 2>&1`, keeps no order to change.
+	out, errOut := ghStatOf(os.Stdout), ghStatOf(os.Stderr)
+	if out != nil && errOut != nil && os.SameFile(out, errOut) && out.Mode()&os.ModeCharDevice == 0 {
+		if visibilityRead {
+			return true, true, ""
+		}
+		return false, false, "standard output and standard error are one file, which gh's two streams must reach in the order gh wrote them"
+	}
+	return true, false, ""
+}
+
+// ghStatOf is file's own fstat, nil where it has none.
+func ghStatOf(file *os.File) os.FileInfo {
+	info, err := file.Stat()
+	if err != nil {
+		return nil
+	}
+	return info
 }
 
 // openGuardFile makes the file the guard's visibility reads hand their counts to, under the role's
@@ -571,7 +609,8 @@ func (c *ghCallRecord) readGuardFile() {
 
 // handGuardCounts is a visibility read's hand-over of its counts to the call that ran the guard,
 // and whether the file ghGuardCountsVar names took them: a regular file of this user's alone,
-// which is no link.
+// which is no link. It hands over what no line of its own carried: a read that ran past
+// ghCallReportEvery wrote a line of its own with what it had made by then.
 func (c *ghCallRecord) handGuardCounts() bool {
 	path := c.env[ghGuardCountsVar]
 	if path == "" || c.uncounted != "" {
@@ -586,8 +625,9 @@ func (c *ghCallRecord) handGuardCounts() bool {
 		return false
 	}
 	c.mu.Lock()
-	line, err := json.Marshal(ghGuardCounts{REST: c.gh.restTotal(), GraphQL: c.gh.graphql, Other: c.gh.other, Cached: c.gh.cached})
+	left := c.gh.minus(c.sentGh)
 	c.mu.Unlock()
+	line, err := json.Marshal(ghGuardCounts{REST: left.restTotal(), GraphQL: left.graphql, Other: left.other, Cached: left.cached})
 	if err != nil {
 		return false
 	}
@@ -621,7 +661,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 	gh, guard := c.gh.clone(), c.guardReads.clone()
 	line := ghCallLine{
 		Msg: "legion_gh_calls", Time: time.Now().UTC().Format(time.RFC3339Nano), Started: c.start.UTC().Format(time.RFC3339Nano),
-		PID: os.Getpid(), Final: final, AppSlug: c.appSlug,
+		PID: os.Getpid(), Final: final, AppSlug: ghLineValue(c.appSlug),
 		Role: ghLineValue(c.env["LEGION_ROLE"]), Issue: ghLineValue(c.env["LEGION_ISSUE"]),
 		Owner: ghLineValue(c.owner), Repository: ghLineValue(c.repository), Command: ghLineValue(c.command),
 		VisibilityRead: c.visibilityRead, Counted: c.uncounted == "", Uncounted: c.uncounted,
@@ -672,7 +712,7 @@ func ghLineValue(value string) string {
 func (c *ghCallRecord) writeLine(data []byte) bool {
 	if !c.sinkRead {
 		c.sinkRead = true
-		c.sink = ghContainerLog()
+		c.sink = ghContainerLog(c.env)
 	}
 	if c.sink == nil {
 		return false
@@ -687,17 +727,30 @@ func (c *ghCallRecord) writeLine(data []byte) bool {
 // ghShimSearch bounds the walk up the process tree to the role's shim.
 const ghShimSearch = 64
 
+// ghIsShim says whether the process at pid, an ancestor of this one whose argv[1] is
+// `worker-shim`, is the role's shim whose standard error is the container's log, for a call
+// under env (ghRoleShim). This package's tests replace it (TestMain), so that a `legion gh` their
+// copy of the binary runs takes only a stand-in shim the test names, and a test run inside a
+// role's pod never writes on that pod's log.
+var ghIsShim = ghRoleShim
+
+// ghRoleShim takes a `worker-shim` above a role's process, one whose environment names its role
+// (LEGION_ROLE, which a role's launch sets), as the role's shim, and none above any other.
+func ghRoleShim(env map[string]string, _ int) bool {
+	return env["LEGION_ROLE"] != ""
+}
+
 // ghContainerLog opens the container's log for a line: the standard error of the role's `legion
-// worker-shim`, the nearest process above this one whose argv[1] is `worker-shim`, where that is a
-// pipe. In a pod that pipe is the role's stream of the `roles` container's log, which the launcher
-// writes behind the role's prefix (internal/launcher's roleLog) and the cluster's log agent ships;
-// the agent's tool calls read pipes of their own, so no line reaches the agent. In a tmux pane the
-// shim's standard error is the pane's terminal, which is no pipe, so a pane writes no line. The
-// shim runs in the role's own user namespace as the role's user (internal/launcher's
-// roleinit_linux.go), so this process may open its descriptor (/proc/<pid>/fd/2); the pipe is
-// opened without blocking, so a write that the log does not take within ghLogWriteBound is given
-// up.
-func ghContainerLog() *os.File {
+// worker-shim`, the nearest process above this one whose argv[1] is `worker-shim` and that ghIsShim
+// takes, where that standard error is a pipe. In a pod that pipe is the role's stream of the
+// `roles` container's log, which the launcher writes behind the role's prefix (internal/launcher's
+// roleLog) and the cluster's log agent ships; the agent's tool calls read pipes of their own, so
+// no line reaches the agent. In a tmux pane the shim's standard error is the pane's terminal, which
+// is no pipe, so a pane writes no line. The shim runs in the role's own user namespace as the
+// role's user (internal/launcher's roleinit_linux.go), so this process may open its descriptor
+// (/proc/<pid>/fd/2); the pipe is opened without blocking, so a write that the log does not take
+// within ghLogWriteBound is given up.
+func ghContainerLog(env map[string]string) *os.File {
 	pid := os.Getppid()
 	for range ghShimSearch {
 		if pid <= 1 {
@@ -709,6 +762,9 @@ func ghContainerLog() *os.File {
 			return nil
 		}
 		if args := strings.Split(string(argv), "\x00"); len(args) > 1 && args[1] == "worker-shim" {
+			if !ghIsShim(env, pid) {
+				return nil
+			}
 			return ghOpenPipe(proc + "/fd/2")
 		}
 		if pid = ghParentOf(proc); pid < 0 {
@@ -840,7 +896,9 @@ func (s *ghStderrCopy) started() {
 }
 
 // wait waits for gh's standard error to end, for at most ghStderrDrain once gh has exited: a
-// process gh left running may hold the pipe, and its later bytes are then the reader's alone.
+// process gh left running may hold the pipe. Past that bound this process goes on to its end, and
+// what that process writes later, and what the filter still held, reaches no one: its writes then
+// fail as writes to a pipe nobody reads, where before they reached the caller.
 func (s *ghStderrCopy) wait() {
 	if s == nil {
 		return
@@ -852,5 +910,18 @@ func (s *ghStderrCopy) wait() {
 		_ = s.read.Close()
 		_ = s.out.Close()
 	case <-timer.C:
+	}
+}
+
+// ghForkReadKey is the context key under which runGh hands `auth git-credential` the note of its
+// fork read (ghNoteForkRead).
+type ghForkReadKey struct{}
+
+// ghNoteForkRead tells the call's record, where ctx carries one, that the credential helper is
+// about to read repo from GitHub (readForkUpstream): one REST request with the role's token, which
+// the call's line counts. `legion git-credential` carries none, and writes no line.
+func ghNoteForkRead(ctx context.Context, repo ghrepo.Repository) {
+	if note, ok := ctx.Value(ghForkReadKey{}).(func(ghrepo.Repository)); ok {
+		note(repo)
 	}
 }

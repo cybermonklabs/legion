@@ -1,7 +1,8 @@
 kind: Added
 body: |-
     `legion gh` in a pod writes one JSON line for each call on the `roles` container's log, `"msg":"legion_gh_calls"`, and none of it to the caller: the role, the issue, the role's App, the owner whose token ran the call, the repository, gh's command path, the REST requests gh made (by path after the repository), its GraphQL requests, its requests to other hosts, the ones gh's own cache answered, how much of the leak guard ran and the requests of the guard's own visibility reads, the call's time and its exit status.
-    gh runs with `GH_DEBUG=1`, and `legion gh` takes exactly the lines that adds out of gh's standard error and passes every other byte on unchanged; a call whose caller's standard error is a terminal is not counted, and its line says so.
+    gh runs with `GH_DEBUG=1`, and `legion gh` takes exactly the lines that adds out of gh's standard error and passes every other byte on unchanged; a call whose caller's standard error is a terminal, or whose standard output and standard error are one file (`2>&1`), is not counted, and its line says so.
+    `legion gh auth git-credential` writes a line only where it reads a fork from GitHub.
     A call that runs longer writes a line every 50 seconds while it runs, each counting what the call made since its previous line, so a sum over any span counts each request once.
     The lines let an operator sum a role pod's GitHub API use by role and command, which no record counted before.
 time: 2026-11-29T21:42:25Z

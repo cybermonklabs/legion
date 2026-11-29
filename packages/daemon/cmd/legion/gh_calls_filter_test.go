@@ -121,3 +121,38 @@ func TestGhRESTKeyNamesThePathAfterTheRepository(t *testing.T) {
 		}
 	}
 }
+
+// A failed round trip's error line is held through the request lines of other requests in flight,
+// which httpretty writes between it and its `took` line, and is taken out with that `took` line;
+// the failed request is no cache answer whatever its time, and a request in flight beside it that
+// took under a millisecond still is. gh's own line between them is passed on in its place.
+func TestGhDebugFilterHoldsAnErrorLineThroughAnotherRequestsLines(t *testing.T) {
+	t.Parallel()
+	at := "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0.108311120\n"
+	stream := strings.Join([]string{
+		at, "* Request to https://api.github.com/repos/acme/widgets/issues/2\n",
+		at, "* Request to https://api.github.com/graphql\n",
+		"* \x1b[31mdial tcp 140.82.112.6:443: connect: connection refused\x1b[0m\n",
+		at, "* Request to https://api.github.com/repos/acme/widgets/labels\n",
+		"* Request took 400µs\n",
+		"gh: a line of its own\n",
+		"* Request took 300ms\n",
+		"* Request took 200µs\n",
+	}, "")
+	for _, size := range []int{1, 5, len(stream)} {
+		var out bytes.Buffer
+		record := &ghCallRecord{}
+		filter := &ghDebugFilter{out: &out, record: record}
+		for chunk := range slicesOf(stream, size) {
+			filter.feed([]byte(chunk))
+		}
+		filter.finish()
+		if out.String() != "gh: a line of its own\n" {
+			t.Errorf("reads of %d bytes: the caller read %q, want gh's own line alone", size, out.String())
+		}
+		got := record.gh
+		if want := map[string]int{"issues/*": 1, "labels": 1}; !maps.Equal(got.rest, want) || got.graphql != 1 || got.cached != 1 {
+			t.Errorf("reads of %d bytes: counted REST %v, GraphQL %d, cached %d; want REST %v, GraphQL 1, and the one cached request that did not fail", size, got.rest, got.graphql, got.cached, want)
+		}
+	}
+}

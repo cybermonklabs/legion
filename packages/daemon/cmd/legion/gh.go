@@ -154,10 +154,19 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 	}
 	if len(args) >= 2 && args[0] == "auth" && args[1] == "git-credential" {
-		// git's credential protocol makes no request of GitHub, and runs at every fetch and push
-		// of gh's git: it writes no line on the container's log.
+		// git's credential protocol runs at every fetch and push of gh's git and makes no request
+		// of GitHub, but for a fork whose owner the bundle holds no directory for: the helper then
+		// reads the fork from GitHub once (forkUpstreamDir), and the call writes a line counting
+		// that read. Every other answer writes no line on the container's log.
 		commandPath = "auth git-credential"
 		call.set(func(c *ghCallRecord) { c.off = true })
+		ctx = context.WithValue(ctx, ghForkReadKey{}, func(repo ghrepo.Repository) {
+			call.set(func(c *ghCallRecord) {
+				c.off, c.command, c.repository, c.guard = false, commandPath, repo.String(), ghGuardNone
+				c.owner = ghCallOwner(env, env["GH_CONFIG_DIR"], "")
+				c.gh.addREST("repo", 1)
+			})
+		})
 		return runGitCredential(ctx, args[2:], stdout, stderr)
 	}
 	// Everything this command starts from here until gh runs under beforeGh, which a SIGHUP
@@ -437,13 +446,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	}
 	// gh logs each request it makes to its standard error under GH_DEBUG, which runGhChild reads
 	// out of that stream and counts (ghDebugFilter), where the caller's standard error is no
-	// terminal (ghCountable).
-	counts := call
-	if counted, uncounted := ghCountable(target.Command); !counted {
+	// terminal and is no file its standard output is too, but for the guard's own reads
+	// (ghCountable).
+	counted, merged, uncounted := ghCountable(target.Command, mode == ghVisibilityCall)
+	if !counted {
 		call.set(func(c *ghCallRecord) { c.uncounted = uncounted })
-		counts = nil
+		return runGhChild(ctx, gh, args, childEnv, buffered, stderr, nil, false)
 	}
-	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, counts)
+	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, call, merged)
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -648,8 +658,10 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 //
 // Where counts is not nil gh runs under GH_DEBUG, and its standard error is a pipe this process
 // reads through ghDebugFilter (ghStderrCopy), which counts gh's requests into counts and passes
-// every other byte on to this process's own standard error.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, counts *ghCallRecord) int {
+// every other byte on to this process's own standard error. Where merged is set too, standard
+// output and standard error are one file, and gh's standard output is that pipe as well, so the
+// two reach that file in the order gh wrote them.
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, counts *ghCallRecord, merged bool) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.Stdin = os.Stdin
@@ -704,6 +716,9 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		} else {
 			child.Env = append(slices.Clone(env), "GH_DEBUG="+ghDebugValue)
 			child.Stderr = copied.write
+			if merged {
+				child.Stdout = copied.write
+			}
 		}
 	}
 	if err := child.Start(); err != nil {
