@@ -236,8 +236,8 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 		Audience: texts.NewsToHolder}
 	if news.OpeningOwed {
 		if gate, said := gateAtSend(news); said {
-			rec.Gate, rec.GateStep, rec.GateDocument, rec.GateArtifact, rec.GateVersion, rec.Merge =
-				gate.Gate, gate.Step, gate.Document, gate.Artifact, gate.Version, gate.Merge
+			rec.Gate, rec.GateStep, rec.GateDocument, rec.GateArtifact, rec.GateVersion, rec.GateApproved, rec.Merge =
+				gate.Gate, gate.Step, gate.Document, gate.Artifact, gate.Version, gate.ApprovedVersion, gate.Merge
 		}
 	}
 	items := newsItems{news: news, rec: &rec}
@@ -318,12 +318,16 @@ func newsBases(news News, rec texts.DesignNewsRecord) []texts.BasisStep {
 // row whose approval Dispatch recorded last (record.EventMark.After), the later step in the tree's
 // order where the marks cannot tell. Each names its row's document as the send names it
 // (News.Documents): the old root's for a carried row, or the bare artifact reference where nothing
-// says whose it is. It says nothing (false) when no row holds an approval.
+// says whose it is. An opening names an approval of a version below the latest as the one Dispatch
+// reports current for the latest (texts.GateMovedRecord.ApprovedVersion, dispatch://INFRA-6065
+// R3). It reads the gate that holds work (record.GateOpen) rather than the standing told, so a
+// task sent while a version owes its digest says the gate is closed, as the merger's hold holds it
+// then. It says nothing (false) when no row holds an approval.
 func gateAtSend(news News) (texts.GateMovedRecord, bool) {
 	tree, steps, gates := news.Tree, news.Steps, news.Gates
 	if held, closed := classify.StandingGate(steps, gates); closed {
 		step := held.Step.OrSpec()
-		return gateMovedOn(tree, news.Documents[step], step, held.ArtifactID, held.LatestVersion, false), true
+		return gateMovedOn(tree, news.Documents[step], step, held.ArtifactID, held.LatestVersion, held.LatestVersion, false), true
 	}
 	var opened record.DesignGate
 	var openedStep record.DesignStep
@@ -339,7 +343,7 @@ func gateAtSend(news News) (texts.GateMovedRecord, bool) {
 	if openedStep == "" {
 		return texts.GateMovedRecord{}, false
 	}
-	return gateMovedOn(tree, news.Documents[openedStep], openedStep, opened.ArtifactID, *opened.ApprovedVersion, true), true
+	return gateMovedOn(tree, news.Documents[openedStep], openedStep, opened.ArtifactID, *opened.ApprovedVersion, opened.LatestVersion, true), true
 }
 
 // MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,

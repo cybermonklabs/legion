@@ -341,6 +341,7 @@ func TestADeclinedResolutionDecodesAsADecline(t *testing.T) {
 // every long field out, is still the act it is, with no words and more to follow. Words the
 // decoder cannot read are reported, and the act is kept with more to follow rather than lost.
 func TestAPersonsActCarriesItsWordsFromTheEvent(t *testing.T) {
+	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice"}
 	answeredAt := time.Date(2026, 10, 25, 11, 59, 30, 0, time.UTC)
 	writtenAt := time.Date(2026, 10, 25, 11, 58, 0, 0, time.UTC)

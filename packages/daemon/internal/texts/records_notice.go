@@ -343,12 +343,17 @@ type ReviewMark struct {
 // DesignApprovedRecord is the notice that a design-gate step opened (workflow's gateRegistered
 // and applyArtifact): the decision, where Dispatch recorded the approval (Review) and the artifact
 // id of the document approved (Artifact), by which the daemon asks again at the delivery whether
-// the approval is still the person's word (workflow.NoticeSuperseded). A step that an ancestor's
-// approval opened (workflow's tellOpened, which builds the notice with openedOnBasis,
-// dispatch://INFRA-3320 R1 and R2) names that approval in
-// the decision (the version of the ancestor's document a person approved, that person, and the
-// ancestor's document for the step as its reference), the ancestor, and the version of the root's
-// own document the step was registered at (UnapprovedVersion), which no person approved.
+// the approval is still the person's word (workflow.NoticeSuperseded). With a Dispatch that sends
+// a digest verdict, the gate opens on that verdict for the version it opened at whatever version
+// the person approved, so the decision's version is the version the person approved, which can be
+// below the version the gate opened at, and an opening that Dispatch's verdict gives with no new
+// approval names the approval the gate holds and no actor (dispatch://INFRA-6065 R3 and R5). A
+// step that an ancestor's approval opened (workflow's tellOpened, which builds the notice with
+// openedOnBasis, dispatch://INFRA-3320 R1 and R2) names that approval in
+// the decision (the version of the ancestor's document that person's approval stands for, that
+// person, and the ancestor's document for the step as its reference), the ancestor, and the
+// version of the root's own document the step was registered at (UnapprovedVersion), which no
+// person approved.
 // Its builder is workflow's DesignApprovedNotice.
 type DesignApprovedRecord struct {
 	NoticeHead
@@ -376,11 +381,14 @@ type DesignChangesRequestedRecord struct {
 
 // CarriedGateOpenedRecord is the notice that a person's approval opened the gate a carried root
 // brought with it (workflow's applyArtifact): the decision, whose reference names the issue whose
-// document the person approved.
+// document the person approved. An opening that Dispatch's verdict gives with no new approval
+// names the approval the gate holds, no actor, and the version Dispatch reports that approval
+// current for (CurrentFor).
 // Its builder is workflow's CarriedGateOpenedNotice.
 type CarriedGateOpenedRecord struct {
 	NoticeHead
 	GateDecision
+	CurrentFor int `json:"current_for,omitempty"`
 }
 
 // ChildClosedRecord is the notice that a child is done (workflow's leave and closeMerged). The
@@ -429,7 +437,7 @@ const (
 // queue), the status it left with and what that move leaves behind (LeftBehind), the ancestor
 // whose reviewed head the daemon accepted, and, for a reparented root, the root, its new Dispatch
 // parent, why it stays a tree of its own (a StaysOwn word) and, where the parent is not accepted
-// and its primary document stands approved, the version of it a person approved
+// and its primary document stands approved, the version of it a person's approval stands for
 // (ParentBasisVersion): the root can be written as a view on the parent and register its design
 // gate on that approval (dispatch://INFRA-3320, R1).
 // The notice of a child that left the workflow is built by workflow's ChildLeftNotice.
@@ -601,8 +609,10 @@ type CatchUpGate struct {
 
 // CatchUpBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
 // request it waits on, as a catch-up names it (record.CatchUpBasis is this type): the ancestor, its
-// document and the version a person approved or is asked to approve; for an approval, who gave it
-// and Dispatch's time of it; for a request, its ask id.
+// document and a version of it, which for an approval is the ancestor's latest version whose
+// approval by a person Dispatch reported standing when the root registered, and so names no
+// version a person approved, and for a request the version it asks a person to approve; for an
+// approval, who gave it and Dispatch's time of it; for a request, its ask id.
 type CatchUpBasis struct {
 	Issue      string    `json:"issue"`
 	Artifact   string    `json:"artifact"`
@@ -1111,23 +1121,32 @@ const (
 	ReturnNoStepBetween = "no-step-between"
 )
 
-// BasisEnd is what ended a root's step's wait on an ancestor's approval request, as the
-// basis-ended notice and the resting-root notice of that end name it (workflow's basisAct): a
-// BasisEnded word (EndedBy), and the facts of that act. NewerVersion is a version of the
+// BasisEnd is what ended a root's step's wait on an ancestor's approval request, or the standing
+// of a step on an ancestor's approval, as the basis-ended notice and the resting-root notice of
+// that end name it (workflow's basisAct): a BasisEnded word (EndedBy), and the facts of that act.
+// NewerVersion is a version of the
 // ancestor's document newer than the version the request asks a person to approve. OwnVersion is
 // the version of the root's own document an act on it names: the version a person approved or asked
-// changes on, or a version newer than the one the step was registered at. RequestState is the state
-// a closed request was closed as. AcceptedBy, AncestorStatus and AncestorPhase say how the ancestor
-// was accepted, where that ended the wait: Dispatch showed it in an accepted status, or the daemon
-// records it done or in an accepted phase, or the daemon moved it into one (an AcceptedBy word).
+// changes on, the version of the approval Dispatch's verdict reports current, or a version newer
+// than the one the step was registered at (RegisteredVersion). OwnCurrentFor is the version of the
+// root's own document that Dispatch reports an approval current for (EndedByOwnVerdict).
+// VerdictVersion is the version of the ancestor's document that Dispatch's verdict says the
+// approval the step stood open on no longer stands for (EndedByAncestorVerdict). RequestState is
+// the state a closed request was closed as. AcceptedBy, AncestorStatus and AncestorPhase say how
+// the ancestor was accepted, where that ended the wait: Dispatch showed it in an accepted status,
+// or the daemon records it done or in an accepted phase, or the daemon moved it into one (an
+// AcceptedBy word).
 type BasisEnd struct {
-	EndedBy        string      `json:"ended_by,omitempty"`
-	NewerVersion   int         `json:"newer_version,omitempty"`
-	OwnVersion     int         `json:"own_version,omitempty"`
-	RequestState   string      `json:"request_state,omitempty"`
-	AcceptedBy     string      `json:"accepted_by,omitempty"`
-	AncestorStatus string      `json:"ancestor_status,omitempty"`
-	AncestorPhase  phase.Phase `json:"ancestor_phase,omitempty"`
+	EndedBy           string      `json:"ended_by,omitempty"`
+	NewerVersion      int         `json:"newer_version,omitempty"`
+	OwnVersion        int         `json:"own_version,omitempty"`
+	OwnCurrentFor     int         `json:"own_current_for,omitempty"`
+	RegisteredVersion int         `json:"registered_version,omitempty"`
+	VerdictVersion    int         `json:"verdict_version,omitempty"`
+	RequestState      string      `json:"request_state,omitempty"`
+	AcceptedBy        string      `json:"accepted_by,omitempty"`
+	AncestorStatus    string      `json:"ancestor_status,omitempty"`
+	AncestorPhase     phase.Phase `json:"ancestor_phase,omitempty"`
 }
 
 // The words of what ended a step's wait on an ancestor's approval request (BasisEnd.EndedBy).
@@ -1150,9 +1169,17 @@ const (
 	EndedByOwnApproved = "own-approved"
 	// EndedByOwnChangesRequested is a person's changes request on the root's own document.
 	EndedByOwnChangesRequested = "own-changes-requested"
+	// EndedByOwnVerdict is Dispatch's verdict that the approval of the root's own document
+	// (OwnVersion, absent where no person's approval is recorded) stands for the version
+	// OwnCurrentFor, which opened the step on it.
+	EndedByOwnVerdict = "own-verdict"
 	// EndedByOwnNewerVersion is a version of the root's own document newer than the one the step
-	// was registered at (OwnVersion).
+	// was registered at (RegisteredVersion), once Dispatch's digest settled it (OwnVersion).
 	EndedByOwnNewerVersion = "own-newer-version"
+	// EndedByAncestorVerdict is Dispatch's verdict that the approval of the ancestor's document
+	// that the step stood open on no longer stands for the ancestor's document's version
+	// VerdictVersion: the step no longer stands open on it.
+	EndedByAncestorVerdict = "ancestor-verdict"
 	// EndedByRegisteredAgain is the root's registration of its step again with no basis on the
 	// ancestor, which only the resting-root notice tells: the root's own architect made it.
 	EndedByRegisteredAgain = "registered-again"
@@ -1169,12 +1196,15 @@ const (
 
 // BasisEndedRecord is the notice to a root's architect that its step's wait on an ancestor's
 // approval request ended without opening the step (workflow's tellPendingEnded, which builds the
-// notice with endedNotice): the version of
-// the ancestor's document the request asks a person to approve (Version), who made the act that
-// ended it (Actor), the ancestor's document for the step (Ref, a dispatch:// link), the ancestor,
-// the request (Ask), what ended the wait (BasisEnd), and the person's words of a changes request
+// notice with endedNotice), or that Dispatch's verdict closed a step that stood open on the
+// ancestor's approval (EndedByAncestorVerdict, workflow's endOpenBasis): the version of
+// the ancestor's document the request asks a person to approve, or the approval stood for
+// (Version), who made the act that ended it (Actor, absent for Dispatch's verdict), the ancestor's
+// document for the step (Ref, a dispatch:// link), the ancestor, the request (Ask, absent for a step
+// that stood open), what ended the wait (BasisEnd), and the person's words of a changes request
 // that ended it, by that person, bounded at OneAct. The step stays closed, registered on the root's
-// own document with no basis: that is the architect's prompt's.
+// own document with no basis, or, for an ended standing, on the person's own approval of its own
+// document where it kept one: that is the architect's prompt's.
 type BasisEndedRecord struct {
 	NoticeHead
 	GateDecision
@@ -1186,7 +1216,8 @@ type BasisEndedRecord struct {
 }
 
 // BasisChangesRequestedRecord is the notice of a person's changes request on the version of an
-// ancestor's document that a root's step stands open on, made after the approval the step opened
+// ancestor's document that a root's step stands open on (the version the ancestor's approval
+// stands for), made after the approval the step opened
 // on (workflow's tellBasisChanges): to the root's architect, keyed by the root, and to the
 // ancestor's architect, keyed by the ancestor. It names the version (Version), the person (Actor),
 // the ancestor's document for the step (Ref, a dispatch:// link) and Dispatch's time of the review
@@ -1209,7 +1240,8 @@ type BasisChangesRequestedRecord struct {
 // RestingRootRecord is the notice to the architect that owns an ancestor of an event of a root
 // whose design-gate step rests on, or waits on, the ancestor's approval (workflow's
 // tellRestingRoot): the event (Change, a Resting word), the root (RestingRoot) and its steps that
-// rest there (Steps), the version of the ancestor's document the step rests or waits on (Version)
+// rest there (Steps), the version of the ancestor's document the step rests or waits on (Version:
+// for a step standing open, the version the ancestor's approval stands for)
 // and that document (Ref, a dispatch:// link), the request a pending step waits on (Ask), the
 // root's status where it left the workflow (Status), the ancestor's requirements the root's checks
 // serve (Serves, absent where the daemon records none), and, for the end of a wait, what ended it

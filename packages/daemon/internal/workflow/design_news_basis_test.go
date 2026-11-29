@@ -41,8 +41,8 @@ func firstBasisGates() map[record.DesignStep]record.DesignGate {
 }
 
 // basisStep is the spec step standing open on the ancestor's approval (newsBasis): the root's
-// version 5, which no person approved, and the version of LEGION-100's primary document a person
-// approved, which holds it open.
+// version 5, which no person approved, and the version of LEGION-100's primary document the
+// approval stands for, which holds it open.
 var basisStep = texts.BasisStep{Step: string(record.DesignStepSpec), Document: specDocument, Version: 5,
 	BasisIssue: "LEGION-100", BasisDocument: "dispatch://LEGION-100/spec", BasisVersion: 7}
 

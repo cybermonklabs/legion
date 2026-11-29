@@ -1170,7 +1170,7 @@ func (r *personHandoverRig) reopenedOnPending(run basisRun, standing phase.Phase
 		t.Fatalf("the design-approved notices of %s = %+v, want a second naming version %d of %s's document as the basis", run.root.Key, approved, run.basisVersion, run.parent.Key)
 	}
 	testwait.Eventually(t, "the daemon to post on "+run.root.Key+" the second basis opening", func() bool { return len(r.basisMessages(run.root.Key)) == 2 })
-	if messages := r.basisMessages(run.root.Key); !strings.Contains(messages[1], fmt.Sprintf("- A person approved version %d of this document.", run.basisVersion)) {
+	if messages := r.basisMessages(run.root.Key); !strings.Contains(messages[1], fmt.Sprintf("- A person's approval of this document stands for its version %d.", run.basisVersion)) {
 		t.Fatalf("the second basis message on %s does not name version %d:\n%s", run.root.Key, run.basisVersion, messages[1])
 	}
 }

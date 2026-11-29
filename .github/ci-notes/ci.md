@@ -1783,7 +1783,7 @@ would run the job again in full, and its own report step would post a failing ci
 dead group's head the moment it failed. .github/scripts/check-ci-filters.sh holds every such
 job to its term. A group is tested once: the queue tests a pull request it removed again
 when it is added again, and a merge-group run `cancel-started` or
-.github/workflows/dequeued.yaml force-cancelled tests a group the queue has thrown away, so
+.github/workflows/merge-group-removed.yaml force-cancelled tests a group the queue has thrown away, so
 a passing re-run of it would put a ci-ok on a head no queue entry waits for. A re-run must
 therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` and
 `pr-title`, neither of which can be skipped without leaving a passing required check behind,
@@ -3451,6 +3451,15 @@ tests a second time, envoy-go's unit step having run them already, so the -run c
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
+The job's second step runs the CI store's memory test the same way, under the same tag and with
+its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
+fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
+NATS server it runs in a process of its own, and reads the store's live heap and the test
+process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
+the package's untagged tests in about 25 s, for minutes; its fill fits this job's runner,
+ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a public repository, whose
+Dispatch tests have ended by then.
+
 ## The Dispatch server's two-process tests
 
 The two-process tests (packages/envoy/cmd/dispatch/multiprocess_test.go, INFRA-66): each row
@@ -3848,8 +3857,8 @@ check-pr-text.sh runs check-private-names.sh from its own directory.
 
 The merge queue's cancel act. Main's queue builds each group on top of the group below it,
 so when a group fails, every group built on it can no longer merge: the queue takes that
-pull request out and rebuilds the groups above it. That removal is a dequeue, so
-.github/workflows/dequeued.yaml force-cancels the removed group's own run, and the groups
+pull request out and rebuilds the groups above it. That removal deletes the group's branch, so
+.github/workflows/merge-group-removed.yaml force-cancels the removed group's own run, and the groups
 built on the failed one keep their runners until the queue rebuilds them.
 
 `cancel-started` runs at the start of every merge-group run, with no `needs:` so that it
@@ -3908,7 +3917,8 @@ second group) went red whole when that list answered HTTP 500 once, in job 13870
 still refused after the three attempts fails the job as before. That is the whole of the
 protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
 failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
-status, and dequeued.yaml's cancel act keeps its own reads.
+status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
+ladder, and a read still refused there ends its job red with nothing cancelled.
 
 ## What the cancel-started job checks out
 

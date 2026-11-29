@@ -773,13 +773,21 @@ func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]recor
 //
 // A step on an ancestor's approval (dispatch://INFRA-3320, R1 and R2) is never said to be approved
 // by a person. A wait an ancestor's approval answered (basisOpenedAnswer) names that approval
-// (Basis opened, with the ancestor's document and the version a person approved of it), a step
+// (Basis opened, with the ancestor's document and the version its approval stands for), a step
 // that stands open on such an approval at the resume names it (Basis standing), and a step that
 // still waits on an ancestor's open approval request names that request (Basis pending, with its
 // ask). A wait that the end of such a wait answered (basisEndedAnswer) is answered by that end
 // (texts.ActBasisEnded), and not by a person's changes request on the root's document, and each
 // end is carried as the daemon recorded it (BasisEnded): the one that answered first, then each
 // that came after the act that answered (basisEndedAfter).
+//
+// How the gate stands is the standing the tree was last told (record.ToldStanding), as every text
+// that says it reads it, so a version that owes Dispatch's digest says nothing new until the
+// digest settles it (dispatch://INFRA-6065 R3). In hash mode a gate stands open on Dispatch's
+// verdict, whatever version the approval is of: a person's approval of an older version is named
+// with the version Dispatch reports it current for (ApprovedVersion and CurrentFor,
+// approvalStanding), and a gate closed below an approval that stands names that approval as one
+// Dispatch does not report current for the version the document is at (ApprovalNotCurrent).
 //
 // How the document of step stands at the resume, read from that step's gate now, so an approval
 // a newer version superseded, or a gate closed again since, is said as it is: the document (stepRef)
@@ -805,7 +813,7 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 ) texts.RootResumeRecord {
 	gate := gateOf(gates, step)
 	gateArtifacts := gateDocuments(gates)
-	gateOpen := gate != nil && classify.DesignGateOpen(*gate)
+	gateOpen := gate != nil && record.ToldStanding(*gate)
 	gateClosed := gate != nil && !gateOpen
 	task := texts.RootResumeRecord{TaskHead: texts.TaskHead{Kind: texts.RootResume, Issue: key}}
 	if gate != nil {
@@ -902,19 +910,24 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case gate.OnBasis() && gateOpen:
 		// An opening on the approval the step still stands on is named by the act (Basis opened);
 		// a step that stands open on another, or that the act did not open, names its own.
-		if !openedOnBasis || openedBy != basisApproval(*gate) {
+		if !openedOnBasis || !namesBasisApproval(openedBy, *gate) {
 			task.Basis = texts.BasisStanding
 		}
 		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version
 	case gateOpen:
+		if approved, current := approvalStanding(*gate); approved != gate.LatestVersion || current != gate.LatestVersion {
+			task.ApprovedVersion, task.CurrentFor = approved, current
+		}
 	case gate.PendingOnBasis():
 		task.Basis, task.BasisAsk = texts.BasisPending, itemRef(gate.Basis.Issue, "ask", gate.Basis.Pending.Ask)
 		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version
 	case approved && superseded == nil && act == step && gate.ApprovedVersion != nil:
 		// The approval that answered still stands, and the gate is closed: a newer version of the
-		// document, which no person has approved, closed it. An approval of another step's
-		// document says nothing of this gate.
-		task.ApprovalStands = true
+		// document, which no person has approved, closed it, or, in hash mode (gate.Verdict), a
+		// version for which Dispatch does not report that approval current, or whose verdict is
+		// still owed (dispatch://INFRA-6065). An approval of another step's document says nothing
+		// of this gate.
+		task.ApprovalStands, task.ApprovalNotCurrent = true, gate.Verdict != nil
 	}
 	if gate != nil && gate.ToldChangesVersion != nil && !(waiting.Since.Seq > 0 && gate.ToldChangesMark.Seq == 0) &&
 		gate.ToldChangesMark.After(waiting.Since) && SupersedingApproval(gate, armed, Decision{Kind: record.DecisionDesignChangesRequested,
@@ -1183,10 +1196,24 @@ func approvalEnded(task *texts.RootResumeRecord, replaced *Supersession, waiting
 }
 
 // basisOfDetail reads the ancestor's approval that the detail of a wait an ancestor's approval
-// answered names after basisOpenedAnswer, as basisApproval wrote it ("a person approved version
-// <n> of the <document> of <issue> (<link>)"): the version a person approved and the ancestor's
-// document as a dispatch:// link; 0 and "" for what it does not name.
+// answered names after basisOpenedAnswer, as basisApproval wrote it ("a person's approval of the
+// <document> of <issue> (<link>) stands for its version <n>"), or as a release before
+// dispatch://INFRA-6065 wrote it ("a person approved version <n> of the <document> of <issue>
+// (<link>)", basisApprovalPrefix): the version the approval stands for, or the one a person
+// approved in the older words, and the ancestor's document as a dispatch:// link; 0 and "" for
+// what it does not name.
 func basisOfDetail(approval string) (int, string) {
+	if rest, ok := strings.CutPrefix(approval, basisApprovalHead); ok {
+		at := strings.LastIndex(rest, basisApprovalStands)
+		if at < 0 {
+			return 0, ""
+		}
+		version, err := strconv.Atoi(rest[at+len(basisApprovalStands):])
+		if err != nil {
+			return 0, ""
+		}
+		return version, linkOfWords(rest[:at])
+	}
 	rest, ok := strings.CutPrefix(approval, basisApprovalPrefix)
 	if !ok {
 		return 0, ""
@@ -1196,11 +1223,17 @@ func basisOfDetail(approval string) (int, string) {
 	if err != nil {
 		return 0, ""
 	}
-	open := strings.LastIndex(rest, " (")
-	if open < 0 || !strings.HasSuffix(rest, ")") {
-		return version, ""
+	return version, linkOfWords(rest)
+}
+
+// linkOfWords is the link in the closing parentheses of words, a document as documentOf names it,
+// and "" where words end in none.
+func linkOfWords(words string) string {
+	open := strings.LastIndex(words, " (")
+	if open < 0 || !strings.HasSuffix(words, ")") {
+		return ""
 	}
-	return version, rest[open+2 : len(rest)-1]
+	return words[open+2 : len(words)-1]
 }
 
 // documentReplaced is the document actGate holds in place of the one the review that answered

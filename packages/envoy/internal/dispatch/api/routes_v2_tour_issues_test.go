@@ -384,6 +384,7 @@ func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 // /api/v2/projects/{key}/issues and GET /api/v2/issues?project={key} answer the same rows for the
 // same filters, the project's own and none of another's.
 func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	first := tour.issue(t)
 	project := tour.projectOf(t, first)
@@ -438,6 +439,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 // ISSUE_CHANGED saying the issue changed since the sequence the caller read, and naming no
 // hand-over, which the write never was, under /api/v1 and /api/v2 alike.
 func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v2/issues/" + issue.Key} {
@@ -460,6 +462,7 @@ func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T
 // answers "the link text" and no URL in the checks read, and a requirement holding the same link
 // answers it so in the coverage report, under both versions; a bare URL is still left out.
 func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": tour.project(t), "title": "Links in the words",
@@ -506,6 +509,7 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 // the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
 // out the issue's own key, a key of a project this Dispatch holds, under both versions.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
@@ -543,6 +547,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 // decision.kept; bob's retraction of the result alice retracted, and alice's own with another
 // reason, are each 409 RESULT_RETRACTED with nothing written.
 func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice, bob := tourPerson("alice"), tourPerson("bob")
 
@@ -599,6 +604,7 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 // one reason no_pull_request_or_branch for both, which the deployed dispatch command keys a
 // record by.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
+	t.Parallel()
 	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
 	inRepository := issueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)

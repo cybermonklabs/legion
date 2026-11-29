@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -665,7 +667,7 @@ type Notice struct {
 	MergeForwardHold claim.Role `json:"merge_forward_hold,omitempty"`
 	// ReleasedForWait says that the worker's issue gave its admission slot back for a wait
 	// (texts.WorkerStalledRecord), ParentBasisVersion is the version of the parent's primary
-	// document a person approved, which a reparented root can be written as a view on
+	// document that a person's approval stands for, which a reparented root can be written as a view on
 	// (texts.ChildStatusRecord), and RunsEarlierGivers are the givers of the plan the first step
 	// runs that were given by an earlier owner (texts.PlanNotTakenRecord).
 	ReleasedForWait    bool     `json:"released_for_wait,omitempty"`
@@ -874,28 +876,36 @@ type Notice struct {
 	Experiment   string                   `json:"experiment,omitempty"`
 	Variant      string                   `json:"variant,omitempty"`
 	// The version of a root's own document a step was registered at that no person approved,
-	// where an ancestor's approval opened the step (design-approved, texts.DesignApprovedRecord).
+	// where an ancestor's approval opened the step (design-approved, texts.DesignApprovedRecord),
+	// and the version Dispatch reports a person's approval current for where its verdict opened
+	// the gate a carried root brought with it (carried-gate-opened,
+	// texts.CarriedGateOpenedRecord).
 	UnapprovedVersion int `json:"unapproved_version,omitempty"`
+	CurrentFor        int `json:"current_for,omitempty"`
 	// A parent's wait on its open children (awaiting-children, texts.AwaitingChildrenRecord): the
 	// start the wait holds, what that start was for, and the step the return starts instead where
 	// the pull request has not merged by then.
 	HeldStart phase.Phase `json:"held_start,omitempty"`
 	HeldFor   string      `json:"held_for,omitempty"`
 	ReturnsTo phase.Phase `json:"returns_to,omitempty"`
-	// What ended a root's step's wait on an ancestor's approval request (basis-ended, and the
-	// resting-root notice of that end: texts.BasisEnd), and a root that rests on an ancestor's
+	// What ended a root's step's wait on an ancestor's approval request, or its standing open on
+	// an ancestor's approval (basis-ended, and the resting-root notice of that end:
+	// texts.BasisEnd), and a root that rests on an ancestor's
 	// approval with its steps and the ancestor's requirements its checks serve (resting-root,
 	// basis-changes-requested: texts.RestingRootRecord, texts.BasisChangesRequestedRecord).
-	EndedBy        string      `json:"ended_by,omitempty"`
-	NewerVersion   int         `json:"newer_version,omitempty"`
-	OwnVersion     int         `json:"own_version,omitempty"`
-	RequestState   string      `json:"request_state,omitempty"`
-	AcceptedBy     string      `json:"accepted_by,omitempty"`
-	AncestorStatus string      `json:"ancestor_status,omitempty"`
-	AncestorPhase  phase.Phase `json:"ancestor_phase,omitempty"`
-	RestingRoot    string      `json:"resting_root,omitempty"`
-	Steps          []string    `json:"steps,omitempty"`
-	Serves         []string    `json:"serves,omitempty"`
+	EndedBy           string      `json:"ended_by,omitempty"`
+	NewerVersion      int         `json:"newer_version,omitempty"`
+	OwnVersion        int         `json:"own_version,omitempty"`
+	OwnCurrentFor     int         `json:"own_current_for,omitempty"`
+	RegisteredVersion int         `json:"registered_version,omitempty"`
+	VerdictVersion    int         `json:"verdict_version,omitempty"`
+	RequestState      string      `json:"request_state,omitempty"`
+	AcceptedBy        string      `json:"accepted_by,omitempty"`
+	AncestorStatus    string      `json:"ancestor_status,omitempty"`
+	AncestorPhase     phase.Phase `json:"ancestor_phase,omitempty"`
+	RestingRoot       string      `json:"resting_root,omitempty"`
+	Steps             []string    `json:"steps,omitempty"`
+	Serves            []string    `json:"serves,omitempty"`
 	// The project and the document of a merge holds change (merge-holds-changed,
 	// texts.MergeHoldsChangedRecord), Document above being that document's link.
 	Project string `json:"project,omitempty"`
@@ -1281,7 +1291,10 @@ type CatchUpGate struct {
 }
 
 // CatchUpBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
-// request it waits on, as a catch-up names it (GateBasis, texts.CatchUpBasis).
+// request it waits on, as a catch-up names it (GateBasis, texts.CatchUpBasis): its version is,
+// for an approval, the ancestor's latest version whose approval by a person Dispatch reported
+// standing when the root registered, and so names no version a person approved
+// (GateBasis.Version), and for a request the version it asks a person to approve.
 type CatchUpBasis = texts.CatchUpBasis
 
 // CatchUpBasisOf is basis as a catch-up names it.
@@ -1605,8 +1618,10 @@ type SuperviseRequest struct {
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
-	// (Store.ForgetKeptDecisions), and a start that reached no claim hands them over to a fresh
-	// catch-up (workflow.HandOverKept). Every other request carries none.
+	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
+	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
+	// reached no claim hands them over to a fresh catch-up (workflow.HandOverKept). Every other
+	// request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which
@@ -1900,6 +1915,62 @@ type GateSeed struct {
 
 func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
 
+// EnqueueGateSeed queues seed, the gate seed of a step of issue, due at at, unless the outbox
+// holds a gate_seed row of issue with the same payload that no live lease holds: that row reads
+// Dispatch when it runs, the read this one would make, so it queues nothing. A row a lane holds
+// may have read Dispatch already, so a row is queued beside it. It answers whether it queued one.
+// Three queues of a seed go through it, each of which can repeat before the row runs: the
+// workflow's seed of a review of an older version in hash mode (dispatch://INFRA-6065 R3), the
+// read of Dispatch before a start the design gate holds, which a held start makes again at each
+// try (R4), and the boot's seeds of many steps (EnqueueGateSeeds: each closed step, and every
+// registered step after an earlier release's boot), which a restart loop makes again (R2). It
+// adds no kind and no field: the row is the gate seed every queue writes.
+func EnqueueGateSeed(ctx context.Context, tx pgx.Tx, store Store, issue string, seed GateSeed, at time.Time) (bool, error) {
+	row, err := NewOutboxRow(issue, seed, at)
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
+		and (lease_until is null or lease_until <= $4))`, string(OutboxKindGateSeed), issue, string(row.Payload), at).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has the gate seed of %s pending: %w", issue, seed.Step, err)
+	}
+	if pending {
+		return false, nil
+	}
+	return true, store.Enqueue(ctx, tx, row)
+}
+
+// EnqueueGateSeeds queues, due at now, the gate seed (GateSeed) of each of gates whose step the
+// deployment takes (TakesStep, asked once for each gate) and whose issue is recorded in a tree
+// whose root is in the workflow (InWorkflow), each through EnqueueGateSeed, which queues none
+// beside a seed still pending, and answers how many it queued. issues is the records of the gates'
+// issues and of their trees' roots, by key, as ReadIssuesAndTreeRoots reads them: a gate whose
+// issue or root it lacks is one of an issue the record does not hold, and gets none. It is the one
+// rule of which steps a pass over many rows seeds: the boot's seed of each closed step (the
+// daemon's queueRecordedGatesPublish), and the seed of every registered step by the boot's reset
+// after an earlier release's boot (ResetGatesAfterEarlierRelease).
+func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []DesignStep, gates []DesignGate, issues map[string]Issue,
+	now time.Time) (int, error) {
+	seeded := 0
+	for _, gate := range gates {
+		step := gate.Step.OrSpec()
+		issue, recorded := issues[gate.Issue]
+		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
+			continue
+		}
+		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,
+			GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: issue.Generation}, now)
+		if err != nil {
+			return 0, err
+		}
+		if added {
+			seeded++
+		}
+	}
+	return seeded, nil
+}
+
 // PendingBasisSeed reads, from Dispatch, the ancestor's document and issue a root's step waits on
 // through the ancestor's approval request (DesignGate.Basis.Pending) and applies what it finds, as
 // a fact of its own rather than the gate seed's: a person's approval of the version opens the
@@ -1949,9 +2020,10 @@ func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
 // person has made a child of a live tree (workflow's tellReparented), and applies what it finds
 // as a fact that posts the message on the row's issue, the re-parented root, and queues the
 // child-status notice to the architect of the parent's tree. The engine does no I/O, so the read
-// of whether the parent carries the legion label, holds a person's approval of its primary
-// document's latest version and marks requirement blocks in it, which decides whether the words
-// name the path of a view on that parent, waits on this row.
+// of whether the parent carries the legion label, whether a person's approval of its primary
+// document stands for that document's latest version (dispatch.Approval.Stands, whatever version
+// the person approved), and whether that latest version marks requirement blocks, which decides
+// whether the words name the path of a view on that parent, waits on this row.
 type ReparentSeed struct {
 	// Parent is the root's new Dispatch parent, whose labels and primary document the row reads.
 	Parent string `json:"parent"`

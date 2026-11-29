@@ -23,8 +23,8 @@ const (
 	// ArchitectGateRowsLabel is in the task of a root that holds design gate rows while its gate
 	// is not open.
 	ArchitectGateRowsLabel = "shape: " + texts.ShapeGateStanding
-	// ArchitectGateOpenLabel is in the task of a root at admitted whose design gate is open
-	// (record.TreeGate.Open).
+	// ArchitectGateOpenLabel is in the task of a root at admitted whose design gate is open, as
+	// the tree was last told it (record.TreeGate.ToldOpen).
 	ArchitectGateOpenLabel = "shape: " + texts.ShapeGateOpen
 	// ArchitectReadmittedLabel is in the task of a tree that ran at an earlier generation.
 	ArchitectReadmittedLabel = "shape: " + texts.ShapeEarlierGeneration
@@ -346,7 +346,7 @@ func ArchitectStartFacts(start ArchitectStart) (texts.ArchitectStartRecord, bool
 	switch {
 	case start.Root.Phase != phase.Admitted:
 		carriedPhase(&task, start)
-	case start.Gate.Open():
+	case start.Gate.ToldOpen():
 		gateOpenShape(&task, start)
 	case len(start.Gate.Rows) > 0:
 		gateStandingShape(&task, start)
@@ -487,10 +487,13 @@ func gateActs(steps []record.DesignStep) []string {
 // rather than the gated list, so a deployment that gates no step still reports the one
 // registration that opens its gate, whose state is registered, since under that deployment no
 // person approves anything. A step open on an ancestor's approval (record.DesignGate.OnBasis)
-// names that approval, the ancestor, its document and the version a person approved, and is never
-// said to be approved by a person (dispatch://INFRA-3320, R2). A changes request below the
+// names that approval, the ancestor, its document and the version the approval stands for, and is
+// never said to be approved by a person (dispatch://INFRA-3320, R2). A changes request below the
 // registered version is an answer to a document the architect has moved past, which leaves the
-// current version unanswered.
+// current version unanswered. Whether a step is open is the standing the tree was last told
+// (record.ToldStanding), as every text reads it, and a person's approval of an older version that
+// Dispatch reports current for a later one is named with both versions (olderApproval,
+// dispatch://INFRA-6065 R3).
 func gateSteps(start ArchitectStart) []texts.ArchitectGate {
 	gate := start.Gate
 	steps := gate.Required()
@@ -513,8 +516,9 @@ func gateSteps(start ArchitectStart) []texts.ArchitectGate {
 		case row.OnBasis():
 			at.State = texts.GateOpenOnBasis
 			at.BasisIssue, at.BasisDocument, at.BasisVersion = row.Basis.Issue, stepRef(row.Basis.Issue, step.OrSpec()), row.Basis.Version
-		case record.GateOpen(row):
+		case record.ToldStanding(row):
 			at.State = texts.GateApproved
+			at.ApprovedVersion, at.CurrentFor = olderApproval(row)
 		case row.ToldChangesVersion != nil && *row.ToldChangesVersion == row.LatestVersion:
 			at.State = texts.GateChangesRequested
 		default:

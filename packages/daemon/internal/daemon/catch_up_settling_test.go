@@ -107,16 +107,33 @@ func queueKeptCatchUp(ctx context.Context, pool *store.Pool, records record.Stor
 // payload.
 func leaseCatchUp(t *testing.T, pool *store.Pool, records record.Store, root string, now time.Time) (record.OutboxRow, record.Notice) {
 	t.Helper()
-	ctx := context.Background()
 	rows := catchUpRows(t, pool, root)
 	if len(rows) != 1 {
 		t.Fatalf("%d catch-ups of %s in the outbox, want the one to lease", len(rows), root)
 	}
+	return leaseCatchUpRow(t, pool, records, root, rows[0].ID, now)
+}
+
+// leaseNewestCatchUp is leaseCatchUp for the newest catch-up of root where the rows of earlier ones
+// stand beside it.
+func leaseNewestCatchUp(t *testing.T, pool *store.Pool, records record.Store, root string, now time.Time) (record.OutboxRow, record.Notice) {
+	t.Helper()
+	rows := catchUpRows(t, pool, root)
+	if len(rows) == 0 {
+		t.Fatalf("no catch-up of %s in the outbox, want one to lease", root)
+	}
+	return leaseCatchUpRow(t, pool, records, root, rows[len(rows)-1].ID, now)
+}
+
+// leaseCatchUpRow leases the outbox row id, a catch-up of root, and returns it with its payload.
+func leaseCatchUpRow(t *testing.T, pool *store.Pool, records record.Store, root string, id int64, now time.Time) (record.OutboxRow, record.Notice) {
+	t.Helper()
+	ctx := context.Background()
 	var leased record.OutboxRow
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, claimed, err := records.ClaimRow(ctx, tx, rows[0].ID, now, time.Minute)
+		row, claimed, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
 		if err == nil && !claimed {
-			return fmt.Errorf("outbox row %d was not claimed", rows[0].ID)
+			return fmt.Errorf("outbox row %d was not claimed", id)
 		}
 		leased = row
 		return err

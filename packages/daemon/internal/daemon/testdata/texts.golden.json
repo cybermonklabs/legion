@@ -956,7 +956,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1030",
-      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: gate-open\ngeneration: 8\nphase: admitted\ngates[1]{step,document,version,state,basis_issue,basis_document,basis_version}:\n  spec,\"dispatch://ALPHA-1030/spec\",3,approved,\"\",\"\",0\ngated[1]: spec\nfirst_act[2]: claim,take_up_tree\ndecompose: false\nfirst_phase_waits_for[3]: slot,children,blockers"
+      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: gate-open\ngeneration: 8\nphase: admitted\ngates[1]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  spec,\"dispatch://ALPHA-1030/spec\",3,approved,0,0,\"\",\"\",0\ngated[1]: spec\nfirst_act[2]: claim,take_up_tree\ndecompose: false\nfirst_phase_waits_for[3]: slot,children,blockers"
     },
     {
       "kind": "architect-start",
@@ -966,7 +966,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2030",
-      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: gate-open\ngeneration: 13\nphase: admitted\ngates[1]{step,document,version,state,basis_issue,basis_document,basis_version}:\n  spec,\"dispatch://BRAVO-2030/spec\",4,approved,\"\",\"\",0\ngated[1]: spec\nfirst_act[2]: claim,take_up_tree\ndecompose: false\nfirst_phase_waits_for[3]: slot,children,blockers"
+      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: gate-open\ngeneration: 13\nphase: admitted\ngates[1]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  spec,\"dispatch://BRAVO-2030/spec\",4,approved,0,0,\"\",\"\",0\ngated[1]: spec\nfirst_act[2]: claim,take_up_tree\ndecompose: false\nfirst_phase_waits_for[3]: slot,children,blockers"
     },
     {
       "kind": "architect-start",
@@ -976,7 +976,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1030",
-      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: gate-standing\ngeneration: 8\nphase: admitted\ngates[2]{step,document,version,state,basis_issue,basis_document,basis_version}:\n  decisions,\"dispatch://ALPHA-1030/artifact/decisions-md\",3,changes-requested,\"\",\"\",0\n  spec,\"dispatch://ALPHA-1030/spec\",0,unregistered,\"\",\"\",0\ngated[2]: decisions,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
+      "text": "kind: architect-start\nissue: ALPHA-1030\nshape: gate-standing\ngeneration: 8\nphase: admitted\ngates[2]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  decisions,\"dispatch://ALPHA-1030/artifact/decisions-md\",3,changes-requested,0,0,\"\",\"\",0\n  spec,\"dispatch://ALPHA-1030/spec\",0,unregistered,0,0,\"\",\"\",0\ngated[2]: decisions,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
     },
     {
       "kind": "architect-start",
@@ -986,7 +986,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2030",
-      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: gate-standing\ngeneration: 13\nphase: admitted\ngates[2]{step,document,version,state,basis_issue,basis_document,basis_version}:\n  decisions,\"dispatch://BRAVO-2030/artifact/decisions-md\",4,changes-requested,\"\",\"\",0\n  spec,\"dispatch://BRAVO-2030/spec\",0,unregistered,\"\",\"\",0\ngated[2]: decisions,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
+      "text": "kind: architect-start\nissue: BRAVO-2030\nshape: gate-standing\ngeneration: 13\nphase: admitted\ngates[2]{step,document,version,state,approved_version,current_for,basis_issue,basis_document,basis_version}:\n  decisions,\"dispatch://BRAVO-2030/artifact/decisions-md\",4,changes-requested,0,0,\"\",\"\",0\n  spec,\"dispatch://BRAVO-2030/spec\",0,unregistered,0,0,\"\",\"\",0\ngated[2]: decisions,spec\nfirst_act[3]: claim,carry_gate,take_up_tree\ndecompose: false\nfirst_phase_waits_for[1]: gate"
     },
     {
       "kind": "kept-decisions",

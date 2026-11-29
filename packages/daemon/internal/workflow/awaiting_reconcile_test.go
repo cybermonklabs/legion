@@ -526,14 +526,16 @@ func TestTheResumeTaskOfAGateWait(t *testing.T) {
 
 // The resume of a root whose step stands on, or waits on, an ancestor's approval never says a
 // person approved the root's own document (dispatch://INFRA-3320, R1 and R2). An opening on an
-// ancestor's approval names that approval: the ancestor's document and the version a person
-// approved (basis, with the document and the version), whether the step stands open on it now (the
-// gate open) or has closed again since. A step that stands open on such an approval is the
-// design-approved wake, whatever answered the wait. A step that still waits on the ancestor's
-// request names that request and asks for no approval request of the root's own. A wait the end of
-// such a wait answered is the act basis_ended, with the sentences of its end carried as the
-// daemon's basis texts write them (BasisEnded), not a person's changes request on the root's
-// document; and an end that came after the act that answered the wait is named beside that act.
+// ancestor's approval names that approval: the ancestor's document and the version its approval
+// stands for (basis, with the document and the version), whether the step stands open on it now
+// (the gate open) or has closed again since. The detail of such an opening that a release before
+// dispatch://INFRA-6065 stored, in its words, still names the approval the step stands open on
+// (namesBasisApproval). A step that stands open on such an approval is the design-approved wake,
+// whatever answered the wait. A step that still waits on the ancestor's request names that request
+// and asks for no approval request of the root's own. A wait the end of such a wait answered is the
+// act basis_ended, with the sentences of its end carried as the daemon's basis texts write them
+// (BasisEnded), not a person's changes request on the root's document; and an end that came after
+// the act that answered the wait is named beside that act.
 func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
@@ -544,6 +546,9 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	pendingOn.Version = 4
 	pending := record.PendOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, pendingOn, "ask-100")
 	approvedByPerson := 4
+	// storedApproval is the approval as a release before dispatch://INFRA-6065 stored it in a
+	// wait's answered detail.
+	const storedApproval = "a person approved version 3 of the primary document of LEGION-100 (dispatch://LEGION-100/spec)"
 	const ended = "user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): \"name the rollback path\". " +
 		"The spec step of LEGION-208 no longer waits on approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec). " +
 		"The step stays closed, registered on the primary document of LEGION-208 (dispatch://LEGION-208/spec) with no basis."
@@ -563,6 +568,14 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 			name:    "an opening on an ancestor's approval that answered the wait",
 			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
 			gate:    &open,
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3},
+		},
+		{
+			name: "an opening on an ancestor's approval whose detail a release before stored in its own words",
+			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval,
+				AnsweredDetail: "version 4" + basisOpenedAnswer + storedApproval},
+			gate: &open,
 			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
 				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3},
 		},

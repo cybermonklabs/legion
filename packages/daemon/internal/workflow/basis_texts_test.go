@@ -19,8 +19,8 @@ import (
 // a person (resumeTask), and the start task of a re-admission (KeptDecisionsTask).
 
 // basisOpened is opened, the message of an opening of LEGION-208's gate, naming the spec step, at
-// version 4 of artifact-208, as standing open on the person's approval of version 3 of
-// LEGION-100's primary document (GateMovedRecord.Bases): no person approved version 4.
+// version 4 of artifact-208, as standing open on the person's approval that stands for version 3
+// of LEGION-100's primary document (GateMovedRecord.Bases): no person approved version 4.
 func basisOpened(opened texts.GateMovedRecord) texts.GateMovedRecord {
 	opened.Bases = []texts.BasisStep{{Step: string(record.DesignStepSpec), Document: "dispatch://LEGION-208/spec", Version: 4,
 		BasisIssue: "LEGION-100", BasisDocument: "dispatch://LEGION-100/spec", BasisVersion: 3}}
@@ -28,7 +28,7 @@ func basisOpened(opened texts.GateMovedRecord) texts.GateMovedRecord {
 }
 
 // An opening of the standing gate on an ancestor's approval names that approval: the ancestor, its
-// document and the version a person approved, and says that no person approved the root's version.
+// document and the version the approval stands for, and says that no person approved the root's version.
 // Where a person's approval of another step opens the gate while the spec step stands on a basis,
 // the opening names that person's approval first and the step on the basis after it. Each holder
 // took every approved version before the opening (seedTold), so none is owed news of the approved

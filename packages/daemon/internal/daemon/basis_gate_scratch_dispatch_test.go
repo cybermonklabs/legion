@@ -401,7 +401,7 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		fmt.Sprintf("- No person approved version %d of this document.", c.rootVersion),
 		fmt.Sprintf("- The ancestor is %s.", parent.Key),
 		fmt.Sprintf("- The primary document of %s for this step is dispatch://%s/spec (%s).", parent.Key, parent.Key, parent.PrimaryArtifactID),
-		fmt.Sprintf("- A person approved version %d of this document.", c.approval.Version),
+		fmt.Sprintf("- A person's approval of this document stands for its version %d.", c.approval.Version),
 		"- The person is user:smoke.",
 		"- Dispatch recorded this approval at " + c.approval.CreatedAt.UTC().Format(time.RFC3339) + ".",
 		fmt.Sprintf("  - %s@v%d", p2, c.approval.Version),
@@ -1099,7 +1099,7 @@ func TestBasisGateRefusals(t *testing.T) {
 	// tree's standing gate: the tree's roles are told it opened on the ancestor's approval, by a role
 	// message or by the task that carries the news a holder is owed (openingTold), with a basis row
 	// that names R's version registered, which no person approved, and the version of P's document
-	// a person approved; and no opening they are told states R's own version as a person's approval.
+	// the approval stands for; and no opening they are told states R's own version as a person's approval.
 	openedOn := texts.BasisStep{Step: "spec", Version: rv, BasisIssue: parent.Key, BasisDocument: "dispatch://" + parent.Key + "/spec", BasisVersion: pv}
 	openings := r.gateMoves(root.Key)
 	if !r.openingTold(root.Key, root.Key, openedOn) {

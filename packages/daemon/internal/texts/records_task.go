@@ -201,13 +201,17 @@ type PhaseResumeRecord struct {
 // replaced, that a later changes request cleared, or whose step holds another document now
 // (ApprovalEnded, one of the ApprovalEnded words, with LaterApproval, the version of that later
 // approval, or OtherDocument, the artifact id of the document now registered on the step); an
-// approval that still stands below a newer version that closed the gate (ApprovalStands); a
+// approval that still stands below a newer version that closed the gate (ApprovalStands, and
+// ApprovalNotCurrent where Dispatch's verdict, which this gate follows, does not report that
+// approval current for that newer version, or owes its digest, dispatch://INFRA-6065); a
 // changes request a later approval superseded (LaterApproval, and no reason, since the person's
 // word is that approval), and one of a document since replaced (OtherDocument).
 //
 // The ancestor's approval the step stands on (dispatch://INFRA-3320, R1 and R2): how (Basis, one
 // of the Basis words), the ancestor's document for the step as a dispatch:// link, the version of
-// it a person approved or that the request asks them to approve, and, for a step that waits on
+// it the approval stands for or that the request asks them to approve (no version a person
+// approved: a Dispatch that sends a digest verdict can report the approval standing for a later
+// one, dispatch://INFRA-6065 R5), and, for a step that waits on
 // the request, that request as a dispatch:// link (BasisAsk). No person approved the root's
 // version of a step that an ancestor's approval opened. BasisEnded is each end of a step's wait
 // on an ancestor's request as the daemon recorded it: the end that answered the wait first, where
@@ -218,7 +222,11 @@ type PhaseResumeRecord struct {
 //
 // The gate of the step in question now, wherever that step has a gate, whatever the act: its
 // document as a dispatch:// link (Document), its latest version, whether it is open, and whether
-// the design gate is armed. A step with no gate, as a question asked before any step of the gate
+// the design gate is armed. An open gate whose person approved a version other than the one it
+// stands at names the version the person approved (ApprovedVersion) and the version Dispatch's
+// verdict reports that approval current for (CurrentFor), which is the version the gate stands
+// at: below DocumentVersion while a newer version owes its digest (dispatch://INFRA-6065 R3). A
+// step with no gate, as a question asked before any step of the gate
 // was registered has, names no gate state: GateOpen is nil, as main's resume wrote no gate
 // sentence for it, and so is GateArmed, but on an approval (ActApproved). An approval of such a
 // step names GateArmed all the same, since whether the design gate is armed is what says whether
@@ -252,6 +260,9 @@ type RootResumeRecord struct {
 	DispatchWords       string    `json:"dispatch_words,omitempty"`
 	ApprovalEnded       string    `json:"approval_ended,omitempty"`
 	ApprovalStands      bool      `json:"approval_stands,omitempty"`
+	ApprovalNotCurrent  bool      `json:"approval_not_current,omitempty"`
+	ApprovedVersion     int       `json:"approved_version,omitempty"`
+	CurrentFor          int       `json:"current_for,omitempty"`
 	LaterApproval       int       `json:"later_approval,omitempty"`
 	OtherDocument       string    `json:"other_document,omitempty"`
 	Basis               string    `json:"basis,omitempty"`
@@ -436,16 +447,21 @@ const (
 // send, named the issue that holds it, the version registered (0 where the step is not
 // registered), and its state (one of the Gate words). A step open on an ancestor's approval names
 // that approval: the ancestor (BasisIssue), its document for the step as a dispatch:// link and
-// the version of it a person approved; every other step leaves the three empty, so each row of a
-// gates table holds the same fields.
+// the version of it the approval stands for (no version a person approved). A step that stands
+// approved on Dispatch's verdict, where a person approved an older version than the one the
+// verdict reports the approval current for (dispatch://INFRA-6065 R3), names the version the
+// person approved (ApprovedVersion) and the version the approval stands for (CurrentFor); every
+// other step leaves the five empty, so each row of a gates table holds the same fields.
 type ArchitectGate struct {
-	Step          string `json:"step"`
-	Document      string `json:"document"`
-	Version       int    `json:"version"`
-	State         string `json:"state"`
-	BasisIssue    string `json:"basis_issue"`
-	BasisDocument string `json:"basis_document"`
-	BasisVersion  int    `json:"basis_version"`
+	Step            string `json:"step"`
+	Document        string `json:"document"`
+	Version         int    `json:"version"`
+	State           string `json:"state"`
+	ApprovedVersion int    `json:"approved_version"`
+	CurrentFor      int    `json:"current_for"`
+	BasisIssue      string `json:"basis_issue"`
+	BasisDocument   string `json:"basis_document"`
+	BasisVersion    int    `json:"basis_version"`
 }
 
 // NameStartDocuments is task, the text of an architect-start task as Render writes it
@@ -534,7 +550,8 @@ func nameRowDocument(line string, width, step, document int, name func(step, art
 // KeptDecisionsRecord is the task that names what a person decided on a tree while nobody in it
 // could hear it (workflow's KeptDecisionsTask): each decision, and the approval that a
 // re-admission kept (the step, its document as a dispatch:// link, the version a person approved
-// and the version the document has reached since).
+// and the version the document has reached since: the greater of the one kept with the approval
+// and the one the step's gate records, a version that owes Dispatch's digest included).
 type KeptDecisionsRecord struct {
 	TaskHead
 	Kept             []KeptDecision `json:"kept,omitempty"`
@@ -730,6 +747,11 @@ const (
 // (MemberBack). Dispatch's reason, a section's heading, a block's id and a type the daemon does
 // not name are another author's words, each in a block of its row.
 //
+// GateApprovedVersion is the version a person approved where the opening's gate (Gate, GateVersion)
+// opened on Dispatch's verdict that an older approval stands for the version it opened at
+// (GateMovedRecord.ApprovedVersion, dispatch://INFRA-6065 R3); it is absent where the person
+// approved GateVersion.
+//
 // Bases is each gated step that stands open on an ancestor's approval (BasisStep), where the gate
 // is said open or an item names that step at the version the basis holds open: such a version
 // stands approved on the ancestor's approval, and no person approved it (dispatch://INFRA-3320,
@@ -745,6 +767,7 @@ type DesignNewsRecord struct {
 	GateDocument string              `json:"gate_document,omitempty"`
 	GateArtifact string              `json:"gate_artifact,omitempty"`
 	GateVersion  int                 `json:"gate_version,omitempty"`
+	GateApproved int                 `json:"gate_approved_version,omitempty"`
 	Merge        string              `json:"merge,omitempty"`
 	Items        []DesignNewsItem    `json:"items,omitempty"`
 	Sections     []DesignNewsSection `json:"sections,omitempty"`
@@ -759,8 +782,9 @@ type DesignNewsRecord struct {
 // (record.DesignGate.OnBasis, dispatch://INFRA-3320 R2), as the news of an approved design and the
 // gate-moved message name it: the step, the root's document for it (as the text names the step's
 // document elsewhere), the root's version registered, which no person approved, the ancestor, the
-// ancestor's document for the step as a dispatch:// link, and the version of it a person
-// approved.
+// ancestor's document for the step as a dispatch:// link, and the version of it the ancestor's
+// approval stands for (record.GateBasis.Version), which names no version a person approved
+// (dispatch://INFRA-6065 R5).
 type BasisStep struct {
 	Step          string `json:"step"`
 	Document      string `json:"document"`

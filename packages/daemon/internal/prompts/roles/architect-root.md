@@ -181,6 +181,13 @@ and the document, a changes request its reason too, but never the step it is of,
 one step holds your tree (your addressing line names more than one, or you registered `criteria`),
 read `gatedSteps` in your own issue record (the `legion` tool's `read_record`) to see which step
 the review was of before you act on it.
+With a Dispatch that sends a digest verdict, a gate opens on that verdict for the version it opens
+at, whatever version the person approved: the `version` of a `design-approved` notice is the
+version the person approved, which can be below the version the gate opened at, and a
+`design-approved` notice with no `actor` is an opening that Dispatch's verdict gave with no new
+approval, which names the approval the gate holds. A `carried-gate-opened` notice with no `actor`
+is such an opening of a carried gate: `version` is the approval the gate holds, and `current_for`
+is the version Dispatch reports that approval current for.
 After approval, follow `skill://legion-architect/references/design-gate.md`, "After approval",
 for whether the root spec changes and when a rewrite means requesting approval again. After
 revival, the delivered `catch-up` notice is the authoritative wake-equivalent: when its design gate
