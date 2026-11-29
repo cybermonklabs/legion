@@ -4725,6 +4725,21 @@ a text with no whitespace before the cut is found by none of its own.
 An issue's key is always indexed whole.
 Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
 
+**Under row security, a keyword match is an owner-run candidate function's.**
+A request runs as `dispatch_app` under row security (Database migrations, above), and PostgreSQL uses no index for a condition that is not leakproof on a table with a policy: `@@`, `?|` and `@>` are none, so a match tested on the table as the request role would read the whole table.
+So each read that matches through a GIN index takes its matches from a function of migration `20261129015910_search_candidates`, which runs as its owner, reads the index, applies its table's policy itself (the fast path of an open viewer while no project is private first, then the rule function the policy calls: `dispatch_sees_project` for issues and the keyword table, `dispatch_issue_or_document_visible` for comments and asks, `dispatch_message_row_visible` for messages, `dispatch_artifact_row_visible` for documents and `dispatch_event_row_visible` for events), and answers keys alone:
+`dispatch_issue_matches`, `dispatch_comment_matches`, `dispatch_ask_matches`, `dispatch_issue_message_matches` and `dispatch_document_matches` for the keyword arms of search and of the related-item check, its probe of unknown words and the near-copy gate's scoring, each narrowed by the project the read narrows by (`''` for every project; a search of several projects passes `''` and narrows the keys it gets back);
+`dispatch_text_version_matches` for the keyword table at a past time, the versions begun by the cut;
+`dispatch_open_approval_asks` for the open approval requests a document's read shows;
+and `dispatch_person_words_to` for the events a session's answers read takes from its topic.
+The statement then reads each row by its key under row security and ranks, filters and shows it as before, so a row it answers passes both rules.
+Because the function's rule is the policy's own, a limit or a page over the keys counts no row the viewer cannot read and loses none it can, and the read under row security is what hides.
+A caller that is not `dispatch_app` - the system pool, the release before this one and the read login - reads every match, as every policy passes it; a function runs as its owner, so it reads its caller's role from the `role` setting, which `set role`, the request pool's settings statement and `store.AsOwner` write.
+`TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole` holds each read to its index, the statement's plan to the function and the function's body to the index, and search's plan tests read their statements as the request role runs them.
+The meaning leg's order by distance keeps `embeddings_cosine` under row security as it stands.
+The joins around the matches keep their keys under row security as well, where PostgreSQL proves none of `split_part`, the cast to uuid, `||` or `coalesce` leakproof: a meaning arm joins its window's item on the uuid read out of the window's id as a column of its own, the page reads each item's text and its covered block's node through a subquery that takes the cast once, and the ask arms join an ask's document by a `case` over its two document columns.
+Each candidate function is declared at 10 rows, so the statement over it is costed for the few matches a word has, as it was over the index, rather than the thousand a set-returning function is taken to answer.
+
 **A search at a past time reads the keyword table.**
 `search_text_versions` (migration `20261120021308`, Database migrations above) holds one row for each version of the text that keyword search reads.
 For an issue it is the title, with the version of the primary document that the issue held.
