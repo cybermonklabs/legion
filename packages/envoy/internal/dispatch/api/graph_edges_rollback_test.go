@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -603,8 +604,10 @@ func rollbackRequireServes(t *testing.T, process *cmdtest.Process) {
 // release before wrote is answered once, by the store, dated at the time its old arm dates it - a
 // row's own created_at, a component's snapshot's imported_at, an issue's components' updated_at -
 // and the old arms answer none of them: each moved relation reads once through the tuple arm, and
-// the store holds its new value alone, the old one retracted. The cases of an artifact's citations
-// are T8c's.
+// the store holds its new value alone, the old one retracted. The stamped parent and the stamped
+// wait the release before removed, whose tuples stand before the backfill, are retracted by it, so
+// the store states no child_of out of the one issue and no needs out of the other. The cases of
+// an artifact's citations are T8c's.
 //
 // The deletion of the graph-store spec's four arms is T9's, and runs last over each database it
 // needs: the step the boot runs (graphcensus.RunViewArmsStep) leaves the arms over document_blocks,
@@ -613,7 +616,10 @@ func rollbackRequireServes(t *testing.T, process *cmdtest.Process) {
 // another build lists none of their kinds, where a row of those tables names no node, and where a
 // block row the release before deleted leaves its tuple standing, the log then naming the block;
 // and it deletes them where the newest announcement lists in_document, mentions, anchored_to and
-// owned_by, or at once over a database the boot created from empty. Over this database, whose every
+// owned_by, or at once over a database the boot created from empty. Where a transaction that read
+// graph_edges stays open, the step's restatement gives up on the view's lock at
+// pgmigrate.LockTimeout, logs that it leaves the arms, and leaves them for the run after the reader
+// ends, which deletes them. Over this database, whose every
 // row names its node after the backfill, graph_edges then answers every row it answered before,
 // once, and so do refs.BacklinkCounts, which reads none of the arms from then on
 // (refs.SetFourArmsDeleted), and the outbound references read. Two controls run against a scratch
@@ -976,6 +982,15 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		t.Errorf("before the backfill the census reads %d row and %d tuple differences of a document's references, want the deleted citation's tuple alone",
 			rows, tuples)
 	}
+	// The release before cleared a stamped parent and deleted a stamped wait in place, each on a
+	// row that names its node, and retracted nothing: the store still states both, which no arm of
+	// graph_edges answers, since the tuple arm joins the row that names the edge.
+	if held := currentRelations(t, database, deletedParent.Key, graphstore.TupleChildOf); len(held) != 1 || held[0].ToID != parent {
+		t.Fatalf("before the backfill %s states child_of %v, want the one parent the release before cleared, %s: the case proves nothing", deletedParent.Key, held, parent)
+	}
+	if held := currentRelations(t, database, deletedLink.Key, graphstore.TupleNeeds); len(held) != 1 || held[0].ToID != target {
+		t.Fatalf("before the backfill %s states needs %v, want the one wait the release before deleted, on %s: the case proves nothing", deletedLink.Key, held, target)
+	}
 
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill: %v", err)
@@ -997,6 +1012,14 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 	if held := currentRelations(t, database, moved.Key, graphstore.TupleChildOf); len(held) != 1 || held[0].ToID != movedTo || !held[0].At.Equal(movedCreated) {
 		t.Errorf("after the backfill %s states child_of %v, want the one parent its row names, %s, dated at its row's created_at %s",
 			moved.Key, held, movedTo, movedCreated)
+	}
+	// The backfill retracts the parent and the wait the release before removed, so a reader of the
+	// tuples alone (refs' neighbourhood) holds what graph_edges answers.
+	if held := currentRelations(t, database, deletedParent.Key, graphstore.TupleChildOf); len(held) != 0 {
+		t.Errorf("after the backfill %s states child_of %v, want none: the release before cleared its parent in place on its marked row", deletedParent.Key, held)
+	}
+	if held := currentRelations(t, database, deletedLink.Key, graphstore.TupleNeeds); len(held) != 0 {
+		t.Errorf("after the backfill %s states needs %v, want none: the release before deleted its issue_links row", deletedLink.Key, held)
 	}
 	const componentImported = `select s.imported_at from components c join architecture_snapshots s on s.id = c.snapshot_id
 		where c.project_key = 'ROLL' and c.id = $1`
@@ -1126,6 +1149,68 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		gone, logged = rollbackRunStep(t, scratch, true)
 		if !gone || !strings.Contains(logged, graphcensus.ViewArmsNothingToDoLine) {
 			t.Errorf("the second boot's step answers gone=%t and logs %q, want nothing to do and the line %q", gone, logged, graphcensus.ViewArmsNothingToDoLine)
+		}
+	})
+	// A transaction that read graph_edges and stays open holds the view's lock, which the step's
+	// restatement waits for: the step bounds that wait at pgmigrate.LockTimeout, rolls back, logs
+	// that it leaves the four arms to a later boot, and leaves them, rather than queue every later
+	// reader of graph_edges behind its wait for as long as the reader lives. Once the reader ends,
+	// the next run deletes them.
+	t.Run("the step leaves the four arms to a later boot where a reader holds graph_edges past the lock bound", func(t *testing.T) {
+		scratch := storetest.Open(t)
+		scratchHandler, _, scratchDeps := newTestServer(t, testServerOptions{store: scratch})
+		blockTypeSupertagSeed(t, scratchHandler, scratch, scratchDeps, "ARMF")
+		ctx := context.Background()
+		reader, err := scratch.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that reads graph_edges: %v", err)
+		}
+		defer func() { _ = reader.Rollback(ctx) }()
+		if _, err := reader.Exec(ctx, `select count(*) from graph_edges`); err != nil {
+			t.Fatalf("read graph_edges in the transaction that holds it: %v", err)
+		}
+		type stepped struct {
+			gone bool
+			err  error
+		}
+		var buffer bytes.Buffer
+		done := make(chan stepped, 1)
+		started := time.Now()
+		go func() {
+			gone, err := graphcensus.RunViewArmsStep(ctx, scratch, rollbackBootCommit, true, slog.New(slog.NewTextHandler(&buffer, nil)))
+			done <- stepped{gone, err}
+		}()
+		bound := pgmigrate.LockTimeout + 20*time.Second
+		var result stepped
+		select {
+		case result = <-done:
+		case <-time.After(bound):
+			t.Errorf("the step still waits for graph_edges %s after it began, while a transaction that read the view stays open: its restatement waits past its lock bound of %s, and every later reader of graph_edges queues behind it",
+				bound, pgmigrate.LockTimeout)
+			_ = reader.Rollback(ctx)
+			<-done
+			return
+		}
+		waited := time.Since(started)
+		logged := buffer.String()
+		if result.err != nil {
+			t.Fatalf("the step failed while a transaction that read graph_edges stayed open: %v\nlog:\n%s", result.err, logged)
+		}
+		if result.gone || !strings.Contains(logged, graphcensus.ViewArmsKeptLine) || !strings.Contains(logged, "lock") {
+			t.Errorf("the step answers gone=%t and logs %q after %s, want the arms left and a line of %q naming the lock it waited for",
+				result.gone, logged, waited, graphcensus.ViewArmsKeptLine)
+		}
+		if waited < pgmigrate.LockTimeout {
+			t.Errorf("the step returned after %s, before its lock bound of %s: it gave up on something other than the view's lock:\n%s", waited, pgmigrate.LockTimeout, logged)
+		}
+		if standing := rollbackArmsStanding(t, scratch); !slices.Equal(standing, rollbackFourArms) {
+			t.Errorf("graph_edges holds %v after the step gave up on its lock, want all of %v", standing, rollbackFourArms)
+		}
+		if err := reader.Rollback(ctx); err != nil {
+			t.Fatalf("end the transaction that read graph_edges: %v", err)
+		}
+		if gone, logged := rollbackRunStep(t, scratch, true); !gone || !strings.Contains(logged, graphcensus.ViewArmsDeletedLine) {
+			t.Errorf("once the reader ended, the step answers gone=%t and logs %q, want the arms deleted and the line %q", gone, logged, graphcensus.ViewArmsDeletedLine)
 		}
 	})
 	// The same two databases as the check names them, over a server that really boots

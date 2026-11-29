@@ -920,10 +920,11 @@ var indexPasses = map[string]string{
 	// the documents the pass covers, less the version its own writer writes the node of, each
 	// row's own content and its document's row, so it mends no projection from the store either.
 	"graphcensus/census_versions.go#Queue": "the artifact_versions rows of the documents the draining pass covers that no version node stands for, and their documents' rows, read in the pass's read phase (PlanMissingVersionNodes)",
-	// The backfill of the waits a process of the release before wrote: each issue_links row naming
-	// no node, its own content, read again under its issue's row, and that issue's own row, whose
-	// node the object pass wrote first.
-	"graphcensus/census_issues.go#writeIssueLinkBatch": "each pre-store issue_links row's own content and its issue's row",
+	// The backfill of the waits a process of the release before wrote or deleted: each issue_links
+	// row naming no node, its own content, read again under its issue's row, and that issue's own
+	// row, whose node the object pass wrote first; and the needs that issue's node states now, found
+	// by an anti-join since the row names no tuple, of which it retracts only one whose row is gone.
+	"graphcensus/census_issues.go#writeIssueLinkBatch": "each pre-store issue_links row's own content and its issue's row, read again under that row, and the needs its issue's node states",
 	// The backfill of the comments' anchor blocks (T17b of the issue-tree plan): each comments
 	// row's own anchor, read again under its owner row, and the anchored_in its node states now,
 	// found by an anti-join since the row names no tuple: the tuple is the marker, as a version's

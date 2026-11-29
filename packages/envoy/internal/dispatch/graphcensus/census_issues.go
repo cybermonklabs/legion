@@ -53,11 +53,13 @@ var issueProjections = []projection{{
 
 // issueBackfills are the backfill's passes over the relations between issues (backfillPasses),
 // after the project pass, whose object pass gave every issue row its node and stated its
-// child_of with it (backfillObjectNodes): the waits a process of the release before wrote
-// (backfillIssueLinks).
+// child_of with it (backfillObjectNodes): the waits a process of the release before wrote, and
+// the ones it deleted (backfillIssueLinks).
 var issueBackfills = []backfillPass{oneKind(backfillIssueLinks)}
 
-// issueLinkRow is one issue_links row a process of the release before wrote, naming no node.
+// issueLinkRow is one wait the links pass levels: an issue_links row a process of the release
+// before wrote, naming no node, or a needs no row projects, which that release left when it
+// deleted the row. createdAt is the row's, zero for a needs whose row is gone.
 type issueLinkRow struct {
 	issue, target string
 	createdAt     time.Time
@@ -70,65 +72,117 @@ func scanIssueLinkRow(row pgx.CollectableRow) (issueLinkRow, error) {
 	return link, err
 }
 
-// backfillIssueLinks states, for every issue_links row naming no node, the needs tuple it is the
-// projection of, dated at the row's own created_at and at the sentinel, as graph_edges' old arm
-// dates the edge, and names the issue's node on the row in the transaction that states the tuple,
-// so a second run reads no row the first one wrote (the graph-store spec's r-view-end contract).
-// It walks the rows in their primary key's order, one batch a transaction (writeIssueLinkBatch).
+// scanIssueLinkPair reads one issueLinkRow off a row of (issue_key, target_key), with no time.
+func scanIssueLinkPair(row pgx.CollectableRow) (issueLinkRow, error) {
+	var link issueLinkRow
+	err := row.Scan(&link.issue, &link.target)
+	return link, err
+}
+
+// currentIssueNeeds is every needs to an issue the node of the issues row aliased i states, the
+// newest tuple of each far end with whether it asserts (graphstore.CurrentTupleRead), read through
+// graph_tuples_current, whose predicate the kind and the to_kind it binds prove.
+var currentIssueNeeds = graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
+	`t.from_kind = i.node_kind and t.from_id = i.node_address and t.kind = '`+graphstore.TupleNeeds+`'
+		  and t.to_kind = '`+graphstore.KindIssue+`'`)
+
+// orphanedIssueNeeds is the statement shape of the needs to an issue the node of a marked issue
+// states now whose issue_links row is gone: a row a process of the release before deleted, which
+// retracts nothing. graph_edges answers no such wait, since its tuple arm answers a needs only
+// while the row of the pair carries its node, but a reader of the tuples alone does, and the census
+// reads each as a tuple no row projects (issue_link). The test that the row is gone is a scalar
+// subquery with a limit, run for each wait by issue_links_pkey, as orphanedReferences tests a refs
+// row and for the same reason.
+var orphanedIssueNeeds = `
+		from issues i
+		cross join lateral (` + currentIssueNeeds + `) held
+		where i.node_kind is not null and held.asserted and coalesce((
+		  select false from issue_links l
+		  where l.issue_key = i.key and l.kind = 'blocked_by' and l.target_key = held.to_id
+		  limit 1), true)`
+
+// backfillIssueLinks levels the waits between issues with their issue_links rows, in two walks,
+// each batch by batch from the last batch's key (issueLinkWalks), one batch a transaction
+// (writeIssueLinkBatch). Each row naming no node takes the needs tuple it is the projection of,
+// dated at the row's own created_at and at the sentinel, as graph_edges' old arm dates the edge,
+// and names the issue's node on the row in the transaction that states the tuple, so a second run
+// reads no row the first one wrote (the graph-store spec's r-view-end contract). Each needs whose
+// row a process of the release before deleted, retracting nothing, is retracted, dated at the
+// run's time, as the reference pass retracts a mentions whose refs row is gone
+// (backfillReferences); the tuple is the marker there, so a second run reads none the first one
+// retracted.
 func backfillIssueLinks(ctx context.Context, database *store.Store) (KindBackfill, error) {
 	done := KindBackfill{Kind: "issue_link"}
-	var afterIssue, afterTarget string
-	for {
-		rows, err := database.Pool.Query(ctx, issueLinkRowsStatement, afterIssue, afterTarget, backfillBatch)
-		if err != nil {
-			return done, fmt.Errorf("read the issue links naming no node: %w", err)
-		}
-		batch, err := pgx.CollectRows(rows, scanIssueLinkRow)
-		if err != nil {
-			return done, fmt.Errorf("read the issue links naming no node: %w", err)
-		}
-		if len(batch) == 0 {
-			break
-		}
-		afterIssue, afterTarget = batch[len(batch)-1].issue, batch[len(batch)-1].target
-		written, err := writeIssueLinkBatch(ctx, database, batch)
-		if err != nil {
-			return done, err
-		}
-		done.Rows += written
-		done.Tuples += written
-		if len(batch) < backfillBatch {
-			break
+	for _, walk := range issueLinkWalks {
+		var after issueLinkRow
+		for {
+			rows, err := database.Pool.Query(ctx, walk, after.issue, after.target, backfillBatch)
+			if err != nil {
+				return done, fmt.Errorf("read the issue links the store does not state: %w", err)
+			}
+			batch, err := pgx.CollectRows(rows, scanIssueLinkPair)
+			if err != nil {
+				return done, fmt.Errorf("read the issue links the store does not state: %w", err)
+			}
+			if len(batch) == 0 {
+				break
+			}
+			after = batch[len(batch)-1]
+			written, err := writeIssueLinkBatch(ctx, database, batch)
+			if err != nil {
+				return done, err
+			}
+			done.Rows += written
+			done.Tuples += written
+			if len(batch) < backfillBatch {
+				break
+			}
 		}
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from issue_links where kind = 'blocked_by' and node_kind is null
+		select (select count(*) from issue_links where kind = 'blocked_by' and node_kind is null)
+		     + (select count(*)`+orphanedIssueNeeds+`)
 	`).Scan(&done.Remaining); err != nil {
-		return done, fmt.Errorf("count the issue links still naming no node: %w", err)
+		return done, fmt.Errorf("count the issue links the store does not state: %w", err)
 	}
 	done.Complete = done.Remaining == 0
 	return done, nil
 }
 
-// issueLinkRowsStatement is backfillIssueLinks' selection: at most $3 of the issue_links rows of
-// kind blocked_by naming no node, past the key ($1, $2), in key order. Each batch reads
-// issue_links_pkey from the key on, so a run reads each row once however many batches it takes
-// (TestEveryTopicPassWalksOneBatchThroughAnIndex).
+// issueLinkRowsStatement and orphanedIssueNeedsStatement are backfillIssueLinks' two walks, each a
+// selection of at most $3 waits past the pair ($1, $2), in the pair's order: the issue_links rows
+// of kind blocked_by naming no node, which read issue_links_pkey from the pair on, and the needs
+// of orphanedIssueNeeds, which read issues_pkey from the issue on and each issue's needs through
+// graph_tuples_current. Each walk has a cursor of its own, so a run reads each row and each issue
+// once however many batches it takes; TestEveryTopicPassWalksOneBatchThroughAnIndex holds the
+// first to its index.
 const issueLinkRowsStatement = `
-	select issue_key, target_key, created_at from issue_links
+	select issue_key, target_key from issue_links
 	where kind = 'blocked_by' and node_kind is null and (issue_key, target_key) > ($1, $2)
 	order by issue_key, target_key
 	limit $3`
 
-// writeIssueLinkBatch states one batch's needs tuples and names their issue's node on each row,
-// in one transaction and in the store's lock order (api/inbox_read.go's markInboxReadThreads):
-// the issue rows the batch's links stand under first, each once, in ascending key
-// (events.LockOwnerRows), then the batch's rows read again under them, then the tuples
-// (graphstore.QueueWrite, which writes no node: each issue's node is the object pass's), then the rows
-// that name the node. The batch was read outside this transaction, so a link the issue's own
-// write deleted or named meanwhile, under the issue's row, is not read again and states nothing;
-// nor is a link of an issue whose own row names no node yet, which the object pass reaches first
-// on its next run. It answers how many rows it named, one tuple each.
+var (
+	orphanedIssueNeedsStatement = `
+	select i.key, held.to_id` + orphanedIssueNeeds + `
+	  and i.key >= $1 and (i.key, held.to_id) > ($1, $2)
+	order by i.key, held.to_id
+	limit $3`
+	issueLinkWalks = []string{issueLinkRowsStatement, orphanedIssueNeedsStatement}
+)
+
+// writeIssueLinkBatch levels one batch's waits in one transaction and in the store's lock order
+// (api/inbox_read.go's markInboxReadThreads): the issue rows the batch's waits stand under first,
+// each once, in ascending key (events.LockOwnerRows), then the batch's rows and its needs no row
+// projects read again under them, then the tuples (graphstore.QueueWrite, which writes no node:
+// each issue's node is the object pass's), then the rows that name the node. This release's
+// writer of an issue's waits states the tuple of each row it inserts and retracts the tuple of
+// each it deletes in the same transaction, under the issue's row. The batch was read outside this
+// transaction, so a link the issue's own write deleted or named meanwhile, under the issue's row,
+// is not read again and states nothing, nor is a needs whose row a write put back meanwhile; nor
+// is a link of an issue whose own row names no node yet, which the object pass reaches first on
+// its next run. It answers how many tuples it stated: one for each row it named, and one for each
+// needs it retracted.
 func writeIssueLinkBatch(ctx context.Context, database *store.Store, batch []issueLinkRow) (int64, error) {
 	var written int64
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -158,29 +212,48 @@ func writeIssueLinkBatch(ctx context.Context, database *store.Store, batch []iss
 		if err != nil {
 			return fmt.Errorf("read a batch of issue links again under their issues: %w", err)
 		}
-		if len(held) == 0 {
+		rows, err = tx.Query(ctx, `
+			select i.key, held.to_id`+orphanedIssueNeeds+`
+			  and i.key = any($1::text[])
+			  and (i.key, held.to_id) in (select * from unnest($1::text[], $2::text[]))
+			order by i.key, held.to_id
+		`, issues, targets)
+		if err != nil {
+			return fmt.Errorf("read a batch of needs no issue link projects again under their issues: %w", err)
+		}
+		orphaned, err := pgx.CollectRows(rows, scanIssueLinkPair)
+		if err != nil {
+			return fmt.Errorf("read a batch of needs no issue link projects again under their issues: %w", err)
+		}
+		if len(held) == 0 && len(orphaned) == 0 {
 			return nil
 		}
-		tuples := make([]graphstore.Tuple, len(held))
+		tuples := make([]graphstore.Tuple, 0, len(held)+len(orphaned))
 		heldIssues := make([]string, len(held))
 		heldTargets := make([]string, len(held))
 		for index, link := range held {
-			tuples[index] = graphstore.IssueNeeds(link.issue, link.target, true, backfillActor, link.createdAt)
+			tuples = append(tuples, graphstore.IssueNeeds(link.issue, link.target, true, backfillActor, link.createdAt))
 			heldIssues[index], heldTargets[index] = link.issue, link.target
+		}
+		now := time.Now().UTC()
+		for _, link := range orphaned {
+			tuples = append(tuples, graphstore.IssueNeeds(link.issue, link.target, false, backfillActor, now))
 		}
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			graphstore.QueueWrite(b, nil, tuples)
-			b.Queue("", `
-				update issue_links l set node_kind = $3, node_address = l.issue_key
-				from unnest($1::text[], $2::text[]) as batch (issue_key, target_key)
-				where l.issue_key = batch.issue_key and l.target_key = batch.target_key and l.kind = 'blocked_by'
-			`, heldIssues, heldTargets, graphstore.KindIssue)
+			if len(held) > 0 {
+				b.Queue("", `
+					update issue_links l set node_kind = $3, node_address = l.issue_key
+					from unnest($1::text[], $2::text[]) as batch (issue_key, target_key)
+					where l.issue_key = batch.issue_key and l.target_key = batch.target_key and l.kind = 'blocked_by'
+				`, heldIssues, heldTargets, graphstore.KindIssue)
+			}
 			graphstore.QueueHeads(b, graphstore.HeadsOf(nil, tuples))
 			return nil
 		}); err != nil {
 			return err
 		}
-		written = int64(len(held))
+		written = int64(len(tuples))
 		return nil
 	}); err != nil {
 		return 0, fmt.Errorf("write a batch of issue links: %w", err)

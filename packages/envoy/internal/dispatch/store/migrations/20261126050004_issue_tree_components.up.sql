@@ -1,7 +1,7 @@
 -- 20261126050004_issue_tree_components.up.sql
 --
 -- A component of a project's architecture is a node of the store from this release
--- (dispatch://INFRA-1253 R9), and its three relations are tuples: its part_of to its parent
+-- (R9), and its three relations are tuples: its part_of to its parent
 -- component, which components.parent projects, its depends_on to another component, which
 -- component_depends projects, and an issue's affects to a component, which
 -- issue_component_members projects. The architecture importer writes the nodes, their part_of and

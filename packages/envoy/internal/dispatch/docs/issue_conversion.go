@@ -1704,7 +1704,9 @@ const issueRoomStepLock int64 = 0x44495353524F4F4D
 // process holds it, and gives each issue that holds no tree, the projects in key order and the
 // issues of a project by number, to ConvertIssue in a transaction of its own under IssueRoomGate,
 // logging what the command prints of it. A successful backfill is needed on the first tick and
-// again after a tick held back by an older process. A deferred issue alone is probed until ready.
+// again after a tick held back by an older process: the first is this boot's own run where it
+// logged done (bootBackfill), which the first tick waits for. A deferred issue alone is probed
+// until ready.
 type IssueRoomStep struct {
 	service      *Service
 	database     *store.Store
@@ -1713,19 +1715,33 @@ type IssueRoomStep struct {
 	gate         ConvertGate
 	owed         bool
 	backfillOwed bool
+	bootBackfill <-chan bool
 	settled      map[string]bool
 	deferred     map[string]string
 }
 
+// IssueRoomStepBootBackfillLine is the line the step logs where it takes this boot's own run of
+// the backfill, which logged done, as its first backfill and runs none of its own.
+const IssueRoomStepBootBackfillLine = "dispatch: the issue room step takes this boot's run of the backfill as its first"
+
+// IssueRoomStepBackfillLine is the line the step logs as it runs a backfill of its own.
+const IssueRoomStepBackfillLine = "dispatch: the issue room step runs the backfill"
+
 // NewIssueRoomStep is the step of a process over database, converting through service and logging
-// through logger (slog.Default when nil).
-func NewIssueRoomStep(service *Service, database *store.Store, logger *slog.Logger) *IssueRoomStep {
+// through logger (slog.Default when nil). bootBackfill, where it is not nil, answers once whether
+// this boot's own run of the backfill logged done, as that run ends: the first tick waits for it,
+// converting nothing while the run goes on, and runs no backfill of its own after a run that
+// logged done, so a boot runs the backfill once. A run that logged no done line, a nil
+// bootBackfill, and a tick held back by an older process before the run ended each leave the step
+// to run its own.
+func NewIssueRoomStep(service *Service, database *store.Store, logger *slog.Logger, bootBackfill <-chan bool) *IssueRoomStep {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &IssueRoomStep{
 		service: service, database: database, logger: logger, interval: BlockIndexReconcileInterval,
-		gate: IssueRoomGate, owed: true, backfillOwed: true, settled: map[string]bool{}, deferred: map[string]string{},
+		gate: IssueRoomGate, owed: true, backfillOwed: true, bootBackfill: bootBackfill,
+		settled: map[string]bool{}, deferred: map[string]string{},
 	}
 }
 
@@ -1776,11 +1792,25 @@ func (s *IssueRoomStep) Tick(ctx context.Context) error {
 	if blocker, blocked := withoutIssueRoom(live); blocked {
 		s.logger.Info("dispatch: the issue room step converts no issue while a live server process lists no issue_room",
 			"instance", blocker.ID, "commit", blocker.Commit)
-		s.owed, s.backfillOwed = true, true
+		// The older process may write rows with no node after this boot's run read them, so the
+		// step runs a backfill of its own once it is gone.
+		s.owed, s.backfillOwed, s.bootBackfill = true, true, nil
 		return nil
 	}
 	if !s.owed && !s.backfillOwed && len(s.deferred) == 0 {
 		return nil
+	}
+	if s.bootBackfill != nil {
+		select {
+		case done := <-s.bootBackfill:
+			s.bootBackfill = nil
+			if done {
+				s.backfillOwed = false
+				s.logger.Info(IssueRoomStepBootBackfillLine)
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	conn, err := s.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -1797,6 +1827,7 @@ func (s *IssueRoomStep) Tick(ctx context.Context) error {
 		return nil
 	}
 	if s.backfillOwed {
+		s.logger.Info(IssueRoomStepBackfillLine)
 		run, err := graphcensus.StartBackfill(ctx, s.database, io.Discard, graphcensus.BackfillHorizonWaitBound)
 		if err == nil {
 			_, err = run.Passes(ctx, io.Discard)

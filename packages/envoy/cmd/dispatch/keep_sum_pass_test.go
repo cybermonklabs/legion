@@ -149,10 +149,10 @@ func keepSumCensus(t *testing.T, databaseURL string) int64 {
 // test wrote, and D2 waits for review. The census reads 0. A third process's Keep pass rewrites 0
 // Keeps, and neither Keep's stored sums move: a move of D1's row or kept_text_sum, or of D2's,
 // fails as the second boot's reads of them fail. The second and third processes hold the issue
-// room step (DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP), whose first tick runs the backfill's passes
-// again beside the boot's run and logs the Keep pass's line too: two passes over the one Keep
-// race to it, and the one that loses logs rewrote=0, first or second. Held, the boot's run is the
-// one run of the passes in the process, so the one line the test reads is the boot's.
+// room step (DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP), which runs the backfill's passes of its own where
+// the boot's run logs no done line, and logs the Keep pass's line too: two passes over the one Keep
+// would race to it, and the one that lost would log rewrote=0. Held, the boot's run is the one run
+// of the passes in the process whatever it logs, so the one line the test reads is the boot's.
 func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()

@@ -4321,8 +4321,10 @@ A run whose passes all succeed logs `dispatch: boot backfill done`, the line `li
 A run that leaves only rows whose node the store holds in another project (`graphstore.ErrProjectMoved`, read by `graphcensus.OnlyProjectMoved`), which no later run writes, logs the same line at `WARN` with their count beside it as a finding, `project_moved=<n>`.
 Any other error, one beside such rows included, is logged as `dispatch: boot backfill failed` with the error and no done line, and the process serves on.
 Two processes that boot together each run it, which the backfill allows.
+The issue room step (`docs.IssueRoomStep`) takes that run as its own first backfill: its first tick waits for the run to end, converts nothing meanwhile, and after a run that logged its done line runs no backfill of its own, logging `dispatch: the issue room step takes this boot's run of the backfill as its first`, so a boot runs the backfill once.
+After a run that logged no done line, and after a tick held back by a live process of an older build, the step runs one of its own, logging `dispatch: the issue room step runs the backfill`.
 `backfill-graph-store` keeps its unbounded wait: its record waits on the writers of the event log for as long as they stay open.
-`DISPATCH_TEST_HOLD_BOOT_BACKFILL=1`, under `DISPATCH_TEST_HOOKS=1`, holds the boot's passes once the horizon is recorded, until the process stops, so a test can read the process while they wait and a test driver can read the rows an earlier release wrote before its own `backfill-graph-store`.
+`DISPATCH_TEST_HOLD_BOOT_BACKFILL=1`, under `DISPATCH_TEST_HOOKS=1`, holds the boot's passes once the horizon is recorded, until the process stops, so a test can read the process while they wait and a test driver can read the rows an earlier release wrote before its own `backfill-graph-store`; it holds the issue room step's conversions with them.
 `DISPATCH_TEST_BOOT_BACKFILL_HORIZON_WAIT`, a positive Go duration under the same flag, replaces the 30 s bound, so a test can hold a writer of the event log open past it inside its own wait; a deployment sets neither.
 
 ### Adding a lens kind
@@ -4376,7 +4378,8 @@ The join is what keeps a rollback whole, since a build of the previous release r
 The arm also answers no row for a node whose current `state` is `gone`, the test the backfill's pointer guard takes too, and a pointer a version dropped is retracted in the same statement that deletes its `block_refs` row.
 `refs.BacklinkCounts` moves the same four arms the same way, each reading its own table for the rows that name no node and the tuples, through the same join, for the rest, so while the arms stand a count and the list behind it cannot disagree.
 A step of every boot deletes the four arms and the tuple arm's joins to their three tables (`graphcensus.RunViewArmsStep`, which states `store.GraphEdgesFourArmsDeleted`), on the backfill's goroutine once the backfill has logged `dispatch: boot backfill done`.
-It deletes them only where the newest announcement of another build lists `in_document`, `mentions`, `anchored_to` and `owned_by`, or where the boot created the database from empty, and only where every row of `document_blocks`, `block_refs` and `comments` names its node and the store census of their kinds reads no difference; otherwise it leaves them and logs why, and a later boot tries again.
+It deletes them only where the newest announcement of another build lists `in_document`, `mentions`, `anchored_to` and `owned_by`, or where the boot created the database from empty (its `schema_migrations` recorded no version before the boot's migrations ran), and only where every row of `document_blocks`, `block_refs` and `comments` names its node and the store census of their kinds reads no difference; otherwise it leaves them and logs why, and a later boot tries again.
+Its restatement of the view waits for `graph_edges`' lock at most `pgmigrate.LockTimeout` (5 s), as a migration's statements do: a transaction that read the view and stays open past that bound would otherwise hold the step, and every later reader of `graph_edges` queued behind it, for as long as it lives, so the step rolls back, logs that it leaves the four arms, and a later boot tries again.
 It logs one line opening `dispatch: the graph_edges arms step` whichever way it ends.
 After it the tuple arm answers those kinds from the tuples alone, a block's link while its kind is one a `block_refs` row projects (`store.BlockLinkKindsSQL`).
 A row written after it that names no node, which only an address past the store's bound (`graphstore.MaxAddressBytes`) still makes — a block of a document whose ref key leaves no room for the block id, a link to a far end past the bound, a comment on such a document — has no edge in `graph_edges` and no count in `refs.BacklinkCounts`; `envoy-dispatch census --store` counts such rows on each kind's line as `addresses_past_bound`.
@@ -4393,6 +4396,14 @@ A build of the release before reads both rows as documents of the issue.
 So after a rollback, that build lists the tree artifact and the decisions artifact of each converted issue in the project's document list (`GET /api/v1/projects/{key}/artifacts`), and this release leaves both out.
 Every other read that `TestTheStoreCensusReadsZeroDifferences` (build tag `basebuild`) compares between the two builds answers the same, and that test names the two artifacts.
 No issue is born converted while a process of the release before is live (`fleetServesIssueRoom`), so a rolling update lists no such artifact: only a rollback after an issue was born converted does.
+
+The issues created before this release are converted too, and that conversion is automatic.
+The issue room step (`docs.IssueRoomStep`) runs on every server, and converts every issue that is not done and holds no tree into its room as soon as every live process announces the issue room: as soon as the fleet runs this build only, with no operator step.
+From the first conversion on, a rollback costs edits, which the step logs beside each issue it converts (`rollback=`, `docs.ConversionRollbackCost`): a rollback to a build before the issue room reads each converted document as it stood before its conversion, and loses every edit written into its issue's room since.
+It costs edits in the other direction too.
+The release before writes its edits of a converted document into the document's old room, not into its issue's room; once this build serves again, the document is edited in its issue's room, which holds none of those edits, and an append addressed to the old room is refused (`docs.ErrRoomMoved`).
+Nothing is deleted either way: each document's versions from before its conversion, and each version the release before writes during a rollback, stay in `artifact_versions`, and the old rooms keep their `doc_updates`, `doc_snapshots` and `doc_checkpoints` rows.
+An operator recovers a lost edit from those versions: read the version that holds it (`GET /api/v1/artifacts/{id}/versions/{n}`) and write its text again through the build that serves.
 
 ## Stored-order check
 

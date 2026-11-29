@@ -1,8 +1,8 @@
 -- 20261126050001_issue_tree_graph_edges_both_arms.up.sql
 --
--- dispatch://INFRA-1253 carries two children that each re-state `graph_edges`:
+-- Two changes each re-state `graph_edges`:
 --
---   dispatch://INFRA-1950 gives the tuple arm the class `store`, the relations the store holds
+--   The first gives the tuple arm the class `store`, the relations the store holds
 --   with no projection row behind them: `changed_by_run`, `has_kind`, `triggered_by`,
 --   `constrained_by` and `prevented_by` out of any node, and `part_of` and `authored_by` out of an
 --   `interaction`, a `lens`, a `risk` or a `constraint`; it leaves a tuple out of a finding of a
@@ -11,22 +11,22 @@
 --   literal from_kind `lens_block`. Its one statement of the view is
 --   20261126050002_graph_edges_asks_and_store_class, which sorts after this one; and
 --
---   20261125163553_graph_edges_asks (dispatch://INFRA-1150) answers the asks arms of
+--   20261125163553_graph_edges_asks answers the asks arms of
 --   `anchored_to`, `owned_by` and `followed_by` only for a row whose `node_kind` is null, and
 --   gives the tuple arm an ask's `anchored_to` and `owned_by` (class `ask`), its `followed_by`
 --   (class `ask_follower`) and an answered ask's `shaped` (class `block_ref`).
 --
--- This states the view with both children's changes: 20261125163553's arms, with the three
+-- This states the view with both changes: 20261125163553's arms, with the three
 -- `node_kind is null` tests on the asks arms and the tuple arm's classes `ask`, `ask_follower`
--- and an ask's `shaped`, each with the join of its projection row, and dispatch://INFRA-1950's
+-- and an ask's `shaped`, each with the join of its projection row, and the first change's
 -- class `store`, with its guard against a finding, tested after a block's `in_document` and
 -- before every other class, so a requirement block's `constrained_by` is not read as a block
 -- reference; the finding arm stands last. It is the statement 20261126050002 makes, byte for
 -- byte, so a database that applied either holds the view the other states. No kind of the class
--- `store` is a kind an ask's class names, so every row either child's arms answered is answered
--- as it was, and the kinds `refs.TupleKinds` lists are both children's.
+-- `store` is a kind an ask's class names, so every row either change's arms answered is answered
+-- as it was, and the kinds `refs.TupleKinds` lists are both changes'.
 --
--- It drops no arm and changes no row an arm answers for either child: a build of the release
+-- It drops no arm and changes no row an arm answers for either change: a build of the release
 -- before reads the rows it read. Re-stating the view holds `graph_edges` ACCESS EXCLUSIVE for the
 -- migration's short transaction, so a reference read waits behind it. Nothing here refuses or
 -- rewrites a row.
