@@ -1138,15 +1138,16 @@ func TestBasisGateRefusals(t *testing.T) {
 
 	// The checks that open.
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{p2 + "@v1"}}))
-	written := outboxWrites(t, r.pool, root.Key, record.OutboxKindRoleMessage)
+	mark := r.markOpening(root.Key, root.Key, record.AudienceArchitect)
 	cases.opens("a check whose serves names P2 pinned to another version", call(), onBasis(parent.Key, pv, pinned("p2")))
 	// The step closed at R's later versions and this registration opened it again, which moves the
 	// tree's standing gate: R's architect, the one holder of R's tree, is told the opening, by a
 	// role message or by the task that carries the news a holder is owed (openingTold). What it is
 	// told is written from R's spec row (gateOpenedMessage), which stands open on P's approval of
 	// pv at R's version rv with no person's approval of rv (openOnBasisRow).
-	if !r.openingTold(root.Key, root.Key, written) {
-		t.Fatalf("no role message was written for %s since the registration, and its told row owes no opening", root.Key)
+	if row := r.toldRow(root.Key, root.Key, record.AudienceArchitect); !r.openingTold(mark) {
+		t.Fatalf("the architect of %s was told no opening since the registration: told row %+v, mark %+v, role messages written %d",
+			root.Key, row, mark, outboxWrites(t, r.pool, root.Key, record.OutboxKindRoleMessage))
 	}
 	r.openOnBasisRow(root, parent, rv, pv)
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "p1"), specBlock(parent.Key, "p3")}}))

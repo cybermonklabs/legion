@@ -1404,14 +1404,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
 	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
-	written := outboxWrites(t, r.pool, member.member.Key, record.OutboxKindRoleMessage)
+	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder)
 	r.approve(member.parent.PrimaryArtifactID)
 	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
 	// The planner is told the opening once: by a role message, or, where it is owed news of the
 	// approved design, by the task that carries that news (openingTold). Its words are written from
 	// R's spec row, which reopenedOnPending read open on P's approval.
 	testwait.Eventually(t, "the daemon to tell the planner of "+member.member.Key+" the opening on the ancestor's approval", func() bool {
-		return r.openingTold(member.root.Key, member.member.Key, written)
+		return r.openingTold(mark)
 	})
 	if standing := r.record(member.member.Key).Phase; standing != phase.Planning {
 		t.Fatalf("the member %s stands at %s after its root's step opened again, want planning", member.member.Key, standing)
