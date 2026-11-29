@@ -20,7 +20,12 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -813,9 +818,10 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
 // Safari sends the key that ends an input method's composition after the composition's end,
 // unmarked - `isComposing` false - with keyCode 229 (WebKit bug 165004): that key is the
 // composition's as well. In the bar's box an arrow moves no highlight and Enter opens no row, and
-// in the filter panel's Author box Enter takes no author. The plain arrow after them moves the
-// highlight, and the plain Enter in the Author box takes the author.
-test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author", async () => {
+// in the filter panel's Author box Enter takes no author, nor does the Enter that Chromium and
+// Firefox mark `isComposing` there. The plain arrow after them moves the highlight, and the plain
+// Enter in the Author box takes the author.
+test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author, and the Author box's Enter marked composing takes none either", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -842,6 +848,11 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
     const author = screen.getByRole("searchbox", { name: "Author" });
     await user.click(author);
     await user.paste("alice");
+    pressInputMethodKey(author, "Enter", COMPOSING);
+    expect(
+      screen.queryByRole("button", { name: "Remove Author alice filter" }),
+      "an Enter marked composing took the author"
+    ).toBeNull();
     pressInputMethodKey(author, "Enter", KEY_CODE_229);
     expect(
       screen.queryByRole("button", { name: "Remove Author alice filter" }),
@@ -2356,6 +2367,51 @@ test("Escape in the Author box drops the typed author, and Enter takes one", asy
       )
     );
     expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
+// end, as Safari sends it (WebKit bug 165004). In the Author box it drops nothing the reader
+// typed, and the panel stays open. A plain Escape after it shuts the panel and drops the author.
+test("an input method's Escape in the Author box keeps the typed author and the panel, and a plain Escape drops both", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    await openFilters(user);
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    await user.click(author);
+    await user.paste("ali");
+
+    pressAsInputMethod(author, "Escape", {
+      beforePlain: () => {
+        expect(author, "an input method's Escape dropped the typed author").toHaveValue("ali");
+        expect(
+          screen.queryByRole("dialog", { name: "Filter" }),
+          "an input method's Escape shut the panel"
+        ).not.toBeNull();
+      },
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Filter" }),
+      "a plain Escape left the panel open"
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Remove Author ali filter" }),
+      "a plain Escape took the author"
+    ).toBeNull();
+    await openFilters(user);
+    expect(
+      screen.getByRole("searchbox", { name: "Author" }),
+      "a plain Escape left the typed author in the box"
+    ).toHaveValue("");
   } finally {
     search.mockRestore();
     view.unmount();

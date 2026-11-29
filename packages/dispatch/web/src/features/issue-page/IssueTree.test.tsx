@@ -1766,8 +1766,9 @@ function composingEscape(target: Element): void {
 // composition acts on nothing: a reader typing in Japanese, Chinese or Korean in a row's editor
 // presses Escape to drop the candidate the input method shows, and that Escape is the input
 // method's. At 2ff6850a the editor's own Escape (`useNodeEditing.ts`'s `leave`) reads the key
-// alone, so it ends the editing and takes the caret out mid-word.
-test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was", async () => {
+// alone, so it ends the editing and takes the caret out mid-word. A plain Escape after it ends the
+// editing, with the focus back on the row.
+test("an Escape that ends an input-method composition in a row's editor leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const root = node({
@@ -1796,16 +1797,23 @@ test("an Escape that ends an input-method composition in a row's editor leaves t
   expect(document.activeElement, "an Escape that ended a composition moved the focus").toBe(
     focused
   );
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // Safari sends the Escape that ends a composition after the composition's end, unmarked -
 // `isComposing` false - with keyCode 229 (WebKit bug 165004), as the title's editor reads it
 // (`IssueTitleRow.tsx`): that Escape is the input method's as well, and leaves the editing and
-// the focus as they were.
-test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was", async () => {
+// the focus as they were. A plain Escape after it ends the editing, with the focus on the row.
+test("an Escape that ends an input-method composition in a row's editor, sent unmarked with keyCode 229, leaves the editing as it was, and a plain Escape ends it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await caretInStatement(user);
+  const row = editable.closest<HTMLElement>("[data-node-row]");
+  if (row === null) throw new Error("the statement's row does not hold the editor");
   await act(async () => {
     pressIn(editable, "Escape", { isComposing: false, keyCode: 229 });
   });
@@ -1817,6 +1825,11 @@ test("an Escape that ends an input-method composition in a row's editor, sent un
     document.activeElement === editable,
     "an Escape that ended a composition moved the focus"
   ).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(view.edited.at(-1), "a plain Escape did not end the editing").toBeUndefined()
+  );
+  expect(document.activeElement === row, "a plain Escape left the focus off the row").toBe(true);
 });
 
 // A press on another row while a row is edited ends the editing once the press is over, as Tab
@@ -4417,17 +4430,18 @@ test("Shift+Tab from the row's editor goes to the row past a control another blo
 
 // A Tab pressed in an input method's composition is the input method's - marked `isComposing`,
 // or unmarked with keyCode 229 as Safari sends the key that ends one - and ends no editing: the
-// focus stays in the row's editor, and the row keeps its editing.
+// focus stays in the row's editor, and the row keeps its editing. A plain Tab after it leaves the
+// editor's box for the first tab stop after it, and ends the editing.
 test.each([
   ["isComposing", { isComposing: true }],
   ["keyCode 229", { isComposing: false, keyCode: 229 }],
 ] as const)(
-  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were",
+  "a Tab pressed in an input-method composition in the row's editor, marked by %s, leaves the editing and the focus as they were, and a plain Tab ends the editing",
   async (_mark, modifiers) => {
     setViewport(1440);
     const user = userEvent.setup();
     const { editable, view } = await caretInStatement(user);
-    controlOutside();
+    const outside = controlOutside();
     await act(async () => {
       pressIn(editable, "Tab", modifiers);
     });
@@ -4438,6 +4452,16 @@ test.each([
     ).toBe(true);
     expect(view.edited.at(-1), "a Tab pressed in a composition ended the editing").toBe(
       "artifact-spec"
+    );
+    await act(async () => {
+      pressIn(editable, "Tab");
+    });
+    expect(
+      document.activeElement === outside.control,
+      "a plain Tab did not leave the row's editor for the first tab stop after its box"
+    ).toBe(true);
+    await waitFor(() =>
+      expect(view.edited.at(-1), "a plain Tab did not end the editing").toBeUndefined()
     );
   }
 );

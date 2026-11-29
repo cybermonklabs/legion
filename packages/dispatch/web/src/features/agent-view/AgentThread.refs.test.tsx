@@ -353,9 +353,10 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
   expect(pane?.getReferences).not.toHaveBeenCalled();
 });
 
-// Safari ends the composition before the Enter that confirms it, so that Enter carries only the
-// IME's key code 229, and assistant-ui, which skips a key marked composing, would take the row.
-test("Safari's Enter that confirms a composition takes no row, where a plain Enter does", async () => {
+// An input method's Enter confirms the word it composed and takes no row. Chromium and Firefox
+// mark it composing, which assistant-ui skips itself; Safari ends the composition before it, so
+// that Enter carries only the IME's key code 229, and assistant-ui would take the row on it.
+test("an input method's Enter, marked composing or Safari's at keyCode 229, takes no row, where a plain Enter does", async () => {
   const user = userEvent.setup();
   const input = renderThread();
 
@@ -366,7 +367,8 @@ test("Safari's Enter that confirms a composition takes no row, where a plain Ent
       "Messages: I told the relay to retry",
     ])
   );
-  // user-event has no form for this: it cannot mark a key as an IME composition.
+  // user-event has no form for these: it cannot mark a key as an IME composition.
+  fireEvent.keyDown(input, { isComposing: true, key: "Enter" });
   fireEvent.keyDown(input, { isComposing: false, key: "Enter", keyCode: 229 });
   await afterTheKey();
   expect(input.value).toBe("#relay");

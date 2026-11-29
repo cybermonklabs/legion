@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
@@ -258,8 +259,10 @@ export function OpenedRecord({
         // page's keys never hear it: the record takes the caret out here, and marks the press
         // handled so the page's Escape does not close the record on it as well. A field holds
         // the caret where it takes typed text as the page's keys read it (`takesTypedText`), so
-        // Escape on a checkbox or a button is the page's.
-        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        // Escape on a checkbox or a button is the page's. The Escape that drops an input method's
+        // composition is the input method's, and the caret stays: Safari sends it after its
+        // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
+        if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesTypedText(event.target)) return;
         event.preventDefault();
         event.target.blur();

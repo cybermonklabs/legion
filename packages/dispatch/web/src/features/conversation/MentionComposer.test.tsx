@@ -4253,6 +4253,31 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
   }
 });
 
+// The issue page's box sends on Enter (`sendOnEnter`). A reader typing Chinese, Japanese or Korean
+// confirms a word with Enter: that Enter is the input method's, marked `isComposing`, or sent
+// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004),
+// and it sends nothing. A plain Enter after it sends the words.
+test("the Enter that confirms an input method's word in the issue page's box sends nothing, and a plain Enter sends", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Agreed");
+    expect(
+      pressAsInputMethod(field, "Enter", {
+        beforePlain: () => expect(createComment).not.toHaveBeenCalled(),
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 /** The server's answer to an upload of `name` as `slug`, at `version`. */
 function uploaded(slug: string, name: string, version: number) {
   return {
