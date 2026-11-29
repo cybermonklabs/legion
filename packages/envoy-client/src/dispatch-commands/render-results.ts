@@ -14,6 +14,24 @@ import { actorText } from "../actor-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
+/** Escapes every C0/DEL/C1 control character and Unicode line/paragraph separator at the render
+ *  boundary so no stored field can start a line or emit terminal escapes (`\n` as `\n`, others
+ *  as `\uXXXX`). */
+function escapeLineText(text: string): string {
+  let out = "";
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (!(code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029)) {
+      continue;
+    }
+    out += text.slice(start, i);
+    out += code === 0x0a ? "\\n" : `\\u${code.toString(16).padStart(4, "0")}`;
+    start = i + 1;
+  }
+  return start === 0 ? text : out + text.slice(start);
+}
+
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
  *  in words a reader acts on. The check's set types this map and answers both. Each takes the
  *  repository the answer is about where the server names one (`repo`): a result whose commit is
@@ -44,8 +62,10 @@ function isComparisonReason(reason: string): reason is keyof typeof COMPARISON_R
  *  A reason this build has no words for is printed as the server gave it, with that repository
  *  beside it in parentheses, so the answer still says which repository it is about. */
 function reasonText(reason: string, repo?: string): string {
-  if (isComparisonReason(reason)) return COMPARISON_REASONS[reason](repo);
-  return repo === undefined ? reason : `${reason} (${repo})`;
+  const safeRepo = repo === undefined ? undefined : escapeLineText(repo);
+  if (isComparisonReason(reason)) return COMPARISON_REASONS[reason](safeRepo);
+  const safeReason = escapeLineText(reason);
+  return safeRepo === undefined ? safeReason : `${safeReason} (${safeRepo})`;
 }
 
 /** When Dispatch learned a pull request's head, and which time that is: `read_at` is Dispatch's
@@ -59,14 +79,16 @@ function learnedText(learned: BasisLearnedAt): string {
  *  of a repository the issue links a pull request in and does not resolve to, which the server
  *  names in `repo`, and `pull request #7` for one of the issue's own repository. */
 function pullRequestName(basis: CheckBasis, number: number): string {
-  return basis.repo === undefined ? `pull request #${number}` : `${basis.repo}#${number}`;
+  return basis.repo === undefined
+    ? `pull request #${number}`
+    : `${escapeLineText(basis.repo)}#${number}`;
 }
 
 /** A branch as a reader tells it apart: `main of owner/repo` for a branch of a linked repository,
  *  and `main` for one of the issue's own repository. */
 function branchName(basis: CheckBasis): string {
-  const branch = basis.branch ?? "unnamed";
-  return basis.repo === undefined ? branch : `${branch} of ${basis.repo}`;
+  const branch = escapeLineText(basis.branch ?? "unnamed");
+  return basis.repo === undefined ? branch : `${branch} of ${escapeLineText(basis.repo)}`;
 }
 
 /** One thing a check compared its results with, as the head line names it. */
@@ -77,15 +99,15 @@ function basisText(basis: CheckBasis): string {
       basis.pull_request === undefined
         ? "pull request "
         : `${pullRequestName(basis, basis.pull_request)} `;
-    return `the head of ${pullRequest}at ${basis.commit ?? "an unnamed commit"}${learned}`;
+    return `the head of ${pullRequest}at ${escapeLineText(basis.commit ?? "an unnamed commit")}${learned}`;
   }
   if (basis.kind === "branch") {
     if (basis.merge_commit === undefined) return `branch ${branchName(basis)}${learned}`;
-    const repository = basis.repo === undefined ? "" : `in ${basis.repo} `;
-    const merged = basis.merge_commit === undefined ? "" : `, merged at ${basis.merge_commit}`;
-    return `${repository}branch ${basis.branch ?? "unnamed"}${merged}${learned}`;
+    const repository = basis.repo === undefined ? "" : `in ${escapeLineText(basis.repo)} `;
+    const merged = `, merged at ${escapeLineText(basis.merge_commit)}`;
+    return `${repository}branch ${escapeLineText(basis.branch ?? "unnamed")}${merged}${learned}`;
   }
-  return `the commit you named, ${basis.commit ?? ""}${learned}`;
+  return `the commit you named, ${escapeLineText(basis.commit ?? "")}${learned}`;
 }
 
 /** Where a result's commit stands, as the basis it matched names that place. The head line has
@@ -161,12 +183,12 @@ function passStandsText(
       (result) => result.verdict === "fail" && deciding.includes(result.id)
     );
     const result = results.find((result) => deciding.includes(result.id));
-    const repo = repository ?? check.compared_with?.[0]?.repo ?? "the repository";
+    const repo = escapeLineText(repository ?? check.compared_with?.[0]?.repo ?? "the repository");
     const deploy = pass.deploy;
-    const program = deploy?.program ?? check.program ?? "the program";
-    const roles = (pass.roles ?? []).join(", ");
+    const program = escapeLineText(deploy?.program ?? check.program ?? "the program");
+    const roles = (pass.roles ?? []).map(escapeLineText).join(", ");
     if (pass.answer === "yes" && passed !== undefined)
-      return `A pass stands: yes, from ${roles}, as the newest result is pass ${passed.id} at ${pass.commit ?? passed.commit_sha}`;
+      return `A pass stands: yes, from ${roles}, as the newest result is pass ${escapeLineText(passed.id)} at ${escapeLineText(pass.commit ?? passed.commit_sha)}`;
     switch (pass.reason) {
       case "fail":
         if (failed !== undefined)
@@ -199,7 +221,7 @@ function passStandsText(
     }
   }
   if (pass.answer === "yes") {
-    const roles = pass.roles ?? [];
+    const roles = (pass.roles ?? []).map(escapeLineText);
     return roles.length === 0
       ? "A pass stands: yes"
       : `A pass stands: yes, from ${roles.join(", ")}`;
@@ -218,26 +240,26 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const cut = brief && result.commit_stands?.answer !== "at_basis";
   if (cut && observed.length > BRIEF_READING_CHARACTERS) {
     return [
-      `${indent}Reading: ${observed.slice(0, BRIEF_READING_CHARACTERS)}… (result ${result.id})`,
+      `${indent}Reading: ${escapeLineText(observed.slice(0, BRIEF_READING_CHARACTERS))}… (result ${escapeLineText(result.id)})`,
     ];
   }
-  return [`${indent}Reading: ${observed}`];
+  return [`${indent}Reading: ${escapeLineText(observed)}`];
 }
 
 /** One result, in the order the API served it: the verdict, the role, the whole commit, R4's two
  *  facts, the time, the id, the retraction that stands against it, and the reading. */
 function resultLines(check: CheckBlock, result: CheckResult, brief: boolean): string[] {
   const lines = [
-    `  - ${result.verdict} by ${result.role} at ${result.commit_sha}. ${commitStandsText(result.commit_stands)}. ${checkWordsText(check, result)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${escapeLineText(result.verdict)} by ${escapeLineText(result.role)} at ${escapeLineText(result.commit_sha)}. ${commitStandsText(result.commit_stands)}. ${checkWordsText(check, result)}. Recorded ${escapeLineText(result.created_at)}. Result ${escapeLineText(result.id)}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
     lines.push(
-      `    Retracted by ${actorText(retracted.actor)} at ${retracted.created_at}. The reason: ${retracted.reason}`
+      `    Retracted by ${escapeLineText(actorText(retracted.actor))} at ${escapeLineText(retracted.created_at)}. The reason: ${escapeLineText(retracted.reason)}`
     );
   }
   if (result.not_counted !== undefined && result.not_counted !== "")
-    lines.push(`    It counts for nothing: ${result.not_counted}.`);
+    lines.push(`    It counts for nothing: ${escapeLineText(result.not_counted)}.`);
   return [...lines, ...readingLines(result, brief)];
 }
 
@@ -251,18 +273,21 @@ function resultLines(check: CheckBlock, result: CheckResult, brief: boolean): st
  *  then the run's reading: its conclusion, output and URL. */
 function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}.`;
-  const pullRequestLine = `  Pull request line: ${ci.line}`;
+  const pullRequestLine = `  Pull request line: ${escapeLineText(ci.line)}`;
+  const blockID = escapeLineText(check.block_id);
+  const when = escapeLineText(check.when);
+  const words = escapeLineText(check.text);
   const derived = check.results?.[0];
   if (derived === undefined) {
     return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      `- ${blockID} (${when}): no result: ${escapeLineText(ci.detail)} ${words}`,
       passStandsLine,
       pullRequestLine,
     ];
   }
   const stands = commitStandsText(derived.commit_stands);
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `- ${blockID} (${when}): ${escapeLineText(derived.verdict)} at ${escapeLineText(derived.commit_sha)} by ${escapeLineText(derived.role)} (CI run ${escapeLineText(String(ci.run))}, ${escapeLineText(ci.case)}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${words}`,
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),
@@ -283,13 +308,13 @@ function checkLines(check: CheckBlock, brief: boolean, repository?: string): str
         : `Compared with nothing: ${reasonText(reason)}`;
   const results = check.results ?? [];
   return [
-    `- ${check.block_id} (${check.when}). ${compared}. ${passStandsText(check.pass_stands, check, repository)}.`,
+    `- ${escapeLineText(check.block_id)} (${escapeLineText(check.when)}). ${compared}. ${passStandsText(check.pass_stands, check, repository)}.`,
     ...(check.pass_stands?.deploy === undefined
       ? []
       : [
-          `  Program ${check.pass_stands.deploy.program} runs ${check.pass_stands.deploy.commit} since ${check.pass_stands.deploy.deployed_at}; a pass of this check must come from this deploy.`,
+          `  Program ${escapeLineText(check.pass_stands.deploy.program)} runs ${escapeLineText(check.pass_stands.deploy.commit)} since ${escapeLineText(check.pass_stands.deploy.deployed_at)}; a pass of this check must come from this deploy.`,
         ]),
-    `  The check's words: ${check.text}`,
+    `  The check's words: ${escapeLineText(check.text)}`,
     ...(results.length === 0
       ? ["  No result is recorded for this check."]
       : results.flatMap((result) => resultLines(check, result, brief))),
@@ -307,11 +332,12 @@ export function formatCheckResults(
   repositories?: Readonly<Record<string, string>>
 ): string {
   const checks = results.checks ?? [];
+  const issue = escapeLineText(results.issue);
   if (checks.length === 0) {
-    return `${results.issue}'s Verification document holds no check blocks.`;
+    return `${issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
     checkLines(check, brief, repositories?.[check.issue_key]).join("\n")
   );
-  return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
+  return [`Checks of ${issue}:`, ...blocks].join("\n\n");
 }

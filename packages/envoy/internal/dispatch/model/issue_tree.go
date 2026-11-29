@@ -206,7 +206,7 @@ type IssueTreeDecision struct {
 	WaitingChange     *IssueTreeWaitingChange `json:"waiting_change" required:"false"`
 }
 
-// IssueTreeWaitingChange is the Change a decision block waits on (INFRA-1196's decision 578): of
+// IssueTreeWaitingChange is the Change a decision block waits on: of
 // the comments that stand under the decision's node in the issue's tree at the read's cut, those
 // whose first author is a person, made after the decision's words last changed (changed_at) and
 // after its last Keep (kept.kept_at), on a decision that is not replaced, the newest its author has

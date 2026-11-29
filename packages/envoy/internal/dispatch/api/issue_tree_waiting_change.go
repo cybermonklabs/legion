@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A decision node of the tree read answers the Change it waits on (model.IssueTreeWaitingChange,
-// INFRA-1196's decision 578), by the rule the issue page reads a Change of a decision node by
-// (part T's decision-review.ts, nodeChangeComments and decisionNodeChanges): a comment that stands
+// A decision node of the tree read answers the Change it waits on (model.IssueTreeWaitingChange),
+// by the rule the issue page reads a Change of a decision node by
+// (decision-review.ts, nodeChangeComments and decisionNodeChanges): a comment that stands
 // under the decision node in the tree, whose first author is a person, made after the decision's
 // words last changed and after its last Keep, on a decision that is not replaced; of those the
 // newest its author has not deleted. The read answers it off the store for every decision of the

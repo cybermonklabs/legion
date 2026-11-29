@@ -1203,7 +1203,7 @@ type SearchResult struct {
 	Artifact *SearchArtifact `json:"artifact,omitempty"`
 	ID       string          `json:"id"`
 	// BlockID is the block of the hit whose own text matched, read from the window of blocks the
-	// meaning leg found (#2679), or for a document from the blocks whose nodes the keyword
+	// meaning leg found, or for a document from the blocks whose nodes the keyword
 	// list found (node_search): for a document the block of the document, for a comment or a
 	// message a block of its body, for an ask the part of its question, options or answer. It is
 	// nil on an issue hit, which has no blocks, and on a comment, an ask or a message only the

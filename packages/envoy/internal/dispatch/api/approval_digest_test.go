@@ -350,6 +350,7 @@ func TestApprovalCoversTheDigestOfOneQuerysRecord(t *testing.T) {
 		{"the migration set runs no statement against artifact_reviews", digestStepMigrations},
 		{"an approval given before the move reads approved after it by the carry, and only a review after the cutover compares a digest", digestStepCarriedAcrossTheMove},
 		{"a person's answer carries a markdown approval before the move and only preserves the digest after it", digestStepAnswerCarryAcrossTheMove},
+		{"a constrained_by pointer write out of a requirement writes a spec version and stales its approval", digestStepConstrainedByPointer},
 		// Last: it runs graphcensus.Backfill over the whole database.
 		{"the request's query version holds its definition, and the backfill's version of a later query holds none", digestStepDefinitionNodes},
 	} {
@@ -1840,4 +1841,66 @@ func digestStepDefinitionNodes(t *testing.T, rig *digestRig) {
 		t.Errorf("the query version %s, which the backfill wrote for a version written before its document was a query, holds definition_version %s, want none (a %s node)",
 			graphstore.VersionID(refKey, written), valueOrNone(held), supertag)
 	}
+}
+
+// digestStepConstrainedByPointer holds every pointer write out of a requirement (append, retarget
+// and retract of constrained_by through POST /api/v1/issues/{key}/nodes/{id}/pointers) to writing a
+// new spec version whose digest moved and staling the standing approval (R14).
+func digestStepConstrainedByPointer(t *testing.T, rig *digestRig) {
+	issue := createDigestIssue(t, rig.handler, rig.database, "CORE", "A requirement constrained by a pointer",
+		":::requirement{#r1}\nThe list answers in one second.\n:::\n", false)
+	spec := readDecisionDocument(t, rig.database, issue.Key, "spec")
+	r1 := spec.address("r1")
+	publishDesignGates(t, rig.handler, issue.Key, []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: spec.id}})
+
+	writeConstraint := func(standard, reference string) string {
+		t.Helper()
+		resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
+			map[string]any{"standard": standard, "reference": reference}, "alice")
+		if resp.Code != http.StatusCreated {
+			t.Fatalf("write constraint %q on %s: status=%d body=%s", standard, issue.Key, resp.Code, resp.Body.String())
+		}
+		return decodeBody[constraintRead](t, resp).Address
+	}
+	first := writeConstraint("RFC 9110", "section 9.2.2")
+	second := writeConstraint("RFC 9111", "section 4")
+	initialDigest := rig.record(t, issue.Key, graphstore.QuerySpec).Digest
+
+	writeAndCheck := func(what string, body map[string]any, wantDigest string) {
+		t.Helper()
+		approveStanding(t, rig, issue.Key, model.GatedStepSpec, spec.id, what)
+		versionBefore := newestVersionOf(t, rig.database, spec.id)
+		digestBefore := rig.record(t, issue.Key, graphstore.QuerySpec).Digest
+
+		resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+nodePath(r1, "pointers"), body, "alice")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s on %s: status=%d body=%s", what, r1, resp.Code, resp.Body.String())
+		}
+		versionAfter := newestVersionOf(t, rig.database, spec.id)
+		if versionAfter != versionBefore+1 {
+			t.Errorf("%s on requirement %s left %s at version %d, want version %d", what, r1, spec.refKey, versionAfter, versionBefore+1)
+		}
+		awaitDigestsFilled(t, rig.database, spec.id)
+		digestAfter := rig.record(t, issue.Key, graphstore.QuerySpec).Digest
+		if digestAfter == digestBefore {
+			t.Errorf("%s on requirement %s left the spec digest at %s, want it moved", what, r1, digestBefore)
+		}
+		if wantDigest != "" && digestAfter != wantDigest {
+			t.Errorf("%s on requirement %s left the spec digest at %s, want %s", what, r1, digestAfter, wantDigest)
+		}
+		if stored := versionDigestOf(t, rig.database, spec.id, versionAfter); stored != digestAfter {
+			t.Errorf("version %d of %s after %s records digest %s, want %s", versionAfter, spec.refKey, what, stored, digestAfter)
+		}
+		requireStale(t, rig, issue.Key, model.GatedStepSpec, model.AskApprovalDocument{ArtifactID: spec.id}, what+" on requirement "+r1)
+	}
+
+	writeAndCheck("appending constrained_by", map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": first,
+	}, "")
+	writeAndCheck("retargeting constrained_by", map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerRetarget, "from": first, "to": second,
+	}, "")
+	writeAndCheck("retracting constrained_by", map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerRetract, "to": second,
+	}, initialDigest)
 }

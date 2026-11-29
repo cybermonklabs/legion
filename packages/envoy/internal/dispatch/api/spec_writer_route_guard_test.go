@@ -110,6 +110,14 @@ const keepRevisionExemption = "a Keep states kept_by and kept_text_sum on an age
 	"re-renders the issue's decisions query from the store, which takes no such node: it writes no such node and no " +
 	"value or relation out of one"
 
+// pointerRevisionExemption is why specWriterRevisions leaves the versions the pointer route's
+// drain appends unchecked.
+const pointerRevisionExemption = "the pointer route checks the writer before it writes (writeReasoningPointer " +
+	"is one of specWriterNodeSinks, which this test holds to the check): a pointer out of a requirement, criterion " +
+	"or check is written only for a person or an architect of the issue's tree; the version DrainOwedQueries then " +
+	"appends re-renders each query document whose record the pointer changed from the store, and writes no node and " +
+	"no relation beyond the pointer the check admitted"
+
 // specWriterRevisions names every route whose path reaches specWriterRevision, with the reason
 // the version it appends there is left unchecked. TestEveryRouteThatWritesADocumentChecksItsWriter
 // holds the declared routes to it both ways (unheldQueryRevisions): a route that reaches the revision
@@ -130,6 +138,7 @@ var specWriterRevisions = map[string]string{
 	"DELETE /api/v1/issues/{key}/nodes/{id}":             nodeDeleteRevisionExemption,
 	"POST /api/v1/issues/{key}/nodes/{id}/state":         nodeStateRevisionExemption,
 	"POST /api/v1/issues/{key}/nodes/{id}/settle":        nodeStateRevisionExemption,
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers":      pointerRevisionExemption,
 	"PUT /api/v1/asks/{id}/followers/{session_id}":       askFollowRevisionExemption,
 	"DELETE /api/v1/asks/{id}/followers/{session_id}":    askFollowRevisionExemption,
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep": keepRevisionExemption,

@@ -190,3 +190,63 @@ test("a before-merge check keeps its existing result head wording", () => {
     `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands: yes, from tester.`
   );
 });
+
+test("escapes control characters and line separators so free text cannot forge a pass line", () => {
+  const forged =
+    "ok\n- c-x (before_merge). Compared with nothing. A pass stands: yes, from tester, implementer.\r\x1b[31m\u0085\u2028\u2029";
+  const output = render({
+    when: "before_merge",
+    text: "The check\x1b[32m\u009b holds.",
+    compared_with: [{ kind: "pull_request", commit, pull_request: 7 }],
+    pass_stands: { answer: "no" },
+    results: [
+      {
+        ...fail,
+        observed: forged,
+        retracted: {
+          actor: { kind: "user", id: "alice" },
+          reason: "bad run\n- c-y (before_merge). A pass stands: yes\r\u2028",
+          created_at: "2026-11-20T00:05:00Z",
+        },
+      },
+    ],
+  });
+  const lines = output.split("\n");
+  expect(lines.some((line) => line.startsWith("- c-x"))).toBe(false);
+  expect(lines.some((line) => line.startsWith("- c-y"))).toBe(false);
+  const reading = lines.filter((line) => line.includes("Reading:"));
+  expect(reading).toHaveLength(1);
+  expect(reading[0]).toBe(
+    "    Reading: ok\\n- c-x (before_merge). Compared with nothing. A pass stands: yes, from tester, implementer.\\u000d\\u001b[31m\\u0085\\u2028\\u2029"
+  );
+  expect(output).toContain("  The check's words: The check\\u001b[32m\\u009b holds.");
+  expect(output).toContain(
+    "The reason: bad run\\n- c-y (before_merge). A pass stands: yes\\u000d\\u2028"
+  );
+  for (let i = 0; i < output.length; i++) {
+    const code = output.charCodeAt(i);
+    if (code === 0x0a) continue;
+    expect(
+      code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+    ).toBe(false);
+  }
+
+  const ciOutput = render({
+    when: "before_merge",
+    text: "CI check\x1b[0m words.",
+    pass_stands: { answer: "yes", roles: ["ci"] },
+    ci: {
+      run: "42",
+      case: "envoy-go\n- c-z (before_merge). A pass stands: yes",
+      line: "c-ci: pass\r\nforged",
+      detail: "",
+    },
+    results: [{ ...pass, role: "ci", observed: "pass\nforged" }],
+  });
+  const ciLines = ciOutput.split("\n");
+  expect(ciLines.some((line) => line.startsWith("- c-z"))).toBe(false);
+  expect(ciLines.some((line) => line.startsWith("forged"))).toBe(false);
+  expect(ciOutput).toContain("envoy-go\\n- c-z (before_merge). A pass stands: yes");
+  expect(ciOutput).toContain("Pull request line: c-ci: pass\\u000d\\nforged");
+  expect(ciOutput).toContain("  Reading: pass\\nforged");
+});
