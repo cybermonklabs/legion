@@ -3465,25 +3465,28 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
 // on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
 //
-// The sign-off is of the task that stands at accepting (actScope), read on the copy of the issue
-// read for it, whatever the plan's count of tasks.
+// The wait is the issue's own and is read first, before any task: a parent in awaiting_children is
+// refused with the wait's code whatever its tasks stand at. Then an issue no task of which stands
+// at accepting is refused SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a run with no plan
+// rows stands at accepting only in that phase (actScope). The sign-off is of the task that stands
+// at accepting, read on the copy of the issue read for it, whatever the plan's count of tasks.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	if issue.Phase == phase.AwaitingChildren {
+		waiting, err := e.standingScope(ctx, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		return e.waitingRefusal(ctx, tx, *issue, waiting.walk, actSignOff, claim.RoleArchitect)
 	}
 	s, ok, err := e.actScope(ctx, tx, *issue, phase.Accepting)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !ok {
-		if issue.Phase == phase.AwaitingChildren {
-			waiting, err := e.standingScope(ctx, tx, *issue)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			return e.waitingRefusal(ctx, tx, *issue, waiting.walk, actSignOff, claim.RoleArchitect)
-		}
 		return refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)), nil
 	}
 	view, w := s.issue, s.walk

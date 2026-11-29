@@ -63,6 +63,7 @@ func promotedStart(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // startRequest answering no claim for a planned scope, which fails every row, and one door handed
 // the run's no-plan scope (noPlanScope), which fails that door.
 func TestEveryPlannedStartNamesItsStepsClaim(t *testing.T) {
+	t.Parallel()
 	// Each door acts on the plan's last task, which holds the issue's own branch and its pull
 	// request #42, so its start waits for no join; step is the place of the started step's agent.
 	doors := []struct {
@@ -104,13 +105,13 @@ func TestEveryPlannedStartNamesItsStepsClaim(t *testing.T) {
 		for _, door := range doors {
 			t.Run(plan.name+"/"+door.name, func(t *testing.T) {
 				pool := migratedPool(t)
-				engine := returnEngine()
+				engine := definingAgents(returnEngine())
 				root := stepRoot(t, pool, phase.Implementing)
 				seedTasks(t, pool, root.Key, root.Generation, plan.tasks...)
 				task := plan.tasks[len(plan.tasks)-1]
 				for _, other := range plan.tasks[:len(plan.tasks)-1] {
 					if _, err := pool.Exec(t.Context(), `update plan_tasks set branch = $1 where issue = $2 and task = $3`,
-						"legion/"+root.Key+"-"+other.id, root.Key, other.id); err != nil {
+						claim.TaskBranch(root.Key, other.id), root.Key, other.id); err != nil {
 						t.Fatalf("give task %s a branch of its own: %v", other.id, err)
 					}
 				}
@@ -144,6 +145,7 @@ func TestEveryPlannedStartNamesItsStepsClaim(t *testing.T) {
 // held (its control: StartHeldRetro without its scope's release, whose write of the issue in retro
 // over a held task the derivation refuses).
 func TestAOneTaskParentHeldForItsChildrenHoldsItsTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)

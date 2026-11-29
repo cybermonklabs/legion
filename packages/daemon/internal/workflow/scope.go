@@ -412,11 +412,12 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
 // architect's move back, at accepting): the task that stands at at, the first in task id order. With
 // none there ok is false: the issue stands at another act, and each call refuses it with the
-// issue's own phase. A run with no plan rows is its issue.
+// issue's own phase. A run with no plan rows is its issue, which stands at at only where its own
+// phase is at, as before plans.
 func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil, err
+		return noPlanScope(issue), err == nil && issue.Phase == at, err
 	}
 	for _, s := range scopesOn(issue, stored) {
 		if s.issue.Phase == at {

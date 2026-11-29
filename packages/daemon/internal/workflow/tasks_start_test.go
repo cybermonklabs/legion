@@ -37,8 +37,9 @@ func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 // taken out of the plan, so c starts at the first step beside a and b, and the assertion that c
 // waits fails).
 func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	noAct := record.TaskPlace{}
@@ -139,8 +140,9 @@ func block(id, text string, needs ...string) plan.Task {
 // The fault it catches is a task that starts again before its needs are done (its control:
 // startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).
 func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
@@ -177,8 +179,9 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 // The fault it catches is a pass raised for a run that never was (its control: the pass raised by
 // the task's state, for every task that was not waiting, which raises b's to 1).
 func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
@@ -205,8 +208,9 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 // than against the status Dispatch shows (its control: startAtFirstStep comparing with Status,
 // which writes nothing, so the board stays at todo).
 func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
@@ -243,6 +247,7 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 // (its control: the node written before the ready tasks start, which puts plan_record before
 // dispatch_status there), or whose gate starts no task at all.
 func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		tasks []planTask
@@ -255,7 +260,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := returnEngine()
+			engine := definingAgents(returnEngine())
 			root := stepRoot(t, pool, phase.Admitted)
 			root.Status = "todo"
 			seedIssue(t, pool, root)
@@ -278,13 +283,15 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 // which leaves x done and b, `checker`, ready, so b stops naming step 1 and the checker, the
 // checker is never started, and the owner is told once; a runs on, so the issue stands in
 // implementing with no hold. The deployment's roles are the agents slices' (lostChecker: Legion's
-// own roles alone, so the checker is no role of it).
+// own roles alone, so the checker is no role of it), and the names of the plan's agents
+// (definingAgents), so no other step of it is lost.
 //
 // The fault it catches is the start of a role nobody defines (its control: startReady without the
 // check of the lost role, which starts b's checker).
 func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	engine := lostChecker()
+	engine := definingAgents(lostChecker())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
@@ -333,8 +340,9 @@ func (s *planReads) Plan(ctx context.Context, tx pgx.Tx, issue string, generatio
 // ready start reading the task's scope from the store, Engine.ScopeOf, in place of the plan the
 // caller read, which counts three).
 func TestAReadyStartReadsThePlanTwice(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := definingAgents(returnEngine())
 	counting := &planReads{Store: engine.store}
 	engine.store = counting
 	root := stepRoot(t, pool, phase.Admitted)

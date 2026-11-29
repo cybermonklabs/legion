@@ -156,8 +156,11 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 // seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
 // once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
 // and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
-// are the implementer and the reviewer, waiting at no act. This release takes no plan of two tasks
-// (plan.Supported), so the rows are written through the record.
+// are the implementer and the reviewer, waiting at no act. Each task's steps carry the names of
+// their agents as a version that holds that task alone names them (record.NameAgents): the roles
+// of its steps, which is what b's are once a is gone, so each step's start names its agent's claim
+// (record.StepToken). This release takes no plan of two tasks (plan.Supported), so the rows are
+// written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -168,9 +171,11 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	for _, id := range []string{"a", "b"} {
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: generation, Task: id, PlanVersion: 2, BlockText: "Build the widget.",
 			State: record.TaskWaiting})
+		var own []record.PlanStep
 		for i, role := range []string{"implementer", "reviewer"} {
-			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: id, Position: i + 1, Role: role, Type: roles[role].Type})
+			own = append(own, record.PlanStep{Issue: key, Generation: generation, Task: id, Position: i + 1, Role: role, Type: roles[role].Type})
 		}
+		steps = append(steps, record.NameAgents(nil, own, nil)...)
 	}
 	store := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
