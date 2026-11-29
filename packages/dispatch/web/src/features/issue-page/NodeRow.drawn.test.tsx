@@ -85,6 +85,7 @@ import {
   wordsIn,
 } from "./page-words";
 import { publishedChips, publishedNames } from "./projection-fixture";
+import * as rowText from "./RowText";
 import { RowText } from "./RowText";
 import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId, treeContext } from "./tree-drafts";
@@ -3355,6 +3356,67 @@ test("a row's depth is its own padding, and no element inside the row reads it",
       ).toBe(0);
     }
   } finally {
+    view.unmount();
+  }
+});
+
+// The rest of what a move draws: an Indent changes the level of every row of the subtree it
+// moves - ~102 rows for a statement of a large issue - and nothing else about them. A level
+// reaches the row's own element, its `aria-level` and its indent, so each moved row draws that
+// element again and draws its face - its words' markdown, its margin, its acts - no second time.
+test("a row whose level alone changes draws its content no second time", () => {
+  const drawn = node({ id: "comment-1", text: "The words this row draws.", type: "comment" });
+  // The prop objects the row is handed, made once: a move leaves every one of them as it was.
+  const author = NOBODY_RECORDED;
+  const onFocus = () => {};
+  const onToggle = () => {};
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The words of the row's face, counted as they are drawn: the face draws them from the node,
+  // so a face drawn again draws them again.
+  const words = spyOn(rowText, "RowText");
+  const row = (level: number) => (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>
+          <NoTooltips>
+            <NodeRow
+              author={author}
+              context={false}
+              focused={false}
+              isClosed={false}
+              level={level}
+              node={drawn}
+              onFocus={onFocus}
+              onToggle={onToggle}
+              ownAnswer={false}
+              rowKey="row"
+              tabStop={false}
+            />
+          </NoTooltips>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(row(3));
+  try {
+    const element = view.container.querySelector<HTMLElement>("[data-node-row]");
+    if (element === null) throw new Error("the row draws no [data-node-row]");
+    const drewWords = words.mock.calls.length;
+    expect(drewWords, "the row drew no words to count").toBeGreaterThan(0);
+    expect(element.getAttribute("aria-level")).toBe("3");
+    expect(element.style.paddingLeft).toBe("calc(var(--row-indent) * 2)");
+    // The same row one level deeper, as a move draws every row of the subtree it moved.
+    view.rerender(row(5));
+    expect(element.getAttribute("aria-level"), "the row kept its old level").toBe("5");
+    expect(element.style.paddingLeft, "the row kept its old indent").toBe(
+      "calc(var(--row-indent) * 4)"
+    );
+    expect(
+      words.mock.calls.length - drewWords,
+      "the row drew its words again for a level it does not read"
+    ).toBe(0);
+  } finally {
+    words.mockRestore();
     view.unmount();
   }
 });
