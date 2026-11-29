@@ -10404,7 +10404,7 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 
 - the role of an open production-check look gets that look's start again;
 
-- the agent of an issue's open retro after its close gets that retro's start again, with no new task, so the retro's task, which it kept, is sent again;
+- the agent of an issue's open retro after its close gets that retro's start again, with no new task: the retro's task it kept is sent on the resume where no turn had taken that task before the release or where the release cut the turn that held it, and a task a turn took and ended is not sent again;
 
 - the architect of a closed tree's root, while its tree takes a retro's wake (a retro after a close in the tree is open, or the last one ended within the hour), gets that wake's start again, with no new task;
 
@@ -10419,7 +10419,7 @@ A claim whose current session records a name it does not hold, which only a daem
 The release's ask is no task, and no daemon sends it again.
 Each new pod builds its workspace from the issue's pushed branch.
 A delivery that waited reaches its claim after the start.
-Seven deliveries for such a claim wait for the start, each until the start's session holds the claim's role again (`bootStartComing`, `packages/daemon/internal/daemon/wake.go`): a notice, a role message, a phase-ended message, a hook prompt, a merge-queue removal message, a merge-holds change message and a merge-forward message.
+Seven deliveries for such a claim wait for the start, each until the start's session holds the claim's role again (`bootStartComing`, `packages/daemon/internal/daemon/projectrelease_mark.go`): a notice, a role message, a phase-ended message, a hook prompt, a merge-queue removal message, a merge-holds change message and a merge-forward message.
 A role message published while nobody holds the role would end undelivered, and a phase-ended message or a hook prompt would be refused by a listener that keeps nothing for a publish naming no sender session, or kept by an earlier listener for an hour that could lapse before the session is back, so none of the three is published before then.
 The hour a phase-ended message's or a hook prompt's row waits for a session does not run while the release holds the row or while the row waits for the start, and runs from the started session's ready after it ([Idle release](#idle-release), the bullet on a message published to the role topic).
 One for a claim that failed, retired or was suspended again by an operator, the controller or the daemon is handled as any delivery for a role nobody holds, and so is one for a claim of an issue that left the workflow which the boot leaves stopped.
@@ -11517,6 +11517,7 @@ each issue's pod (every role of it alike) and the image probe's.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
   A wake carries a message when its `start` row's wake kind is `role_message` or `agent_message`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
+  A start of the daemon's boot (`ruleResume`) carries no message and marks no claim whatever its wake kind, since no message raised it: the boot's start of a closed tree's root architect that a project release stopped takes the kind of the retro's wake it restarts, `role_message`.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
   A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.

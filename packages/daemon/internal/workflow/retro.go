@@ -813,10 +813,17 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 // release's `released` is wakeReleased's, a live one hears the message itself), and where such a
 // wake is already queued. The wake is a start of the architect with the wake's kind, no phase and
 // no run, marked as a retro's wake (record.SuperviseRequest.RetroWake), which the outbox lets past
-// the guard that drops a wake of a claim the daemon suspended. For an architect the project
-// release stopped, this wake and the boot's start of it (startReleaseStopped) are one start:
-// whichever is queued first, the other finds it queued and writes none, and a release still
-// running holds it until the daemon's next boot.
+// the guard that drops a wake of a claim the daemon suspended.
+//
+// An architect the project release stopped is woken only while its root is out of the workflow
+// (not record.InWorkflow), the test by which the daemon's boot picks the start it gives such a
+// claim (startReleaseStopped). There this wake and the boot's start of it (startStoppedRetroWake)
+// are one start: whichever is queued first, the other finds it queued and writes none, and a
+// release still running holds it until the daemon's next boot. A root still in the workflow, whose
+// tree runs while a retro after the close of one of its children is open, takes no such wake: its
+// architect is the boot's to start (startStoppedClaim), which counts a queued wake as the claim's
+// start (StartFor) and writes none, while the outbox finishes that wake without acting because the
+// tree runs (RetroWakeStands), so the architect would stay stopped.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
 	if held.Role != claim.RoleArchitect || !(held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon ||
 		held.ProjectReleased() || held.State == supervise.StateRetired) {
@@ -826,6 +833,9 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	root, err := e.store.Issue(ctx, tx, held.Tree)
 	if err != nil || root == nil {
 		return err
+	}
+	if held.ProjectReleased() && record.InWorkflow(*root) {
+		return nil
 	}
 	if _, architect, err := RetroWakeOf(ctx, e.store, tx, *root, token, e.now()); err != nil || !architect {
 		return err

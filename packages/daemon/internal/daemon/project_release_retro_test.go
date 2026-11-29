@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -221,6 +222,65 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 				PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
 			if got := r.facts.facts(); len(got) != 1 || got[0] != want {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
+			}
+		})
+	}
+}
+
+// The boot's start of a closed tree root's architect that the project release stopped while its
+// tree takes a retro's wake (workflow's startStoppedRetroWake) is of that wake's kind, a role
+// message, though no message raised it: it is marked ruleResume and carries no task. The outbox's
+// run of it resumes the architect and marks the claim for no message, in the store or in its
+// machine (dispatch://INFRA-5682 R1), so the resume takes no place in the pacing's message queue
+// and is never read as late for a message. The same row without the ruleResume mark, a wake a
+// message raised, marks the claim at the row's time. Negative control: the executor marking every
+// start of a message's kind, as it did, marks the claim for the boot's start too.
+func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		ruleResume, marked bool
+	}{
+		{name: "the boot's start, marked ruleResume", ruleResume: true},
+		{name: "the same start without the ruleResume mark", marked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := checkRoot()
+			r := newRetroOutboxRig(t, []record.Issue{root})
+			machine, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
+			r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
+			// The row is created now, as the transaction that queues it creates it
+			// (record.OutboxRow.CreatedAt): the moment the executor marks a message's wake at.
+			now := time.Now()
+			row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
+				Generation: root.Generation, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), RetroWake: true, RuleResume: tc.ruleResume}, now)
+			row.ID, row.CreatedAt = 79, now
+
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatalf("the start of %s's architect = %v, want it resumed", root.Key, err)
+			}
+			machine.Wait()
+			if got := machine.Claim(); got.State == supervise.StateSuspended || got.LastStartRow != 79 {
+				t.Fatalf("the architect after row 79 = %s by %q with last start %d, want it resumed by row 79", got.State, got.SuspendedBy, got.LastStartRow)
+			}
+			stored, err := r.st.Claims(r.ctx)
+			if err != nil {
+				t.Fatalf("read the stored claims: %v", err)
+			}
+			held := map[string]supervise.Claim{"in the machine": machine.Claim()}
+			for _, c := range stored {
+				if c.Token == token {
+					held["in the store"] = c
+				}
+			}
+			if len(held) != 2 {
+				t.Fatalf("the store holds no claim %s", token)
+			}
+			for where, got := range held {
+				if got.MessageMarked() != tc.marked {
+					t.Fatalf("%s, the architect after row 79 is marked for a message at %s, want a mark that stands: %t", where, got.MessageMarkAt, tc.marked)
+				}
 			}
 		})
 	}

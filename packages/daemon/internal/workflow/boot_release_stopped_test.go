@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -394,6 +395,82 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 				start.Entry != 0 || start.Generation != 1 || start.Tree != "LEGION-208" {
 				t.Fatalf("the boot's start of the root architect = %+v, want its start at generation 1 marked RetroWake and ruleResume, of kind %s naming %s, with no task, phase, run or entry",
 					start, pods.WakeRoleMessage, token)
+			}
+		})
+	}
+}
+
+// A message to the role topic of a root architect the project release stopped, while a retro after
+// a close is open in its tree, and the boot after it give that architect one start in all, which
+// resumes it (dispatch://INFRA-3583 R8):
+//
+//   - in a tree that still runs, a retro after the close of a child open in it: the message wakes
+//     nothing, since the root stands in the workflow and its architect is the boot's to start
+//     (retroWake, startStoppedClaim), and the boot writes the start it gives every architect of a
+//     running tree, with no task, entry, phase, run or wake, marked ruleResume. A retro's wake
+//     queued at the message would be the start the boot counts as covering the claim (StartFor),
+//     and the outbox would finish it without acting, since the tree runs (RetroWakeStands), so
+//     the architect would stay stopped. Negative control: retroWake taking a claim the release
+//     stopped without asking whether its root is out of the workflow queues that wake.
+//   - in a closed tree: the message queues the retro's wake of the architect, carrying its task,
+//     which the release holds until the boot, and the boot finds it queued and writes no start of
+//     its own (startStoppedRetroWake). Negative control: that start written without the read of a
+//     queued wake (retroWakeQueued) is a second start.
+func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// closed moves the root to done once the child closed, which closes the tree; the tree
+		// runs on where it is false.
+		closed bool
+	}{
+		{name: "the tree runs, a retro after the close of a child open in it"},
+		{name: "the tree closed, a retro after a close open in it", closed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.engine.cfg.Pods = wakePods(t, r.pool)
+			r.root(t, phase.Implementing)
+			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+			r.runTo(t, "LEGION-209", phase.Implementing)
+			r.person(t, "LEGION-209", "done")
+			if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || !row.open() {
+				t.Fatalf("LEGION-209's run_retros row of run 3 after its close = %+v (found %t), want its retro after the close open", row, found)
+			}
+			if tc.closed {
+				r.person(t, "LEGION-208", "done")
+				lingering(t, r.pool, "LEGION-208")
+			}
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "project_release", "session-architect")
+
+			mark := r.mark(t)
+			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
+			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
+			woken := startsSince(t, r.pool, "LEGION-208", mark)
+			if !tc.closed && len(woken) != 0 {
+				t.Fatalf("starts of the running root after the message to %s = %+v, want none: its architect is the boot's to start", token, woken)
+			}
+			if tc.closed && (len(woken) != 1 || !woken[0].RetroWake || woken[0].RuleResume || !strings.Contains(woken[0].Task, token)) {
+				t.Fatalf("starts of the closed root after the message to %s = %+v, want the one retro's wake of its architect, its task naming the topic", token, woken)
+			}
+
+			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
+			starts := startsSince(t, r.pool, "LEGION-208", mark)
+			if len(starts) != 1 {
+				t.Fatalf("starts of the root after the message and the boot = %+v, want the architect's one start", starts)
+			}
+			start := starts[0]
+			if tc.closed {
+				if start.Task != woken[0].Task || start.RuleResume {
+					t.Fatalf("the root architect's one start after the boot = %+v, want the message's wake %+v and no start of the boot's", start, woken[0])
+				}
+				return
+			}
+			if start.Role != claim.RoleArchitect || start.Task != "" || start.Entry != 0 || start.Phase != "" || start.RetroRun != 0 || start.RetroWake ||
+				start.WakeKind != "" || !start.RuleResume || start.NeedsSlot || start.Generation != 1 || start.Tree != "LEGION-208" {
+				t.Fatalf("the boot's start of the running root's architect = %+v, want its start at generation 1 with no task, entry, phase, run or wake, marked ruleResume and waiting for no slot",
+					start)
 			}
 		})
 	}

@@ -9,12 +9,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // projectRelease is the daemon-wide mark of a project release (dispatch://INFRA-3583 R7): while
@@ -357,4 +361,91 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.tokens, token)
+}
+
+// awaitsBootStart is the wait a delivery for held's claim makes for the start the daemon's boot
+// gives a claim the project release stopped (workflow's booted), which the wake pacing lets out
+// in its turn, and for that start's session to hold the claim's role; nil when the delivery waits
+// for neither. Nothing here wakes such a claim: that start is its one start. The delivery waits
+// for it on its own row's retry rather than publishing to a role nobody holds yet. That publish
+// would end a role message undelivered, and a phase-ended message or a hook prompt would be kept
+// by a listener that keeps such a publish for one hour, which can end before the claim's session
+// holds the role, or, refused by a listener that keeps nothing for it, would end at the row's own
+// hour, which does not run while this wait stands (publishKeptToRole, wakeComing)
+// (dispatch://INFRA-3583 R8).
+// Which claims wait is bootStartComing's decision.
+//
+// A role message reads only this call (roleMessage), so the park of a claim coming back is read
+// here as well. Every other delivery reads the same decision through its claim's one read
+// (claimWakeOf) and waits on the park first (deliveryWake). A claim whose session holds its role
+// again waits for nothing and is published to. A claim that failed or retired, or that anything
+// but the release suspended, does not wait either and is delivered as a claim no release stopped
+// is, so no row waits for a start that does not come.
+func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, detail string) error {
+	until, waits, err := r.bootStartComing(ctx, held)
+	if err != nil || !waits {
+		return err
+	}
+	if err := r.launchParked(held, detail); err != nil {
+		return err
+	}
+	return bootStartWait(detail, held, until)
+}
+
+// bootStartComing is whether a delivery for held's claim waits for the start the daemon's boot
+// gives a claim the project release stopped (awaitsBootStart, claimWake.bootStart), and until, the
+// moment a claim that stands ready holds its role by, zero for none. Two claims wait:
+//
+//   - one that still reads stopped by the release (supervise.Claim.ProjectReleased), while its
+//     issue stands in the workflow under a tree that does not linger (liveIssue), or has left it
+//     and the boot starts that claim (bootStartsOutOfWorkflow): any other such claim may never be
+//     started again, and no delivery waits on that;
+//   - one a boot found stopped by the release, from its start until its session holds its role
+//     (releaseStoppedClaims.comingBack): while the wake pacing holds that start, when the row
+//     runs again at the start's turn or parkedWakeBound on, whichever comes first, as every
+//     delivery for a parked launch does (launchParked); while it comes up; and while it stands
+//     ready or idle inside the first-turn bound, when the row runs again at the bound's end
+//     (wait.Until).
+func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (until time.Time, waits bool, err error) {
+	if until, waits := r.releaseStopped.comingBack(held, r.now); waits {
+		return until, true, nil
+	}
+	if !held.ProjectReleased() {
+		return time.Time{}, false, nil
+	}
+	issue, _, waits, err := r.liveIssue(ctx, held.Issue)
+	if err == nil && !waits && !record.InWorkflow(issue) {
+		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
+	}
+	return time.Time{}, waits, err
+}
+
+// bootStartsOutOfWorkflow is whether the daemon's next boot starts token's claim of role on issue,
+// an issue the workflow has taken out, once the project release stopped it: the workflow's one rule
+// of that (workflow.OutOfWorkflowStartOf, which the boot's start and bootLeaves read too), read in
+// a transaction of its own at the outbox's clock, for the wait of a delivery for such a claim
+// (bootStartComing).
+func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
+	var starts bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
+		starts = start.Starts()
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", role, issue.Key, err)
+	}
+	return starts, nil
+}
+
+// bootStartWait is the wait of a delivery, which detail names, for held's claim to hold its role
+// again after the start the daemon's boot gives a claim the project release stopped
+// (bootStartComing). A claim that stands ready names until, the moment its session holds the role
+// by, and the row runs again then; a zero until leaves the row to its backoff.
+func bootStartWait(detail string, held supervise.ClaimView, until time.Time) error {
+	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
+		detail, held.Issue, held.Role)
+	if until.IsZero() {
+		return wait.New(text)
+	}
+	return wait.Until(until, text+", which its session takes by "+until.UTC().Format(time.RFC3339))
 }

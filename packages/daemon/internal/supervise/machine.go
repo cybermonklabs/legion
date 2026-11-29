@@ -130,11 +130,15 @@ const (
 	SuspendedByReleased SuspendSource = "released"
 	// SuspendedByProjectRelease: the project release stopped the claim and deleted its pod, so the
 	// project's pods can move to another cluster. The claim keeps its phase, its session and its
-	// pending task, as a released claim does, and the daemon's next boot starts it again, whatever
-	// its role (workflow's booted, its step for these claims; the controller keeper for the
-	// controller's). The release holds every start of the project until that boot, so nothing
-	// before it resumes such a claim. It is no source ByRule names: the boot's resume by rule
-	// starts only the owner of a phase, and these claims are every role's.
+	// pending task, as a released claim does, and the daemon's next boot starts it again where its
+	// issue still runs it (workflow's booted, its step for these claims; the controller keeper for
+	// the controller's): any claim, whatever its role, of an issue in the workflow whose tree runs,
+	// and of an issue the workflow has taken out only the claim workflow's OutOfWorkflowStartOf
+	// answers, the role of an open production check look, the agent of an open retro after the
+	// close or a closed tree root's architect while its tree takes a retro's wake. The boot leaves
+	// any other such claim as the release stopped it. The release holds every start of the project
+	// until that boot, so nothing before it resumes such a claim. It is no source ByRule names: the
+	// boot's resume by rule starts only the owner of a phase, and these claims are every role's.
 	SuspendedByProjectRelease SuspendSource = "project_release"
 )
 
@@ -953,18 +957,22 @@ func (c Claim) PassedOverByRound() bool {
 // wake for its role resumes it (SuspendedByReleased). Every rule that acts on a released claim —
 // the wakes, the notice routing, a reader in a transaction and the role-holder publication (each
 // through HoldsRole), the stranded report, a release the store cancelled — reads it here rather
-// than spelling the pair out again. A claim the project release stopped is not one: no wake
-// brings it back, since the daemon's next boot starts it (ProjectReleased), though it holds its
-// role as a released claim does (HoldsRole).
+// than spelling the pair out again. A claim the project release stopped is not one: the daemon's
+// next boot starts it (ProjectReleased), and no wake brings it back but one, the wake of a closed
+// tree root's architect for a retro's finding (workflow's retroWake), whose start the release
+// holds until that boot; it holds its role as a released claim does (HoldsRole).
 func (c Claim) Released() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
 }
 
 // ProjectReleased is whether the project release stopped the claim and the claim waits, as it
-// left it, for the daemon's next boot to start it (SuspendedByProjectRelease). The rules that
-// read it treat it as they treat a released claim where the claim's role is concerned — the notice
-// routing, a reader in a transaction and the role-holder publication keep its role (HoldsRole) —
-// and never wake it, since the boot is what brings it back.
+// left it, for the daemon's next boot, which starts it where its issue still runs it
+// (SuspendedByProjectRelease). The rules that read it treat it as they treat a released claim
+// where the claim's role is concerned — the notice routing, a reader in a transaction and the
+// role-holder publication keep its role (HoldsRole) — and do not wake it, since the boot is what
+// brings it back, but for one wake: a message to the role topic of a closed tree root's architect
+// while its tree takes a retro's wake queues that wake's start (workflow's retroWake), which the
+// release holds until the boot, and which the boot finds queued and takes as the claim's one start.
 func (c Claim) ProjectReleased() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByProjectRelease
 }
@@ -5923,8 +5931,9 @@ func HoldsCapability(state ClaimState) bool {
 // on, queued or launching. A released claim keeps its session, its phase and its task, and the
 // next wake for its role resumes the same session, so what it owns is still its own. A claim the
 // project release stopped keeps them too, as the release left them, and the daemon's next boot
-// starts it on that session (workflow's startReleaseStopped) rather than a wake: a delivery for it
-// waits for that start (internal/daemon's bootStartComing). The controller is the one claim that
+// starts it on that session where its issue still runs it (workflow's startReleaseStopped,
+// OutOfWorkflowStartOf for a closed issue) rather than a wake: a delivery for it waits for that
+// start (internal/daemon's bootStartComing). The controller is the one claim that
 // boot may start on a fresh session (the controller keeper's rule, dispatch://INFRA-2045), and it
 // holds no issue's role in the set Dispatch reads (internal/store's holdsIssueRole). Any other
 // suspension stops the agent until a rule or a resume starts it again, and one the operator or the

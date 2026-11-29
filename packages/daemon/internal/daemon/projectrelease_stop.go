@@ -334,23 +334,6 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	return leaves, nil
 }
 
-// bootStartsOutOfWorkflow is whether the daemon's next boot starts token's claim of role on issue,
-// an issue the workflow has taken out, once the project release stopped it: the workflow's one rule
-// of that (workflow.OutOfWorkflowStartOf, which the boot's start and bootLeaves read too), read in
-// a transaction of its own at the outbox's clock, for the wait of a delivery for such a claim
-// (bootStartComing).
-func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
-	var starts bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
-		starts = start.Starts()
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", role, issue.Key, err)
-	}
-	return starts, nil
-}
-
 // podlessStops is every claim of stop on an issue that has no pod among pods, the controller's
 // left out, which the release stops after the issue pods.
 func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) []claim.Token {
