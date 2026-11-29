@@ -46,9 +46,19 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
-    );
+    // The subscribers of this issue, by whichever read carries them: the landing of this page
+    // on a cold load, whose one answer holds them and seeds them under the key the control
+    // reads them by (`web/src/api/queries.ts`, `seedIssuePage`), and the subscribers' own route
+    // for a read after that. What the row needs of it is that it answered - the fake Envoy was
+    // asked for this recycled key and said nobody follows it - so either carrier is that
+    // answer.
+    const subscribers = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === `/api/v1/issues/${issue.key}/subscribers` ||
+        (url.pathname === "/api/v1/landing" && url.searchParams.get("key") === issue.key)
+      );
+    });
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
     await openIssueDetails(page);
@@ -1142,16 +1152,21 @@ test("issue header suggests its project's default repository, and a child resolv
     // A project with no default repository has nothing to suggest, and its issues take a
     // repository all the same: Details carries the row with an empty suggestion list. The box
     // takes its suggestion from the project list, so the row waits until the bare issue's page
-    // reads that list, and then reads the box. A read that the page before it made for the
-    // project.created event does not count.
+    // has read that list, and then reads the box: in the landing of this page, which carries the
+    // list in its shell and seeds it under the key the box reads it by
+    // (`web/src/api/queries.ts`, `seedShell`), or on its own route for a read after that. A read
+    // that the page before it made for the project.created event does not count.
     await createProject({ key: "BARE", name: "Bare" });
     const bare = await createIssue({ project: "BARE", title: "No default repository" });
     expect(bare.resolved_repo).toBeNull();
-    const projectsRead = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === "/api/v1/projects" &&
-        new URL(page.url()).pathname === `/issues/${bare.key}`
-    );
+    const projectsRead = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        (url.pathname === "/api/v1/projects" &&
+          new URL(page.url()).pathname === `/issues/${bare.key}`) ||
+        (url.pathname === "/api/v1/landing" && url.searchParams.get("key") === bare.key)
+      );
+    });
     await page.goto(`/issues/${bare.key}`);
     await projectsRead;
     await expect(issueDetailsRow(page, "parent")).toContainText("Parent");
