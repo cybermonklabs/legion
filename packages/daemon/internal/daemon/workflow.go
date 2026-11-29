@@ -111,14 +111,8 @@ type workflowRuntime struct {
 	// while the daemon boots, before run starts.
 	serviceToken bool
 	consumers    *intake.Consumers
-	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
-	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
-	// w.consumers.SetRepositories: the boot opens the consumers (connect) before anything that
-	// hears a repository runs — a fact that records an issue, a launch, the refresher's backfill —
-	// so no caller asks whether they are open. A test sets it to a stand-in, since consumers is the
-	// concrete *intake.Consumers: a test of the heard set's publication, which has to hold the call
-	// while it proves no transaction waits on it (INFRA-3169), and a test whose runtime opens no
-	// consumers and whose launch or backfill hears a repository (hearsNothing).
+	// setRepositories replaces the GitHub decoder's in-memory repository set in tests that
+	// open no consumers. The daemon leaves it nil and uses w.consumers.SetRepositories.
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	outbox          *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
@@ -268,29 +262,22 @@ type workflowRuntime struct {
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
-	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
-	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
-	// second job's clock), a repository left unread or answered again (its third,
-	// recoverRepositories), a consumer update JetStream refused (its fourth, republishHeard), a
-	// default branch held through a rate limit (its fifth, rereadHeldBranches), a write that can
-	// change the live records (its sixth, refreshLive), and a follow asked for (its seventh,
+	// rereadWake, recoverWake, heldWake, liveWake and followWake are the refresher's wakes, one
+	// request held at most each (wake): a bad answer kept outside the refresher (its second
+	// job's clock), a repository left unread or answered again (its third, recoverRepositories),
+	// a default branch held through a rate limit (its fourth, rereadHeldBranches), a write that
+	// can change the live records (its fifth, refreshLive), and a follow asked for (its sixth,
 	// followRecorded). heldReads is each repository whose default branch is held through a rate
 	// limit, by its lowercased <owner>/<name>, with the limit's end
 	// (heldThroughLimit), under heldMu. backfillPending marks a record the backfill left without
 	// its repository columns, which the second job tries again (backfillLater).
-	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
-	heldMu                                                             sync.Mutex
-	heldReads                                                          map[string]limitedRead
-	backfillPending                                                    atomic.Bool
-	// heard is what GitHub intake hears (heardRepositories): the boot's set (heardAtBoot), each
-	// repository a record first names, a launch works or the refresher's backfill writes on a
-	// record added to it with no read of the records (hearOrPend, hearRepository), and the whole set
-	// published again after JetStream refused an addition (republishHeard). Every write holds
-	// heardMu, and publishes a set that holds every repository the one before it held; a recording
-	// reads it with no lock at all, so one whose repository it names waits on nothing
-	// (hearRepository, which says why reading it without the lock is sound).
-	// heardPending marks a consumer update JetStream refused, and heardMissed is each repository
-	// whose own addition it refused, under heardMu, which the refresher's next publication adds.
+	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
+	heldMu                                                  sync.Mutex
+	heldReads                                               map[string]limitedRead
+	backfillPending                                         atomic.Bool
+	// heard is the repository set the GitHub decoder accepts. It starts with the boot's set
+	// (heardAtBoot). Records, launches and backfills can add repositories without reading the
+	// records again. Writers hold heardMu. Readers use the set without a lock (hearRepository).
 	// unread is each repository whose GitHub reads a preparation could not make (leaveUnread) or
 	// the boot's listing did not make (leaveForRecovery), lowercased, with why, under
 	// recoveringMu: while any is, the refresher recovers again of its own and so reads GitHub again
@@ -305,8 +292,6 @@ type workflowRuntime struct {
 	// a repository cache of (cacheRepositories), published for the sweep to read without a lock.
 	heardMu      sync.Mutex
 	heard        atomic.Pointer[[]ghrepo.Repository]
-	heardPending atomic.Bool
-	heardMissed  []ghrepo.Repository
 	unread       map[string]string
 	unreadMarks  map[string]uint64
 	unreadMarked uint64
@@ -828,7 +813,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: daemonDispatchClient(cfg, dispatchTransport), repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSet[string](), mergeStates: newWakeSet[string](),
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),

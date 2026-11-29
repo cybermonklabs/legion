@@ -101,7 +101,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	}
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), dispatch: client, dispatchProject: "LEGION", installs: installs,
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger(),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1), heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1),
 		followWake: make(chan struct{}, 1)}
 	// The records ask the refresher for a read of the live records at the commit of each write that
 	// can change them, as the daemon's do (projectRecords, refreshLive), so a repository a new
@@ -228,35 +228,25 @@ func recordedIssue(t *testing.T, w *workflowRuntime, key string) *record.Issue {
 	return got
 }
 
-// GitHub intake hears every repository a record of the project names, whatever its tree's state:
-// a root that closed on a repository no live record names is heard across the publication of the
-// whole heard set again (republishHeard) and across a restart, so a person moving it back to todo
-// re-admits it on a repository whose pull request facts still arrive.
-func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *testing.T) {
+// GitHub intake hears the repository named by a closed tree after a restart even if no live
+// record names that repository. The root can be readmitted when a person moves it back to todo.
+func TestAClosedTreesRepositoryStaysHeardAcrossARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w, _, _, stream := repositoryRig(t, map[string]bool{})
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
-			Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.republishHeard(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github.orbit.gadgets.>") {
-		t.Fatalf("GitHub filters = %v after the heard set was published again, want orbit/gadgets heard: a closed root is recorded on it", filters)
-	}
-	heard, err := w.heardAtBoot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := repositoryNames(heard), []string{"acme/widgets", "orbit/gadgets", "zeta/tools"}; !slices.Equal(got, want) {
-		t.Fatalf("a restart hears %v, want %v", got, want)
+	w, _, _, stream := repositoryRigWith(t, &installations{}, func(w *workflowRuntime) {
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
+				Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got, want := repositoryNames(w.consumers.Records().Repositories()), []string{"acme/widgets", "orbit/gadgets", "zeta/tools"}; !slices.Equal(got, want) {
+		t.Fatalf("the GitHub decoder after restart hears %v, want %v", got, want)
 	}
 	reopened := intake.DispatchIssue{Key: "LEGION-300", Seq: 2, Status: "todo", Title: "root", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
-	if reopened, err = w.prepareRepository(ctx, reopened); err != nil {
+	reopened, err := w.prepareRepository(ctx, reopened)
+	if err != nil {
 		t.Fatal(err)
 	}
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
@@ -268,8 +258,44 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 		t.Fatalf("LEGION-300 = %+v, want it re-admitted on orbit/gadgets", got)
 	}
 	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github.orbit.gadgets.>") {
-		t.Fatalf("GitHub filters = %v, want orbit/gadgets heard for the re-admitted root", filters)
+		t.Fatalf("GitHub intake hears %v, want orbit/gadgets heard for the readmitted root", filters)
 	}
+}
+
+// TestHearingARecordedRepositoryWaitsForCommit holds the decoder and cache sets unchanged
+// through a rolled-back recording. A committed recording adds the repository to both sets.
+func TestHearingARecordedRepositoryWaitsForCommit(t *testing.T) {
+	t.Parallel()
+	w, _, _, _, _ := bootingRepositoryRig(t, &installations{})
+	ctx := context.Background()
+	const repo = "orbit/gadgets"
+	assertSets := func(want bool) {
+		t.Helper()
+		heard := repositoryNames(w.consumers.Records().Repositories())
+		cached := repositoryNames(w.cacheRepositories())
+		if slices.Contains(heard, repo) != want || slices.Contains(cached, repo) != want {
+			t.Fatalf("heard %v, cached %v: want %s present in both sets = %t", heard, cached, repo, want)
+		}
+	}
+	rollback := errors.New("roll back the recording")
+	recordWith := func(result error) error {
+		return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := w.records.PutIssue(ctx, tx, anchorOn("LEGION-300", repo)); err != nil {
+				return err
+			}
+			w.hearRecorded(ctx, repo)
+			assertSets(false)
+			return result
+		})
+	}
+	if err := recordWith(rollback); !errors.Is(err, rollback) {
+		t.Fatalf("rolled-back recording = %v, want %v", err, rollback)
+	}
+	assertSets(false)
+	if err := recordWith(nil); err != nil {
+		t.Fatal(err)
+	}
+	assertSets(true)
 }
 
 // GitHub intake hears a repository as GitHub spells it, which Envoy's subjects carry, whatever
@@ -1753,7 +1779,7 @@ func (h *heldRefresher) hold(w *workflowRuntime) {
 
 // wakesWaiting is how many of w's refresher wakes are waiting to be taken.
 func wakesWaiting(w *workflowRuntime) int {
-	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heardWake) + len(w.heldWake) + len(w.followWake)
+	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heldWake) + len(w.followWake)
 }
 
 // park waits until the refresher is stopped in the hook with no wake waiting: every job it was
@@ -2369,10 +2395,8 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	}
 }
 
-// Each of the refresher's six jobs (refreshRepositories) runs on its own cause, with nothing in
-// the sub-test standing in for it: each sub-test fails with its job deleted from the refresher and
-// nothing in its place (dispatch://INFRA-4401 check a-go, item 7). republishHeard, job 4, keeps a
-// test of its own besides (heard_republish_test.go).
+// The first five refresher jobs run on their own causes. Each subtest fails if its job
+// is deleted from refreshRepositories (dispatch://INFRA-4401 check a-go, item 7).
 func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Parallel()
 	t.Run("job 1 prepares the repositories the records name as the refresher starts", func(t *testing.T) {
@@ -2426,27 +2450,7 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 			return got != nil && got.Repo == "orbit/gadgets"
 		})
 	})
-	t.Run("job 4 publishes the heard set again after JetStream refused an update", func(t *testing.T) {
-		// republishHeard: the consumer update a recording on orbit/gadgets asks for is refused
-		// once, and nothing but the fourth job asks for orbit/gadgets again.
-		var refused atomic.Bool
-		w, client, _, stream := repositoryRigWith(t, &installations{}, func(w *workflowRuntime) {
-			w.setRepositories = func(ctx context.Context, repositories []ghrepo.Repository) error {
-				if !refused.Swap(true) {
-					return errors.New("JetStream refused the consumer update")
-				}
-				return w.consumers.SetRepositories(ctx, repositories)
-			}
-		})
-		deliver(t, w, client, issue("LEGION-1470", "orbit/gadgets", "todo", true, "", 1))
-		if got := recordedIssue(t, w, "LEGION-1470"); got == nil || got.Repo != "orbit/gadgets" {
-			t.Fatalf("LEGION-1470 = %+v, want it recorded on orbit/gadgets", got)
-		}
-		testwait.Eventually(t, "orbit/gadgets heard once the heard set is published again", func() bool {
-			return refused.Load() && !w.heardPending.Load() && slices.Contains(heardGitHubSubjects(t, stream, w), "notifications.github.orbit.gadgets.>")
-		})
-	})
-	t.Run("job 5 reads a default branch held through a rate limit again after the limit", func(t *testing.T) {
+	t.Run("job 4 reads a default branch held through a rate limit again after the limit", func(t *testing.T) {
 		// rereadHeldBranches: the first job's read of zeta/tools is refused for a spent limit and
 		// served on the branch its anchor holds, so nothing else reads zeta/tools again.
 		var reset atomic.Int64
@@ -2464,7 +2468,7 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 			t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more after the reset at %s", reads, resetAt)
 		}
 	})
-	t.Run("job 6 reads the live records again at the commit of a tree's close", func(t *testing.T) {
+	t.Run("job 5 reads the live records again at the commit of a tree's close", func(t *testing.T) {
 		// refreshLive: the close of zeta/tools' tree takes the repository out of the cache set at
 		// its commit, so the sweep stamps its cache and retires it after retain_hours.
 		ctx := context.Background()

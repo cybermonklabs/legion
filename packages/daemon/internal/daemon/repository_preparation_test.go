@@ -496,10 +496,9 @@ func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPrepara
 	}
 }
 
-// Recording an issue on a repository no record named before puts that repository in the GitHub
-// consumer's filters in the same pass, with no restart: work in a repository the project never
-// worked gets the same event service as work in one it did (R5). The repository caches follow
-// the same records, the repositories of the project's live records, and the state lists the
+// Recording an issue on a repository no record named before adds it to the GitHub decoder's
+// repository set at commit. Work in a new repository gets the same event service as work in
+// an existing one (R5). The cache set follows the project's live records, and the state lists the
 // repository from the same moment (R6). Control (dispatch://INFRA-4401 check a-go, item 3b): with
 // the record-driven path deleted (hearRecorded), the repository stays unheard.
 func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
