@@ -34,11 +34,11 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest stages the task block's `parent`: it reads it from its version and
+// computes it. The manifest stages the task block's `owner`: it reads it from its version and
 // creates it only from the next. So it leaves R where the same manifest without it has it, below
 // V, and it counts toward R in the manifest at the next version. The numbers come from the
 // manifest, never from a literal here.
-test("the compiled manifest is the page's own, and it reads plan_task.parent without creating it", () => {
+test("the compiled manifest is the page's own, and it reads plan_task.owner without creating it", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -49,11 +49,11 @@ test("the compiled manifest is the page's own, and it reads plan_task.parent wit
   ]);
   const version = compiledBlockSchema.version;
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
-  const parent = task?.attributes.parent;
-  if (task === undefined || parent === undefined) {
-    throw new Error("the compiled manifest declares the plan_task block's parent");
+  const owner = task?.attributes.owner;
+  if (task === undefined || owner === undefined) {
+    throw new Error("the compiled manifest declares the plan_task block's owner");
   }
-  expect(parent).toMatchObject({ creatable_since: version + 1, kind: "block[]", since: version });
+  expect(owner).toMatchObject({ creatable_since: version + 1, kind: "string", since: version });
   const withoutIt = (schema: BlockSchema): BlockSchema => ({
     ...schema,
     types: schema.types.map((type) =>
@@ -61,7 +61,7 @@ test("the compiled manifest is the page's own, and it reads plan_task.parent wit
         ? {
             ...type,
             attributes: Object.fromEntries(
-              Object.entries(type.attributes).filter(([name]) => name !== "parent")
+              Object.entries(type.attributes).filter(([name]) => name !== "owner")
             ),
           }
         : type
