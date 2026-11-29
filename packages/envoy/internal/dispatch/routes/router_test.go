@@ -1627,6 +1627,27 @@ func varies(header http.Header, name string) bool {
 	return false
 }
 
+// A compressed copy is a brotli or gzip file beside a JavaScript, CSS or SVG asset; no other name
+// is one, so a stored file of another kind that differs is still a collision (dashboard.Publish).
+func TestCompressedCopyOfNamesTheAssetOfEachCopy(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{
+		"assets/index-abc.js.br":  "assets/index-abc.js",
+		"assets/index-abc.js.gz":  "assets/index-abc.js",
+		"assets/lib-abc.css.gz":   "assets/lib-abc.css",
+		"assets/logo-abc.svg.br":  "assets/logo-abc.svg",
+		"assets/index-abc.js":     "",
+		"assets/red-abc.png.gz":   "",
+		"assets/notes-abc.txt.br": "",
+		"assets/archive-abc.gz":   "",
+	} {
+		asset, ok := CompressedCopyOf(key)
+		if ok != (want != "") || asset != want {
+			t.Errorf("CompressedCopyOf(%q) = %q, %v; want %q, %v", key, asset, ok, want, want != "")
+		}
+	}
+}
+
 // The servers behind one load balancer can hold different builds, and a page's file time says
 // nothing about which build wrote it: a rollback serves an older file. So a page revalidates by
 // its bytes. The browser's own page is answered 304, still to be revalidated next time; any other

@@ -1021,6 +1021,19 @@ func compressibleAsset(path string) bool {
 	return false
 }
 
+// CompressedCopyOf reports whether key names a compressed copy the build writes beside an asset
+// (assetEncodings), and returns the key of that asset. A copy is named for its asset, not for its
+// own bytes, and two compressors write different bytes for one asset, so two builds that share an
+// asset can hold different copies of it under one key (dashboard.Publish).
+func CompressedCopyOf(key string) (asset string, ok bool) {
+	for _, encoding := range assetEncodings {
+		if asset, ok := strings.CutSuffix(key, encoding.suffix); ok && compressibleAsset(asset) {
+			return asset, true
+		}
+	}
+	return "", false
+}
+
 // serveAsset serves path, a file of this process's build under /assets/. A compressible one goes
 // out as the first compressed copy beside it that the request accepts (assetEncodings), else as
 // itself, under its own type either way and with `Vary: Accept-Encoding`, so a cache between the

@@ -96,7 +96,10 @@ type asset struct {
 // for them. A build already stored with all its files only has its last start renewed, and no
 // file of it is read or sent, so a restart writes no bytes. A file another build stored first is
 // linked, not written; one stored with other bytes than this build's is a content-hash collision,
-// logged at ERROR naming its path, and the stored bytes are kept. A file over
+// logged at ERROR naming its path, and the stored bytes are kept. A compressed copy of an asset
+// (routes.CompressedCopyOf) is the exception: it is named for its asset, and another compressor
+// writes other bytes for the same asset, so a stored copy with other bytes, beside an asset stored
+// with this build's bytes, is kept with no log (storeAssets). A file over
 // routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
 // the router reserves for one store read. Every time is the database's clock. A dist with no
 // index.html is ErrNoBuild and stores nothing.
@@ -196,7 +199,10 @@ func listAssets(distDir string) ([]asset, error) {
 }
 
 // storeAssets stores each file of missing whose path no build has stored yet, checks the hash of
-// each one stored before, and links them all to build. It returns how many files it wrote.
+// each one stored before, and links them all to build. It returns how many files it wrote. A file
+// stored with other bytes is logged as a collision, but for a compressed copy whose asset this
+// call found stored with this build's bytes: missing is in key order, so the asset comes before its
+// copies, and the stored copy, made from the same asset by another compressor, decodes to it too.
 func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) (int, error) {
 	keys := make([]string, len(missing))
 	for i, file := range missing {
@@ -217,6 +223,8 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 	}
 
 	written := 0
+	// The keys of missing that were stored before with this build's bytes.
+	sameAsStored := map[string]bool{}
 	for _, file := range missing {
 		content, err := os.ReadFile(file.file)
 		if err != nil {
@@ -243,10 +251,15 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 				return 0, fmt.Errorf("read stored dashboard asset %s: %w", file.key, err)
 			}
 		}
-		if !bytes.Equal(storedHash, hash[:]) {
-			slog.Error("dispatch: dashboard asset differs from the one stored under its path; keeping the stored bytes",
-				"path", file.key, "build", build, "sha256", hex.EncodeToString(hash[:]), "stored_sha256", hex.EncodeToString(storedHash))
+		if bytes.Equal(storedHash, hash[:]) {
+			sameAsStored[file.key] = true
+			continue
 		}
+		if asset, isCopy := routes.CompressedCopyOf(file.key); isCopy && sameAsStored[asset] {
+			continue
+		}
+		slog.Error("dispatch: dashboard asset differs from the one stored under its path; keeping the stored bytes",
+			"path", file.key, "build", build, "sha256", hex.EncodeToString(hash[:]), "stored_sha256", hex.EncodeToString(storedHash))
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_build_assets (build, path) select $1, unnest($2::text[])

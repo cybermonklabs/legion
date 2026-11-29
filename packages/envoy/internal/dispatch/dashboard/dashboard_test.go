@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -333,6 +335,94 @@ func TestPublishSharesAStoredPathAndKeepsItsBytes(t *testing.T) {
 	requireAsset(t, assets, "assets/yjs-0.js", shared)
 	if n := count(t, pool, `select count(*) from dashboard_build_assets where build = $1`, published.Build); n != 3 {
 		t.Errorf("the second build links %d assets, want 3", n)
+	}
+}
+
+// A compressed copy the build writes beside an asset (packages/dispatch/web/src/precompressed-assets.ts)
+// is named for the asset, not for its own bytes, and two compressors write different bytes for one
+// input: Node's zlib and Bun's do for every shared chunk of the dashboard. So two builds that share an
+// unchanged asset can hold different copies of it under one path, and that is no content-hash
+// collision: the asset itself is the same. Publishing the second build logs no ERROR for the copy,
+// and the stored copy, which decodes to the same asset, stays.
+func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	shared := bytes.Repeat([]byte("export const yjs = true;\n"), 200)
+	gzipAt := func(level int) []byte {
+		var out bytes.Buffer
+		writer, err := gzip.NewWriterLevel(&out, level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(shared); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	firstCopy, secondCopy := gzipAt(gzip.BestCompression), gzipAt(gzip.BestSpeed)
+	if bytes.Equal(firstCopy, secondCopy) {
+		t.Fatal("the two compressors wrote the same bytes, so the row tests nothing")
+	}
+	first := writeDist(t, map[string][]byte{
+		"index.html":         page("/assets/index-g1.js", "g1"),
+		"assets/index-g1.js": []byte("console.log('g1')"),
+		"assets/yjs-0.js":    shared,
+		"assets/yjs-0.js.gz": firstCopy,
+		"assets/clash-0.js":  []byte("the first build's bytes"),
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":         page("/assets/index-g2.js", "g2"),
+		"assets/index-g2.js": []byte("console.log('g2')"),
+		"assets/yjs-0.js":    shared,
+		"assets/yjs-0.js.gz": secondCopy,
+		"assets/clash-0.js":  []byte("the second build's bytes"),
+	})
+	if _, err := Publish(ctx, pool, second, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The row's control: a real collision still names itself.
+	if paths := errorRecords(t, logs); len(paths) != 1 || paths[0] != "assets/clash-0.js" {
+		t.Errorf("ERROR records for %q, want one for assets/clash-0.js and none for the compressed copy assets/yjs-0.js.gz", paths)
+	}
+	requireAsset(t, NewStore(pool), "assets/yjs-0.js.gz", firstCopy)
+}
+
+// The exception for a compressed copy holds only beside an asset stored with this build's bytes: a
+// copy of an asset that is itself a collision decodes to other bytes than the stored copy does, so
+// it is a collision of its own, and both are named.
+func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	first := writeDist(t, map[string][]byte{
+		"index.html":           page("/assets/index-c1.js", "c1"),
+		"assets/index-c1.js":   []byte("console.log('c1')"),
+		"assets/clash-0.js":    []byte("the first build's bytes"),
+		"assets/clash-0.js.gz": []byte("the first build's bytes, compressed"),
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":           page("/assets/index-c2.js", "c2"),
+		"assets/index-c2.js":   []byte("console.log('c2')"),
+		"assets/clash-0.js":    []byte("the second build's bytes"),
+		"assets/clash-0.js.gz": []byte("the second build's bytes, compressed"),
+	})
+	if _, err := Publish(ctx, pool, second, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"assets/clash-0.js", "assets/clash-0.js.gz"}
+	if paths := errorRecords(t, logs); !slices.Equal(paths, want) {
+		t.Errorf("ERROR records for %q, want %q", paths, want)
 	}
 }
 
