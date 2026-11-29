@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // decidePath is the path a decision is posted to, under the endpoint's base URL.
@@ -57,6 +59,12 @@ type DecideRequest struct {
 	// request, with no loop to count and no stream to cut. Reaching it ends the call with
 	// FaultTime rather than an error.
 	Bounds Bounds
+
+	// clock and base are Request's: the clock the call's time bound and its retry's wait run
+	// on, and the transport its request goes out through, clock.Real() and
+	// http.DefaultTransport where nil, as every caller outside this package leaves them.
+	clock clock.Clock
+	base  http.RoundTripper
 }
 
 // Decision is one answer, decoded straight from the response's answer object, so its fields are
@@ -143,7 +151,9 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, fmt.Errorf("agentloop: the request's state and questions: %w", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, req.Bounds.Time)
+	// A decision carries no schema, so its transport never warns and is given no logger.
+	transport := newModelTransport(req.Model.Endpoint, nil, nil, req.clock, req.base)
+	callCtx, cancel := transport.bound(ctx, req.Bounds.Time)
 	defer cancel()
 	url := strings.TrimSuffix(req.Model.Endpoint.BaseURL, "/") + decidePath
 	post, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
@@ -151,10 +161,8 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 		return DecideResult{}, fmt.Errorf("agentloop: the %s endpoint: %w", SystemOne, shownFailure(req.Model.Endpoint.BaseURL, err))
 	}
 	post.Header.Set("Content-Type", "application/json")
-	// A decision carries no schema, so its transport never warns and is given no logger.
-	client := newModelTransport(req.Model.Endpoint, nil, nil).client()
 
-	resp, err := client.Do(post)
+	resp, err := transport.client().Do(post)
 	var raw []byte
 	if err == nil {
 		// One byte past the cap, so a body that reaches it is told from one that fits.

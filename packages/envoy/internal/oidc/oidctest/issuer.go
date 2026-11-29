@@ -37,6 +37,8 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // TB is the part of *testing.T this package uses. Taking the interface keeps
@@ -85,6 +87,9 @@ func NewES256Key(t TB, kid string) *Key {
 type Issuer struct {
 	server *httptest.Server
 	mux    *http.ServeMux
+	// clock is what the issuer reads each of its moments from (NewOn): the wall clock (New), or a
+	// test's fake. It is set before the server serves and never changes.
+	clock clock.Clock
 
 	mu                sync.Mutex
 	issuerClaim       string
@@ -132,8 +137,10 @@ type codeFlow struct {
 	token           tokenFailure
 	// tokenRequests is each token request's client authentication (TokenRequests).
 	tokenRequests []string
-	// tokenDelay is the token endpoint's wait before it answers (DelayToken).
+	// tokenDelay and tokenClock are how long the token endpoint waits before it answers and
+	// the clock it waits on (DelayTokenOn).
 	tokenDelay time.Duration
+	tokenClock clock.Clock
 	revocation revocation
 	// omitRefresh makes a code exchange answer with no refresh token
 	// (OmitRefreshTokens).
@@ -237,11 +244,25 @@ const (
 // on 2026-11-20: the issuer lists it until AdvertiseTokenAuthMethods says otherwise.
 var googleTokenAuthMethods = []string{"client_secret_post", "client_secret_basic"}
 
-// New starts an issuer on a random loopback port, serving no keys yet. The
-// server is closed at cleanup.
+// New starts an issuer on a random loopback port, serving no keys yet, whose moments are the wall
+// clock's. The server is closed at cleanup.
 func New(t TB) *Issuer {
 	t.Helper()
-	issuer := &Issuer{mux: http.NewServeMux()}
+	return NewOn(t, clock.Real())
+}
+
+// NewOn is New with every moment the issuer reads taken from c: when a device grant is issued, when
+// it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
+// token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
+// Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
+// (oidc.NewOn, oidc.CodeFlow.VerifyTokensOn) reads no moment of the wall clock. The waits before
+// an answer are not moments and stay on the wall clock (DelayDiscovery, DelayKeys,
+// DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
+// DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint
+// back passes that fake to DelayTokenOn.
+func NewOn(t TB, c clock.Clock) *Issuer {
+	t.Helper()
+	issuer := &Issuer{mux: http.NewServeMux(), clock: c}
 	mux := issuer.mux
 	mux.HandleFunc("/.well-known/openid-configuration", issuer.handleDiscovery)
 	mux.HandleFunc("/keys", issuer.handleKeys)
@@ -555,13 +576,17 @@ func (i *Issuer) StallToken(status int) {
 	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
 }
 
-// DelayToken makes the token endpoint wait d before it answers each grant, or until the client
-// hangs up: an issuer slow to answer. The answer, a grant or a refusal, is the one the issuer's
-// state gives once the wait is over.
+// DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
 func (i *Issuer) DelayToken(d time.Duration) {
+	i.DelayTokenOn(clock.Real(), d)
+}
+
+// DelayTokenOn makes the token endpoint wait d on c before it answers each grant, or until the
+// client hangs up. The answer is the grant or refusal the issuer's state gives once the wait ends.
+func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.tokenDelay = d
+	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
 }
 
 // TokenRequests is how every request the token endpoint has received authenticated its client,
@@ -698,7 +723,7 @@ func (i *Issuer) ApproveDeviceCode(userCode string) error {
 		switch {
 		case grant.claims != nil:
 			return fmt.Errorf("the user code %q was approved already", typed)
-		case !time.Now().Before(grant.expires):
+		case !i.clock.Now().Before(grant.expires):
 			return fmt.Errorf("the user code %q has expired", typed)
 		case len(flow.queued) > 0:
 			grant.claims, flow.queued = flow.queued[0], flow.queued[1:]
@@ -718,7 +743,7 @@ func (i *Issuer) ApproveDeviceCode(userCode string) error {
 func (i *Issuer) ExpireDeviceCodes() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	past := time.Now().Add(-time.Second)
+	past := i.clock.Now().Add(-time.Second)
 	for _, grant := range i.codeFlow.deviceCodes {
 		grant.expires = past
 	}
@@ -749,7 +774,7 @@ func (i *Issuer) Authorize(t TB, authURL string) (code, state string) {
 // Claims is a valid projected service-account token's claim set, for a test to
 // spoil one claim at a time.
 func (i *Issuer) Claims(subject, audience string) map[string]any {
-	now := time.Now()
+	now := i.clock.Now()
 	return map[string]any{
 		"iss": i.URL(),
 		"sub": subject,
@@ -794,7 +819,7 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
 	tokenAuthMethods := i.tokenAuthMethods
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) {
 		return
 	}
 	if status != 0 {
@@ -906,7 +931,7 @@ func (i *Issuer) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reques
 	flow.deviceCodes[deviceCode] = &deviceGrant{
 		clientID: r.PostForm.Get("client_id"),
 		userCode: userCode,
-		expires:  time.Now().Add(deviceCodeLifetime),
+		expires:  i.clock.Now().Add(deviceCodeLifetime),
 	}
 	verification := i.server.URL + "/device"
 	w.Header().Set("Content-Type", "application/json")
@@ -926,18 +951,10 @@ func tokenError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-// wait holds an answer back for delay, or until the client hangs up, and reports whether the
-// client is still there to answer.
-func wait(r *http.Request, delay time.Duration) bool {
-	if delay <= 0 {
-		return true
-	}
-	select {
-	case <-time.After(delay):
-		return true
-	case <-r.Context().Done():
-		return false
-	}
+// wait holds an answer back for delay on c, or until the client hangs up, and reports whether the
+// delay passed without cancellation. With no delay, it does not read c.
+func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
+	return delay <= 0 || c.Sleep(r.Context(), delay) == nil
 }
 
 func randomValue() string {
