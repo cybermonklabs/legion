@@ -656,9 +656,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // (below). It extends the Escape the page already binds for its header controls, which
       // answers for a focused select and never for these two. The Escape that ends an input
       // method's composition is the input method's and leaves nothing (`inputMethodKey`): the
-      // keymap passes over one marked `isComposing`, and Safari's comes unmarked. It is offered
-      // from an editable inside the tree alone, while a row is edited: an editor elsewhere on the
-      // page has keys of its own, and no row's caret to leave.
+      // keymap passes over it, one marked `isComposing` and Safari's unmarked one at keyCode 229
+      // alike. It is offered from an editable inside the tree alone, while a row is edited: an
+      // editor elsewhere on the page has keys of its own, and no row's caret to leave.
       id: "tree-leave-caret",
       inEditable: true,
       keys: "Escape",

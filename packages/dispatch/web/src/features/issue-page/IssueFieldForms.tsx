@@ -162,9 +162,10 @@ function EditorForm({
         if (event.key !== "Escape") return;
         if (inputMethodKey(event)) {
           // The input method's Escape that arrives after its compositionend (Safari's keyCode 229,
-          // `isComposing` false) is marked with preventDefault, so the key registry, which skips
-          // only a press still composing (`shell/keymap.ts`), leaves it alone too, and the editor
-          // is not cancelled. A press still composing is the input method's alone.
+          // `isComposing` false) is marked with preventDefault, so an enclosing Escape that passes
+          // over a press already taken leaves it alone too, as the key registry does with every
+          // input method's key (`shell/keymap.ts`), and the editor is not cancelled. A press still
+          // composing is the input method's alone.
           if (!event.nativeEvent.isComposing) event.preventDefault();
           return;
         }

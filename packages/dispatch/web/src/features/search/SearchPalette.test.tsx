@@ -11,7 +11,7 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a key that is part of an IME composition, which user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
@@ -20,6 +20,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -731,11 +732,10 @@ test("arrow keys, Enter and Backspace inside an IME composition move no highligh
 
   try {
     // Backspace widens the chip on an empty box alone, so it is pressed before the words are
-    // typed. `fireEvent` answers false for a key whose default was cancelled, which the bar does
-    // to each key it spends. user-event has no form for this: it cannot mark a key as an IME
-    // composition.
+    // typed. A key's `keyDown` answers false where its default was cancelled, which the bar does
+    // to each key it spends.
     expect(chip()).toContain("Acting on LEGION-2");
-    expect(fireEvent.keyDown(box, { isComposing: true, key: "Backspace" })).toBe(true);
+    expect(pressInputMethodKey(box, "Backspace", COMPOSING)).toBe(true);
     expect(chip()).toContain("Acting on LEGION-2");
 
     await searchFor(user, "astrolabe");
@@ -745,8 +745,7 @@ test("arrow keys, Enter and Backspace inside an IME composition move no highligh
       throw new Error("the palette listed fewer than two options");
     expect(box).toHaveAttribute("aria-activedescendant", first.id);
     for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      expect(fireEvent.keyDown(box, { isComposing: true, key }), `${key} composing`).toBe(true);
+      expect(pressInputMethodKey(box, key, COMPOSING), `${key} composing`).toBe(true);
       expect(box, `${key} composing`).toHaveAttribute("aria-activedescendant", first.id);
     }
     expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-2/spec");
@@ -794,11 +793,10 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
     // the bar takes the focus on itself as it opens and hands it to the box a frame later, and
     // until then a Tab is the dialog's own, to its first control (`useDialog`).
     await user.click(box);
-    // `fireEvent` answers false for a key whose default was cancelled, which the bar does to
-    // each key it spends. user-event has no form for this: it cannot mark a key as an IME
-    // composition.
+    // A key's `keyDown` answers false where its default was cancelled, which the bar does to each
+    // key it spends.
     expect(chip()).toContain("Acting on LEGION-2");
-    expect(fireEvent.keyDown(box, { isComposing: true, key: "Tab" })).toBe(true);
+    expect(pressInputMethodKey(box, "Tab", COMPOSING)).toBe(true);
     expect(chip()).toContain("Acting on LEGION-2");
 
     // The plain Tab is the bar's: it narrows the chip to the block the composing one left alone.
@@ -815,8 +813,8 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
 // Safari sends the key that ends an input method's composition after the composition's end,
 // unmarked - `isComposing` false - with keyCode 229 (WebKit bug 165004): that key is the
 // composition's as well. In the bar's box an arrow moves no highlight and Enter opens no row, and
-// in the filter panel's Author box Enter takes no author. The plain Enter after it takes the
-// author.
+// in the filter panel's Author box Enter takes no author. The plain arrow after them moves the
+// highlight, and the plain Enter in the Author box takes the author.
 test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -830,21 +828,21 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
       throw new Error("the palette listed fewer than two options");
     expect(box).toHaveAttribute("aria-activedescendant", first.id);
     for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
-      // `fireEvent` answers false for a key whose default was cancelled, which the bar does to
-      // each key it spends. user-event has no form for this: it cannot mark a key as an IME
-      // composition.
-      const kept = fireEvent.keyDown(box, { isComposing: false, key, keyCode: 229 });
+      // A key's `keyDown` answers false where its default was cancelled, which the bar does to
+      // each key it spends.
+      const kept = pressInputMethodKey(box, key, KEY_CODE_229);
       expect(kept, `${key} at keyCode 229`).toBe(true);
       expect(box, `${key} at keyCode 229`).toHaveAttribute("aria-activedescendant", first.id);
     }
     expect(screen.getByTestId("current-route").textContent).toBe("/");
+    await user.keyboard("{ArrowDown}");
+    expect(box).toHaveAttribute("aria-activedescendant", second.id);
 
     await openFilters(user);
     const author = screen.getByRole("searchbox", { name: "Author" });
     await user.click(author);
     await user.paste("alice");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(author, { isComposing: false, key: "Enter", keyCode: 229 });
+    pressInputMethodKey(author, "Enter", KEY_CODE_229);
     expect(
       screen.queryByRole("button", { name: "Remove Author alice filter" }),
       "an Enter at keyCode 229 took the author"

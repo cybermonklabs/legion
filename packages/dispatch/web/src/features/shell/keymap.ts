@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+
 /**
  * One keyboard registry for the SPA. Components register bindings under a scope
  * (`useKeymap`), pages and dialogs push their scope onto the shell-owned stack
@@ -552,7 +554,9 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return [...described.values()];
     },
     handleKeyDown(event) {
-      if (event.defaultPrevented || event.isComposing || MODIFIER_KEYS[event.key] === true) {
+      // The registry passes over every input method's key, Safari's keyCode 229 included
+      // (`inputMethodKey`), as it passes over a key already handled and a modifier on its own.
+      if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
         return;
       }
       const editable = isEditableTarget(event.target);
