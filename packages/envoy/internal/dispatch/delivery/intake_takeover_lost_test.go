@@ -131,8 +131,7 @@ func awaitTakenOver(t *testing.T, publisher *bus.Client, held *natsgo.ConsumerIn
 // at the lapse itself could reach Postgres after it -- the row reads the lapse off the hold's row,
 // to within half that read's round trip, and the poll's statement takes its own time to arrive --
 // and so take the hold at once, which is the best phase and not the worst. Aimed this far ahead,
-// it went out 5 to 13 ms before the lapse in the runs held_durable.go records, the last poll to
-// find the hold live.
+// it is the last poll to find the hold live.
 const worstPhaseLead = 10 * time.Millisecond
 
 // worstPhaseEarly is how long before the moment the worst-phase row lets the standby's poll go
@@ -162,9 +161,7 @@ const worstPhasePoll = 3 * durableBindInterval
 // is, with no reply lost: the holder dies the instant after a renewal landed, so its hold lasts the
 // whole intakeHoldTTL from the death, and the standby's poll goes out just before the lapse, so it
 // is the last poll to find the hold live. The standby tries again at the lapse that poll read
-// (heldDurable.run). held_durable.go records what twenty runs of this row measured, and what ten
-// measured with no lapse timer, when the standby's next try was its next poll, worstPhasePoll
-// after this one.
+// (heldDurable.run).
 //
 // Two hooks in the two processes' lease pools place part of the phase, and timing margins the
 // rest. Once the standby runs, the row arms the holder's pool to cut itself and close the holder's

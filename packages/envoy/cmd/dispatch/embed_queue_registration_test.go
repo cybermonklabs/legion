@@ -51,13 +51,10 @@ var seededEmbeddedAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 const retiredIdentity = "azure:retired.example/embed-v-4-0"
 
 // Two processes that start at once with different embedders, while no live process carries an
-// embedder identity, agree on one active identity and drop none of its vectors (INFRA-557).
+// embedder identity, agree on one active identity and drop none of its vectors.
 // Each process's queue embeds and drops only while its identity is the active one, which it
 // looks up over the live registry rows and, when no live row carries an identity, takes as its
-// own (embedqueue, active.go). A queue that looked before its process registered was in no live
-// row, so two of them each found its own identity active and dropped the other's vectors, and a
-// process the registration then refused exited having dropped them. main now starts the queue
-// once the process has registered.
+// own (embedqueue, active.go).
 //
 // The test holds both processes in their registration together, as a live peer whose signing
 // keys they do not share holds a deploy's processes (processes.Register's wait): a server_processes
@@ -79,9 +76,9 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //   - a process whose pass names the other identity active dropped nothing;
 //   - both passes name one active identity, and embedder_active records it.
 //
-// Against main.go with the queue started before joinRegistry, as it was, every one of these
-// fails: each process logs its pass before its registration, each pass names its own identity
-// active, and each dropped the three vectors of the other's, which the failure names.
+// Against main.go with the queue started before joinRegistry, every one of these fails: each
+// process logs its pass before its registration, each pass names its own identity active, and
+// each dropped the three vectors of the other's, which the failure names.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)

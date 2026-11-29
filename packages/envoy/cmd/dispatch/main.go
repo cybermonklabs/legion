@@ -1594,8 +1594,8 @@ func main() {
 	// (embedder, BuildAppContext's Embedder option): the queue is the only embedqueue caller, and
 	// pacing only its calls - never a live search request's own query embedding, which always
 	// goes straight through the unwrapped client - is what keeps saturating background work from
-	// taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
+	// taking live search down with it (embed.RateLimitedEmbedder's own doc comment has the AIMD
+	// mechanism and the headroom this leaves). Deps.Paced makes the wrapper
 	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
 	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
 	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
