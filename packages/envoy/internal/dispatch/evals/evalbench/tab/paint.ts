@@ -106,12 +106,22 @@
 // each sample counted once however often the function recurs in it, its name as its source names
 // it (`fn`, a JSON string) and its place (`src=<file>:<line>`); a `kind=file` line for each of the 30
 // source files of most self time, a package's named from the package on, so React's own frames
-// count under React's files (`react-dom/cjs/…`); and a `kind=total` line: the time sampled and of
-// it idle, Chromium's own work outside script and garbage collection, and the self time no map
-// covers (lib.ts's profileLines). A function no map covers keeps V8's name and is placed in its
-// script (`src=<chunk>:<line>:<column>`): a run that names no maps places every function so. The
-// profile costs the timed load time of its own, as the split's other instruments do; a plain run
-// records none.
+// count under React's files (`react-dom/cjs/…`); a `kind=app_total` line for each of the 30
+// functions of the app's own sources (`packages/dispatch/web/src/`) of most total time, so a
+// component shows with its hooks' work and what it renders, its self time beside it; and a
+// `kind=total` line: the time sampled and of it idle, Chromium's own work outside script and
+// garbage collection, and the self time no map covers (lib.ts's profileLines). Then the same
+// samples are cut at each first-payload frame's arrival the main line states, in time order
+// (lib.ts's profileSpans): for `after=boot`, from the navigation to the first arrival, and for
+// `after=<view>`, from that frame's arrival to the next one's or the first paint, a `kind=window`
+// line (its span, its time sampled and of it idle, Chromium's own work and garbage collection),
+// a `kind=window_file` line for each of its 8 source files of most self time, and a
+// `kind=window_app` line for each of its 8 app functions of most total time (lib.ts's
+// profileSpanLines). A sample counts in the span it was taken in, so the spans' sampled times sum
+// to the paint's but for the part of a sample past a cut. A function no map covers keeps V8's name
+// and is placed in its script (`src=<chunk>:<line>:<column>`): a run that names no maps places
+// every function so. The profile costs the timed load time of its own, as the split's other
+// instruments do; a plain run records none.
 //
 // The first payload is counted in the bytes the server's live socket sends. Each frame is one
 // message of gorilla/websocket's permessage-deflate, compressed alone (no context takeover) at its
@@ -244,6 +254,8 @@ import {
   payloadTexts,
   profileLines,
   profileOf,
+  profileSpanLines,
+  profileSpans,
   queryOf,
   REFERENCE_INDEX,
   type Rect,
@@ -1155,6 +1167,25 @@ if (split) {
   );
   result(`tab paint split case=${which} rate=${rate} ${fields.join(" ")}`);
 
+  // Each frame of the first payload, in the order it arrived: what the main line and the first
+  // paint's profile split the paint at.
+  const frames = snapshots.flatMap((one) => {
+    const arrived = timeOf(one.name, "arrived_ms");
+    if (one.name.startsWith("narrowed.") || arrived === null) return [];
+    const entry = record.frames.find(
+      (frame) => frame.socket === one.frame.socket && frame.index === one.frame.index
+    );
+    return [
+      {
+        arrived,
+        handled: entry?.handled ?? null,
+        name: one.name,
+        written: timeOf(one.name, "written_ms"),
+      },
+    ];
+  });
+  frames.sort((a, b) => a.arrived - b.arrived);
+
   // The page's main thread to the first paint, from the trace (the header): each frame of the
   // first payload in the order it arrived, then every task of 2 ms or more, named by the frame whose
   // handler it ran or the commit it ended, else by what started it.
@@ -1165,22 +1196,6 @@ if (split) {
   if (main !== null && firstPaint !== null) {
     const tasks = main.tasks.filter((task) => task.at < firstPaint);
     const commits = record.commits.map((at) => at - record.start).filter((at) => at <= firstPaint);
-    const frames = snapshots.flatMap((one) => {
-      const arrived = timeOf(one.name, "arrived_ms");
-      if (one.name.startsWith("narrowed.") || arrived === null) return [];
-      const entry = record.frames.find(
-        (frame) => frame.socket === one.frame.socket && frame.index === one.frame.index
-      );
-      return [
-        {
-          arrived,
-          handled: entry?.handled ?? null,
-          name: one.name,
-          written: timeOf(one.name, "written_ms"),
-        },
-      ];
-    });
-    frames.sort((a, b) => a.arrived - b.arrived);
     const kindOf = (task: Task) => {
       const end = task.at + task.ms;
       const frame = frames.find((one) => one.arrived >= task.at && one.arrived < end);
@@ -1238,6 +1253,17 @@ if (split) {
     );
   for (const line of profileLines(`case=${which} rate=${rate}`, firstPaintProfile, firstPaint))
     result(line);
+  // The same samples in each span between the first payload's frames (the header).
+  if (cpuProfile !== null && main !== null && firstPaint !== null) {
+    const spans = profileSpans(
+      cpuProfile,
+      main.origin,
+      firstPaint,
+      frames.map((one) => ({ view: one.name, at: one.arrived })),
+      sourceLookup
+    );
+    for (const line of profileSpanLines(`case=${which} rate=${rate}`, spans)) result(line);
+  }
 }
 
 if (chosen.narrowed) {

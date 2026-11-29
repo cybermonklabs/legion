@@ -20,6 +20,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  APP_SOURCE,
+  appFunctions,
   type BrowserContext,
   boxChange,
   busyIn,
@@ -45,6 +47,8 @@ import {
   payloadTexts,
   profileLines,
   profileOf,
+  profileSpanLines,
+  profileSpans,
   type SectionPaint,
   type SourceLookup,
   type SourcePlace,
@@ -925,7 +929,7 @@ describe("the first paint's CPU profile", () => {
     });
   });
 
-  test("the lines: each function, each file, and the total", () => {
+  test("the lines: each function, each file, each app function, and the total", () => {
     const head = "case=84d-compare rate=stated";
     expect(profileLines(head, profileOf(profile, FROM, TO, lookup), 10)).toEqual([
       `tab paint profile ${head} kind=fn rank=1 self_ms=2.0 total_ms=3.0 fn="renderWithHooks" src=${REACT}:4000`,
@@ -935,6 +939,8 @@ describe("the first paint's CPU profile", () => {
       `tab paint profile ${head} kind=file rank=1 self_ms=3.0 total_ms=3.0 file=${REACT}`,
       `tab paint profile ${head} kind=file rank=2 self_ms=1.5 total_ms=1.5 file=assets/index-abc.js`,
       `tab paint profile ${head} kind=file rank=3 self_ms=0.5 total_ms=3.5 file=${TAB}`,
+      // The app's own function alone, with the time of React's work beneath it.
+      `tab paint profile ${head} kind=app_total rank=1 total_ms=3.5 self_ms=0.5 fn="EvalsTab" src=${TAB}:12`,
       `tab paint profile ${head} kind=total sampled_ms=10.0 idle_ms=2.5 program_ms=1.5 gc_ms=1.0 samples=7 ` +
         "interval_us=100 until_ms=10.0 profile_from_ms=-0.5 profile_to_ms=11.5 unmapped_ms=1.5",
     ]);
@@ -967,6 +973,156 @@ describe("the first paint's CPU profile", () => {
     expect(lines.filter((line) => line.includes(" kind=fn "))).toHaveLength(40);
     expect(lines.filter((line) => line.includes(" kind=file "))).toHaveLength(30);
     expect(lines.at(-1)).toContain(" sampled_ms=45.0 ");
+  });
+
+  // The first paint of a page whose navigation started at 2_000_000 in the profile's clock and
+  // painted 10 ms later: the app's component EvalsTab, under which React's renderWithHooks calls
+  // the app's hook useEvalsViews, which calls another package's parse; a function no map covers;
+  // and V8's states.
+  const PAINT_ORIGIN = 2_000_000;
+  const HOOK = "packages/dispatch/web/src/features/evals/useEvalsViews.ts";
+  const OTHER = "packages/proof-editor/src/lib.ts";
+  const paintPlaces = new Map<number, SourcePlace>([
+    [100, { file: TAB, line: 12, name: "EvalsTab" }],
+    [200, { file: REACT, line: 4000, name: "renderWithHooks" }],
+    [300, { file: HOOK, line: 40, name: "useEvalsViews" }],
+    [400, { file: OTHER, line: 7, name: "parse" }],
+  ]);
+  const paintLookup: SourceLookup = (frame) =>
+    frame.url === SCRIPT ? (paintPlaces.get(frame.columnNumber) ?? null) : null;
+  const paint: CpuProfile = {
+    nodes: [
+      { id: 1, callFrame: noScript("(root)"), children: [2, 3, 4, 5, 9] },
+      { id: 2, callFrame: noScript("(program)") },
+      { id: 3, callFrame: noScript("(idle)") },
+      { id: 4, callFrame: noScript("(garbage collector)") },
+      { id: 5, callFrame: frameAt("Ek", 100), children: [6] },
+      { id: 6, callFrame: frameAt("s", 200), children: [7] },
+      { id: 7, callFrame: frameAt("Wv", 300), children: [8] },
+      { id: 8, callFrame: frameAt("p", 400) },
+      { id: 9, callFrame: frameAt("x", 999) },
+    ],
+    startTime: PAINT_ORIGIN,
+    endTime: 2_012_000,
+    // Taken at 0, 1, 2 (idle, held to 3.5, past the first cut), 3.5, 5, 6, 7, 8, 9 (held past the
+    // paint at 10) and 11 ms (after it).
+    samples: [2, 7, 3, 8, 5, 6, 9, 4, 7, 2],
+    timeDeltas: [0, 1000, 1000, 1500, 1500, 1000, 1000, 1000, 1000, 2000],
+  };
+  // Given out of order, and one frame arriving after the paint, which cuts nothing.
+  const arrivals = [
+    { view: "evals.delivery", at: 6 },
+    { view: "legion-read", at: 3 },
+    { view: "evals.legion", at: 12 },
+  ];
+
+  test("the app's own functions, the most total time first, with their self time", () => {
+    expect(APP_SOURCE).toBe("packages/dispatch/web/src/");
+    const whole = profileOf(paint, PAINT_ORIGIN, PAINT_ORIGIN + 10_000, paintLookup);
+    // React's function, another package's and one no map covers are not the app's.
+    expect(appFunctions(whole)).toEqual([
+      { fn: "EvalsTab", src: `${TAB}:12`, file: TAB, selfMs: 1, totalMs: 5.5 },
+      { fn: "useEvalsViews", src: `${HOOK}:40`, file: HOOK, selfMs: 2, totalMs: 3.5 },
+    ]);
+    // The window's own order, by self time, is left as it was.
+    expect(whole.functions.map((one) => one.fn)).toEqual([
+      "useEvalsViews",
+      "parse",
+      "EvalsTab",
+      "renderWithHooks",
+      "x",
+    ]);
+  });
+
+  test("the first paint cut at each frame's arrival: boot, then after each frame to the next or the paint", () => {
+    const spans = profileSpans(paint, PAINT_ORIGIN, 10, arrivals, paintLookup);
+    expect(
+      spans.map((one) => [
+        one.after,
+        one.fromMs,
+        one.toMs,
+        one.window.sampledMs,
+        one.window.samples,
+      ])
+    ).toEqual([
+      // The idle sample at 2 ms counts to the cut at 3 alone.
+      ["boot", 0, 3, 3, 3],
+      ["legion-read", 3, 6, 2.5, 2],
+      // The sample at 9 ms counts to the paint at 10 alone.
+      ["evals.delivery", 6, 10, 4, 4],
+    ]);
+    // The spans sum to the paint's samples but for the idle sample's part past the cut.
+    const whole = profileOf(paint, PAINT_ORIGIN, PAINT_ORIGIN + 10_000, paintLookup);
+    expect(whole.sampledMs).toBe(10);
+    expect(spans.reduce((n, one) => n + one.window.sampledMs, 0)).toBe(9.5);
+    expect(spans.reduce((n, one) => n + one.window.samples, 0)).toBe(whole.samples);
+    // With no arrival before the paint, one span from the navigation to the paint.
+    expect(
+      profileSpans(paint, PAINT_ORIGIN, 10, [{ view: "evals.ci", at: 10 }], paintLookup).map(
+        (one) => [one.after, one.fromMs, one.toMs, one.window.sampledMs]
+      )
+    ).toEqual([["boot", 0, 10, 10]]);
+  });
+
+  test("each span's line, its files of most self time and its app functions of most total time", () => {
+    const head = "case=84d-compare rate=stated";
+    const at = `tab paint profile ${head}`;
+    expect(
+      profileSpanLines(head, profileSpans(paint, PAINT_ORIGIN, 10, arrivals, paintLookup))
+    ).toEqual([
+      `${at} kind=window after=boot from_ms=0.0 to_ms=3.0 sampled_ms=3.0 idle_ms=1.0 program_ms=1.0 gc_ms=0.0`,
+      // A file with no self time in the span is left out.
+      `${at} kind=window_file after=boot rank=1 self_ms=1.0 file=${HOOK}`,
+      // Of equal total time, the more self time first.
+      `${at} kind=window_app after=boot rank=1 total_ms=1.0 self_ms=1.0 fn="useEvalsViews" src=${HOOK}:40`,
+      `${at} kind=window_app after=boot rank=2 total_ms=1.0 self_ms=0.0 fn="EvalsTab" src=${TAB}:12`,
+      `${at} kind=window after=legion-read from_ms=3.0 to_ms=6.0 sampled_ms=2.5 idle_ms=0.0 program_ms=0.0 gc_ms=0.0`,
+      `${at} kind=window_file after=legion-read rank=1 self_ms=1.5 file=${OTHER}`,
+      `${at} kind=window_file after=legion-read rank=2 self_ms=1.0 file=${TAB}`,
+      `${at} kind=window_app after=legion-read rank=1 total_ms=2.5 self_ms=1.0 fn="EvalsTab" src=${TAB}:12`,
+      `${at} kind=window_app after=legion-read rank=2 total_ms=1.5 self_ms=0.0 fn="useEvalsViews" src=${HOOK}:40`,
+      `${at} kind=window after=evals.delivery from_ms=6.0 to_ms=10.0 sampled_ms=4.0 idle_ms=0.0 program_ms=0.0 gc_ms=1.0`,
+      `${at} kind=window_file after=evals.delivery rank=1 self_ms=1.0 file=${REACT}`,
+      `${at} kind=window_file after=evals.delivery rank=2 self_ms=1.0 file=assets/index-abc.js`,
+      `${at} kind=window_file after=evals.delivery rank=3 self_ms=1.0 file=${HOOK}`,
+      `${at} kind=window_app after=evals.delivery rank=1 total_ms=2.0 self_ms=0.0 fn="EvalsTab" src=${TAB}:12`,
+      `${at} kind=window_app after=evals.delivery rank=2 total_ms=1.0 self_ms=1.0 fn="useEvalsViews" src=${HOOK}:40`,
+    ]);
+  });
+
+  test("the lines name the 30 app functions of most total time, and each span its 8 files and 8 app functions", () => {
+    // 45 of the app's functions, each in a file of its own, each sampled once for 1 ms.
+    const many: CpuProfile = {
+      nodes: [
+        { id: 1, callFrame: noScript("(root)"), children: [...Array(45).keys()].map((n) => n + 2) },
+        ...[...Array(45).keys()].map((n) => ({ id: n + 2, callFrame: frameAt(`f${n}`, n) })),
+      ],
+      startTime: 0,
+      endTime: 45_000,
+      samples: [...Array(45).keys()].map((n) => n + 2),
+      timeDeltas: [...Array(45).keys()].map((n) => (n === 0 ? 0 : 1000)),
+    };
+    const app: SourceLookup = (frame) => ({
+      file: `${APP_SOURCE}f${frame.columnNumber}.ts`,
+      line: 1,
+      name: null,
+    });
+    const lines = profileLines("case=28d rate=stated", profileOf(many, 0, 45_000, app), 45);
+    expect(lines.filter((line) => line.includes(" kind=app_total "))).toHaveLength(30);
+    const spanLines = profileSpanLines(
+      "case=28d rate=stated",
+      profileSpans(many, 0, 45, [{ view: "legion-read", at: 40 }], app)
+    );
+    expect(spanLines.filter((line) => line.includes(" kind=window "))).toHaveLength(2);
+    expect(spanLines.filter((line) => line.includes(" kind=window_file after=boot "))).toHaveLength(
+      8
+    );
+    expect(spanLines.filter((line) => line.includes(" kind=window_app after=boot "))).toHaveLength(
+      8
+    );
+    expect(
+      spanLines.filter((line) => line.includes(" kind=window_app after=legion-read "))
+    ).toHaveLength(5);
   });
 });
 

@@ -12,8 +12,10 @@
 // the server time of their own: a plain run, which judges every bound, runs none of them (the
 // architect's ruling on T33's split, dispatch://INFRA-2918/comment/b286546b-9d3c-4361-a987-dc1b3fdc4018).
 // Among them is V8's CPU profile of a split run's timed load (startProfile), whose samples to the
-// first paint count by function and by source file (profileOf), each frame mapped to its source
-// through the source maps of the split run's web build (sourceMapsOf).
+// first paint count by function and by source file (profileOf), the app's own functions by their
+// total time too (appFunctions), and again in each span between the first payload's frames
+// (profileSpans), each frame mapped to its source through the source maps of the split run's web
+// build (sourceMapsOf).
 //
 // The rule the times are judged by is INFRA-979's ruling on the first screen and the machine
 // (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0) as its rulings of 2026-11-29
@@ -1344,9 +1346,17 @@ export async function signIn(context: BrowserContext, base: string, login: strin
 export const PROFILE_INTERVAL_US = 100;
 
 /** How many functions and how many source files a profile's lines name, those of most self time
- *  first (profileLines). */
+ *  first, and how many of the app's own functions, those of most total time first (profileLines);
+ *  and how many source files and app functions each span of the first paint names
+ *  (profileSpanLines). */
 const PROFILE_FUNCTIONS = 40;
 const PROFILE_FILES = 30;
+const PROFILE_APP_FUNCTIONS = 30;
+const SPAN_FILES = 8;
+const SPAN_APP_FUNCTIONS = 8;
+
+/** Where the app's own source files lie, as sourceFileName names them (appFunctions). */
+export const APP_SOURCE = "packages/dispatch/web/src/";
 
 /** One frame of a V8 CPU profile, the DevTools protocol's Runtime.CallFrame: the function's name
  *  (empty for an anonymous one), its script's id ("0" for a function of no script) and address
@@ -1820,14 +1830,31 @@ export function profileOf(
   return out;
 }
 
+/** The functions of a profile window whose source is the app's own (APP_SOURCE), the most total
+ *  time first, then the most self time, then by place and name: a component's function with the
+ *  work of its hooks and of what it renders beneath it. */
+export function appFunctions(window: ProfileWindow): ProfileFunction[] {
+  return window.functions
+    .filter((one) => one.file.startsWith(APP_SOURCE))
+    .sort(
+      (a, b) =>
+        b.totalMs - a.totalMs ||
+        b.selfMs - a.selfMs ||
+        compareText(a.src, b.src) ||
+        compareText(a.fn, b.fn)
+    );
+}
+
 /** A profile window's lines (profileOf), each `tab paint profile` and then `head` (the case and
  *  the rate): a `kind=fn` line for each of the PROFILE_FUNCTIONS functions of most self time, by
  *  rank from 1, with its self and total time, its name (`fn`, a JSON string) and its place
  *  (`src`); a `kind=file` line for each of the PROFILE_FILES source files of most self time, the
- *  same way (`file`); and a `kind=total` line: the time sampled and of it idle, Chromium's own
- *  work outside script (`program_ms`) and garbage collection, the samples, the sampling interval,
- *  the window's end from the navigation (`until_ms`, the main line's), when the profile started
- *  and ended from the navigation (it covers the window where `profile_from_ms` is at most 0 and
+ *  same way (`file`); a `kind=app_total` line for each of the PROFILE_APP_FUNCTIONS functions of
+ *  the app's own of most total time (appFunctions), with its total and self time, its name and
+ *  its place; and a `kind=total` line: the time sampled and of it idle, Chromium's own work
+ *  outside script (`program_ms`) and garbage collection, the samples, the sampling interval, the
+ *  window's end from the navigation (`until_ms`, the main line's), when the profile started and
+ *  ended from the navigation (it covers the window where `profile_from_ms` is at most 0 and
  *  `profile_to_ms` at least `until_ms`), and the self time no source map covers. Where no window
  *  was read (`window` null), the total line alone, its times none. */
 export function profileLines(
@@ -1845,12 +1872,100 @@ export function profileLines(
     lines.push(
       `tab paint profile ${head} kind=file rank=${place + 1} self_ms=${ms(one.selfMs)} total_ms=${ms(one.totalMs)} file=${one.file}`
     );
+  const app = window === null ? [] : appFunctions(window);
+  for (const [place, one] of app.slice(0, PROFILE_APP_FUNCTIONS).entries())
+    lines.push(
+      `tab paint profile ${head} kind=app_total rank=${place + 1} total_ms=${ms(one.totalMs)} self_ms=${ms(one.selfMs)} ` +
+        `fn=${JSON.stringify(one.fn)} src=${one.src}`
+    );
   lines.push(
     `tab paint profile ${head} kind=total sampled_ms=${ms(window?.sampledMs)} idle_ms=${ms(window?.idleMs)} ` +
       `program_ms=${ms(window?.programMs)} gc_ms=${ms(window?.gcMs)} samples=${window?.samples ?? "none"} ` +
       `interval_us=${PROFILE_INTERVAL_US} until_ms=${ms(untilMs)} profile_from_ms=${ms(window?.startMs)} ` +
       `profile_to_ms=${ms(window?.endMs)} unmapped_ms=${ms(window?.unmappedMs)}`
   );
+  return lines;
+}
+
+/** A frame of the first payload by its view's name in the split (`evals.delivery`,
+ *  `items.median`, `legion-read`) and when it arrived at the page, in milliseconds from the
+ *  navigation: a cut of the first paint's profile (profileSpans). */
+export interface Arrival {
+  view: string;
+  at: number;
+}
+
+/** One span of the first paint's profile (profileSpans): what it follows (`boot`, the
+ *  navigation, or the view whose frame arrived at its start), its start and end in milliseconds
+ *  from the navigation, and its samples (profileOf). */
+export interface ProfileSpan {
+  after: string;
+  fromMs: number;
+  toMs: number;
+  window: ProfileWindow;
+}
+
+/** The first paint's profile cut at each frame's arrival, in the order they arrived: `boot`, from
+ *  the navigation to the first arrival, then a span after each frame, from its arrival to the
+ *  next one's, the last to `untilMs`, the first paint; an arrival outside [0, untilMs) cuts
+ *  nothing. `origin` is the navigation's start in the profile's microseconds (MainThread's). Each
+ *  span counts as profileOf counts a window: a sample counts in the span it was taken in, cut at
+ *  the span's end, so the spans' times sum to the first paint's but for the part of a sample past
+ *  a cut, a sampling interval or an idle stretch at most. */
+export function profileSpans(
+  profile: CpuProfile,
+  origin: number,
+  untilMs: number,
+  arrivals: readonly Arrival[],
+  lookup: SourceLookup
+): ProfileSpan[] {
+  const starts = [
+    { after: "boot", at: 0 },
+    ...arrivals
+      .filter((one) => one.at >= 0 && one.at < untilMs)
+      .toSorted((a, b) => a.at - b.at)
+      .map((one) => ({ after: one.view, at: one.at })),
+  ];
+  return starts.map((start, place) => {
+    const toMs = starts[place + 1]?.at ?? untilMs;
+    return {
+      after: start.after,
+      fromMs: start.at,
+      toMs,
+      window: profileOf(profile, origin + start.at * 1000, origin + toMs * 1000, lookup),
+    };
+  });
+}
+
+/** The lines of the first paint's spans (profileSpans), each `tab paint profile` and then `head`,
+ *  for each span in order: a `kind=window` line, what it follows (`after`), its start and end and
+ *  its time sampled, idle, Chromium's own work outside script and garbage collection; a
+ *  `kind=window_file` line for each of the SPAN_FILES source files of most self time in it, of
+ *  any; and a `kind=window_app` line for each of the SPAN_APP_FUNCTIONS app functions of most
+ *  total time in it (appFunctions), with its total and self time, its name and its place. */
+export function profileSpanLines(head: string, spans: readonly ProfileSpan[]): string[] {
+  const lines: string[] = [];
+  const at = `tab paint profile ${head}`;
+  for (const span of spans) {
+    const after = `after=${span.after}`;
+    const { window } = span;
+    lines.push(
+      `${at} kind=window ${after} from_ms=${ms(span.fromMs)} to_ms=${ms(span.toMs)} sampled_ms=${ms(window.sampledMs)} ` +
+        `idle_ms=${ms(window.idleMs)} program_ms=${ms(window.programMs)} gc_ms=${ms(window.gcMs)}`
+    );
+    for (const [place, file] of window.files
+      .filter((one) => one.selfMs > 0)
+      .slice(0, SPAN_FILES)
+      .entries())
+      lines.push(
+        `${at} kind=window_file ${after} rank=${place + 1} self_ms=${ms(file.selfMs)} file=${file.file}`
+      );
+    for (const [place, app] of appFunctions(window).slice(0, SPAN_APP_FUNCTIONS).entries())
+      lines.push(
+        `${at} kind=window_app ${after} rank=${place + 1} total_ms=${ms(app.totalMs)} self_ms=${ms(app.selfMs)} ` +
+          `fn=${JSON.stringify(app.fn)} src=${app.src}`
+      );
+  }
   return lines;
 }
 
