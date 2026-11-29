@@ -370,6 +370,10 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers('Inbox | ReadingPane | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers("Inbox | ReadingPane | form | (readingView) ? …", { reason: REASONS[13] }),
+  ...answers("Inbox | ReadingPane | form | (phonePage) ? …", { reason: REASONS[13] }),
+  ...answers("Inbox | ReadingPane | conditional | (phonePage) ? …", { reason: REASONS[13] }),
+  ...answers("Inbox | ReadingPane | conditional | !(phonePage) ? …", { reason: REASONS[13] }),
+  ...answers("Inbox | - | form | phoneSearching || …", { reason: REASONS[13] }),
   ...answers("Inbox | ReadingPane | form | <div className>", { reason: REASONS[13] }),
   ...answers('Inbox | ThreadCardRow | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers('Inbox | ThreadCardRow | form | if (mode !== "cards") return …', {

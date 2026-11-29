@@ -76,6 +76,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AppShell | - | form | (isCompactViewport && !issueFrame && !inboxBarOnPhone) ? …", {
     reason: REASONS[4],
   }),
+  ...answers("AppShell | - | form | (inboxBarOnPhone) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | ((isCompactViewport || issueFrame) && navigationOpen) ? …", {
     reason: REASONS[4],
   }),

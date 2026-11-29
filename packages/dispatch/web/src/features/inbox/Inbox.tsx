@@ -2094,32 +2094,34 @@ export function Inbox({
             ) : (
               <>
                 <div hidden={readingView}>{listColumn}</div>
-                {!readingView ? null : phonePage ? (
-                  <PhoneReadingView
-                    more={phoneMore}
-                    onBack={paneSelection.close}
-                    row={subject}
-                    steps={{
-                      // The rows the selection's own step goes to, so an arrow is enabled
-                      // exactly where it moves (`PaneSelection.neighbour`).
-                      next:
-                        paneSelection.neighbour(1) === undefined
-                          ? undefined
-                          : () => paneSelection.step(1),
-                      previous:
-                        paneSelection.neighbour(-1) === undefined
-                          ? undefined
-                          : () => paneSelection.step(-1),
-                    }}
-                    viewRef={holdPane}
-                  >
-                    {readingPane}
-                  </PhoneReadingView>
-                ) : (
-                  <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
-                    {readingPane}
-                  </ReadingView>
-                )}
+                {readingView ? (
+                  phonePage ? (
+                    <PhoneReadingView
+                      more={phoneMore}
+                      onBack={paneSelection.close}
+                      row={subject}
+                      steps={{
+                        // The rows the selection's own step goes to, so an arrow is enabled
+                        // exactly where it moves (`PaneSelection.neighbour`).
+                        next:
+                          paneSelection.neighbour(1) === undefined
+                            ? undefined
+                            : () => paneSelection.step(1),
+                        previous:
+                          paneSelection.neighbour(-1) === undefined
+                            ? undefined
+                            : () => paneSelection.step(-1),
+                      }}
+                      viewRef={holdPane}
+                    >
+                      {readingPane}
+                    </PhoneReadingView>
+                  ) : (
+                    <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
+                      {readingPane}
+                    </ReadingView>
+                  )
+                ) : null}
               </>
             )}
           </div>
