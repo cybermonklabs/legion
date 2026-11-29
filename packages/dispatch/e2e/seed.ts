@@ -190,11 +190,9 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
 // session for the whole run, so the plan it keeps was made at an earlier reset, when those tables
 // held a few rows and a sequential scan was the cheaper plan. The reset after the largest copy
 // (e2e/issue-page-n-header.e2e.ts, 45,738 blocks) then reads all of document_blocks once for each
-// of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. In CI
-// that reset ran past its row's 60 s deadline, after the copy's row and on its worker, in each of
-// jobs 141123177465, 141154879266, 141173072924, 141198521511 and 141220256437. So the block first
-// discards the plans the session keeps (DISCARD PLANS), and each check is planned again for the
-// tables as the reset finds them.
+// of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
+// block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
+// again for the tables as the reset finds them.
 //
 // The block keeps a record of itself, which nothing but the shard record reads back
 // (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
