@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // This file is the package's external test: its drives reach the API and the document service,
@@ -69,13 +71,14 @@ func newWritersRig(t *testing.T) *writersRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &writersRig{arrived: make(chan struct{}, 1)}
+	clock := clocktest.Held()
 	released := make(chan struct{})
 	var once sync.Once
 	rig.release = func() { once.Do(func() { close(released) }) }
 	record := func(session string) map[string]any {
 		return map[string]any{
 			"session_id": session, "title": session, "capabilities": []string{"btw", "steer"},
-			"state": envoy.StateLive, "last_seen": time.Now().UnixMilli(),
+			"state": envoy.StateLive, "last_seen": clock.Now().UnixMilli(),
 		}
 	}
 	known := []string{heldSession, refusedSession, messageSession}
@@ -151,13 +154,13 @@ func newWritersRig(t *testing.T) *writersRig {
 		AgentTokens: tokens,
 		ServerURL:   writersServerURL,
 		EnvoyURL:    listener.URL,
-		// The held send waits on the test longer than the client's own window would let it.
-		EnvoyTimeout: time.Minute,
-		// A refused send settles failed once the take-over window has passed, which a test
-		// need not wait the production twelve seconds for.
-		ListenerTakeoverWindow: 100 * time.Millisecond,
-		Docs:                   rig.documents,
-		Events:                 broker,
+		// The API's timers and the listener client's window run on a held fake clock whose
+		// timers never fire on their own, so the held send waits on the test for as long as the
+		// test holds it. The refused session's stand-in answers 500, which a sender does not
+		// retry, so no take-over window runs and production's twelve-second window stays.
+		Clock:  clock,
+		Docs:   rig.documents,
+		Events: broker,
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -223,33 +226,33 @@ func decoded[T any](t *testing.T, body []byte) T {
 // sessionActor is a body's actor for the session id.
 func sessionActor(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 
-// awaitTrue waits until query, a select of one boolean over args, answers true, and fails the test
-// naming what once it has waited longer than any of the drives' work takes.
+// awaitTrue waits through the shared wait until query, a select of one boolean over args, answers
+// true.
 func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, what, func() (bool, bool) {
 		var done bool
 		if err := r.database.Pool.QueryRow(context.Background(), query, args...).Scan(&done); err != nil {
 			t.Fatalf("read whether %s: %v", what, err)
 		}
-		if done {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not happen within 30s", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return done, done
+	})
 }
 
-// settledAttempts waits until no attempt of the comment is pending and one of them is in state.
-func (r *writersRig) settledAttempts(t *testing.T, comment, state string) {
+// settledAttempts waits through the shared wait until no attempt of the comment or message id is
+// pending and one of them is in state. of is "comment" or "message", which names the table its
+// attempts are in (<of>_deliveries) and the column that names id there (<of>_id). The wait's
+// reading is the attempt states, so a give-up prints the ones it read last.
+func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 	t.Helper()
-	r.awaitTrue(t, "comment "+comment+"'s attempt settling "+state, `
-		select not exists (select 1 from comment_deliveries where comment_id = $1::uuid and state = 'pending')
-		   and exists (select 1 from comment_deliveries where comment_id = $1::uuid and state = $2)
-	`, comment, state)
+	query := fmt.Sprintf(`select coalesce(array_agg(state order by attempt), '{}'::text[]) from %s_deliveries where %s_id = $1::uuid`, of, of)
+	testwait.Until(t, of+" "+id+"'s attempt settling "+state, func() ([]string, bool) {
+		var states []string
+		if err := r.database.Pool.QueryRow(context.Background(), query, id).Scan(&states); err != nil {
+			t.Fatalf("read %s %s's attempt states: %v", of, id, err)
+		}
+		return states, !slices.Contains(states, model.DeliveryStatePending) && slices.Contains(states, state)
+	})
 }
 
 // importedDrives are the drives of every site the register of the store's writers lists in api,
@@ -334,11 +337,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				"body": "Does this ship, @" + heldSession + "?", "mentions": []map[string]any{{"target": "session:" + heldSession}},
 				"anchor": map[string]any{"artifact": r.notesSlug, "quote": "the upload indexes"},
 			}, "alice", http.StatusCreated)).ID
-			select {
-			case <-r.arrived:
-			case <-time.After(30 * time.Second):
-				t.Fatalf("the mention of %s sent nothing to the listener within 30s", heldSession)
-			}
+			testwait.Receive(t, "the mention of "+heldSession+" to reach the listener", r.arrived)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
@@ -353,7 +352,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
-			r.settledAttempts(t, r.mentioned, model.DeliveryStateSent)
+			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
 		},
 		Counts: sessionNodeCounted,
 	}, {
@@ -366,7 +365,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
 			}, "alice", http.StatusCreated)).ID
-			r.settledAttempts(t, refused, "failed")
+			r.settledAttempts(t, "comment", refused, model.DeliveryStateFailed)
 			r.mentioned = refused
 		},
 		Drive: func(t *testing.T) {
@@ -397,10 +396,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",
 			}, "alice", http.StatusCreated)).ID
-			r.awaitTrue(t, "message "+r.message+"'s attempt settling sent", `
-				select not exists (select 1 from message_deliveries where message_id = $1::uuid and state = 'pending')
-				   and exists (select 1 from message_deliveries where message_id = $1::uuid and state = 'sent')
-			`, r.message)
+			r.settledAttempts(t, "message", r.message, model.DeliveryStateSent)
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindMessage)),
 	}, {
@@ -419,9 +415,18 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Name: "api/broadcasts.go#writeBroadcast", Database: r.database,
 		Sites: []string{"api/broadcasts.go#writeBroadcast", "api/server.go#appendCausingEvent"},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+			broadcast := decoded[struct {
+				Recipients []struct {
+					SessionID string        `json:"session_id"`
+					Message   model.Message `json:"message"`
+				} `json:"recipients"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
 				"body": "To everyone.", "delivery": "btw", "session_ids": []string{messageSession},
-			}, "alice", http.StatusCreated)
+			}, "alice", http.StatusCreated))
+			if len(broadcast.Recipients) != 1 || broadcast.Recipients[0].SessionID != messageSession {
+				t.Fatalf("broadcast answered recipients %+v, want one copy for %s", broadcast.Recipients, messageSession)
+			}
+			r.settledAttempts(t, "message", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},

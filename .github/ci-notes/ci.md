@@ -1687,7 +1687,7 @@ only to stop a merge-group run the queue has already thrown away, so it runs onl
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
 and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but these four. `pr-title` is the other check main's ruleset requires, carried by that
+file but the exempt jobs. `pr-title` is the other check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -1696,6 +1696,12 @@ and a required check is the repository owner's to change, so it carries no repor
 the verdict waits for nothing of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job
 says the rest).
+`changelog-fragments` gives pull request authors warnings and never gates a merge.
+It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
+Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
+The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
+In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
+The step log lists every finding, including findings past GitHub's annotation limit.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -1777,7 +1783,7 @@ would run the job again in full, and its own report step would post a failing ci
 dead group's head the moment it failed. .github/scripts/check-ci-filters.sh holds every such
 job to its term. A group is tested once: the queue tests a pull request it removed again
 when it is added again, and a merge-group run `cancel-started` or
-.github/workflows/dequeued.yaml force-cancelled tests a group the queue has thrown away, so
+.github/workflows/merge-group-removed.yaml force-cancelled tests a group the queue has thrown away, so
 a passing re-run of it would put a ci-ok on a head no queue entry waits for. A re-run must
 therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` and
 `pr-title`, neither of which can be skipped without leaving a passing required check behind,
@@ -3138,7 +3144,11 @@ are a slow suite the merge queue runs, and the build and checks beside them stay
 The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
 restore), so no harness loses a tool it reads. Each step queues its harness through the harness
 pool (#the-harness-pool), so they run beside each other, and the job's last step but the ci-ok
-report is their verdict.
+report is their verdict. The minter check's harness
+(packages/envoy/infra/scripts/operator-token-minters.test.sh) runs as one pool entry for each of
+its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
+runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
+one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
 
 ## What the envoy-go job runs
 
@@ -3190,13 +3200,20 @@ product. Two kinds, each built from a list in `.github/scripts/ci_job_reads.py`,
 texts and the legs' `-skip` are both built from:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (`UNIT_ALONE_TESTS`, thirty-eight tests in twelve packages, by the rule of
+  slowest reading (`UNIT_ALONE_TESTS`, forty-five tests in twelve packages, by the rule of
   dispatch://INFRA-1075 that #2733 applied over its paired runs), one package and one test at a
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
-  package of the module;
+  package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
+  its package's own `-run`, built from that list, so a row added there and missing from the step
+  fails the ci-filters job naming the step;
 - the rows of the plain run the race build cannot make that measure time
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, the API's 200 ms
-  bound on the issue list and the auth service's restart storm.
+  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
+  window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
+  from; the API's 200 ms bound on the issue list; and the auth service's restart storm, whose five
+  hundred connections must all be admitted within the callout's deadline. The documents package's
+  line runs under Go's cleanup detector and with `-v`, as its line in envoy-go-race-impossible
+  does, and each line's `-run` is derived from the race lane's packages and their files'
+  `//go:build !race` and `raceEnabled`, as that step's are.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
@@ -3433,6 +3450,15 @@ tests a second time, envoy-go's unit step having run them already, so the -run c
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
+
+The job's second step runs the CI store's memory test the same way, under the same tag and with
+its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
+fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
+NATS server it runs in a process of its own, and reads the store's live heap and the test
+process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
+the package's untagged tests in about 25 s, for minutes; its fill fits this job's runner,
+ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a public repository, whose
+Dispatch tests have ended by then.
 
 ## The Dispatch server's two-process tests
 
@@ -3831,8 +3857,8 @@ check-pr-text.sh runs check-private-names.sh from its own directory.
 
 The merge queue's cancel act. Main's queue builds each group on top of the group below it,
 so when a group fails, every group built on it can no longer merge: the queue takes that
-pull request out and rebuilds the groups above it. That removal is a dequeue, so
-.github/workflows/dequeued.yaml force-cancels the removed group's own run, and the groups
+pull request out and rebuilds the groups above it. That removal deletes the group's branch, so
+.github/workflows/merge-group-removed.yaml force-cancels the removed group's own run, and the groups
 built on the failed one keep their runners until the queue rebuilds them.
 
 `cancel-started` runs at the start of every merge-group run, with no `needs:` so that it
@@ -3891,7 +3917,8 @@ second group) went red whole when that list answered HTTP 500 once, in job 13870
 still refused after the three attempts fails the job as before. That is the whole of the
 protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
 failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
-status, and dequeued.yaml's cancel act keeps its own reads.
+status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
+ladder, and a read still refused there ends its job red with nothing cancelled.
 
 ## What the cancel-started job checks out
 
@@ -3901,9 +3928,8 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 ## The verdict, and one of the two checks main's ruleset requires of
 
 The verdict, and one of the two checks main's ruleset requires of this router. It needs every
-job of this file but itself, `cancel-started` and `pr-title`
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting says why those three are outside
-ci-ok's accounting), runs under `always()` so that a failed,
+job of this file but the jobs outside its accounting
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
 skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
 verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
@@ -3927,11 +3953,9 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. Every other job of this file is skipped on a
-draft pull request: `changes` carries `!github.event.pull_request.draft`, the jobs its
-outputs gate skip with it, and lint, priority-conflicts, typecheck, test, tooling-checks, daemon-go,
-plugin-pack, step-models-chain, private-names-port, sessions-script, text-checks and `pr-title`,
-whose `if:`s do not wait on `changes`, carry that term themselves.
+This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
+job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
@@ -3944,10 +3968,9 @@ concludes the failure: the two refusal steps, "Refuse a draft pull request" and 
 attempt above the first. `pr-title`, the other job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too.
 
-So on a draft this job is the whole run: every other job is skipped, there is nothing to
-judge, and the failure of its draft refusal is what keeps a draft from carrying a passing
-ci-ok. That failure names the remedy — marking the pull request ready for review starts a run
-that selects by the same diff and concludes a real verdict over it.
+On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
+carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests
+by the same diff and gives a verdict.
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
@@ -3967,9 +3990,9 @@ it needs.
 
 ## Why a draft pull request is refused in a step
 
-A draft pull request has asked for no test: every other job of this file is skipped
-there, by the draft term `changes` carries or one of its own, so what this job would
-judge is a run of nothing but skips. The refusal is a step and not a term of this job's
+A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
+each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
+judge it. The refusal is a step and not a term of this job's
 `if:`, as .github/ci-notes/ci.md#the-verdict-and-one-of-the-two-checks-mains-ruleset-requires-of
 says: the `if:` would skip the job, and a skipped
 job's check run is a passing required check, so the draft would carry a green ci-ok
