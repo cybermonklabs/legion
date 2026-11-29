@@ -918,7 +918,8 @@ func TestAProductionRuleChangeSendsOnlyTheDayRowsItMoves(t *testing.T) {
 // rewrites the evals that moves, and each eval_days change it logs carries the rewrite's mark
 // (delivery.EvalDaysWrittenBySettingsRewrite), for which the Delivery page's live hub recomputes
 // an evals view at once; and the ordinary pass after a merged pull request's opening moves an hour
-// earlier rewrites its merge day and logs eval_days changes that carry none. Each pass's changes
+// earlier rewrites its merge day as its page's write and logs eval_days changes that carry the
+// page's mark (delivery.EvalDaysWrittenByPage), which the hub paces. Each pass's changes
 // are read from the change log once a drain has moved the outbox's rows there.
 func TestOnlyTheSettingsRewritesEvalDaysChangesCarryItsMark(t *testing.T) {
 	t.Parallel()
@@ -980,7 +981,7 @@ func TestOnlyTheSettingsRewritesEvalDaysChangesCarryItsMark(t *testing.T) {
 		update delivery_pull_requests set created_at = created_at - interval '1 hour' where repo = $1 and number = $2
 	`, opened.Repo, opened.Number)
 	r.pass(t)
-	expect("the ordinary pass after "+opened.Repo+"#"+strconv.Itoa(opened.Number)+" opened earlier", seq, "")
+	expect("the ordinary pass after "+opened.Repo+"#"+strconv.Itoa(opened.Number)+" opened earlier", seq, delivery.EvalDaysWrittenByPage)
 }
 
 // historyJobReads is a tracer (storetest.Traced) that records each read of the history's jobs on
