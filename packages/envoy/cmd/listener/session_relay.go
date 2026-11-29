@@ -193,10 +193,11 @@ const (
 	// relayRetry: a consumer call or the pull failed; the relay restarts at the ack floor after a
 	// wait while it is still this listener's. A run whose pull itself failed (pullEnded) keeps
 	// that pull and its frames, as one whose pull ended with relayReconnected does
-	// (relayRun.lost), and a restart that failed keeps those of a pull that ended before it. A
-	// relayRetry because the stream's identity was unread, a frame could not be published, or a
-	// message too large to relay could not be acknowledged forgets the frames and stops the pull
-	// (relayNATS).
+	// (relayRun.lost), as does one whose frame publish failed on its connection
+	// (bus.ErrReconnecting or nats.ErrConnectionClosed), and a restart that failed keeps those of
+	// a pull that ended before it. A relayRetry because the stream's identity was unread, a frame
+	// publish failed for any reason but a connection error, or a message too large to relay could
+	// not be acknowledged forgets the frames and stops the pull (relayNATS).
 	relayRetry
 	// relayReconnected: the pull's request was lost with its connection
 	// (bus.ErrSessionPullReconnected), or a consumer call of the restart before it was
@@ -305,6 +306,11 @@ type sessionRelays struct {
 	// the KV read and write it makes never stalls the receipts the one callback carries. A test
 	// sets it to hold the write, so it can show onReply does not wait on it.
 	reMark func(sessionID string)
+	// publish, when a test sets it before the first relay starts, sends each relay frame in place
+	// of delivery.consumers.Publish (publishFrame), so a row can fail a frame's publish on a
+	// connection error without racing the pull's own connection watch. Nil sends on
+	// delivery.consumers, the session-consumer connection.
+	publish func(ctx context.Context, msg *nats.Msg) error
 	// reMarkMu guards reMarking and reMarkAgain, which hold one re-mark in flight per session:
 	// onReply runs each nak'd gap-marked frame's re-mark off its callback (scheduleReMark), and a
 	// re-mark asked while one runs for the session is folded into a single further run after it, so
@@ -591,15 +597,16 @@ type relayRun struct {
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
-	// its connection (relayReconnected) or failed (relayRetry), or was ended by the term it was
-	// held to, at its bound, past which another pod may hold the lease (bus.ErrSessionPullBound),
-	// or at the term's end (relayNATS): kept with the run's frames until the run's next restart
-	// starts a pull, which forgets those frames and stops it (relayNATS), or until the run
-	// returns, which hands them over when the run lost its session (sessionRelays.relay,
-	// sessionRelays.handOver); nil otherwise. It is detached at once where its connection is
-	// connected, or where the term ended it, and otherwise by the run's next restart once that
-	// connection is back, before the restart reads the consumer (sessionRelays.restart), or by a
-	// hand-over. Only the run's own goroutine reads or writes it.
+	// its connection (relayReconnected) or failed (relayRetry), or a frame publish on its
+	// connection failed (bus.ErrReconnecting or nats.ErrConnectionClosed), or it was ended by the
+	// term it was held to, at its bound, past which another pod may hold the lease
+	// (bus.ErrSessionPullBound), or at the term's end (relayNATS): kept with the run's frames until
+	// the run's next restart starts a pull, which forgets those frames and stops it (relayNATS), or
+	// until the run returns, which hands them over when the run lost its session
+	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. It is detached at once where
+	// its connection is connected, and otherwise by the run's next restart once that connection is
+	// back, before the restart reads the consumer (sessionRelays.restart), or by a hand-over. Only
+	// the run's own goroutine reads or writes it.
 	lost *bus.SessionPull
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
@@ -1644,11 +1651,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// reaped, it moved to another listener, the machine's receive term ended, the listener is
 	// stopping, or a new epoch replaced the run. Such a run returns everything it holds
 	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
-	// or ended by the term it was held to (its bound or its end), keeps the pull and its frames,
-	// since the run can still lose its session before its next restart starts a pull
-	// (relayRun.lost, sessionRelays.relay); one that ended for any other reason of its own - the
-	// stream's identity unread, a frame it could not publish, a message too large to relay that
-	// it could not acknowledge - leaves them where they are.
+	// whose frame publish failed on its connection (bus.ErrReconnecting or
+	// nats.ErrConnectionClosed), or whose pull was ended by the term it was held to (its bound or
+	// its end), keeps the pull and its frames, since the run can still lose its session before its
+	// next restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any
+	// other reason of its own - the stream's identity unread, a frame publish that failed for any
+	// reason but a connection error, a message too large to relay that it could not acknowledge -
+	// leaves them where they are.
 	endedByPull := false
 	defer func() {
 		if ctx.Err() == nil {
@@ -1677,8 +1686,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				// request of it the server still holds took on that connection awaits an ack at
 				// the read and is delivered again at once; or it is detached there by a hand-over.
 				// The restart that starts the next pull then stops it (run.lost.Stop above). A
-				// pull the term it was held to ended was detached where it ended, connected or
-				// not (below), so the server hands it nothing more once the term is over.
+				// pull the term it was held to ended follows the same rule where it ends (below):
+				// detached at once while its connection is connected, and otherwise kept
+				// subscribed for the restart's or the hand-over's detach.
 				if pull.Connected() {
 					_ = pull.Detach()
 				}
@@ -1735,10 +1745,15 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				return relayEnded
 			}
 			if errors.Is(err, bus.ErrSessionPullBound) || pullCtx.Err() != nil {
-				// The term is over, or another pod may hold the lease: the inbox is unsubscribed at
-				// once, so the server hands the pull nothing more, and nothing more is forwarded.
-				// The run waits for the term's end to cancel it, so its frames settle.
-				_ = pull.Detach()
+				// The term is over, or another pod may hold the lease: nothing more is forwarded,
+				// and while its connection is connected the inbox is unsubscribed at once, so the
+				// server hands the pull nothing more. While that connection is not connected it
+				// stays subscribed for the restart's or the hand-over's detach, as the deferred
+				// function above leaves a kept pull. The run waits for the term's end to cancel
+				// it, so its frames settle.
+				if pull.Connected() {
+					_ = pull.Detach()
+				}
 				for m.pullBound() <= 0 {
 					if waitUnlessDone(ctx, relayTermPoll) != nil {
 						return relayEnded
@@ -1817,6 +1832,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			if ctx.Err() != nil {
 				return relayEnded
+			}
+			if errors.Is(err, bus.ErrReconnecting) || errors.Is(err, nats.ErrConnectionClosed) {
+				endedByPull = true
 			}
 			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
@@ -2129,7 +2147,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 			header.Set(relayHeaderGapReason, gapReason)
 		}
 	}
-	err := m.delivery.consumers.Publish(ctx, &nats.Msg{
+	publish := m.delivery.consumers.Publish
+	if m.publish != nil {
+		publish = m.publish
+	}
+	err := publish(ctx, &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,
 		Header:  header,

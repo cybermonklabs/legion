@@ -1712,6 +1712,263 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	}
 }
 
+// A relay whose frame publish failed on its connection (bus.ErrReconnecting or
+// nats.ErrConnectionClosed) before it lost its session still keeps its pull and its frames
+// (relayRun.lost) and hands them over once the session goes: one hand-over line naming every frame
+// given back, the unanswered frame sent before the failure and the failed frame itself, which
+// publishFrame put in run.outstanding before it published. The row holds the relay on the second
+// message's publish through sessionRelays.publish while it takes the listener's main connection
+// off NATS, so the restart after the failed publish waits on the main connection and cannot start
+// a next pull before the row takes the session away, then fails that publish with
+// bus.ErrReconnecting. Once that restart holds its turn, the row takes the session away, and the
+// hand-over gives both frames back on the live session-consumer connection, each naked once. A run
+// that forgot its frames at the failed publish held nothing once the session went: it wrote no
+// hand-over line, and both messages waited out bus.SessionConsumerAckWait (60 s).
+func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStillSaysItsHandOver(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	// The main connection goes through a proxy so the row can cut it and hold the restart after
+	// the failed publish before any next pull starts; the session-consumer connection reaches the
+	// server directly so the hand-over's naks reach it whole.
+	hub := testnats.StartProxy(t, url)
+	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's main connection through its proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
+	t.Cleanup(hub.Restore)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frames
+	// it holds, before the row takes the session away. It is set before the relay starts.
+	rig.relays.receiptWait = 10 * time.Minute
+	sessionID := "ses_relay_fp_conn_handover_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	// A nil answer leaves the stand-in silent, so the first frame stays outstanding and its
+	// message stays delivered and unacked.
+	standIn := startSessionStandIn(t, url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	first, firstSeq := rig.storeEvent(t, agent)
+	_, secondSeq := rig.storeEvent(t, agent)
+
+	// The first frame publishes normally; the second is held in sessionRelays.publish so the row
+	// can cut the main connection first, then fails with bus.ErrReconnecting, making the frame
+	// publish itself the end of the pull.
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	realPublish := rig.relays.delivery.consumers.Publish
+	var published atomic.Int32
+	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg) error {
+		if msg.Subject == bus.DeliverSubject(sessionID) && published.Add(1) == 2 {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-release
+			return fmt.Errorf("bus: %w", bus.ErrReconnecting)
+		}
+		return realPublish(ctx, msg)
+	}
+
+	rig.relays.setOwned(endlessTerm())
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	testwait.Receive(t, "the relay of session "+sessionID+" to reach its second frame's publish", reached)
+	// Both messages are delivered and awaiting an ack at the server: the first frame went out
+	// unanswered, and the second was pulled and is held at its publish.
+	awaitAckState(t, rig.consumers, sessionID, 2, 0)
+
+	// Cut the main connection before letting the publish fail, so the restart after the retry wait
+	// blocks reading the session's stored topics and never starts a next pull.
+	hub.Cut()
+	waitFor(t, "the listener's main connection to be down", func() bool { return !client.Connected() })
+	letGo()
+
+	const publishFailed = "session relay could not publish a frame; restarting at the ack floor"
+	var failedLogs []map[string]any
+	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+publishFailed, func() bool {
+		failedLogs = linesIn(rig.harness.logs.String(), publishFailed, map[string]any{"session_id": sessionID})
+		return len(failedLogs) > 0
+	})
+	if failure, _ := failedLogs[0]["error"].(string); !strings.Contains(failure, bus.ErrReconnecting.Error()) {
+		t.Fatalf("the frame publish of session %s failed with error %q, want %q:\n%v", sessionID, failure, bus.ErrReconnecting, failedLogs[0])
+	}
+	// The restart holds its turn (relayRestartLimit) while it waits for the main connection, and
+	// takes it only once relayNATS has returned: the run has dealt with the ended pull and kept
+	// its frames across the retry wait.
+	waitFor(t, "the relay's restart to be under way", func() bool { return len(rig.relays.restarts) == 1 })
+	if client.Connected() {
+		t.Fatal("the main connection is back while its proxy is cut, so a restart could have started the next pull")
+	}
+
+	// Taking the receive term away cancels the run, which hands over the kept pull and both frames
+	// once the settle a term's end gives them (endFrames) leaves them unanswered.
+	rig.relays.setOwned(nil)
+
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	awaitLogLine(t, rig, whole, 15*time.Second)
+	logs := rig.harness.logs.String()
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		if record["msg"] == failed {
+			t.Fatalf("the run of session %s wrote the failed hand-over line, want the whole one:\n%v", sessionID, record)
+		}
+	}
+	reports := linesIn(logs, whole, map[string]any{"session_id": sessionID})
+	if len(reports) != 1 {
+		t.Fatalf("%d records report a whole hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
+	}
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
+	// Both the unanswered first frame and the second frame whose publish failed are given back.
+	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 2 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 2 (the unanswered frame and the frame whose publish failed):\n%v", sessionID, reports[0]["returned"], reports[0])
+	}
+	// Confirm the second frame was not forgotten unseen: pulling the consumer directly hands back
+	// both messages, each on its second delivery. Their order is the server's, not the hand-over's:
+	// no pull of the session waits while the run naks them, so the server's delivery loop can pop
+	// the first from its redelivery queue, find no waiting request, and queue it again behind the
+	// second nak (nats-server v2.15.1 consumer.go:5475, 5533-5544).
+	// TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder holds the
+	// order where the session's next owner pulls.
+	nextPull, err := rig.consumers.Pull(context.Background(), sessionID, nil)
+	if err != nil {
+		t.Fatalf("pull the consumer of %s after hand-over: %v", sessionID, err)
+	}
+	defer nextPull.Stop()
+	gotSeqs := make([]uint64, 0, 2)
+	for range 2 {
+		pullCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		msg, err := nextPull.Next(pullCtx)
+		cancel()
+		if err != nil {
+			t.Fatalf("read returned message %d of %s: %v", len(gotSeqs)+1, sessionID, err)
+		}
+		if msg.Delivered != 2 {
+			t.Fatalf("returned message seq %d of %s has delivery count %d, want 2 (naked once by hand-over)", msg.StreamSeq, sessionID, msg.Delivered)
+		}
+		gotSeqs = append(gotSeqs, msg.StreamSeq)
+	}
+	slices.Sort(gotSeqs)
+	if wantSeqs := []uint64{firstSeq, secondSeq}; !slices.Equal(gotSeqs, wantSeqs) {
+		t.Fatalf("returned messages of %s carry seqs %v, want %v", sessionID, gotSeqs, wantSeqs)
+	}
+}
+
+// A relay whose pull ended at its term's bound while its session-consumer connection was down, and
+// which loses its session once that connection is back, says its hand-over was whole. The row sets
+// a term whose untilLoss it moves to zero and cancels the term's context once the session-consumer
+// connection is cut and reconnecting; it holds the connection's disconnect callback until the
+// bound has ended the pull, so the pull ends at its bound rather than with
+// bus.ErrSessionPullReconnected. The connection stays down for longer than sessionPullDrainWait
+// (1 s) while the run waits in its term-poll loop, then comes back before the row ends the term.
+// A run that detached the pull at once in the bound branch waited out the drain's 1 s and kept
+// that failure in Detach, so once the connection came back and the term ended the hand-over wrote
+// the failed line, naming a drain that never finished, although it gave the frame back.
+func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	link := testnats.StartProxy(t, url)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's main connection: %v", err)
+	}
+	t.Cleanup(client.Close)
+	var consumersClient *bus.Client
+	dial := []bus.ConnectOption{bus.WithStartCheck(func(c *bus.Client) error {
+		consumersClient = c
+		return nil
+	})}
+	rig := relayRigOver(t, newSessionConsumerRigDialled(t, client, link.URL(), dial), link.URL(), relayPauseFirst, relayPauseMax, nil)
+	t.Cleanup(link.Restore)
+	// The row's own view of the session consumers reaches the server directly, so it works while
+	// the session-consumer proxy is cut.
+	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	if err != nil {
+		t.Fatalf("connect the row's view of the session consumers: %v", err)
+	}
+	t.Cleanup(observer.Close)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
+	// it holds, before the row ends the term. It is set before the relay starts.
+	rig.relays.receiptWait = 10 * time.Minute
+	sessionID := "ses_relay_bound_down_handover_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
+	// stays delivered and unacked.
+	standIn := startSessionStandIn(t, url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, _ := rig.storeEvent(t, agent)
+
+	var bound atomic.Int64
+	bound.Store(int64(time.Hour))
+	termCtx, cancelTerm := context.WithCancel(context.Background())
+	t.Cleanup(cancelTerm)
+	rig.relays.setOwned(&relayTerm{
+		ctx:       termCtx,
+		untilLoss: func() time.Duration { return time.Duration(bound.Load()) },
+	})
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
+	awaitAckState(t, observer, sessionID, 1, 0)
+
+	// Hold the disconnect callback so cutting the proxy cannot wake pull.Next via
+	// bus.ErrSessionPullReconnected before the term's bound ends the pull.
+	conn := consumersClient.Connection()
+	onDisconnect := conn.DisconnectErrHandler()
+	held := make(chan struct{})
+	var heldOnce sync.Once
+	letDisconnectGo := func() { heldOnce.Do(func() { close(held) }) }
+	t.Cleanup(letDisconnectGo)
+	conn.SetDisconnectErrHandler(func(nc *natsgo.Conn, err error) {
+		<-held
+		onDisconnect(nc, err)
+	})
+	link.Cut()
+	waitFor(t, "the listener's session-consumer connection to be disconnected", func() bool {
+		return !conn.IsConnected()
+	})
+	// Drop the bound to zero and cancel the term's context while the session-consumer connection
+	// is down, without calling setOwned(nil) yet: pull.Next exits via pullCtx.Err() != nil /
+	// bus.ErrSessionPullBound, runs the bound branch while the connection is down, and waits in
+	// the relayTermPoll loop for the run's context to end.
+	bound.Store(0)
+	cancelTerm()
+	// Hold the connection down past sessionPullDrainWait (1 s) plus a margin so an unconditional
+	// Detach in the bound branch fails its drain and records detachErr, while the fixed code skips
+	// Detach and waits in the poll loop.
+	time.Sleep(1500 * time.Millisecond)
+
+	letDisconnectGo()
+	link.Restore()
+	consumerCall := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, err := rig.deps.consumers.consumers.Info(ctx, sessionID)
+		return err
+	}
+	waitFor(t, "the listener's session-consumer connection to reconnect", func() bool { return consumerCall() == nil })
+	// Ending the receive term cancels the run, which leaves the poll loop and hands over the pull
+	// and its frame on the connection that came back.
+	rig.relays.setOwned(nil)
+
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	var logs string
+	testwait.Eventually(t, "the relay of session "+sessionID+" to write its hand-over line", func() bool {
+		logs = rig.harness.logs.String()
+		return len(linesIn(logs, whole, map[string]any{"session_id": sessionID}))+len(linesIn(logs, failed, map[string]any{"session_id": sessionID})) > 0
+	})
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		if record["msg"] == failed {
+			t.Fatalf("the run of session %s wrote the failed hand-over line, want the whole one: it gave its frame back on the connection that came back:\n%v", sessionID, record)
+		}
+	}
+	reports := linesIn(logs, whole, map[string]any{"session_id": sessionID})
+	if len(reports) != 1 {
+		t.Fatalf("%d records report a whole hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
+	}
+	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 1 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 1, the frame the stand-in left unanswered:\n%v", sessionID, reports[0]["returned"], reports[0])
+	}
+}
+
 // A relay whose own lookup finds the term ended before the loop cancels it settles its frames
 // before it hands them over, as a run the term's end cancelled does (endFrames,
 // settleStoppedFrames): a frame the session answers done inside relaySettleGrace is acked and not
