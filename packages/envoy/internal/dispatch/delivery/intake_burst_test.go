@@ -1,8 +1,11 @@
 package delivery
 
+// legion: tool - how long the intake takes to store a burst of 20 merged pull requests when every GitHub call takes 200 ms, for a person who changes the intake and compares the build before the change with the build after it; run with DISPATCH_INTAKE_BURST=1 go test -count=1 -run '^$' -bench '^BenchmarkIntakeBurstOfMergedPullRequests$' -benchtime 1x ./internal/dispatch/delivery
+
 // A measurement, not a check: how long the intake takes to handle a burst of merged pull requests
 // when every GitHub call takes 200 ms. It uses only what the package's tests had before the intake
 // ran its messages per key, so the same file measures the build before that change and after it.
+// No CI step passes -bench, so CI never runs it.
 
 import (
 	"context"
@@ -50,13 +53,39 @@ func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string
 	return out[0].Interface().(func())
 }
 
-// TestIntakeBurstOfMergedPullRequests publishes 20 merged pull requests, each its own, and logs how
-// long the intake took to acknowledge them all with 200 ms added to every GitHub call. Run with
-// DISPATCH_INTAKE_BURST=1.
-func TestIntakeBurstOfMergedPullRequests(t *testing.T) {
+// BenchmarkIntakeBurstOfMergedPullRequests is the measurement, a tool and not a test.
+// DISPATCH_INTAKE_BURST=1 is its input, the runner's word that it means to spend the minute: it
+// skips without it. It needs the package's test database and NATS, as the package's tests do. Run
+// it once, with -benchtime 1x: each run of its body is the whole burst.
+//
+// Why RunTests: the body uses the package's test helpers (deliveryTestPool, newFakeGitHub,
+// intakeTestClient, awaitBoundDurable and the rest), which take a *testing.T, as every test of the
+// package that shares them does, and a benchmark's *testing.B is none. So the body runs as one test
+// of its own through testing.RunTests, the function `go test` runs a package's tests with, given a
+// matcher that takes it whatever -test.run says (the run's `^$`). The body keeps no Test name, so
+// go test and .github/scripts/check-test-reach.sh see only this benchmark. A body that failed, or
+// that skipped and so measured nothing, fails the benchmark.
+func BenchmarkIntakeBurstOfMergedPullRequests(b *testing.B) {
 	if os.Getenv("DISPATCH_INTAKE_BURST") != "1" {
-		t.Skip("a measurement: set DISPATCH_INTAKE_BURST=1 to run it")
+		b.Skip("a measurement: set DISPATCH_INTAKE_BURST=1 to run it")
 	}
+	measured := false
+	every := func(string, string) (bool, error) { return true, nil }
+	body := func(t *testing.T) {
+		intakeBurstOfMergedPullRequests(t)
+		measured = true
+	}
+	if !testing.RunTests(every, []testing.InternalTest{{Name: "IntakeBurstOfMergedPullRequests", F: body}}) {
+		b.Fatal("the burst failed; each failure is above")
+	}
+	if !measured {
+		b.Fatal("the burst skipped, so it measured nothing; its reason is above")
+	}
+}
+
+// intakeBurstOfMergedPullRequests publishes 20 merged pull requests, each its own, and logs how
+// long the intake took to acknowledge them all with 200 ms added to every GitHub call.
+func intakeBurstOfMergedPullRequests(t *testing.T) {
 	const burst = 20
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

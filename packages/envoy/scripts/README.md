@@ -757,62 +757,6 @@ skipped. Its
 nats-server with no hooks, both unversioned steps fail until the hooks are ported. Each job counts
 the 10 minutes in its time budget.
 
-## store-live-check.sh
-
-Runs one secret store's live contract tests against that store's real service and counts
-what they did, so a live run that ran nothing cannot read as a pass. Run it from
-`packages/envoy`, where its `go test` finds the store's package:
-
-```bash
-BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
-  scripts/store-live-check.sh gcp
-```
-
-The store is named by its registry id. Today the one store with live tests is `gcp`
-(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`), whose
-`TestGCPLiveRunsTheStoreContract` makes each contract case's fixtures under a random
-`broker-live-<hex>-` prefix of that project and deletes them when the case ends.
-
-It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
-of the store's live contract passed, and where the event stream is kept
-(`STORE_LIVE_CHECK_EVENTS`, else a file of its own). It exits 0 only when N is above zero, M
-and K are both zero, and the live contract itself (`TestGCPLiveRunsTheStoreContract` for
-`gcp`) passed with its store's level and at least one case, so a run of some other live test
-alone, the contract renamed or deleted, is no pass. A skip counts as a failure because a
-live test skips when its variables are unset, which is the shape a live run fails in: the
-tests pass, nothing ran, and the run looks green. A run that wrote no event at all prints
-`UNKNOWN: go test wrote no events` and exits 1, so an empty set is never read as a pass, and
-a run whose store variables are unset is refused by name before go test runs.
-`store-live-check.test.sh` holds it to its rows behind a stub `go` on `PATH`, which
-`envoy-go-checks` runs as "Isolation test for store-live-check.sh": a run whose tests all
-passed, with its cases counted and its events kept, also with no events path set; one of
-another live test alone; one of the contract with no case; one with a skip; one with a failed
-case; one that wrote no event; one with the store's variables unset; one naming no store;
-and one naming a store with no live tests.
-
-## aws-moto-check.sh
-
-Runs the built `agent-secrets` against moto's AWS, with no AWS account:
-`cmd/cipher/secret_moto_test.go`'s `TestTheBuiltCLIAgainstMoto` (build tag
-`moto`), which creates IAM users `writer` and `nobody` in moto, writes them as profiles,
-turns moto's IAM checks on, and runs the secret forms under each source of the AWS SDK's
-own order: access keys in the environment, which outrank `AWS_PROFILE`; `AWS_PROFILE`;
-`AWS_DEFAULT_PROFILE`; and the rest of the default chain (a container credentials
-endpoint the test serves), reading each form's `using` line. A profile variable that names
-a profile the AWS config does not hold stops the command before that endpoint signs in.
-
-```bash
-packages/envoy/scripts/aws-moto-check.sh [BINARY]
-```
-
-It starts `moto[server]==5.2.5` through `uvx` on a free loopback port under the account
-the tests' key ARN names, runs the test with `AGENT_SECRETS_BINARY` set to BINARY (empty:
-the test builds the CLI from this tree), stops moto, and exits with go test's status; the
-test fails, and never skips, without `AGENT_SECRETS_MOTO_URL`. A release binary as BINARY
-is the negative control. moto ignores a policy's conditions and refuses with an XML
-`AccessDenied` rather than `AccessDeniedException`, so this proves no IAM policy, and
-the refusal's text is proved in process only. It needs uv, curl, python3 and go.
-
 ## airlock-lean-axioms.sh
 
 Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the

@@ -57,8 +57,10 @@ role routes published to the role's topic, and the burst cases about as long.
 
 ## Two real processes at the production step and ten times it
 
-`TestTheOutboxLoadSteps` (`cmd/dispatch/outbox_load_steps_test.go`, build tag `multiprocess`, run
-only with `DISPATCH_OUTBOX_LOAD_STEPS=1`) is black box: real `envoy-dispatch` processes on one
+`BenchmarkTheOutboxLoadSteps` (`cmd/dispatch/outbox_load_steps_test.go`, build tag `multiprocess`,
+a tool that no CI job runs: `DISPATCH_OUTBOX_LOAD_STEPS=1 go test -tags multiprocess -count=1
+-run '^$' -bench '^BenchmarkTheOutboxLoadSteps$' -benchtime 1x -timeout 30m ./cmd/dispatch`) is
+black box: real `envoy-dispatch` processes on one
 Postgres and one NATS (no added latency), comments on 40 issues written through the processes'
 HTTP API (alternating between them with two processes), one issue routed to a role whose holder
 the stream acknowledges every forward for, and a test session that counts each event once at its first

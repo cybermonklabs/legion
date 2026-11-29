@@ -83,7 +83,6 @@ const knownDrivers = [
   "scripts/e2e/dispatch-user-turns.sh",
   "scripts/e2e/parked-decision-devbox.sh",
   "scripts/e2e/stage2-tmux-supervision.sh",
-  "scripts/e2e/verifiers-staging-token.sh",
   "docs/site/media/walkthroughs/legion-operator/record-casts.sh",
   "packages/pi-legion/scripts/skill-scenarios/rig.sh",
 ];

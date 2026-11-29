@@ -14,10 +14,11 @@ name: CI job envoy-go
 # file does not run each package of the module exactly once. The job's other steps run no leg's
 # packages and run beside the legs, each kind on a runner of its own: envoy-go-alone the rows that
 # measure time, on a runner nothing else loads; envoy-go-race-impossible the rest of the plain run
-# the race build cannot make; envoy-go-skips the skip counter's test, the store-form count and the
-# two vets; and envoy-go-natslive the container-backed NATS matrix, the integration suite and the
-# callout check. The job envoy-go waits for all of them and passes only when every one passed: it
-# carries the check-run name `envoy-go / envoy-go` that the one job had before the legs.
+# the race build cannot make; envoy-go-skips the skip counter's test, the store-form count, the
+# run of the built agent-secrets against moto, the compile of cmd/dispatch's basebuild files and
+# the route adopter; and envoy-go-natslive the container-backed NATS matrix, the integration suite
+# and the callout check. The job envoy-go waits for all of them and passes only when every one
+# passed: it carries the check-run name `envoy-go / envoy-go` that the one job had before the legs.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -79,6 +80,9 @@ jobs:
       JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # The server loadtest's loop seed tests make a database of their own on (loopTestPG), in the
+      # leg that runs loadtest; without it they fail on GitHub Actions (testprereq.Require).
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
@@ -142,53 +146,12 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       # Each leg runs the packages .github/go-legs.yaml lists for its number under envoy-go, through
-      # database-skips.sh: every package of the module but those of the race lane's three jobs,
-      # which run them under the detector, and internal/integration, which envoy-go-natslive's
-      # integration step tests, and internal/textcheck, whose tests are the text-check job's: that
-      # job runs them in a job with no database and no Bun, and a change to only what they read must
-      # not start this one. So are internal/dispatch/architecture/notes, internal/runnerlog,
-      # internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, which
-      # envoy-go-build tests on every push (NOTE_AND_SPEC_PACKAGES), and listenerwire and
-      # internal/wirecheck, which envoy-go-build tests in their place (LISTENERWIRE_PACKAGES):
-      # listenerwire's clients test type-checks daemon packages, so a change to only those daemon
-      # packages starts no job with a database. go_legs.py prints the leg's packages only once
-      # `go list ./...` and the file agree, no package in two places; a package the file does not
-      # name (a pull request that adds one and no line in .github/go-legs.yaml, which this job,
-      # held back on a pull request, does not run) runs in leg 6, the last, which `unlisted` names,
-      # with a warning in every leg, so a merge group neither fails on it nor runs it nowhere; and
-      # `set -o pipefail` is what fails the step when go_legs.py refuses the file, rather than test
-      # what xargs got; .github/scripts/ci_job_reads.py's
-      # hold_envoy_legs holds the file's `elsewhere` to the jobs those packages' steps are built
-      # for, so what the legs leave out and what the other jobs run cannot drift apart.
-      # Each leg's packages run in one go test under gotestsum through database-skips.sh --count-table,
-      # which also answers c8's ask that the database broker suites run with
-      # BROKER_TEST_DATABASE_URL set and that none skips: go test reports a skip as a pass, so the
-      # script counts the skips of the broker's packages among the leg's, ./internal/cipher/...,
-      # its command, ./cmd/cipherd/, and the writer hold's client, ./internal/holdrecord/, and fails
-      # on any there but the airlock's model comparisons, which the script's EXPECTED_SKIPS names
-      # (each needs a built Lean model of the airlock, and the airlock-lean job runs them). The auth
-      # service's natscallout runs in a leg here too, beside its race run in envoy-go-race, since
-      # its hold rows open the broker's Postgres and skip without it: this run counts their skips
-      # (`.github/go-legs.yaml#twice`). A report that shows no run of one of those packages prints
-      # database_skips=UNKNOWN and fails too, a leg that holds none of them prints
-      # database_skips=NONE, and a failed test of any package of the leg fails it. The skips of the
-      # rest of the module are not counted; hold_envoy_legs holds every package of the broker's
-      # table to a leg here, so each is counted in one. cmd/cipherd runs in legs 1 and 2, a group of
-      # its tests each, which go_legs.py pipes in as -run=^(...)$ beside the package: the script
-      # counts the skips of the tests that -run selects, so each of its tests is counted in the one
-      # leg that runs it. The -timeout 20m bounds each package's
-      # test binary, and a leg's packages run several at a time, so one that starts late ends up to
-      # 20 minutes after its own start: the step's own limit of 30 leaves a package that starts
-      # within the first 10 minutes its whole -timeout, and so its dump, and no leg's packages sum
-      # to 40 minutes of package time (.github/go-legs.yaml's times), so each starts before then. The
-      # two tests of the web app's display-tree fixture are skipped: without `--check`
-      # TestWebDisplayFixture writes the committed fixture rather than checking it, so a run here
-      # would ask nothing of it, and TestTheWebFixtureFindsItsFilesFromAnyDirectory stats that same
-      # file, which would make it a read of this job; envoy-go-build runs both, the first with the
-      # check, and both texts are built from the same list. So are the backend count's tests of
-      # cmd/cipher and internal/cipher/api, which envoy-go-skips' count step runs in the same build
-      # and env (BACKEND_COUNT_TESTS), and the rows whose bound is on time, which envoy-go-alone
-      # runs on a runner nothing else loads (UNIT_ALONE_TESTS).
+      # database-skips.sh --count-table, which fails on a skip of the broker's packages; the -skip
+      # names rows other jobs run. The -timeout 20m bounds each package's test binary, and a leg's
+      # packages run several at a time, so one ends up to 20 minutes after its own start: no leg's
+      # packages sum to 40 minutes of package time (.github/go-legs.yaml's times), so each starts
+      # within the first 10, and the step's limit of 30 leaves it its whole -timeout, and its dump.
+      # why: .github/ci-notes/ci.md#what-envoy-gos-unit-legs-run-leave-out-and-count
       - name: Unit test envoy Go package
         timeout-minutes: 30
         run: |
@@ -446,49 +409,11 @@ jobs:
           docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
-      # The tests the race detector makes impossible that measure no time, which the race job of
-      # each of these packages therefore cannot make, so envoy-go keeps a plain run of exactly
-      # them: internal/bus counts HoldsSeed's allocations, which the race runtime's own
-      # allocations would be counted into; the API's claim model searches its broken senders for
-      # the breaks they must show (TestTheClaimModelCatchesEachBrokenSender), which the detector
-      # slows about sevenfold; the API's priorities read's four tests run over a corpus of
-      # production's counts (13,298 issues, 678,943 events), whose seed is heavy work, and the
-      # bound's test prints read times, which the detector stretches; and the documents package
-      # measures the heap a room keeps, which the detector's shadow memory and instrumentation move.
-      # Those are out of the race build altogether (//go:build !race), and the two render-reuse
-      # storms run fewer seeds and fewer edits under it (raceEnabled), so this is their full-size
-      # run. The API's second line runs the four on the Postgres the step above starts
-      # (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
-      # pg_stat_statements, which a server loads only at its start, and the service starts on the
-      # one command line every Postgres service is held to, which preloads nothing. The four assert
-      # no time: the bound's test holds the answers of the reads it times and their shape under
-      # each plan (the statements, the round trips and the event probes) and prints their times,
-      # which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers,
-      # walks and buffer ratios on clones of the corpus
-      # the first of them builds once per test binary (storetest.OpenFrom),
-      # so they run in its go test, on the same server. On a four-CPU build pod (c4d-highmem-8,
-      # INFRA-5791), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took
-      # 47.1 s for the corpus's build and its 840 reads,
-      # TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
-      # TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and
-      # TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 4.5 s, 54.4 s for that line's run. The
-      # documents package's line runs its test binary under Go's cleanup detector, go test's
-      # -exec 'env GODEBUG=checkfinalizers=1', as envoy-go-race-docs' run of the rest of it does,
-      # since it is the one package that registers a cleanup (ci_job_reads.py's CLEANUP_DETECTOR,
-      # which says why the detector is not GODEBUG on the go command), and under
-      # .github/scripts/go-test.sh, whose gotestsum log prints its TestMain's count of services
-      # left alive. The rows of
-      # that run that measure time (the xid window tests, the xid rig, the API's issue-list bound
-      # and the auth service's restart storm) run alone in envoy-go-alone. The search of the API's
-      # mention sender as built is out of the race build too, and runs in a job of its own,
-      # envoy-go-claim-model, beside this one; the API's ten source guards, and
-      # one_expression_guard_test.go beside them, carry that tag as well and are deliberately not
-      # here: they read the module's source, the text-check job runs their twenty-four tests by
-      # name, and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those
-      # tests out of this step rather than have each of them run twice. The -run lists are derived
-      # in .github/scripts/ci_job_reads.py from the race lane's own packages and those files'
-      # //go:build !race and raceEnabled, so a test added to either and missing here fails the
-      # ci-filters job naming this step. 10 minutes each is ample.
+      # The plain run of the tests the race detector makes impossible that measure no time, its
+      # -run lists derived in .github/scripts/ci_job_reads.py from the race lane's packages; the
+      # API's second line runs the priorities read's four on the Postgres the step above starts.
+      # 10 minutes each is ample.
+      # why: .github/ci-notes/ci.md#what-envoy-go-race-impossible-runs-without-the-race-detector
       - name: Test what the race build cannot run at all or at full size
         run: |
           ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
@@ -509,16 +434,18 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The skip counter's own test, the store-form count and the two vets, beside the legs.
+  # The skip counter's own test, the store-form count, the moto run, the compile of cmd/dispatch's
+  # basebuild files and the route adopter, beside the legs.
   envoy-go-skips:
     name: envoy-go (skip counter)
     runs-on: ubuntu-24.04-arm
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
-    # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
-    # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes and the route adopter's own 5 after install-jj's
-    # seconds, so 35.
-    timeout-minutes: 35
+    # the job: about 2 minutes of setup and the image pull, the store-form count's own 5 (two
+    # packages, which go test starts at once, so its -timeout bounds the step), the skip counter's
+    # test's own timeout-minutes of 15, the moto run's own 12 (its go test's -timeout of 10 and the
+    # CLI's build), the basebuild compile's own 8 and the route adopter's own 5 after install-jj's
+    # seconds, which is 47, so 50.
+    timeout-minutes: 50
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -537,9 +464,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
+      # clean up, and its image would be one more registry pull a test could fail on.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -606,15 +536,35 @@ jobs:
       - name: Test the database skip counter
         timeout-minutes: 15
         run: packages/envoy/scripts/database-skips.test.sh
-      # agentloop's live proof makes a real model call, so it sits behind a build tag and CI
-      # never runs it. Vetting it keeps it compiling as the package changes.
-      - name: Vet agentloop's live proof (no model call)
-        run: go vet -tags modellive ./agentloop/
+      # motoImage, the moto the moto run below starts, pulled first for the reason the action gives.
+      - name: Pull test container images
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/envoy/cmd/cipher/secret_moto_test.go motoImage
+      # The built agent-secrets against moto's AWS, with no AWS account
+      # (cmd/cipher/secret_moto_test.go, TestTheBuiltCLIAgainstMoto): the one run of the binary
+      # through the AWS SDK's own profile and credential chain, which the in-process tests replace
+      # (useAWS). The test sits behind the moto build tag, builds the CLI from this tree and starts
+      # moto itself in a test container (startMoto) from motoImage, the row of .github/ci-images.yaml
+      # the pull step above fetched. The package's untagged tests run in a unit leg, so the -run
+      # comes from .github/scripts/go-tagged-tests.sh, and the assignment is a line of its own, so
+      # that under bash -e an empty or refused list fails the step instead of running -run "".
+      - name: Run the built agent-secrets against moto (moto)
+        timeout-minutes: 12
+        run: |
+          moto=$(../../.github/scripts/go-tagged-tests.sh moto ./cmd/cipher)
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -tags moto -run "$moto" ./cmd/cipher/
         working-directory: packages/envoy
-      # The run of the built agent-secrets against moto needs moto, so it sits behind a build tag
-      # and packages/envoy/scripts/aws-moto-check.sh runs it. Vetting it keeps it compiling.
-      - name: Vet agent-secrets' moto run (no moto)
-        run: go vet -tags moto ./cmd/cipher/
+      # cmd/dispatch's basebuild files: the store census, a tool that builds an older server
+      # (store_census_test.go says how a person runs it), and the cost helpers the cost tools of
+      # INFRA-1098's branches build on (graph_cost_test.go, read_cost_test.go, write_cost_test.go).
+      # No step runs them, and the tag keeps them out of every other build of the package, so this
+      # step builds the package's tests under the tag and runs none (-run '^$'): a change that
+      # breaks their compile fails here. The package's untagged tests run in a unit leg.
+      - name: Compile the basebuild tools and helpers of the Dispatch server (basebuild)
+        timeout-minutes: 8
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 5m -tags basebuild -run '^$' ./cmd/dispatch/
         working-directory: packages/envoy
       # The route adopter's rows run under git and under jj, and those that need jj fail rather
       # than skip on GitHub Actions without it, so jj is installed first. go-test.sh's

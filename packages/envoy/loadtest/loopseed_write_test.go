@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testpool"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // --- the tests' Dispatch and id map ----------------------------------------------------------
@@ -922,13 +923,12 @@ func TestLoopSeedWriteResumes(t *testing.T) {
 // test server, with connect_timeout set to the test binary's deadline (testdb.WithConnectDeadline),
 // so every connect to it and to the databases made from it waits that long, not pgx's default
 // (two minutes in a pool, no bound through pgx.Connect). A test skips without it, since this
-// package's checks run where there is none.
+// package's checks run where there is none, and fails without it on GitHub Actions, where ci.yaml's
+// envoy-go job must set it (testprereq.Require).
 func loopTestPG(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN must be set to run the loop seed's Postgres tests")
-	}
+	testprereq.Require(t, dsn != "", "envoy-go", "LEGION_TEST_PG_DSN must be set to run the loop seed's Postgres tests")
 	return testdb.WithConnectDeadline(t, dsn)
 }
 

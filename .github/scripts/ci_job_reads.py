@@ -699,7 +699,7 @@ SCHEMA_SCRIPT = (
     "# shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion\n"
     """pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'"""
 )
-# The six steps that run only what their build tag adds. A tag adds files to a package and
+# The steps that run only what their build tag adds. A tag adds files to a package and
 # subtracts none, so `go test -tags T ./pkg` would run the untagged tests another job already
 # ran: each step takes its -run from .github/scripts/go-tagged-tests.sh, which reads the names
 # off the source at run time. The assignment is a line of its own, so that under bash -e an empty
@@ -720,6 +720,15 @@ grant=$(../../{TAGGED_TESTS} natslive ./natsgrant)
 {under_runner(ENVOY, 'go test -count=1 -timeout 5m -tags natslive -run "$grant" ./natsgrant/')}
 edge=$(../../{TAGGED_TESTS} natslive ./cmd/listener)
 {under_runner(ENVOY, 'go test -count=1 -timeout 10m -tags natslive -run "$edge" ./cmd/listener/')}"""
+MOTO_STEP = "Run the built agent-secrets against moto (moto)"
+MOTO_SCRIPT = f"""\
+moto=$(../../{TAGGED_TESTS} moto ./cmd/cipher)
+{under_runner(ENVOY, 'go test -count=1 -timeout 10m -tags moto -run "$moto" ./cmd/cipher/')}"""
+# cmd/dispatch's basebuild files, the store census tool and the cost helpers INFRA-1098's branches
+# build on, which no step runs: the step builds the package's tests under the tag and runs none
+# (-run '^$'), so the files compile in CI and their package's untagged tests stay a unit leg's.
+BASEBUILD_COMPILE_STEP = "Compile the basebuild tools and helpers of the Dispatch server (basebuild)"
+BASEBUILD_COMPILE_SCRIPT = under_runner(ENVOY, "go test -count=1 -timeout 5m -tags basebuild -run '^$' ./cmd/dispatch/")
 # One call per package, never one union -run over the three: a name an untagged test of one
 # package shares with a natslive test of another would then run a second time unremarked. The
 # step runs the three at once through scripts/natslive.sh, which takes them as its arguments and
@@ -1805,11 +1814,11 @@ hold_database_skips_packages()
 # ci-job-envoy-go.yaml, and the job's other steps run beside them, each kind on a runner of its
 # own: envoy-go-alone runs the rows whose bound is on time and the xid window rows, which need a
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
-# cannot make; envoy-go-skips the skip counter's test, the store-form count and the two vets; and
-# envoy-go-natslive the container-backed matrix, the integration suite and the callout check. The
-# race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. The jobs envoy-go and
-# envoy-go-race keep the check-run names the one jobs had before, and pass only when every job
-# they wait for passed.
+# cannot make; envoy-go-skips the skip counter's test, the store-form count, the moto run, the
+# compile of cmd/dispatch's basebuild files and the route adopter; and envoy-go-natslive the
+# container-backed matrix, the integration suite and the callout check. The race step's legs are
+# envoy-go-race-legs, of ci-job-envoy-go-race.yaml. The jobs envoy-go and envoy-go-race keep the
+# check-run names the one jobs had before, and pass only when every job they wait for passed.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"
@@ -3025,6 +3034,12 @@ TAG_RUNS = [
            job_file("listener-server-change")),
     TagRun("envoy_go", ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, "envoy_go", "envoy-go",
            f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./internal/testnats's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+    TagRun("envoy_go", ENVOY_SKIPS_JOB, MOTO_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./cmd/cipher's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+    TagRun("envoy_go", ENVOY_SKIPS_JOB, BASEBUILD_COMPILE_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests in a unit leg",
            ENVOY_GO_FILE),
     # The natslive step is the merge-queue half of envoy-infra's old job, and the unit step that
     # runs the three packages' untagged tests went with the half a pull request runs.

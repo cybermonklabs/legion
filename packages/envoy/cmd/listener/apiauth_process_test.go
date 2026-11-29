@@ -107,3 +107,41 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 		})
 	}
 }
+
+// The settings' audience reaches the handler the listener binary serves: started with an issuer and
+// ENVOY_OIDC_AUDIENCE, the binary admits a token the issuer signed for the listener's audience and
+// refuses one it signed for another audience, as Dispatch's is. The listener reads its issuer in
+// the background and starts while that issuer is down (TestTheListenerServesWhileItsIssuersCannotBeDiscovered),
+// as Dispatch does (TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater,
+// cmd/dispatch), so this listener waits for the issuer's read before it is called.
+func TestTheListenerBinaryAdmitsATokenForItsAudienceAndRefusesAnother(t *testing.T) {
+	t.Parallel()
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "listener-audience-key")
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "oidc-audience",
+		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience)
+	listener.waitHealthy(t)
+	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
+	for deadline := time.Now().Add(45 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+		_, scraped := do(t, mustRequest(t, http.MethodGet, base+"/metrics"))
+		if strings.Contains(scraped, `envoy_listener_oidc_issuer_discovered{issuer="`+issuerCluster+`"} 1`+"\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the listener did not read its issuer %s within 45 s:\n%s", issuer.URL(), listener.Output.String())
+		}
+	}
+	for _, tc := range []struct {
+		name, audience string
+		want           int
+	}{
+		{"a token for the listener's audience", listenerTestAudience, http.StatusOK},
+		{"a token for Dispatch's audience", "dispatch", http.StatusUnauthorized},
+	} {
+		request := mustRequest(t, http.MethodGet, base+"/v1/sessions")
+		request.Header.Set("Authorization", "Bearer "+issuer.Mint(t, key, issuer.Claims(listenerListedSubject, tc.audience)))
+		if status, body := do(t, request); status != tc.want {
+			t.Errorf("%s: status %d %s, want %d", tc.name, status, body, tc.want)
+		}
+	}
+}

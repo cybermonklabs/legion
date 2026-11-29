@@ -1,10 +1,13 @@
 //go:build multiprocess
 
+// legion: tool - the outbox's load steps, the publish rate, latency and drain of Dispatch's outbox at production's evening load and ten times it, with one process and with two, for a person who changes the outbox and compares the build before the change with the build after it; run with DISPATCH_OUTBOX_LOAD_STEPS=1 go test -tags multiprocess -count=1 -run '^$' -bench '^BenchmarkTheOutboxLoadSteps$' -benchtime 1x -timeout 30m ./cmd/dispatch
+
 // The outbox's load steps: the before/after numbers for Dispatch's outbox, taken from the outside.
 // Real envoy-dispatch binaries on one Postgres and one NATS server; every event is a comment
 // written through a process's HTTP API, and every measurement is taken from what a test session
 // receives over NATS. Nothing here reads the database, /healthz or anything else a build could add,
-// so the same file measures any build of the outbox.
+// so the same file measures any build of the outbox. It is a Benchmark, which no go test of the
+// package runs.
 
 package main
 
@@ -30,10 +33,10 @@ import (
 )
 
 const (
-	// loadStepsEnv set to 1 runs TestTheOutboxLoadSteps. It takes minutes of load, so CI never
-	// runs it.
+	// loadStepsEnv set to 1 runs BenchmarkTheOutboxLoadSteps. It takes minutes of load, so CI
+	// never runs it.
 	loadStepsEnv = "DISPATCH_OUTBOX_LOAD_STEPS"
-	// loadStepsOutEnv names a file TestTheOutboxLoadSteps writes its results to as JSON.
+	// loadStepsOutEnv names a file BenchmarkTheOutboxLoadSteps writes its results to as JSON.
 	loadStepsOutEnv = "DISPATCH_OUTBOX_LOAD_STEPS_OUT"
 	// loadStepIssues is how many issues a step's comments go to, round robin. The first of them is
 	// routed to a role.
@@ -51,26 +54,52 @@ const (
 // (4 a second) and ten times it.
 var loadStepRates = []int{4, 40}
 
-// Each step writes comments at a fixed rate for a minute, with one process and then with two, on
-// 40 issues, one of which is routed to a role whose holder is the test's own session. A test
-// session receives every event on the issues' topic families and on the holder's agent subject
-// (where it answers nothing, as no session answers a forward), and counts each
-// event once, by its envelope's event id, when it first arrives. A burst then writes 100 comments
-// on one issue as fast as one process takes them.
+// BenchmarkTheOutboxLoadSteps is the load steps, a tool and not a test. DISPATCH_OUTBOX_LOAD_STEPS=1
+// is its input, the runner's word that it means to spend the minutes: it skips without it. Run it
+// once, with -benchtime 1x: each run of its body is every step and every burst.
+//
+// Why RunTests: the body uses the package's multi-process helpers (newPair, startProcess,
+// newSessionRig and the rest), which take a *testing.T, as every test of the package that shares
+// them does, and a benchmark's *testing.B is none. So the body runs as one test of its own through
+// testing.RunTests, the function `go test` runs a package's tests with, given a matcher that takes
+// it whatever -test.run says (the run's `^$`). The body keeps no Test name, so go test,
+// .github/scripts/go-tagged-tests.sh and .github/scripts/check-test-reach.sh see only this
+// benchmark. A body that failed, or that skipped and so measured nothing, fails the benchmark.
+func BenchmarkTheOutboxLoadSteps(b *testing.B) {
+	if os.Getenv(loadStepsEnv) != "1" {
+		b.Skipf("set %s=1 to run the outbox load steps; they take minutes and CI does not run them", loadStepsEnv)
+	}
+	measured := false
+	every := func(string, string) (bool, error) { return true, nil }
+	body := func(t *testing.T) {
+		theOutboxLoadSteps(t)
+		measured = true
+	}
+	if !testing.RunTests(every, []testing.InternalTest{{Name: "TheOutboxLoadSteps", F: body}}) {
+		b.Fatal("the load steps failed; each failure is above")
+	}
+	if !measured {
+		b.Fatal("the load steps skipped, so they measured nothing; the reason is above")
+	}
+}
+
+// theOutboxLoadSteps writes comments at a fixed rate for a minute, with one process and then with
+// two, on 40 issues, one of which is routed to a role whose holder is the test's own session. A
+// test session receives every event on the issues' topic families and on the holder's agent
+// subject (where it answers nothing, as no session answers a forward), and counts each event once,
+// by its envelope's event id, when it first arrives. A burst then writes 100 comments on one issue
+// as fast as one process takes them.
 //
 // Per step it reports the rate written, the publish rate (distinct events first received while the
 // step was writing, per second), the latency from the event's commit (the envelope's IssuedAt) to
 // its first arrival, p50 and p99, and how many written events had not reached every destination.
 // Each step and each burst waits, through the shared wait, until every written event has reached
-// every destination it is addressed to, and fails the test naming how many had when that wait
-// gives up (waitForDelivery), so the undelivered count of every step and burst it reports is 0.
-// Per burst it reports the drain time: from the first write to the last arrival.
-func TestTheOutboxLoadSteps(t *testing.T) {
+// every destination it is addressed to, and fails naming how many had when that wait gives up
+// (waitForDelivery), so the undelivered count of every step and burst it reports is 0. Per burst
+// it reports the drain time: from the first write to the last arrival.
+func theOutboxLoadSteps(t *testing.T) {
 	// Not parallel: it measures the outbox's publish rates and latencies, which other tests' processes
 	// on the same cores would move.
-	if os.Getenv(loadStepsEnv) != "1" {
-		t.Skipf("set %s=1 to run the outbox load steps; they take minutes and CI does not run them", loadStepsEnv)
-	}
 	report := loadReport{CPUs: runtime.NumCPU()}
 	t.Logf("runtime.NumCPU() = %d", report.CPUs)
 

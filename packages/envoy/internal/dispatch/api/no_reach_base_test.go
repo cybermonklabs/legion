@@ -1,17 +1,28 @@
-//go:build basebuild
-
 package api
 
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/testprereq"
 )
+
+// removedOnPurpose is each part of the fork point's API that a change took away on purpose, with
+// the reason or the pull request that did: a person's decision that the regression the test below
+// would report is none. A key names the part as the test's failure names it: `<METHOD> <path>` for
+// an operation, with a space and `<in> <name>` for one of its parameters, ` body` for its request
+// body or ` <status>` for one of its answers; `<Schema>` for a component schema; and
+// `<Schema>.<field>` for one of its fields. An entry is read before each failure the test would
+// report about that part, and an entry that names nothing the fork point served fails the test,
+// so the list holds no entry past the change it was written for: once the fork point is past
+// that change, the entry comes out.
+var removedOnPurpose = map[string]string{}
 
 // TestNoRouteOrFieldTheForkPointServedIsGone is the half of c-no-regression that needs the build
 // before this child: every route the table held at the fork point, and every field of every shape
@@ -28,11 +39,15 @@ import (
 // whose shape moved. A route, a schema or a field this child added is no regression and is not
 // read.
 //
-// It runs under the build tag `basebuild` because it reads the repository's history: a checkout
-// that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
-// the reason cmd/dispatch's older-build test reads its base the same way.
+// The fork point's document is read from the repository's history, so the test needs a checkout
+// that holds the named commit, which no build of an older server needs: it carries no build tag,
+// and envoy-go-race-api, which runs this package, fetches the commit and names it before its test
+// step. Without BASELINE_SHA it skips off GitHub Actions and fails on it (testprereq.Require).
+// removedOnPurpose waives a part a change took away on purpose.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
+	testprereq.Require(t, strings.TrimSpace(os.Getenv(testbaseline.Variable)) != "", "envoy-go-race-api",
+		"%s must name the fork point, whose committed OpenAPI document this test reads", testbaseline.Variable)
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
 	base := decodeServedDocument(t, "the fork point's document", []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath)))
@@ -47,6 +62,14 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 		t.Fatalf("the fork point's document holds %d paths and %d schemas, which is too few to be the document",
 			len(base.paths), len(base.schemas))
 	}
+	requireEveryWaiverNamesTheForkPoint(t, base)
+	// regressed reports what a part of the fork point's API lost, unless removedOnPurpose names it.
+	regressed := func(part, format string, args ...any) {
+		t.Helper()
+		if _, waived := removedOnPurpose[part]; !waived {
+			t.Errorf(format, args...)
+		}
+	}
 
 	table := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
@@ -56,30 +79,30 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 		for method, served := range operations {
 			name := strings.ToUpper(method) + " " + path
 			if !table[method+" "+path] {
-				t.Errorf("%s was a route of the fork point's table and is no route of this one", name)
+				regressed(name, "%s was a route of the fork point's table and is no route of this one", name)
 			}
 			answered, held := now.paths[path][method]
 			if !held {
-				t.Errorf("%s was served at the fork point and this build's document declares no such operation", name)
+				regressed(name, "%s was served at the fork point and this build's document declares no such operation", name)
 				continue
 			}
 			for parameter, shape := range served.parameters {
 				switch current, declared := answered.parameters[parameter]; {
 				case !declared:
-					t.Errorf("%s took the parameter %s at the fork point and takes it no longer", name, parameter)
+					regressed(name+" "+parameter, "%s took the parameter %s at the fork point and takes it no longer", name, parameter)
 				case current != shape:
-					t.Errorf("%s's parameter %s was %s at the fork point and is %s now", name, parameter, shape, current)
+					regressed(name+" "+parameter, "%s's parameter %s was %s at the fork point and is %s now", name, parameter, shape, current)
 				}
 			}
 			if served.body != answered.body {
-				t.Errorf("%s took the body %s at the fork point and takes %s now", name, served.body, answered.body)
+				regressed(name+" body", "%s took the body %s at the fork point and takes %s now", name, served.body, answered.body)
 			}
 			for status, shape := range served.responses {
 				switch current, declared := answered.responses[status]; {
 				case !declared:
-					t.Errorf("%s answered %s at the fork point and declares no such answer now", name, status)
+					regressed(name+" "+status, "%s answered %s at the fork point and declares no such answer now", name, status)
 				case current != shape:
-					t.Errorf("%s's %s answer was %s at the fork point and is %s now", name, status, shape, current)
+					regressed(name+" "+status, "%s's %s answer was %s at the fork point and is %s now", name, status, shape, current)
 				}
 			}
 		}
@@ -87,24 +110,59 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	for name, declared := range base.schemas {
 		answered, held := now.schemas[name]
 		if !held {
-			t.Errorf("the schema %s was declared at the fork point and is declared no longer", name)
+			regressed(name, "the schema %s was declared at the fork point and is declared no longer", name)
 			continue
 		}
 		if len(declared.properties) == 0 && declared.whole != answered.whole {
-			t.Errorf("the schema %s was %s at the fork point and is %s now", name, declared.whole, answered.whole)
+			regressed(name, "the schema %s was %s at the fork point and is %s now", name, declared.whole, answered.whole)
 		}
 		for field, shape := range declared.properties {
 			switch current, kept := answered.properties[field]; {
 			case !kept:
-				t.Errorf("%s.%s was a field at the fork point and has disappeared", name, field)
+				regressed(name+"."+field, "%s.%s was a field at the fork point and has disappeared", name, field)
 			case current != shape:
-				t.Errorf("%s.%s was %s at the fork point and is %s now", name, field, shape, current)
+				regressed(name+"."+field, "%s.%s was %s at the fork point and is %s now", name, field, shape, current)
 			}
 		}
 		for _, field := range declared.required {
 			if !slices.Contains(answered.required, field) {
-				t.Errorf("%s.%s was required at the fork point and is required no longer", name, field)
+				regressed(name+"."+field, "%s.%s was required at the fork point and is required no longer", name, field)
 			}
+		}
+	}
+}
+
+// requireEveryWaiverNamesTheForkPoint fails the test for each entry of removedOnPurpose that names
+// no part of the fork point's document base: an operation, one of its parameters, its body or one
+// of its answers, a schema or one of its fields. Such an entry waives nothing any more, because
+// the fork point has moved past the change it was written for, so it comes out of the list.
+func requireEveryWaiverNamesTheForkPoint(t *testing.T, base servedDocument) {
+	t.Helper()
+	served := map[string]bool{}
+	for path, operations := range base.paths {
+		for method, operation := range operations {
+			name := strings.ToUpper(method) + " " + path
+			served[name] = true
+			for parameter := range operation.parameters {
+				served[name+" "+parameter] = true
+			}
+			if operation.body != "" {
+				served[name+" body"] = true
+			}
+			for status := range operation.responses {
+				served[name+" "+status] = true
+			}
+		}
+	}
+	for name, schema := range base.schemas {
+		served[name] = true
+		for field := range schema.properties {
+			served[name+"."+field] = true
+		}
+	}
+	for part, why := range removedOnPurpose {
+		if !served[part] {
+			t.Errorf("removedOnPurpose waives %s (%s), which the fork point did not serve: take the entry out", part, why)
 		}
 	}
 }
@@ -233,7 +291,7 @@ func schemaShape(t *testing.T, schema json.RawMessage) string {
 }
 
 // gitOutput runs one git command in dir and answers what it printed, trimmed, as
-// cmd/dispatch's older-build test reads the commit it builds.
+// cmd/dispatch's older-build census tool reads the commit it builds.
 func gitOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)

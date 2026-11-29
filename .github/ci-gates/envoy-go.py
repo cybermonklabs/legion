@@ -7,10 +7,6 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
              workflow=ENVOY_GO_FILE),
-    step_run(ENVOY_SKIPS_JOB, "Vet agentloop's live proof (no model call)", "go vet -tags modellive ./agentloop/", ENVOY,
-             ["./agentloop/"], workflow=ENVOY_GO_FILE, tags="modellive", mode="vet"),
-    step_run(ENVOY_SKIPS_JOB, "Vet agent-secrets' moto run (no moto)", "go vet -tags moto ./cmd/cipher/", ENVOY,
-             ["./cmd/cipher/"], workflow=ENVOY_GO_FILE, tags="moto", mode="vet"),
     # ADOPTER_PACKAGES' tests, under go-test.sh, after install-jj, in envoy-go-skips, built from the
     # one list that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
@@ -99,9 +95,21 @@ GATE = gate("envoy_go", "envoy-go", runs=[
         (ENVOY, ["./natsgrant/"], "go test -tags natslive ./natsgrant/", {"tags": "natslive"}),
         (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
     ], workflow=ENVOY_GO_FILE),
+    # Only what the moto tag adds to ./cmd/cipher: the built CLI against moto, which the test
+    # starts in a container from motoImage. The package's untagged tests run in a unit leg.
+    pinned_step(ENVOY_SKIPS_JOB, MOTO_STEP, ENVOY, MOTO_SCRIPT, [
+        (ENVOY, ["./cmd/cipher/"], "go test -tags moto ./cmd/cipher/", {"tags": "moto"}),
+    ], workflow=ENVOY_GO_FILE),
+    # cmd/dispatch's basebuild files (the store census tool and the cost helpers INFRA-1098's
+    # branches build on), built under the tag with no test run (-run '^$'), so they compile in CI.
+    pinned_step(ENVOY_SKIPS_JOB, BASEBUILD_COMPILE_STEP, ENVOY, BASEBUILD_COMPILE_SCRIPT, [
+        (ENVOY, ["./cmd/dispatch/"], "go test -tags basebuild ./cmd/dispatch/", {"tags": "basebuild"}),
+    ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
-    (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
-    (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
+    (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)
+     + " and " + at(ENVOY_SKIPS_JOB, "Pull test container images", ENVOY_GO_FILE)),
+    (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} and "
+                   f"{at(ENVOY_SKIPS_JOB, MOTO_STEP, ENVOY_GO_FILE)} take their -run from it"),
     (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it, and "
                             f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it and copies it"),
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),

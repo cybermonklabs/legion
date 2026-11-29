@@ -2038,6 +2038,10 @@ def reduce_line(line: str) -> tuple:
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
     "AIRLOCK_MODEL",
+    # The commit a test of internal/testbaseline compares this build with, which envoy-go-race-api's
+    # fetch step hands its race step (TestNoRouteOrFieldTheForkPointServedIsGone reads that commit's
+    # committed OpenAPI document). testbaseline.Commit reads it at run time, and go reads it nowhere.
+    "BASELINE_SHA",
     "BROKER_TEST_DATABASE_URL", "CI_OK_ALWAYS_RUN", "CI_OK_EXEMPT", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_SELECTED_BY",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step

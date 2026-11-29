@@ -3174,7 +3174,8 @@ to one area's code can run that area's legs:
   read's four tests over its corpus of production's counts and the documents package's memory
   bounds and render storms), the four (`PG_STAT_STATEMENTS_TESTS`) on a second Postgres that
   preloads pg_stat_statements, started by the job on port 5433 for them; envoy-go-skips, the skip
-  counter's own test, the store-form count and the two vets; and envoy-go-natslive, the
+  counter's own test, the store-form count, the run of the built agent-secrets against moto, the
+  compile of cmd/dispatch's basebuild files and the route adopter; and envoy-go-natslive, the
   container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
@@ -3277,11 +3278,147 @@ are rebalanced from their own times. Two more are envoy's own:
 What it costs: each job repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
 the legs use more runner minutes than the two jobs did, and each summary job is one more wait for
 a runner after its kind's last leg. A job sets up only what its tests use: envoy-go-race-impossible
-and envoy-go-skips run no test that starts a container and run no Bun, so they pull no test image
-(their Postgres service's image aside, which envoy-go-race-impossible also runs as its second
-Postgres), install nothing and set no testcontainers variable.
+runs no test that starts a container and runs no Bun, so it pulls no test image (its Postgres
+services' image aside), installs nothing and sets no testcontainers variable; envoy-go-skips pulls
+the one image its moto run starts and sets the testcontainers variable for it, and runs no Bun.
 Standard runners on this public repository bill no money; the cost is runner concurrency and that
 wait.
+
+## What envoy-go's unit legs run, leave out and count
+
+Each leg of envoy-go's unit step ("Unit test envoy Go package", in envoy-go-legs) runs the
+packages `.github/go-legs.yaml` lists for its number under envoy-go, through
+`packages/envoy/scripts/database-skips.sh`: every package of the module but those of the race
+lane's three jobs, which run them under the detector, and internal/integration, which
+envoy-go-natslive's integration step tests, and internal/textcheck, whose tests are the text-check
+job's: that job runs them in a job with no database and no Bun, and a change to only what they read
+must not start envoy-go. So are internal/dispatch/architecture/notes, internal/runnerlog,
+internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, which envoy-go-build tests
+on every push (`.github/scripts/ci_job_reads.py#NOTE_AND_SPEC_PACKAGES`), and listenerwire and
+internal/wirecheck, which envoy-go-build tests in their place
+(`.github/scripts/ci_job_reads.py#LISTENERWIRE_PACKAGES`): listenerwire's clients test
+type-checks daemon packages, so a change to only those daemon packages starts no job with a
+database.
+
+`.github/scripts/go_legs.py` prints the leg's packages only once `go list ./...` and the file
+agree, no package in two places. A package the file does not name (a pull request that adds one and
+no line in `.github/go-legs.yaml`, which envoy-go, held back on a pull request, does not run) runs
+in leg 6, the last, which `unlisted` names, with a warning in every leg, so a merge group neither
+fails on it nor runs it nowhere. `set -o pipefail` is what fails the step when go_legs.py refuses
+the file, rather than test what xargs got. `.github/scripts/ci_job_reads.py#hold_envoy_legs`
+holds the file's `elsewhere` to the jobs those packages' steps are built for, so what the legs
+leave out and what the other jobs run cannot drift apart.
+
+Each leg's packages run in one go test under gotestsum through database-skips.sh --count-table,
+which also answers c8's ask that the database broker suites run with BROKER_TEST_DATABASE_URL set
+and that none skips: go test reports a skip as a pass, so the script counts the skips of the
+broker's packages among the leg's, ./internal/cipher/..., its command, ./cmd/cipherd/, and the
+writer hold's client, ./internal/holdrecord/, and fails on any there but the airlock's model
+comparisons, which `packages/envoy/scripts/database-skips.sh#EXPECTED_SKIPS` names (each needs a
+built Lean model of the airlock, and the airlock-lean job runs them). The auth service's
+natscallout runs in a unit leg too, beside its race run in envoy-go-race, since its hold rows open
+the broker's Postgres and skip without it: that run counts their skips
+(`.github/go-legs.yaml#twice`). A report that shows no run of one of those packages prints
+database_skips=UNKNOWN and fails too, a leg that holds none of them prints database_skips=NONE, and
+a failed test of any package of the leg fails it. The skips of the rest of the module are not
+counted; hold_envoy_legs holds every package of the broker's table to a unit leg, so each is
+counted in one. cmd/cipherd runs in legs 1 and 2, a group of its tests each, which go_legs.py pipes
+in as `-run=^(...)$` beside the package: the script counts the skips of the tests that -run
+selects, so each of its tests is counted in the one leg that runs it. The step's own -timeout and
+limit are counted on their lines in the workflow file.
+
+The step's -skip leaves out the rows another job runs. The two tests of the web app's display-tree
+fixture: without `--check` TestWebDisplayFixture writes the committed fixture rather than checking
+it, so a run in a leg would ask nothing of it, and TestTheWebFixtureFindsItsFilesFromAnyDirectory
+stats that same file, which would make it a read of envoy-go; envoy-go-build runs both, the first
+with the check, and both texts are built from the same list. The backend count's tests of
+cmd/cipher and internal/cipher/api, which envoy-go-skips' count step runs in the same build and env
+(`.github/scripts/ci_job_reads.py#BACKEND_COUNT_TESTS`). And the rows whose bound is on time,
+which envoy-go-alone runs on a runner nothing else loads
+(`.github/scripts/ci_job_reads.py#UNIT_ALONE_TESTS`).
+
+## What envoy-go-race-impossible runs without the race detector
+
+The step "Test what the race build cannot run at all or at full size" is the plain run of the tests
+the race detector makes impossible that measure no time, which the race job of each of their
+packages therefore cannot make, so envoy-go keeps a plain run of exactly them:
+
+- internal/bus counts HoldsSeed's allocations, which the race runtime's own allocations would be
+  counted into;
+- the API's claim model searches its broken senders for the breaks they must show
+  (TestTheClaimModelCatchesEachBrokenSender), which the detector slows about sevenfold;
+- the API's priorities read's four tests run over a corpus of production's counts (13,298 issues,
+  678,943 events), whose seed is heavy work, and the bound's test prints read times, which the
+  detector stretches;
+- the documents package measures the heap a room keeps, which the detector's shadow memory and
+  instrumentation move.
+
+Those are out of the race build altogether (//go:build !race), and the two render-reuse storms run
+fewer seeds and fewer edits under it (raceEnabled), so this is their full-size run.
+
+The API's second line runs the four on the Postgres the step before it, "Start a Postgres that
+preloads pg_stat_statements", starts (DISPATCH_TEST_DATABASE_URL): the bound's test reads each
+statement's database time from pg_stat_statements, which a server loads only at its start, and the
+service starts on the one command line every Postgres service is held to, which preloads nothing.
+The four assert no time: the bound's test holds the answers of the reads it times and their shape
+under each plan (the statements, the round trips and the event probes) and prints their times,
+which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers, walks
+and buffer ratios on clones of the corpus the first of them builds once per test binary
+(storetest.OpenFrom), so they run in its go test, on the same server. On a four-CPU build pod
+(c4d-highmem-8, INFRA-5791), the bound's test
+(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 47.1 s for the corpus's build and its
+840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
+TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 4.5 s, 54.4 s for that line's run.
+
+The documents package's line runs its test binary under Go's cleanup detector, go test's
+`-exec 'env GODEBUG=checkfinalizers=1'`, as envoy-go-race-docs' run of the rest of it does, since
+it is the one package that registers a cleanup
+(`.github/scripts/ci_job_reads.py#CLEANUP_DETECTOR`, which says why the detector is not GODEBUG on
+the go command), and under `.github/scripts/go-test.sh`, whose gotestsum log prints its TestMain's
+count of services left alive.
+
+The rows of that run that measure time (the xid window tests, the xid rig, the API's issue-list
+bound and the auth service's restart storm) run alone in envoy-go-alone. The search of the API's
+mention sender as built is out of the race build too, and runs in a job of its own,
+envoy-go-claim-model, beside this one; the API's ten source guards, and
+one_expression_guard_test.go beside them, carry that tag as well and are deliberately not in this
+step: they read the module's source, the text-check job runs their twenty-four tests by name, and
+`.github/scripts/ci_job_reads.py#CLAIM_MODEL_TESTS` and
+`.github/scripts/ci_job_reads.py#TEXT_CHECK_TESTS` leave exactly those tests out of the step rather
+than have each of them run twice. The -run lists are derived in `.github/scripts/ci_job_reads.py`
+from the race lane's own packages and those files' //go:build !race and raceEnabled, so a test
+added to either and missing from the step fails the ci-filters job naming the step.
+
+## Why envoy-go-skips runs the built agent-secrets against moto
+
+The step "Run the built agent-secrets against moto (moto)" runs
+`packages/envoy/cmd/cipher/secret_moto_test.go#TestTheBuiltCLIAgainstMoto`: the built
+agent-secrets against moto's AWS (Secrets Manager, STS and IAM), with no AWS account. It is the one
+run of the binary through the AWS SDK's own profile and credential chain, which the in-process
+tests replace (`useAWS`). The test sits behind the `moto` build tag, builds the CLI from this tree
+and starts moto itself in a test container (`startMoto`) from `motoImage`, the row of
+`.github/ci-images.yaml` the job's pull step fetched before it, for the reason
+`.github/actions/pull-test-images` gives. The package's untagged tests run in a unit leg, so the
+step runs only what the tag adds: its -run comes from `.github/scripts/go-tagged-tests.sh`, and the
+assignment is a line of its own, so that under bash -e an empty or refused list fails the step
+instead of running `-run ""`, which matches every test.
+`.github/scripts/ci_job_reads.py#MOTO_SCRIPT` pins the step, and
+`.github/scripts/ci_job_reads.py#TAG_RUNS` names the unit leg it leans on. A script that started
+moto and ran this one test, `aws-moto-check.sh`, was its only run before, and only by hand.
+
+## Why envoy-go-skips compiles cmd/dispatch's basebuild files
+
+The step "Compile the basebuild tools and helpers of the Dispatch server (basebuild)" builds
+`./cmd/dispatch`'s tests under the `basebuild` tag and runs none (`-run '^$'`). The tag's files are
+the store census, a tool that builds an older server (`store_census_test.go` says how a person runs
+it), and the cost helpers the cost tools of INFRA-1098's branches build on (graph_cost_test.go,
+read_cost_test.go and write_cost_test.go). No step runs them, and the tag keeps them out of every
+other build of the package, so without this step a change that breaks their compile would pass
+every job, and `.github/scripts/check-test-reach.sh`'s tag rule, which a tool line does not
+satisfy, would name each file. The package's untagged tests run in a unit leg;
+`.github/scripts/ci_job_reads.py#BASEBUILD_COMPILE_SCRIPT` pins the step, and
+`.github/scripts/ci_job_reads.py#TAG_RUNS` names that leg.
 
 ## The envoy-infra module, its own workspace and its live tests
 

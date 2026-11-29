@@ -1,8 +1,10 @@
 //go:build basebuild
 
+// legion: tool - the store census from a build before the node and tuple store (BASELINE_SHA) to this one, for a person who moves a database from such a build and must know that every row and every read survives; run with BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -count=1 -run '^$' -bench '^BenchmarkTheStoreCensusReadsZeroDifferences$' -benchtime 1x -timeout 2h ./cmd/dispatch
+//
 // The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
 // against a base its Verification document names, never on its own as a check of main: this
-// file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
+// file's BenchmarkTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
 // INFRA-1098 tree's branches (predicate_lens_read_cost_test.go, which only those branches carry).
 // Each builds the server at the commit BASELINE_SHA names (baseBuild, testbaseline.Commit) and
 // compares it with this build, so it needs a checkout that holds that commit, and takes from 2 to
@@ -20,15 +22,15 @@
 // base from before the store: 62110c253b58ea2c852b60b85a7cd371f4951eac, the parent of #3178. A
 // branch that carries #4173 can use its own fork point with main, as the INFRA-1098 tree's do.
 //
-// They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
-// time and by name, as
-//
-//	BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
+// The census is a Benchmark, which no go test of the package runs, and the tag keeps these files
+// out of every other build of the package. They still compile in CI: envoy-go's step "Compile the
+// basebuild tools and helpers of the Dispatch server (basebuild)" builds the package's tests with
+// the tag and runs none. The tool line above is the run, one at a time, on the pod.
 
 package main
 
 // The store census end to end, from before the migration that made the store
-// (the check c-census). The test is TestTheStoreCensusReadsZeroDifferences below,
+// (the check c-census). The measurement is BenchmarkTheStoreCensusReadsZeroDifferences below,
 // and everything else in this file is what it drives.
 
 import (
@@ -99,6 +101,32 @@ type inventoryRow struct {
 	Actor    string `json:"actor"`
 }
 
+// BenchmarkTheStoreCensusReadsZeroDifferences is the census, a tool and not a test: run it once
+// (-benchtime 1x), with BASELINE_SHA naming a commit from before the store. Its body,
+// theStoreCensusReadsZeroDifferences below, runs as one test of its own, and a body that failed,
+// or that skipped and so compared nothing, fails it.
+//
+// Why RunTests: the body uses the package's process helpers (startDispatchProcessWith,
+// waitHealthy and the rest), which take a *testing.T, as every test of the package that shares
+// them does, and a benchmark's *testing.B is none. So the body runs as one test of its own through
+// testing.RunTests, the function `go test` runs a package's tests with, given a matcher that takes
+// it whatever -test.run says (the run's `^$`). The body keeps no Test name, so go test and
+// .github/scripts/check-test-reach.sh see only this benchmark.
+func BenchmarkTheStoreCensusReadsZeroDifferences(b *testing.B) {
+	compared := false
+	every := func(string, string) (bool, error) { return true, nil }
+	body := func(t *testing.T) {
+		theStoreCensusReadsZeroDifferences(t)
+		compared = true
+	}
+	if !testing.RunTests(every, []testing.InternalTest{{Name: "TheStoreCensusReadsZeroDifferences", F: body}}) {
+		b.Fatal("the census failed; its readings and the line of each failure are above")
+	}
+	if !compared {
+		b.Fatal("the census skipped, so it compared nothing; its reason is above")
+	}
+}
+
 // The store census reads zero differences, and the rows it reads are the rows that were there
 // before the store existed.
 //
@@ -138,7 +166,7 @@ type inventoryRow struct {
 // different question from store-to-projection equality: both sides can agree while the answer a
 // reader gets has changed. Each read must answer something on the older build, since two empty
 // answers agree and prove nothing either.
-func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
+func theStoreCensusReadsZeroDifferences(t *testing.T) {
 	ctx := context.Background()
 	// The run's database is empty (storetest.Empty) and not storetest's clone of a migrated
 	// template, because the older build has to run its own migrations on it: a database already

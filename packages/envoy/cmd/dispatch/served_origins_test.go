@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -243,5 +247,68 @@ func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 		"DISPATCH_FORMER_ORIGINS": "https://old.example.test,https://older.example.test",
 	})); err != nil {
 		t.Errorf("addresses on host names of their own, a served one also a proof origin: %v, want the server started", err)
+	}
+}
+
+// The built server refuses to start, naming the setting and the entry, on the three address lists
+// that only its own boot check refuses (main's call to checkServedOrigins, once the canonical
+// origin is read): two served addresses on one host, a former address on a served address's host,
+// and a former address that DISPATCH_PROOF_ORIGINS also lists. The router would start under each
+// (routes' host origins refuse neither a shared host nor a proof origin), so the refusal is the
+// process's, and TestServedAndFormerAddressesAreRefusedAtBoot holds the check itself through
+// bootRefusal, a copy of main's order. Each start exits 1 before it dials NATS or Postgres: the
+// database it names is never read, NATS is off, and DISPATCH_PORT names a port the test holds, so
+// a start that went on would log its failed bind; nothing is bound or served.
+func TestTheServerRefusesAtStartTheAddressListsOnlyItsBootCheckRefuses(t *testing.T) {
+	t.Parallel()
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("hold the port DISPATCH_PORT names: %v", err)
+	}
+	t.Cleanup(func() { _ = occupied.Close() })
+	binary := cmdtest.Build(t, "envoy-dispatch")
+	for _, row := range []struct {
+		name     string
+		settings map[string]string
+		naming   string
+	}{
+		{"two served addresses that share one host", map[string]string{"DISPATCH_SERVED_ORIGINS": "https://b.example.test,https://b.example.test:8443"},
+			"DISPATCH_SERVED_ORIGINS entry 2 of 2: its host name b.example.test is DISPATCH_SERVED_ORIGINS entry 1's"},
+		{"a former address on a served address's host", map[string]string{"DISPATCH_SERVED_ORIGINS": "https://b.example.test", "DISPATCH_FORMER_ORIGINS": "http://b.example.test:8080"},
+			"DISPATCH_FORMER_ORIGINS entry 1 of 1: its host name b.example.test is DISPATCH_SERVED_ORIGINS entry 1's"},
+		{"a former address DISPATCH_PROOF_ORIGINS also lists", map[string]string{"DISPATCH_SERVED_ORIGINS": "https://b.example.test", "DISPATCH_FORMER_ORIGINS": "https://old.example.test", "DISPATCH_PROOF_ORIGINS": "https://old.example.test"},
+			"DISPATCH_FORMER_ORIGINS entry 1 of 1: its host name old.example.test is that of the proof origin https://old.example.test; a former address passes no proof check"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			settings := signInEnvironment(map[string]string{
+				"HOME":                   home,
+				"XDG_CONFIG_HOME":        home,
+				"DATABASE_URL":           "postgres://nobody@127.0.0.1:1/never-read",
+				"DISPATCH_SERVER_URL":    "https://a.example.test",
+				"DISPATCH_NATS_DISABLED": "1",
+				"DISPATCH_LISTEN_HOST":   "127.0.0.1",
+				"DISPATCH_PORT":          strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
+			})
+			maps.Copy(settings, row.settings)
+			cmd := exec.Command(binary)
+			cmd.Dir = home
+			for _, name := range slices.Sorted(maps.Keys(settings)) {
+				cmd.Env = append(cmd.Env, name+"="+settings[name])
+			}
+			process := cmdtest.Start(t, "Dispatch", cmd)
+			process.WaitExit(t, "its start with "+row.name)
+			output := process.Output.String()
+			if code := cmd.ProcessState.ExitCode(); code != 1 {
+				t.Errorf("Dispatch exited %d, want 1:\n%s", code, output)
+			}
+			if !strings.Contains(output, `msg="dispatch: resolve boot config"`) || !strings.Contains(output, row.naming) {
+				t.Errorf("Dispatch did not refuse its start naming %q:\n%s", row.naming, output)
+			}
+			if strings.Contains(output, `msg="dispatch: listen`) {
+				t.Errorf("Dispatch bound or served an address after the refusal:\n%s", output)
+			}
+		})
 	}
 }

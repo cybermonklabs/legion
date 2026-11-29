@@ -49,6 +49,9 @@ variables:
     class: set
     jobs: [airlock-lean]
     why: The Lean model's binary, which airlock-lean builds and hands the corpus comparison and the fuzz.
+  BASELINE_SHA:
+    class: prerequisite
+    why: The fork point TestNoRouteOrFieldTheForkPointServedIsGone reads its committed OpenAPI document at (internal/testbaseline); the test calls testprereq.Require on it, and envoy-go-race-api's legs fetch the base and hand it the race step. The basebuild census tool reads it too.
   BROKER_TEST_DATABASE_URL:
     class: set
     jobs: [broker-multiprocess, envoy-go, envoy-go-race, envoy-go-race-api]
@@ -66,6 +69,12 @@ variables:
     class: set
     jobs: [dispatch-two-builds]
     why: The first-rollout build, the newest release before the fleet's schema numbers, that the twobuild suite's transition row runs beside this tree's, which dispatch-two-builds builds.
+  DISPATCH_INTAKE_BURST:
+    class: tool
+    why: The runner's word that BenchmarkIntakeBurstOfMergedPullRequests, a measurement of the intake no job runs, is to spend its minute.
+  DISPATCH_OUTBOX_LOAD_STEPS:
+    class: tool
+    why: The runner's word that BenchmarkTheOutboxLoadSteps, the outbox's load steps no job runs, is to spend its minutes.
   DISPATCH_PREVIOUS_BUILD:
     class: set
     jobs: [dispatch-two-builds]
@@ -108,6 +117,9 @@ variables:
   LEGION_READ_RULE_SEEDS:
     class: opt-out
     why: A person sets it to run the read rule's model on a range of seeds in place of its default rows; no job sets it, and envoy-go runs the default rows.
+  LEGION_STATE_CAPTURE:
+    class: tool
+    why: The capture of a daemon's GET /legion/v1/state BenchmarkTheLegionReadMatchesACapturedDaemonState reads, which the person running it hands it.
   LEGION_TEST_CLAUDE:
     class: set
     jobs: [claude-envoy]
@@ -122,11 +134,14 @@ variables:
     why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests.
   LEGION_TEST_PG_DSN:
     class: set
-    jobs: [daemon-go]
-    why: The Postgres server the daemon's tests make their databases on, a service of daemon-go.
+    jobs: [daemon-go, envoy-go]
+    why: The Postgres server the daemon's tests make their databases on, a service of daemon-go, and the server loadtest's loop seed tests make theirs on, the service of envoy-go's legs; the loop seed's helper calls testprereq.Require on it.
   LEGION_TEST_ZSH:
     class: prerequisite
     why: The zsh the resend row of claude-envoy's send-arguments test runs under; the row skips without one only off GitHub Actions, and claude-envoy installs zsh.
+  LOADTEST_REPLAY_BUNDLE:
+    class: tool
+    why: The production bundle the three bundle benchmarks of loadtest (BenchmarkRequestBodiesBundle, BenchmarkReplayEditsBundle, BenchmarkPlanHistoryBundle) read, which the person running them hands them.
   PLAYWRIGHT_BASE_URL:
     class: opt-out
     why: A run against a deployed https Dispatch sets it, and the plain-HTTP rows skip there; no job sets it, and dispatch-browser runs those rows.

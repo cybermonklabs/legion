@@ -286,7 +286,7 @@ itself, whose tests import its sources by relative path.
   any other program on the machine can take that port first, and the server then fails to start
   or another program answers in its place. The server binds port 0 and the caller reads the port
   from what the server reports (natsd's `-p -1 -m -1`, the listener's `PORT=0`, a broker's
-  `*_LISTEN_ADDR` of `127.0.0.1:0`, `moto_server -p 0`, `python3 -u -m http.server 0`,
+  `*_LISTEN_ADDR` of `127.0.0.1:0`, `python3 -u -m http.server 0`,
   `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in
   `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no
   TCP port, as the Dispatch e2e harness's Postgres does in both providers

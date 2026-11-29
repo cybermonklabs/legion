@@ -107,6 +107,27 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The commit the API's route and field comparison reads its fork point's OpenAPI document at
+      # (TestNoRouteOrFieldTheForkPointServedIsGone, no_reach_base_test.go, through
+      # internal/testbaseline): the base of the pull request or the merge group, which the shallow
+      # checkout lacks, so this step fetches it. A dispatched run has no base, so it compares the
+      # checked-out commit with its parent. Every leg fetches it, whichever group holds the test.
+      # The race step takes it as BASELINE_SHA from this step's output, not from $GITHUB_ENV, which
+      # check-ci-filters.sh reads as able to move what every later go command compiles; the test
+      # fails on GitHub Actions without it (testprereq.Require).
+      - name: Fetch the base the API's route and field comparison reads
+        id: base
+        env:
+          BASELINE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          base=$BASELINE_SHA
+          if [ -z "$base" ]; then
+            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+            base=$(git rev-parse HEAD^)
+          else
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       # The package's tests run 8 at once (apiTestParallelism, server_test.go), each with a
       # database and pools of its own, so this samples the service's connections every 2 s while
       # the next step runs and the step after it prints the peak against max_connections: a change
@@ -138,6 +159,8 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-api ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m
         working-directory: packages/envoy
+        env:
+          BASELINE_SHA: ${{ steps.base.outputs.sha }}
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to

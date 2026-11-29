@@ -2619,6 +2619,7 @@
   - TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount  # 11.3 s
   - TestNoProjectionRowIsWrittenWithoutTheStore  # 19.7 s
   - TestNoReadAnswersANodeTheActingPersonMayNotSee  # 3.5 s
+  - TestNoRouteOrFieldTheForkPointServedIsGone  # 0.2 s
   - TestNoSchemaRequiresOneNameTwice  # 3.4 s
   - TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot  # 0.5 s
   - TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot  # 0.4 s
@@ -2843,7 +2844,6 @@
   - TestTheLabelsRemovalNeedsTheScopeUnderALabelledParentToo  # 1.1 s
   - TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits  # 1.4 s
   - TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure  # 0.7 s
-  - TestTheLegionReadMatchesACapturedDaemonState  # 0.0 s
   - TestTheListingAnswersTheFaultLists  # 3.8 s
   - TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows  # 3.5 s
   - TestTheLiveFixturesAreWhatTheDiffWrites  # 0.0 s
