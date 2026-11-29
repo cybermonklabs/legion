@@ -1,4 +1,4 @@
-//go:build natslive && unix
+//go:build natslive
 
 // The container-backed half of the rig, built only under the natslive tag. Envoy's tests run a
 // nats-server in the test process (nats.go), which needs no container runtime; what is here runs
