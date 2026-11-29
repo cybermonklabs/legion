@@ -3,7 +3,9 @@ package answer
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,14 +15,21 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
+// unrunCredential is an api_key_command, for the tests that build an engine and run no model call.
+var unrunCredential = config.AnswerCredential{Command: "agent-secrets get anthropic"}
+
 // commandEngine is an engine built over a routes file and an environment that carries every
-// variable an answer's Oh My Pi must not get, for the tests that only read what it would start.
-func commandEngine(t *testing.T) (*Engine, string) {
+// variable an answer's Oh My Pi must not get, its provider's key given by credential, for the tests
+// that only read what it would start.
+func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, string) {
 	t.Helper()
 	dir := t.TempDir()
 	routes := filepath.Join(dir, "agents-models.yml")
@@ -31,7 +40,7 @@ func commandEngine(t *testing.T) (*Engine, string) {
 		Answers: config.Answers{
 			RoutesFile: routes,
 			Providers: map[config.AnswerProvider]config.AnswerEndpoint{
-				"anthropic": {BaseURL: "https://gateway.example/anthropic", Credential: config.AnswerCredential{File: filepath.Join(dir, "key")}},
+				"anthropic": {BaseURL: "https://gateway.example/anthropic", Credential: credential},
 			},
 			Bounds: config.AnswerBounds{Answer: time.Minute, ModelCalls: 8, OutputTokens: 4000},
 		},
@@ -52,10 +61,11 @@ func commandEngine(t *testing.T) (*Engine, string) {
 // store: `--mode rpc --resume <the full session id>`, the store, every off flag and no --model,
 // --max-cost or --max-time; OMP_SESSION_EXCLUSIVE=1, the engine's own home and agent directory, an
 // empty working directory, and an environment of the engine's listed names alone, with no
-// OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES and nothing else of the daemon's. The agent
-// directory's settings load no project's MCP servers (mcp.enableProjectConfig false).
+// OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable carrying a provider's key, and
+// nothing else of the daemon's. The agent directory's settings load no project's MCP servers
+// (mcp.enableProjectConfig false).
 func TestAnswerCommandForEachStore(t *testing.T) {
-	e, engineDir := commandEngine(t)
+	e, engineDir := commandEngine(t, unrunCredential)
 	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +101,7 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 || !strings.HasPrefix(work, filepath.Join(engineDir, "work")+"/") {
 				t.Fatalf("working directory %s: %v %v; want a new empty directory under the engine's", work, entries, err)
 			}
-			p := e.process(req, work, map[config.AnswerProvider]string{"anthropic": "the-key"})
+			p := e.process(req, work)
 			want := append([]string{"--mode", "rpc", "--resume", session}, tc.storeArgs...)
 			want = append(want, "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp")
 			if !slices.Equal(p.args, want) {
@@ -107,7 +117,7 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			}
 			wantEnv := append([]string{
 				"AWS_EC2_METADATA_DISABLED=true", "HOME=" + filepath.Join(engineDir, "home"), "HTTPS_PROXY=http://proxy.example:3128",
-				"LANG=C.UTF-8", "LEGION_ANSWER_KEY_ANTHROPIC=the-key", "OMP_SESSION_EXCLUSIVE=1", "PATH=/usr/local/bin:/usr/bin:/bin",
+				"LANG=C.UTF-8", "OMP_SESSION_EXCLUSIVE=1", "PATH=/usr/local/bin:/usr/bin:/bin",
 				"PI_CODING_AGENT_DIR=" + filepath.Join(engineDir, "home", ".omp", "agent"), "TMPDIR=/tmp/daemon",
 			}, tc.storeEnv...)
 			slices.Sort(wantEnv)
@@ -129,55 +139,188 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 }
 
 // TestAnswerWritesTheRoutes reads the routes the engine writes into its own agent directory from
-// the agents' routes file: the provider answers.providers names and no other, with answers'
-// base URL and the key's variable in place of the agents' endpoint, key and key header, each model
-// limited to the output_tokens bound, and no key in the file.
+// the agents' routes file: the provider answers.providers names and no other, with answers' base
+// URL and the provider's key command in place of the agents' endpoint, key and key header, each
+// model limited to the output_tokens bound, and no key in the file. An api_key_command is the
+// command; an api_key_file, whose path holds a space and a quote, is `cat --` and the path as one
+// shell word, which prints the file's key under /bin/sh.
 func TestAnswerWritesTheRoutes(t *testing.T) {
-	_, engineDir := commandEngine(t)
-	path := filepath.Join(engineDir, "home", ".omp", "agent", "models.yml")
-	info, err := os.Stat(path)
+	const fileKey = "file-key-7c1d"
+	keyDir := t.TempDir()
+	keyFile := filepath.Join(keyDir, "the operator's key")
+	writeFile(t, keyFile, fileKey+"\n")
+	for _, tc := range []struct {
+		name       string
+		credential config.AnswerCredential
+		apiKey     string
+	}{
+		{name: "api_key_file", credential: config.AnswerCredential{File: keyFile}, apiKey: "!cat -- '" + keyDir + `/the operator'\''s key'`},
+		{name: "api_key_command", credential: unrunCredential, apiKey: "!agent-secrets get anthropic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, engineDir := commandEngine(t, tc.credential)
+			path := filepath.Join(engineDir, "home", ".omp", "agent", "models.yml")
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("routes mode = %v; want 0600", info.Mode().Perm())
+			}
+			for _, dir := range []string{engineDir, filepath.Join(engineDir, "home"), filepath.Join(engineDir, "work")} {
+				if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+					t.Errorf("%s: %v %v; want a 0700 directory", dir, info, err)
+				}
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var routes struct {
+				Providers map[string]struct {
+					BaseURL string            `yaml:"baseUrl"`
+					APIKey  string            `yaml:"apiKey"`
+					API     string            `yaml:"api"`
+					Headers map[string]string `yaml:"headers"`
+					Models  []map[string]any  `yaml:"models"`
+				} `yaml:"providers"`
+			}
+			if err := yaml.Unmarshal(raw, &routes); err != nil {
+				t.Fatal(err)
+			}
+			if len(routes.Providers) != 1 {
+				t.Fatalf("routes name providers %v; want anthropic alone:\n%s", routes.Providers, raw)
+			}
+			route := routes.Providers["anthropic"]
+			if route.BaseURL != "https://gateway.example/anthropic" || route.APIKey != tc.apiKey || route.API != "anthropic-messages" {
+				t.Errorf("anthropic's route = %+v; want apiKey %q", route, tc.apiKey)
+			}
+			if route.Headers["X-Api-Key"] != tc.apiKey || route.Headers["X-Team"] != "legion" {
+				t.Errorf("anthropic's headers = %v; want the key header on the key command and the rest kept", route.Headers)
+			}
+			if len(route.Models) != 1 || route.Models[0]["maxTokens"] != 4000 || route.Models[0]["omitMaxOutputTokens"] != nil {
+				t.Errorf("anthropic's models = %v; want maxTokens 4000 and no omitMaxOutputTokens", route.Models)
+			}
+			if strings.Contains(string(raw), "agents-own-key") || strings.Contains(string(raw), "elsewhere") || strings.Contains(string(raw), fileKey) {
+				t.Errorf("the routes keep a key or a provider answers does not name:\n%s", raw)
+			}
+			if tc.credential.File == "" {
+				return
+			}
+			run := exec.Command("/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
+			run.Env = []string{"PATH=/usr/bin:/bin"}
+			if out, err := run.Output(); err != nil || string(out) != fileKey+"\n" {
+				t.Errorf("the key command under /bin/sh printed %q (%v); want the file's key", out, err)
+			}
+		})
+	}
+}
+
+// replyPlum is a stand-in turn that replies the answer every key test expects.
+var replyPlum = toolUse{id: "call_r", name: "reply", input: `{"kind":"answered","text":"The code word is plum.","needs":""}`}
+
+// TestAnswerReadsTheKeyAgainAfterA401 answers at a stand-in that refuses key A with a 401 and takes
+// key B, with the provider's key from an api_key_command that prints A on its first run and B on
+// every later one: Oh My Pi runs the route's key command when the model call needs the key and
+// again after the 401 (keyCommand), so the answer is the stand-in's reply, its accepted request
+// carries B in its Authorization and in the key header, and the command ran twice. The command runs
+// in the environment of the answer's Oh My Pi: of the daemon's variables PATH and the proxy
+// variables reach it and nothing else does, HOME is the engine's, and no variable carries a key.
+func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
+	const keyA, keyB = "engine-key-a-51e0", "engine-key-b-93c7"
+	dir := t.TempDir()
+	runs, environ, command := filepath.Join(dir, "runs"), filepath.Join(dir, "environ"), filepath.Join(dir, "print-key")
+	script := "#!/bin/sh\n" +
+		"env > " + shellprefix.Literal(environ) + "\n" +
+		"if [ -e " + shellprefix.Literal(runs) + " ]; then key=" + keyB + "; else key=" + keyA + "; fi\n" +
+		"echo run >> " + shellprefix.Literal(runs) + "\n" +
+		"echo \"$key\"\n"
+	if err := testexec.WriteFile(command, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: command}))
+	daemon := []string{"PATH=/usr/bin:/bin", "no_proxy=127.0.0.1", "HOME=/home/legion", "OMP_PROFILE=legion", "LEGION_DAEMON_SECRET=hush"}
+	var err error
+	if r.engine, err = New(Config{OMP: r.engine.omp, Dir: filepath.Join(r.dir, "engine"), Answers: r.answers, Environ: daemon, Start: procgroup.NoReaper}); err != nil {
+		t.Fatal(err)
+	}
+	r.stand.accept(keyB)
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, replyPlum)})
+	reply := r.answer(r.request())
+	if reply.Fault != "" || reply.Text != "The code word is plum." {
+		t.Errorf("reply = %+v; want the stand-in's reply once the key command printed B", reply)
+	}
+	var sent []string
+	for _, request := range r.stand.requests()[before:] {
+		sent = append(sent, request.header.Get("Authorization")+" / X-Api-Key "+request.header.Get("X-Api-Key"))
+	}
+	if want := []string{"Bearer " + keyA + " / X-Api-Key " + keyA, "Bearer " + keyB + " / X-Api-Key " + keyB}; !slices.Equal(sent, want) {
+		t.Errorf("the model requests carried %q; want A, refused, then B", sent)
+	}
+	if raw, err := os.ReadFile(runs); err != nil || strings.Count(string(raw), "run\n") != 2 {
+		t.Errorf("the key command ran %q (%v); want twice", raw, err)
+	}
+	raw, err := os.ReadFile(environ)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("routes mode = %v; want 0600", info.Mode().Perm())
-	}
-	for _, dir := range []string{engineDir, filepath.Join(engineDir, "home"), filepath.Join(engineDir, "work")} {
-		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-			t.Errorf("%s: %v %v; want a 0700 directory", dir, info, err)
+	got := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		name, value, _ := strings.Cut(line, "=")
+		got[name] = value
+		if strings.Contains(value, keyA) || strings.Contains(value, keyB) {
+			t.Errorf("the key command's environment carries a key in %s", name)
 		}
 	}
-	raw, err := os.ReadFile(path)
+	if got["PATH"] != "/usr/bin:/bin" || got["no_proxy"] != "127.0.0.1" || got["HOME"] != filepath.Join(r.dir, "engine", "home") {
+		t.Errorf("the key command's PATH, no_proxy and HOME = %q, %q, %q; want the daemon's, the daemon's and the engine's home", got["PATH"], got["no_proxy"], got["HOME"])
+	}
+	for _, name := range []string{"OMP_PROFILE", "LEGION_DAEMON_SECRET"} {
+		if value, ok := got[name]; ok {
+			t.Errorf("the key command's environment carries the daemon's %s=%s", name, value)
+		}
+	}
+}
+
+// TestAnswerReadsAKeyFileThroughItsCommand answers at a stand-in that takes only the key of an
+// api_key_file whose path holds a space and a quote: the route's key command prints the file
+// (keyCommand), so the model request carries the file's key in its Authorization and in the key
+// header, and no file of the engine's holds the key.
+func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
+	const fileKey = "file-key-7c1d"
+	keyFile := filepath.Join(t.TempDir(), "the operator's keys", "anthropic key")
+	writeFile(t, keyFile, fileKey+"\n")
+	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{File: keyFile}))
+	r.stand.accept(fileKey)
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, replyPlum)})
+	reply := r.answer(r.request())
+	if reply.Fault != "" || reply.Text != "The code word is plum." {
+		t.Errorf("reply = %+v; want the stand-in's reply on the file's key", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 1 || requests[0].header.Get("Authorization") != "Bearer "+fileKey || requests[0].header.Get("X-Api-Key") != fileKey {
+		for _, request := range requests {
+			t.Logf("a model request carried Authorization %q, X-Api-Key %q", request.header.Get("Authorization"), request.header.Get("X-Api-Key"))
+		}
+		t.Errorf("the stand-in got %d model requests; want one carrying the file's key", len(requests))
+	}
+	err := filepath.WalkDir(filepath.Join(r.dir, "engine"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(raw), fileKey) {
+			t.Errorf("the engine's file %s holds the key", path)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	var routes struct {
-		Providers map[string]struct {
-			BaseURL string            `yaml:"baseUrl"`
-			APIKey  string            `yaml:"apiKey"`
-			API     string            `yaml:"api"`
-			Headers map[string]string `yaml:"headers"`
-			Models  []map[string]any  `yaml:"models"`
-		} `yaml:"providers"`
-	}
-	if err := yaml.Unmarshal(raw, &routes); err != nil {
-		t.Fatal(err)
-	}
-	if len(routes.Providers) != 1 {
-		t.Fatalf("routes name providers %v; want anthropic alone:\n%s", routes.Providers, raw)
-	}
-	route := routes.Providers["anthropic"]
-	if route.BaseURL != "https://gateway.example/anthropic" || route.APIKey != "LEGION_ANSWER_KEY_ANTHROPIC" || route.API != "anthropic-messages" {
-		t.Errorf("anthropic's route = %+v", route)
-	}
-	if route.Headers["X-Api-Key"] != "LEGION_ANSWER_KEY_ANTHROPIC" || route.Headers["X-Team"] != "legion" {
-		t.Errorf("anthropic's headers = %v; want the key header on the engine's variable and the rest kept", route.Headers)
-	}
-	if len(route.Models) != 1 || route.Models[0]["maxTokens"] != 4000 || route.Models[0]["omitMaxOutputTokens"] != nil {
-		t.Errorf("anthropic's models = %v; want maxTokens 4000 and no omitMaxOutputTokens", route.Models)
-	}
-	if strings.Contains(string(raw), "agents-own-key") || strings.Contains(string(raw), "elsewhere") {
-		t.Errorf("the routes keep the agents' key or a provider answers does not name:\n%s", raw)
 	}
 }
 

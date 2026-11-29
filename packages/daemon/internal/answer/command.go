@@ -2,7 +2,7 @@ package answer
 
 import (
 	"bytes"
-	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // process is one answer's Oh My Pi as the engine starts it: its arguments (after the launch
@@ -34,10 +35,10 @@ var offFlags = []string{"--no-tools", "--no-skills", "--no-rules", "--no-context
 // daemon itself does.
 var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"}
 
-// process is the Oh My Pi that answers req, in work, with keys, each provider's key read for this
-// answer. Its arguments are `--mode rpc --resume <the session's full id>`, the store's
-// `--session-dir <dir>` for a files store, and offFlags; never --model, --max-cost or --max-time,
-// so the session's own model and thinking level answer and the engine keeps the bounds itself.
+// process is the Oh My Pi that answers req, in work. Its arguments are `--mode rpc --resume <the
+// session's full id>`, the store's `--session-dir <dir>` for a files store, and offFlags; never
+// --model, --max-cost or --max-time, so the session's own model and thinking level answer and the
+// engine keeps the bounds itself.
 //
 // Its environment is built from nothing but these names:
 //
@@ -50,13 +51,16 @@ var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO
 //   - for a database store, OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the store's
 //     DSN file (ompsessions' variables, session-storage-config.ts at the pin), and
 //     OMP_SESSION_SQL_CREATE_TABLE=0, since the agent's session is a row of tables that exist;
-//   - AWS_EC2_METADATA_DISABLED=true, so no start probes a cloud metadata endpoint for credentials;
-//   - one variable per provider whose key was read (keyVariables), which the routes name as that
-//     provider's apiKey: Oh My Pi reads it again at every request, and the key is in no file.
+//   - AWS_EC2_METADATA_DISABLED=true, so no start probes a cloud metadata endpoint for credentials.
 //
 // So it carries no OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, nothing of the agents'
-// configuration, and no other variable of the daemon's.
-func (e *Engine) process(req Request, work string, keys map[config.AnswerProvider]string) process {
+// configuration, no provider's key, and no other variable of the daemon's. Each provider's key
+// command (keyCommand) runs in this environment too: Oh My Pi runs it as a child of its own under
+// /bin/sh -c and gives it no environment, so it inherits the process's, with the few PI_ variables
+// Oh My Pi sets for itself (runShellCommand, config/resolve-config-value.ts at the pin). Of the
+// daemon's variables a key command gets passed alone: PATH to find its program, and the proxy
+// variables to reach a secrets endpoint as the daemon does.
+func (e *Engine) process(req Request, work string) process {
 	args := []string{"--mode", "rpc", "--resume", req.Agent.Session}
 	if req.Store.SessionDir != "" {
 		args = append(args, "--session-dir", req.Store.SessionDir)
@@ -80,9 +84,6 @@ func (e *Engine) process(req Request, work string, keys map[config.AnswerProvide
 			ompsessions.DSNFileVariable+"="+req.Store.DSNFile,
 			"OMP_SESSION_SQL_CREATE_TABLE=0",
 		)
-	}
-	for provider, key := range keys {
-		env = append(env, e.keyVariables[provider]+"="+key)
 	}
 	slices.Sort(env)
 	return process{args: args, env: env, dir: work}
@@ -112,49 +113,6 @@ func lookup(environ []string, name string) (string, bool) {
 	return value, found
 }
 
-// readKeys reads each provider's key for one answer (config.AnswerCredential.Read, the file read
-// again or the command run again), answering the keys read and why each other one was not. A key
-// that cannot be read stops only an answer on that provider's model (run.checkModel).
-func (e *Engine) readKeys(ctx context.Context) (map[config.AnswerProvider]string, map[config.AnswerProvider]error) {
-	keys := map[config.AnswerProvider]string{}
-	failed := map[config.AnswerProvider]error{}
-	for provider, endpoint := range e.answers.Providers {
-		key, err := endpoint.Credential.Read(ctx)
-		if err != nil {
-			failed[provider] = err
-			continue
-		}
-		keys[provider] = key
-	}
-	return keys, failed
-}
-
-// keyVariables names the variable each provider's key is handed to Oh My Pi in:
-// LEGION_ANSWER_KEY_ and the provider's name upper-cased, each character that is no ASCII letter
-// or digit an underscore. Two providers whose names give the same variable are refused.
-func keyVariables(providers map[config.AnswerProvider]config.AnswerEndpoint) (map[config.AnswerProvider]string, error) {
-	variables := map[config.AnswerProvider]string{}
-	taken := map[string]config.AnswerProvider{}
-	for provider := range providers {
-		variable := "LEGION_ANSWER_KEY_" + strings.Map(func(r rune) rune {
-			switch {
-			case r >= 'a' && r <= 'z':
-				return r - 'a' + 'A'
-			case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-				return r
-			default:
-				return '_'
-			}
-		}, string(provider))
-		if other, ok := taken[variable]; ok {
-			return nil, fmt.Errorf("answer: answers.providers %q and %q would hand their keys in one variable, %s", other, provider, variable)
-		}
-		taken[variable] = provider
-		variables[provider] = variable
-	}
-	return variables, nil
-}
-
 // routesHeader opens the routes the engine writes.
 const routesHeader = "# The Legion daemon's answer engine writes this file from answers.routes_file before every\n" +
 	"# answer; a change made here is lost.\n"
@@ -162,11 +120,13 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // routes are the model routes an answer's Oh My Pi reads (its agent directory's models.yml): the
 // providers of answers.routes_file that answers.providers names, and no other, each as that file
 // gives it but for its endpoint and its key, which are answers.providers': baseUrl is the
-// provider's base_url, apiKey the variable its key is handed in (keyVariables), and so is every
-// header, the provider's or a model's, that carried the file's own apiKey; and each model the
-// provider lists or overrides has its output limit (maxTokens) set to the output_tokens bound, with
-// any omitMaxOutputTokens dropped so every request carries the limit. A provider answers.providers
-// names that the file does not is refused.
+// provider's base_url, apiKey its key command (keyCommand), and so is every header, the
+// provider's or a model's, that carried the file's own apiKey (Oh My Pi resolves a header's value
+// as it resolves apiKey, resolveConfigValue in config/resolve-config-value.ts at the pin, and
+// runs one command once for both); and each model the provider lists or overrides has its output
+// limit (maxTokens) set to the output_tokens bound, with any omitMaxOutputTokens dropped so every
+// request carries the limit. A provider answers.providers names that the file does not, or that
+// names no key, is refused.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {
@@ -184,13 +144,16 @@ func (e *Engine) routes() ([]byte, error) {
 		if !ok || route == nil {
 			return nil, fmt.Errorf("answer: answers.providers names %s, which answers.routes_file %s does not", provider, e.answers.RoutesFile)
 		}
-		variable := e.keyVariables[provider]
+		command, err := keyCommand(endpoint.Credential)
+		if err != nil {
+			return nil, fmt.Errorf("answer: answers.providers %s: %w", provider, err)
+		}
 		original, _ := route["apiKey"].(string)
 		route["baseUrl"] = endpoint.BaseURL
-		route["apiKey"] = variable
-		rekey(route["headers"], original, variable)
+		route["apiKey"] = command
+		rekey(route["headers"], original, command)
 		for _, model := range listOf(route["models"]) {
-			e.bound(model, original, variable)
+			e.bound(model, original, command)
 		}
 		if overrides, ok := route["modelOverrides"].(map[string]any); ok {
 			for id, override := range overrides {
@@ -199,7 +162,7 @@ func (e *Engine) routes() ([]byte, error) {
 					overrides[id] = override
 				}
 				if model, ok := override.(map[string]any); ok {
-					e.bound(model, original, variable)
+					e.bound(model, original, command)
 				}
 			}
 		}
@@ -212,28 +175,56 @@ func (e *Engine) routes() ([]byte, error) {
 	return append([]byte(routesHeader), encoded...), nil
 }
 
+// keyCommand is a provider's apiKey in the routes: a command-backed value, `!` and the command
+// that prints credential's key. For api_key_command it is that command; for api_key_file it is
+// `cat --` and the file's path as one shell word (shellprefix.Literal), so the key is read from
+// the operator's file and is in no file of the engine's.
+//
+// Oh My Pi runs the command when a model call first needs the key, keeps what it printed, trimmed,
+// for the rest of its process, and runs it again when the provider refuses a call with a 401
+// (createApiKeyResolver in config/api-key-resolver.ts at the pin asks for a forced refresh, which
+// drops every command value of the provider, getApiKeyWithCredentialForProvider in
+// config/model-registry.ts), so a rotated key or a short-lived token a command mints is the one the
+// call carries again. It runs it under /bin/sh -c, within 10 seconds, in its project directory: the
+// session's recorded working directory where it can enter it, else the answer's own (workDir), so
+// a relative path in an api_key_command is read there. A command that fails, prints nothing or runs
+// out of time fails the model call (the pin's ApiKeyCommandError); Oh My Pi tries the call three
+// times more, 30 seconds apart, each try a model call the engine counts, and then ends the prompt
+// with that error, so the answer ends as ProviderError (run.result) unless the answer_seconds or
+// model_calls bound ends it first.
+func keyCommand(credential config.AnswerCredential) (string, error) {
+	switch {
+	case credential.Command != "":
+		return "!" + credential.Command, nil
+	case credential.File != "":
+		return "!cat -- " + shellprefix.Literal(credential.File), nil
+	default:
+		return "", errors.New("names neither api_key_file nor api_key_command")
+	}
+}
+
 // bound sets model's output limit to the output_tokens bound and hands its key headers the
-// engine's variable (routes).
-func (e *Engine) bound(model any, original, variable string) {
+// provider's key command (routes).
+func (e *Engine) bound(model any, original, command string) {
 	fields, ok := model.(map[string]any)
 	if !ok {
 		return
 	}
 	fields["maxTokens"] = e.answers.Bounds.OutputTokens
 	delete(fields, "omitMaxOutputTokens")
-	rekey(fields["headers"], original, variable)
+	rekey(fields["headers"], original, command)
 }
 
-// rekey hands variable to each header of headers whose value is original, the routes file's own
+// rekey hands command to each header of headers whose value is original, the routes file's own
 // apiKey for the provider.
-func rekey(headers any, original, variable string) {
+func rekey(headers any, original, command string) {
 	fields, ok := headers.(map[string]any)
 	if !ok || original == "" {
 		return
 	}
 	for name, value := range fields {
 		if value == original {
-			fields[name] = variable
+			fields[name] = command
 		}
 	}
 }

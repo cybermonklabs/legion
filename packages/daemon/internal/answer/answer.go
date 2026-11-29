@@ -91,8 +91,8 @@ const (
 	Malformed Fault = "malformed"
 	// NoReply is a run that ended with no reply call at all.
 	NoReply Fault = "no_reply"
-	// ProviderError is a run that ended on a model call that failed (prompt_result's error), or an
-	// answer whose provider's key could not be read.
+	// ProviderError is a run that ended on a model call that failed (prompt_result's error), such
+	// as one whose provider's key command printed no key (keyCommand).
 	ProviderError Fault = "provider_error"
 	// CyberPolicy is OpenAI's cyber-policy refusal of the conversation's content, or a request Oh My
 	// Pi held after one (prompt_result's error code cyber_policy): the same content sent again is
@@ -301,8 +301,6 @@ type Engine struct {
 	environ []string
 	start   procgroup.Starter
 	log     *slog.Logger
-	// keyVariables are the variables each provider's key is handed to Oh My Pi in, by provider.
-	keyVariables map[config.AnswerProvider]string
 
 	// configMu holds one write of the configuration directory at a time.
 	configMu sync.Mutex
@@ -347,10 +345,6 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if e.environ == nil {
 		e.environ = os.Environ()
-	}
-	var err error
-	if e.keyVariables, err = keyVariables(cfg.Answers.Providers); err != nil {
-		return nil, err
 	}
 	for _, dir := range []string{cfg.Dir, e.home, e.agentDir(), e.work} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

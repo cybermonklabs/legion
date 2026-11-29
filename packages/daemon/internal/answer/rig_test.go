@@ -222,7 +222,9 @@ type captured struct {
 
 // standIn is a model endpoint of one API that records every model request it gets and answers each
 // with the next step of its script, and a text turn once the script is spent. A token-count request
-// and a model listing are answered and not recorded: neither is a model call.
+// and a model listing are answered and not recorded: neither is a model call. Once a test gives it
+// a key (accept), it answers a model request that does not carry that key 401, as a provider
+// refuses a key, and takes no step of the script for it.
 type standIn struct {
 	t      *testing.T
 	api    apiCase
@@ -230,6 +232,7 @@ type standIn struct {
 	mu     sync.Mutex
 	script []step
 	got    []*captured
+	key    string
 }
 
 func newStandIn(t *testing.T, api apiCase) *standIn {
@@ -245,6 +248,14 @@ func (s *standIn) then(steps ...step) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.script = append(s.script, steps...)
+}
+
+// accept makes key the one key the stand-in takes: a model request whose Authorization is not
+// `Bearer <key>` is answered 401.
+func (s *standIn) accept(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.key = key
 }
 
 // baseURL is the base URL the routes give the stand-in's provider.
@@ -265,6 +276,13 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	request := &captured{path: r.URL.Path, header: r.Header.Clone(), body: body, at: time.Now()}
 	s.mu.Lock()
 	s.got = append(s.got, request)
+	if s.key != "" && r.Header.Get("Authorization") != "Bearer "+s.key {
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`)
+		return
+	}
 	next := step{body: s.api.text("Nothing more.", standInUsage)}
 	if len(s.script) > 0 {
 		next, s.script = s.script[0], s.script[1:]
@@ -378,8 +396,8 @@ func agentRoutes(api apiCase, baseURL string) string {
 		"      - id: other-model\n"
 }
 
-// agentKey is the key every rig's engine reads for its provider, from a file
-// (config.AnswerCredential.File).
+// agentKey is the key every rig's engine gives its provider, in a file (config.AnswerCredential.File)
+// that Oh My Pi reads through the route's key command (keyCommand).
 const agentKey = "engine-key-0f3a"
 
 // rig is one test's stand-in, the agent's session it made on a files store, and the engine.
@@ -401,6 +419,16 @@ type rigOption func(*config.Answers)
 
 func withBounds(change func(*config.AnswerBounds)) rigOption {
 	return func(a *config.Answers) { change(&a.Bounds) }
+}
+
+// withCredential gives the rig's provider credential in place of the key file newRig writes.
+func withCredential(credential config.AnswerCredential) rigOption {
+	return func(a *config.Answers) {
+		for provider, endpoint := range a.Providers {
+			endpoint.Credential = credential
+			a.Providers[provider] = endpoint
+		}
+	}
 }
 
 // newRig makes the stand-in, the agent's session (agentSession) and the engine.
@@ -541,7 +569,7 @@ func (r *rig) answer(req Request) Reply {
 func (r *rig) readSession() []omprpc.Message {
 	t := r.t
 	t.Helper()
-	p := r.engine.process(r.request(), t.TempDir(), nil)
+	p := r.engine.process(r.request(), t.TempDir())
 	path, args := r.engine.launch(p)
 	client, err := omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: procgroup.NoReaper})
 	if err != nil {

@@ -384,7 +384,7 @@ func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
 // TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain refuses a request that carries an
 // earlier run's tool calls and is not answered again: no run is made of it.
 func TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain(t *testing.T) {
-	e, _ := commandEngine(t)
+	e, _ := commandEngine(t, unrunCredential)
 	_, err := e.Answer(context.Background(), Request{
 		Agent: Agent{Role: claim.RoleImplementer, Session: "01a22637-d184-752b-8683-7fca0ee608ad",
 			GHUsage: ghtool.Usage{Repository: ghrepo.MustParse("acme/widgets")}},

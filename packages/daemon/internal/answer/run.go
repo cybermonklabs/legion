@@ -145,13 +145,12 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	if err := r.e.writeConfiguration(); err != nil {
 		r.log.Warn("answers: the configuration directory could not be written again; what was last written stands", "err", err)
 	}
-	keys, unread := r.e.readKeys(ctx)
 	work, err := r.e.workDir()
 	if err != nil {
 		return faulted(OmpFailed, "make the answer's working directory: %v", err)
 	}
 	defer os.RemoveAll(work)
-	p := r.e.process(r.req, work, keys)
+	p := r.e.process(r.req, work)
 	path, args := r.e.launch(p)
 	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.e.start, Log: r.log})
 	if err != nil {
@@ -182,7 +181,7 @@ func (r *run) converse(ctx, parent context.Context) ending {
 		}
 		r.seq = max(r.seq, before.seq)
 	}
-	if end := r.checkModel(state, unread); end.fault != "" {
+	if end := r.checkModel(state); end.fault != "" {
 		return end
 	}
 	var prompt string
@@ -274,18 +273,16 @@ func (r *run) checkTools(state omprpc.State) ending {
 }
 
 // checkModel reads the session's model before the prompt: it must be on a provider
-// answers.providers names, whose key this answer read, with the output_tokens bound as its output
-// limit (NoProvider, ProviderError), and answers.prices must price it (NoPrice).
-func (r *run) checkModel(state omprpc.State, unread map[config.AnswerProvider]error) ending {
+// answers.providers names, with the output_tokens bound as its output limit (NoProvider), and
+// answers.prices must price it (NoPrice). The provider's key is Oh My Pi's to read at the model
+// call (keyCommand): one that cannot be read fails that call (ProviderError, result).
+func (r *run) checkModel(state omprpc.State) ending {
 	if state.Model == nil {
 		return faulted(NoProvider, "Oh My Pi resumed session %s on no model", r.req.Agent.Session)
 	}
 	provider := config.AnswerProvider(state.Model.Provider)
 	if _, ok := r.e.answers.Providers[provider]; !ok {
 		return faulted(NoProvider, "the session's model %s is on a provider answers.providers does not name", r.model)
-	}
-	if err := unread[provider]; err != nil {
-		return faulted(ProviderError, "the key of %s could not be read: %v", provider, err)
 	}
 	if bound := r.e.answers.Bounds.OutputTokens; state.Model.MaxTokens != bound {
 		return faulted(NoProvider, "the routes give the session's model %s an output limit of %d, not the output_tokens bound %d", r.model, state.Model.MaxTokens, bound)
