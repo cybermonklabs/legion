@@ -86,8 +86,8 @@ function commentRow(view: RenderResult): Promise<HTMLElement> {
 }
 
 // A link whose words hold a mark is one link, one stop of `f` and one link read aloud (decision
-// 407). The display schema ranked `link` innermost, so the painter drew such a link as three
-// anchors, which the row joined into one; it now ranks `link` first and draws the one anchor.
+// 407): Proof's schema ranks `link` first, so the painter draws one anchor holding the mark rather
+// than an anchor for each run of the words.
 test("a row's marked link is one stop of the f key", async () => {
   const user = userEvent.setup();
   const view = drawComment(MARKED_LINK);
@@ -113,9 +113,9 @@ test("a row's marked link is one stop of the f key", async () => {
   }
 });
 
-// Each anchor of a Dispatch reference is a portal's host (`collectReferenceAnchors`). When the
-// painter drew such a link as three anchors, a join took the second and the third off the page
-// with their portals, and "spec rule" with them; the one anchor now holds every word.
+// Each anchor of a Dispatch reference is a portal's host (`collectReferenceAnchors`). The painter
+// draws a marked link as one anchor holding every word, and `joinSplitLinks` skips a reference's
+// anchor, so no portal, and none of the words, is taken off the page.
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [

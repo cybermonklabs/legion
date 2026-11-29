@@ -163,6 +163,18 @@ export function RefLink({
         : label.text === undefined
           ? undefined
           : drawnName(route, label.text, label.deleted);
+  // Words kept where the paint drew them are not drawn again (`wordsKept`).
+  let words: ReactNode = null;
+  if (!wordsKept) {
+    words =
+      named === undefined ? (
+        markedWords(text, marked)
+      ) : marked.length > 0 ? (
+        <SearchMark>{named}</SearchMark>
+      ) : (
+        named
+      );
+  }
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (
@@ -176,13 +188,7 @@ export function RefLink({
           />{" "}
         </>
       )}
-      {wordsKept ? null : named === undefined ? (
-        markedWords(text, marked)
-      ) : marked.length > 0 ? (
-        <SearchMark>{named}</SearchMark>
-      ) : (
-        named
-      )}
+      {words}
     </>
   );
 }

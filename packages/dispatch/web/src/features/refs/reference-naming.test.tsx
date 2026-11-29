@@ -1172,7 +1172,7 @@ test("a link whose words hold a mark is one link with its words and marks", asyn
       throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
     })
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = clientWithIssue();
   client.setQueryData(["issue-summary", "CORE-1"], documented);
   const marked = [
     { marks: ["STRONG:spec"], plain: ["the ", " rule"], written: "[the **spec** rule]" },

@@ -95,8 +95,8 @@ function linkOf(node: Node | null): HTMLAnchorElement | null {
  * ranks `link` first, so the painter draws a link whose words hold a mark as one anchor, each mark
  * inside it - `[the **HTTP** rule](https://example.com/x)` as `<a>the <strong>HTTP</strong>
  * rule</a>` - and the join finds nothing to join for it. It stays as a guard for any anchors drawn
- * side by side with the same attributes, such as the pieces of one link two slices of a long text
- * drew. Anchors with the same attributes that stand side by side, with nothing between them but
+ * side by side with the same attributes, which the painter no longer draws for a marked link.
+ * Anchors with the same attributes that stand side by side, with nothing between them but
  * the mark elements around each, are one link: the first anchor takes the words of every other,
  * each marked run keeping its mark inside it, and the others go. Two links to one address with
  * any words between them stay two, and so do two whose attributes differ (`sameAttributes`). A
