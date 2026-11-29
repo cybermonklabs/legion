@@ -502,7 +502,7 @@ func digestStepRelations(t *testing.T, rig *digestRig) {
 
 	// The retarget: c2's serves leaves r1 for r2, and no word, value, node or place moves.
 	approveStanding(t, rig, rig.issue.Key, model.GatedStepCriteria, verification.id, "the retarget")
-	walked := rig.walk(t, rig.issue.Key)
+	walked, snapBefore := rig.walk(t, rig.issue.Key), snapshotQueryRecords(t, rig.database, before, spec)
 	rig.stateDrained(t, rig.issue.Key, blockTuple(c2, "serves", refs.BlockNodeKind, r2, true), blockTuple(c2, "serves", refs.BlockNodeKind, r1, false))
 	requireWalkKept(t, "the retarget of c2's serves", walked, rig.walk(t, rig.issue.Key), nil)
 	retargeted := rig.record(t, rig.issue.Key, graphstore.QueryVerification)
@@ -512,9 +512,11 @@ func digestStepRelations(t *testing.T, rig *digestRig) {
 	if !slices.Equal(walkAddresses(retargeted.Nodes), walkAddresses(before.Nodes)) {
 		t.Errorf("the retarget moves the verification query's nodes from %v to %v, want them where they stood", walkAddresses(before.Nodes), walkAddresses(retargeted.Nodes))
 	}
-	if after := rig.record(t, rig.issue.Key, graphstore.QuerySpec); after.Digest != spec.Digest {
-		t.Errorf("the retarget of c2 moves the spec digest from %s to %s", spec.Digest, after.Digest)
+	specAfter := rig.record(t, rig.issue.Key, graphstore.QuerySpec)
+	if specAfter.Digest != spec.Digest {
+		t.Errorf("the retarget of c2 moves the spec digest from %s to %s", spec.Digest, specAfter.Digest)
 	}
+	requireRetargetUnchanged(t, "the retarget of c2's serves", snapBefore, snapshotQueryRecords(t, rig.database, retargeted, specAfter), blockAddress(c2), "serves")
 	requireStale(t, rig, rig.issue.Key, model.GatedStepCriteria, model.AskApprovalDocument{ArtifactID: verification.id}, "the retarget of c2's serves")
 	requireGate(t, rig, rig.issue.Key, model.GatedStepSpec, model.AskApprovalDocument{ArtifactID: rig.spec.id}, true, "the retarget of c2's serves, which moves no node of the spec query")
 
