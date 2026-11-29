@@ -212,7 +212,10 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 			// The listener answers every call at once - a send the test stalls is released by the
 			// test - and no send of these rows meets a take-over's answer, so nothing a row waits for
 			// runs on the server's clock (Deps.Clock): it is held still, which ends no listener call
-			// and no lookup by a timer. The outbox and the sender's parks run on their own clocks.
+			// and no lookup by a timer. The outbox runs on its own clock, the wall clock. The
+			// sender's parks run on the sender's own clock (mentionSender.clock): the wall clock
+			// too, but in the row of the API's own send behind a backed-off event 1, which gives
+			// the sender a fake it moves (senderClock).
 			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.URL, clock: clock, outboxPublishes: true,
 			})
@@ -265,6 +268,24 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 				_, release = state.stall("s1")
 				t.Cleanup(release)
 			}
+			// senderClock is the clock of the sender's parks in the row of the API's own send
+			// behind a backed-off event 1. That send parks on a held lane while event 1 is owed,
+			// and each park's timer (mentionOrderRetry: 50 ms, doubling to 2 s) runs on the
+			// sender's clock, so on the wall clock the send would wait out the park still pending
+			// once event 1 is published. On this fake no park ends until the test moves it, which
+			// it does once event 1 is published (below), so no park is waited out on the wall
+			// clock. What the sender stamps on it - when a send began to wait (heldSince) - stays
+			// in the sender, judged on the same fake and written to no row, so the fake's fixed
+			// moment is safe. The other rows keep the wall clock: no test moves a fake there, so
+			// a park in them would never end. It is set under the sender's lock before the
+			// mention's send is queued.
+			var senderClock *clocktest.Fake
+			if tc.backsOff && !tc.fallback {
+				senderClock = fakeMentionClock()
+				served.mentions.mu.Lock()
+				served.mentions.clock = senderClock
+				served.mentions.mu.Unlock()
+			}
 			const body = "the comment that mentions s1"
 			mention := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
@@ -279,6 +300,31 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					return claimedPending(t, database, mention.ID, "session:s1")
 				})
 				ageAttempts(t, database, mention.ID)
+				// The outbox holds the copy as a row only on a scan that reads the comment's event
+				// after its attempt is aged. The scan the comment's insert woke may have read it
+				// before: it found the send live and held the event back behind event 1 (holdBack
+				// in internal/dispatch/outbox), due at the end of event 1's first back-off
+				// (retry.Delay, 1 s), so the next scan to read it would come only then, on the
+				// outbox's own timer. Once that first scan has recorded its hold (the event's
+				// next_attempt_at set), no scan reads the event before it is due and none writes
+				// that hold again: it ends now and the outbox is woken, so a scan reads the aged
+				// attempt and holds the copy as a row at once. Where the first scan read the aged
+				// attempt, it holds the row already and this changes nothing.
+				testwait.Until(t, "the outbox's first scan of the comment's event to hold it back", func() (string, bool) {
+					var held bool
+					if err := database.Pool.QueryRow(context.Background(), `
+						select next_attempt_at is not null from events where id = $1
+					`, comment).Scan(&held); err != nil {
+						t.Fatalf("read the comment's event: %v", err)
+					}
+					return fmt.Sprintf("held back: %t", held), held
+				})
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set next_attempt_at = now() where id = $1 and published_at is null
+				`, comment); err != nil {
+					t.Fatalf("end the hold of the comment's event: %v", err)
+				}
+				wakeOutbox()
 				awaitHeldCopy(t, database, mention.ID, contracts.LegacyAgentSubject("s1"))
 				// The send fails while event 1 still backs off: here its attempt is written failed,
 				// as a send that found s1 no longer live records it with no try, and a send that
@@ -334,6 +380,45 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					}
 				}
 				wakeOutbox()
+				if !tc.fallback {
+					// The mention's send is still parked behind event 1, its park's timer pending on
+					// senderClock. Once event 1 is published the fake moves to that timer's
+					// deadline: the lane tries again at once, finds event 1 published and sends. A
+					// move before then would find event 1 still owed and park the send again, on a
+					// timer nobody moves.
+					waitUntil(t, "event 1 published", func() bool {
+						_, published := eventAttempts(t, database, first)
+						return published
+					})
+					senderClock.Set(senderClock.AwaitArmed(t, "the timer of the park of the mention's send behind event 1", 1)[0])
+					// The comment's own event and the receipt the mention's send writes as it settles
+					// its attempt (comment.delivery) still wait on the outbox. The scan that read the
+					// comment's event while event 1 backed off held it back behind event 1 (holdBack
+					// in internal/dispatch/outbox), due when event 1 then was, at the end of event 1's
+					// first back-off (retry.Delay, 1 s), which the update above did not move; the scan
+					// the receipt's insert wakes holds the receipt back behind it until then too. The
+					// receipt is written with the attempt's settle, so once that scan has held it back
+					// (its next_attempt_at set) no scan holds the comment's event back behind a
+					// mention still in flight, for the outbox's pending delay, and none writes its
+					// wait over the end below: both waits end and the outbox is woken once more, so the
+					// scan publishes both now, as the fallback row does the comment's event.
+					testwait.Until(t, "the mention's receipt held back behind the comment's event", func() (string, bool) {
+						var held bool
+						if err := database.Pool.QueryRow(context.Background(), `
+							select coalesce(bool_or(published_at is not null or next_attempt_at is not null), false)
+							from events where issue_key = $1 and type = 'comment.delivery'
+						`, issue.Key).Scan(&held); err != nil {
+							t.Fatalf("read the mention's receipt: %v", err)
+						}
+						return fmt.Sprintf("held back or published: %t", held), held
+					})
+					if _, err := database.Pool.Exec(context.Background(), `
+						update events set next_attempt_at = now() where issue_key = $1 and published_at is null
+					`, issue.Key); err != nil {
+						t.Fatalf("end the waits of the comment's event and the mention's receipt: %v", err)
+					}
+					wakeOutbox()
+				}
 			}
 			if tc.fallback {
 				// The woken scan held the comment's own event back again, for the outbox's pending
