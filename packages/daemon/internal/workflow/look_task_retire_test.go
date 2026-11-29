@@ -314,6 +314,69 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 	}
 }
 
+// A next change of an issue that waits in verifying ends the task of its check's open look in the
+// transaction of the change's start, as every other end of a look's task does
+// (TestEveryEndOfALooksTaskQueuesItsRetirement): the start of a change on a reason the read found
+// closes the open check as not run (StartNextChange, markCheckClosed), one unreported retire_look
+// row of that look; a fail reported on the look closes the check as a defect and starts the change
+// in its transaction, the report's row and one unreported one. Each row names the tester, look 1
+// and the check's opening.
+func TestANextChangeInVerifyingEndsTheTaskOfItsChecksOpenLook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		wantReported []bool
+		cause        func(t *testing.T, rig *waitRig)
+	}{
+		{
+			name: "a change that starts on a reason and closes the open check", wantReported: []bool{false},
+			cause: func(t *testing.T, rig *waitRig) {
+				rig.seedDefect(waitRoot, "The page is blank after a save.")
+				rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+				if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckNotRun {
+					t.Fatalf("the check after the change started = %+v, want it closed not_run", check)
+				}
+			},
+		},
+		{
+			name: "a fail reported on the look, which starts the change", wantReported: []bool{true, false},
+			cause: func(t *testing.T, rig *waitRig) {
+				if result := rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil); result.Refusal != nil {
+					t.Fatalf("the fail = %+v, want it recorded", result.Refusal)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			check := rig.check(waitRoot)
+			if !check.Open() || check.Looks != 1 || !check.LookOpen {
+				t.Fatalf("the check after the first read = %+v, want it open at look 1", check)
+			}
+			before := len(superviseRowsOf(t, rig.pool, waitRoot, "retire_look"))
+			tc.cause(t, rig)
+			rig.started(waitRoot, waitGeneration+1, 1)
+			got := superviseRowsOf(t, rig.pool, waitRoot, "retire_look")[before:]
+			var reported []bool
+			for _, row := range got {
+				if row.Role != claim.RoleTester || row.CheckLook != 1 || !row.CheckOpenedAt.Equal(check.OpenedAt) {
+					t.Fatalf("retire_look rows = %+v, want each of the tester's look 1 of the check opened %s", got, check.OpenedAt)
+				}
+				reported = append(reported, row.Reported)
+			}
+			want := slices.Clone(tc.wantReported)
+			slices.SortFunc(reported, compareBool)
+			slices.SortFunc(want, compareBool)
+			if !slices.Equal(reported, want) {
+				t.Fatalf("retire_look Reported flags = %v, want %v (rows: %+v)", reported, want, got)
+			}
+		})
+	}
+}
+
 func compareBool(a, b bool) int {
 	switch {
 	case a == b:

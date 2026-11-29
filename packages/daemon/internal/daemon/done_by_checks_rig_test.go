@@ -110,14 +110,6 @@ type doneByChecksIssueSpec struct {
 type doneByChecksRig struct {
 	*stepRecordsRig
 	standIn *doneByChecksGitHub
-	// lookIDs is the look id each look's task gave (lookOf), by the check's opening and the look
-	// (lookKey), which that look's report gives back (reportLook).
-	lookIDs map[string]string
-}
-
-// lookKey names look of the check that opened at opened, for doneByChecksRig.lookIDs.
-func lookKey(opened time.Time, look int) string {
-	return fmt.Sprintf("%d:%d", opened.UnixMicro(), look)
 }
 
 // newDoneByChecksRig is the rig of one issue, ACME-1, with doneByChecksVerification as its
@@ -1051,10 +1043,10 @@ func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
 
 // lookOf waits for c, the claimant of the checking role of the walk's issue, to be told look of its
 // production check (taskWithin bound), with that look open and its start row done, and starts the
-// turn that works it. It answers the check's opening the task names (check_opened_at), which the
-// look's report names, read from the task and never from the store, and keeps the look id the task
-// gives (lookIDs), which the report gives back.
-func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) time.Time {
+// turn that works it. It answers the check's opening the task names (check_opened_at) and the look
+// id the task gives (lookIDOf), which the look's report names, both read from the task and never
+// from the store.
+func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string) {
 	t := r.t
 	t.Helper()
 	prompt := r.taskWithin(c, bound)
@@ -1062,15 +1054,10 @@ func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration)
 	if err != nil {
 		t.Fatalf("the task of look %d of %s's production check %v", look, r.key, err)
 	}
-	_, lookID, ok := strings.Cut(prompt.Message, "look id `")
-	lookID, _, closed := strings.Cut(lookID, "`")
-	if !ok || !closed || lookID == "" {
-		t.Fatalf("the task of look %d of %s's production check gives no look id: %s", look, r.key, prompt.Message)
+	lookID, err := lookIDOf(prompt.Message)
+	if err != nil {
+		t.Fatalf("the task of look %d of %s's production check %v: %s", look, r.key, err, prompt.Message)
 	}
-	if r.lookIDs == nil {
-		r.lookIDs = map[string]string{}
-	}
-	r.lookIDs[lookKey(opened, look)] = lookID
 	check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
 	if check.Looks != look || !check.LookOpen || !check.Open() || !check.OpenedAt.Equal(opened) {
 		t.Fatalf("%s's production check at its task is %+v, want look %d open of the check opened at %s", r.key, check, look, opened)
@@ -1087,20 +1074,16 @@ func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration)
 	}
 	t.Logf("look %d of %s's production check (generation %d, merge %s, opened %s) started: its start row done, its task delivered to %s",
 		look, r.key, check.Generation, check.MergeSHA, opened.UTC().Format(time.RFC3339Nano), c.token)
-	return opened
+	return opened, lookID
 }
 
 // reportLook is c's report of verdict on look of the walk's issue's production check, which opened
-// at opened, with the look id that look's task gave (lookOf), and the daemon's processed_events row
-// of it (source api, the report's event id), whose time it answers. A pending names wake as its
-// next look. The caller holds c in a turn.
-func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int, verdict string, wake *time.Time) time.Time {
+// at opened, with lookID, the look id that look's task gave (lookOf), and the daemon's
+// processed_events row of it (source api, the report's event id), whose time it answers. A pending
+// names wake as its next look. The caller holds c in a turn.
+func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int, lookID, verdict string, wake *time.Time) time.Time {
 	t := r.t
 	t.Helper()
-	lookID, told := r.lookIDs[lookKey(opened, look)]
-	if !told {
-		t.Fatalf("no task of look %d of %s's production check opened %s gave a look id to report with", look, r.key, opened.UTC().Format(time.RFC3339Nano))
-	}
 	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production reads " + verdict, Verdict: verdict, CheckOpenedAt: &opened, LookID: lookID, WakeAt: wake}); status != http.StatusOK {
 		t.Fatalf("the report of %s on look %d of %s's production check = %d %s, want 200", verdict, look, r.key, status, body)
 	}

@@ -750,8 +750,8 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 // after a close queues, closeTreeAfterRetros): each open check but one whose issue ran again
 // since the check opened (ranAgain). Such a check is one a release before dispatch://INFRA-3518
 // closed at the child's re-entry. It now stays open while the run holds the issue, starts no look
-// there (endLookPending, checkWakeDue), and ends at the run's merge (openCheck), at the run's
-// leave with no merge (leave) or at its own bound (checkBound). A child re-enters only under a
+// there (endLookPending, checkWakeDue), and ends at the run's merge (closeEarlierCheck), at the
+// run's leave with no merge (leave) or at its own bound (checkBound). A child re-enters only under a
 // live tree (ReenterChild), but its root can leave while the child runs, which lingers the tree
 // with the child still in the workflow, and the close of that tree hands the child over or leaves
 // it in its phase. A wait on its check would hold the tree's Sandbox up to that check's bound, past

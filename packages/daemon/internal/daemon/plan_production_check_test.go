@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -112,15 +113,22 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	if err != nil {
 		t.Fatalf("the production check task %v: %s", err, prompt.Message)
 	}
-	_, lookID, ok := strings.Cut(prompt.Message, "look id `")
-	if !ok {
-		t.Fatalf("the production check task gives no look id: %s", prompt.Message)
-	}
-	lookID, _, ok = strings.Cut(lookID, "`")
-	if !ok {
-		t.Fatal("the production check task gives no closing delimiter for its look id")
+	lookID, err := lookIDOf(prompt.Message)
+	if err != nil {
+		t.Fatalf("the production check task %v: %s", err, prompt.Message)
 	}
 	return opened, lookID
+}
+
+// lookIDOf is the look id that the task of a look of a production check gives (intake.LookIDLine),
+// which the look's report gives back, or why the task gives none.
+func lookIDOf(task string) (string, error) {
+	_, value, found := strings.Cut(task, intake.LookIDLineOpen)
+	id, _, closed := strings.Cut(value, intake.LookIDLineClose)
+	if !found || !closed || id == "" {
+		return "", errors.New("gives no look id")
+	}
+	return id, nil
 }
 
 // checkOpenedAt is the check's opening that the task of a look of a production check names

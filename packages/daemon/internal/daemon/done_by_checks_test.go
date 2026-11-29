@@ -235,7 +235,7 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
 
 	tester := r.worker(claim.RoleTester)
-	opened := r.lookOf(tester, 1, stepRecordsWait)
+	opened, _ := r.lookOf(tester, 1, stepRecordsWait)
 	tester.endTurn()
 	r.awaitIssue(first, "look 1 open with no report", func(issue api.Issue) error {
 		production := productionOf(issue)
@@ -278,9 +278,9 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		return nil
 	})
 	tester := r.worker(claim.RoleTester)
-	opened := r.lookOf(tester, 1, stepRecordsWait)
+	opened, firstID := r.lookOf(tester, 1, stepRecordsWait)
 	wake := time.Now().Add(time.Second)
-	r.reportLook(tester, opened, 1, "pending", &wake)
+	r.reportLook(tester, opened, 1, firstID, "pending", &wake)
 	tester.endTurn()
 	r.awaitIssue(second, "the pending of look 1", func(issue api.Issue) error {
 		if production := productionOf(issue); issue.Phase != phase.Verifying || production == nil || production.NextLookAt == nil {
@@ -288,10 +288,11 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		}
 		return nil
 	})
-	if again := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor); !again.Equal(opened) {
+	again, againID := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
+	if !again.Equal(opened) {
 		t.Fatalf("look 2 of %s names the check opened at %s, want %s, the check of look 1", second, again, opened)
 	}
-	passed := r.reportLook(tester, opened, 2, "pass", nil)
+	passed := r.reportLook(tester, opened, 2, againID, "pass", nil)
 	tester.endTurn()
 	r.awaitCloseRead(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
@@ -442,13 +443,13 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", first, status, body)
 	}
 	r.awaitCloseRead(first, "the second merge", merged, noResultAtMerge(doneByChecksCheck, doneByChecksSecondMerge))
-	second := r.lookOf(tester, 1, stepRecordsWait)
+	second, secondID := r.lookOf(tester, 1, stepRecordsWait)
 	if check := readProductionCheck(t, r.st.Pool(), r.records, first); second.Equal(look.opened) || check.Generation != 2 || check.MergeSHA != doneByChecksSecondMerge {
 		t.Fatalf("%s's production check after the second merge is %+v, want a check of generation 2 at %s", first, check, doneByChecksSecondMerge)
 	}
 	pass := r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit))
 	r.awaitResultFact(pass)
-	reported := r.reportLook(tester, second, 1, "pass", nil)
+	reported := r.reportLook(tester, second, 1, secondID, "pass", nil)
 	tester.endTurn()
 
 	// Item 6: the issue closes on its checks.

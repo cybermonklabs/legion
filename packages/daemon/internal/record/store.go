@@ -2605,6 +2605,9 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	if check.Generation > maxInt64 {
 		return fmt.Errorf("put production check of %s: generation %d does not fit a bigint", check.Issue, check.Generation)
 	}
+	if check.OpenedGeneration > maxInt64 {
+		return fmt.Errorf("put production check of %s: opened generation %d does not fit a bigint", check.Issue, check.OpenedGeneration)
+	}
 	var lookIDOpenedAt any
 	if !check.LookIDOpenedAt.IsZero() {
 		lookIDOpenedAt = check.LookIDOpenedAt
@@ -2686,6 +2689,9 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 	}
 	if lookIDOpenedAt != nil {
 		check.LookIDOpenedAt = *lookIDOpenedAt
+	}
+	if openedGeneration < 0 {
+		return nil, fmt.Errorf("the production check of %s has negative opened generation %d", check.Issue, openedGeneration)
 	}
 	check.OpenedGeneration = uint64(openedGeneration)
 	return &check, nil
