@@ -12,14 +12,15 @@ body: |-
   last refusal the caller gets a `DispatchServiceError` with that refusal's code and status and the
   answer's `Retry-After` in `retryAfterMs`, its message adding how many attempts Dispatch refused
   and the wait, e.g. `Dispatch refused 3 attempts with 429 OVERLOADED, waiting out its
-  Retry-After between them, so wait 1 s (Retry-After) and try again`; where the last answer named
-  no `Retry-After`, or one read as no wait, the message says so and names the 1 s instead. Where
-  the next wait would end past the client's deadline, or a timed signal the client's maker gave it
-  in place of `deadlineMs` times out during that wait, the caller gets that refusal too, its
-  message saying that waiting would pass the client's deadline. A PUT or a DELETE answered either
-  503 comes back as before, a `DispatchWriteUnsettledError`, since it carries no key and may have
-  committed; `sendRoute`'s POST or PATCH, which carries no key either, is sent again after a 429
-  alone and comes back as before after a 503. The waits are taken on the timer the constructor's
+  Retry-After between them, so wait 1 s (Retry-After) and try again`; where the last answer's
+  `Retry-After` was missing, unreadable, `0` or a date already past, the message names the 1 s
+  instead and says that answer asked for no wait the client could use. Where the next wait would
+  end past the client's deadline, or a timed signal the client's maker gave it in place of
+  `deadlineMs` times out during that wait, the caller gets that refusal too, its message saying
+  that waiting would pass the client's deadline. A PUT or a DELETE answered either 503 comes back
+  as before, a `DispatchWriteUnsettledError`, since it carries no key and may have committed;
+  `sendRoute`'s POST or PATCH, which carries no key either, is sent again after a 429 alone and
+  comes back as before after a 503. The waits are taken on the timer the constructor's
   `writeRetry` carries (`pause`), which a test replaces.
 time: 2026-11-29T13:09:18Z
 custom:

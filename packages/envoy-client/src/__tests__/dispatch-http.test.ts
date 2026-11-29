@@ -2522,8 +2522,9 @@ describe("DispatchClient waits out Retry-After", () => {
       status: 503,
       retryAfterMs: null,
       message:
-        "busy; Dispatch refused 1 attempt with 503 DATABASE_BUSY, and waiting 1 s, as it named " +
-        "no Retry-After, would pass the client's deadline, so wait 1 s and try again",
+        "busy; Dispatch refused 1 attempt with 503 DATABASE_BUSY, and waiting 1 s, as it asked " +
+        "for no wait the client could use, would pass the client's deadline, so wait 1 s and " +
+        "try again",
     });
     expect(requests).toHaveLength(1);
     expect(state.waits).toEqual([]);
@@ -2625,7 +2626,7 @@ describe("DispatchClient waits out Retry-After", () => {
       status: 429,
       message:
         "busy; Dispatch refused 3 attempts with 429 OVERLOADED, waiting between them, and the " +
-        "last named no Retry-After, so wait 1 s and try again",
+        "last asked for no wait the client could use, so wait 1 s and try again",
     });
     expect(requests).toHaveLength(3);
     expect(state.waits).toHaveLength(2);

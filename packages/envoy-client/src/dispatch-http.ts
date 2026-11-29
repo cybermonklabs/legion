@@ -3775,14 +3775,13 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     url: string,
     response: Response,
-    presented: Readonly<Record<string, string>> | undefined,
+    presented: Readonly<Record<string, string>>,
     earlierPresentations: readonly Readonly<Record<string, string>>[]
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
     // SentTokens keeps token values, not complete headers or request-specific proofs.
     for (const headers of [presented, ...earlierPresentations]) {
-      if (headers === undefined) continue;
       for (const [name, value] of Object.entries(headers)) {
         const header = name.toLowerCase();
         if (header !== "authorization" && header !== "dpop") continue;
@@ -3822,13 +3821,14 @@ export class DispatchClient {
    * `signal` aborts it beside the client's own signal, as it aborts each send. Giving up throws the
    * last such refusal (`refusalError`, its `Retry-After` in `retryAfterMs`), with advice naming the
    * attempts and the wait, in whole seconds rounded up, and naming `Retry-After` only where that
-   * answer's header set the wait (`retryAfterMs` above 0), else saying it named none. The refusal
-   * in hand is thrown, with the advice it gets at the deadline, where the client's own signal ends
-   * the wait for a timeout (`stoppedEvent`'s `deadline`) and the call's `signal` did not abort: a
-   * maker that bounds the client with a timed signal and no `deadlineMs` leaves `#deadlineAt`
-   * `DISPATCH_TOOL_DEADLINE_MS` after the client's construction while that signal ends sooner, and
-   * nothing was sent after the refusal. A wait the call's `signal` or a stop that is no timeout
-   * ends is thrown as it ended. Every other answer goes on as below.
+   * answer's header set the wait (`retryAfterMs` above 0), else saying it asked for no wait the
+   * client could use. The refusal in hand is thrown, with the advice it gets at the deadline,
+   * where the client's own signal ends the wait for a timeout (`stoppedEvent`'s `deadline`) and
+   * the call's `signal` did not abort: a maker that bounds the client with a timed signal and no
+   * `deadlineMs` leaves `#deadlineAt` `DISPATCH_TOOL_DEADLINE_MS` after the client's construction
+   * while that signal ends sooner, and nothing was sent after the refusal. A wait the call's
+   * `signal` or a stop that is no timeout ends is thrown as it ended. Every other answer goes on
+   * as below.
    *
    * It also sends the request once more where Dispatch answers that the token presented is not
    * live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
@@ -3902,17 +3902,16 @@ export class DispatchClient {
           asked > 0
             ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
                 "(Retry-After) and try again"
-            : `${refused}, waiting between them, and the last named no Retry-After, so wait ` +
-                `${seconds} s and try again`
+            : `${refused}, waiting between them, and the last asked for no wait the client ` +
+                `could use, so wait ${seconds} s and try again`
         );
       }
-      // The advice where the wait would not end before the deadline.
       const pastDeadline =
         asked > 0
           ? `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the ` +
             `client's deadline, so wait ${seconds} s and try again`
-          : `${refused}, and waiting ${seconds} s, as it named no Retry-After, would pass the ` +
-            `client's deadline, so wait ${seconds} s and try again`;
+          : `${refused}, and waiting ${seconds} s, as it asked for no wait the client could ` +
+            `use, would pass the client's deadline, so wait ${seconds} s and try again`;
       if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
         throw refusalError(answer, refusal, pastDeadline);
       }
