@@ -1656,6 +1656,23 @@ func OperatorHolds(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bo
 	return found && lifecycle.HeldByOperator(), nil
 }
 
+// RecordedInProject says whether the daemon of the claim project project records key in that
+// project, as tx reads it: a workflow issue that backs a claim of that daemon. A record of the same
+// key that another project's daemon wrote, in a store the two share, backs no claim of this one,
+// since only that project's daemon acts on it.
+//
+// It is the one statement of that rule, and both answers to whether a workflow issue backs a
+// claim the operator closes read it: the API's scope of the close (api's closeScope) and the claim
+// machine's refusal of it (supervise's Deps.TreeClosable, the daemon's treeClosable).
+func RecordedInProject(ctx context.Context, store Store, tx pgx.Tx, project, key string) (bool, error) {
+	recorded, err := store.Issue(ctx, tx, key)
+	if err != nil || recorded == nil {
+		return false, err
+	}
+	token, err := claim.ProjectToken(recorded.Project)
+	return err == nil && token == project, nil
+}
+
 // RunningRoots is the set of the keys among issues that are gate roots on the pass's chains
 // (Chains.GateRoot) and run (TreeRuns), read from the records, the slot rows and the pass's own
 // facts already in hand.

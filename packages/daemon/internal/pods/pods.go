@@ -60,9 +60,9 @@ var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/t
 // record's read (record.Postgres.RetroWakes), which the workflow's TakesRetroWake reads for the
 // wake of a gate root's architect, the outbox's fence of that wake's start, the send of its task
 // and the issue's own cleanup, and the store's pod gate, which holds the gate root's pod for the
-// architect so woken (store's retroWakeRoots). It is the one statement of which retros hold that
-// wake, and every reader embeds this text. The store reads now as its own clock (now()); the
-// record's read is given the caller's.
+// architect so woken (store's retroWakeRoots and takesRetroWake). It is the one statement of which
+// retros hold that wake, and every reader embeds this text. The store reads now as its own clock
+// (now()); the record's read is given the caller's.
 func RetroWakeSQL(now string) string {
 	return `select rw.issue, coalesce(rw.ended_at, rw.bound_at) + ` + retroWakeInterval + ` as wake_until
 		from run_retros rw where rw.opened_at is not null

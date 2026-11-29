@@ -201,7 +201,7 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
-	at, err := e.standingPart(ctx, tx, back, w)
+	at, err := e.standingPart(ctx, tx, back, w, nil)
 	if err != nil {
 		return false, err
 	}
@@ -294,7 +294,7 @@ func (e *Engine) resumeRun(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, issue, w, owner, func(at Standing) string { return returnToWorkTask(issue, at) }, issue.Phase, true)
+	return e.start(ctx, tx, issue, w, owner, func(at Standing) string { return returnToWorkTask(issue, at) }, nil, issue.Phase, true)
 }
 
 // runOwner is the role whose worker carries on the phase issue stands in, "" where none does: a

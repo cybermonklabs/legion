@@ -2957,9 +2957,13 @@ func (s *supervision) relaunchUnderGateRoots(ctx context.Context, claims []super
 		if c.Role != claim.RoleArchitect || !supervise.HoldsCapability(c.State) {
 			continue
 		}
-		if launch, recorded := roots[c.Issue]; recorded &&
-			(launch.tree != c.LaunchedTree() || launch.holdsGate != c.HoldsGate || launch.root != c.LaunchedRoot()) {
-			s.supervisor.post(c.Token, supervise.GateRootMoved{Claim: c.Token, Tree: launch.tree, HoldsGate: launch.holdsGate, Root: launch.root})
+		launch, recorded := roots[c.Issue]
+		if !recorded {
+			continue
+		}
+		moved := supervise.GateRootMoved{Claim: c.Token, Tree: launch.tree, HoldsGate: launch.holdsGate, Root: launch.root}
+		if !c.LaunchedAt(moved) {
+			s.supervisor.post(c.Token, moved)
 		}
 	}
 }

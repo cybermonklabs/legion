@@ -98,8 +98,9 @@ func RecordTreeConversionStep(ctx context.Context, tx pgx.Tx, project string, st
 // stamped with it below. A row that names its phase entry is this release's own and is not moved.
 func StampReleaseBeforeFences(ctx context.Context, tx pgx.Tx, store Store, project string) (int64, error) {
 	if _, err := tx.Exec(ctx, `update outbox set payload = (payload - 'podUid') || jsonb_build_object('readPodUid', payload->>'podUid')
-		where split_part(issue, '-', 1) = $1 and kind in ('issue_suspend', 'issue_release') and coalesce(payload->>'podUid', '') <> ''
-			and coalesce(payload->>'readPodUid', '') = '' and coalesce((payload->>'entry')::bigint, 0) = 0`, project); err != nil {
+		where split_part(issue, '-', 1) = $1 and kind = any($2::text[]) and coalesce(payload->>'podUid', '') <> ''
+			and coalesce(payload->>'readPodUid', '') = '' and coalesce((payload->>'entry')::bigint, 0) = 0`,
+		project, []string{string(OutboxKindIssueSuspend), string(OutboxKindIssueRelease)}); err != nil {
 		return 0, fmt.Errorf("move the read pod of the suspensions and teardowns of %s a release before queued: %w", project, err)
 	}
 	var generationKinds, entryKinds, podKinds []string

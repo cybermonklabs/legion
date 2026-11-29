@@ -72,7 +72,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	root.Parent = nil
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	stall := func(arm ArchitectStallArm, generation uint64, at time.Time) ArchitectStall {
-		return ArchitectStall{Issue: root.Key, Tree: root.Key, Generation: generation, Arm: arm, At: at}
+		return ArchitectStall{Issue: root.Key, Generation: generation, Arm: arm, At: at}
 	}
 	took := stall(ArchitectTookNothing, root.Generation, at)
 	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)

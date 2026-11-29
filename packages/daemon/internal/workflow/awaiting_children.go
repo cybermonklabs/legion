@@ -325,7 +325,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.moveTask(ctx, tx, &moved, &w, to, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, w)
+	at, err := e.standingPart(ctx, tx, moved, w, pr)
 	if err != nil {
 		return err
 	}
@@ -467,7 +467,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, issue, w, pr)
 	if err != nil {
 		return false, err
 	}
@@ -617,7 +617,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	starts := role != "" && role != claim.RoleArchitect
 	work := ""
 	if starts {
-		at, err := e.standingPart(ctx, tx, back, w)
+		at, err := e.standingPart(ctx, tx, back, w, pr)
 		if err != nil {
 			return err
 		}
@@ -643,7 +643,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, back, w, role, func(Standing) string { return work }, phase.AwaitingChildren, true); err != nil {
+	if err := e.start(ctx, tx, back, w, role, func(Standing) string { return work }, nil, phase.AwaitingChildren, true); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, back); err != nil {

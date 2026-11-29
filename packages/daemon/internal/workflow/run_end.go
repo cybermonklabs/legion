@@ -352,8 +352,12 @@ func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, issue record.I
 // generationStarted says whether the run issue stands in has started. It has not while the issue
 // waits for the promotion that starts it (record.AwaitsPromotion, over its chain and its own design
 // gate): a run handed to Legion that waits in the line, whose first start is that promotion's.
-// Every other issue that stands in a step started its run there.
+// Every other issue that stands in a step started its run there. A record off todo, or waiting on
+// a person, is no queued root (record.QueuedRoot), so it is answered before any read.
 func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.Status != "todo" || issue.AwaitingPerson() {
+		return true, nil
+	}
 	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
 	if err != nil {
 		return false, err

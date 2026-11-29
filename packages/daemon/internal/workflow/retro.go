@@ -246,7 +246,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return fmt.Errorf("open the retro after the close of %s run %d: settle its tree-unit experiments: %w", issue.Key, plan.run, err)
 		}
 	}
-	at, err := e.standingPart(ctx, tx, stood, w)
+	at, err := e.standingPart(ctx, tx, stood, w, nil)
 	if err != nil {
 		return err
 	}
@@ -278,16 +278,6 @@ func gateRootTopic(issue record.Issue, chains *record.Chains) (string, error) {
 		return "", err
 	}
 	return notify.RoleTopicPrefix + string(token), nil
-}
-
-// gateRootArchitectTopic is gateRootTopic over issue's Dispatch chain read in tx
-// (record.ReadChainsOf), for a reader that holds no chain of its own.
-func (e *Engine) gateRootArchitectTopic(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
-	if err != nil {
-		return "", err
-	}
-	return gateRootTopic(issue, chains)
 }
 
 // findingsClause is what the task of a retro whose issue's pull request merged, open or closed,
@@ -538,13 +528,13 @@ func TakesRetroWake(ctx context.Context, records record.Store, tx pgx.Tx, issue 
 	for i, wake := range wakes {
 		keys[i] = wake.Issue
 	}
-	chains, err := record.ReadChainsOf(ctx, tx, records, issue.Project, keys)
+	trees, err := record.StateTreesOf(ctx, tx, records, issue.Project, keys)
 	if err != nil {
 		return false, time.Time{}, err
 	}
 	var until time.Time
 	for _, wake := range wakes {
-		if chains.StateTree(wake.Issue) == issue.Key && wake.Until.After(until) {
+		if trees[wake.Issue] == issue.Key && wake.Until.After(until) {
 			until = wake.Until
 		}
 	}

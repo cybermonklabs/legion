@@ -383,8 +383,8 @@ func (w *workflowRuntime) liveRoles(ctx context.Context, tx pgx.Tx, key string) 
 // markClaimsOfGateHolders is step 7: each claim no start of this release has marked takes the mark
 // that its issue holds its own gate (record.MarkClaimsOfGateHolders), by the issue's record or by
 // the release before's rule for a root, a claim whose issue is the tree it stores. supervise's
-// treeRoot reads the mark, so an architect left unmarked is no tree's root: an operator's close of
-// its tree is refused, and its stop and close act on it as on a member. The migration of
+// Claim.TreeRoot reads the mark, so an architect left unmarked is no tree's root: an operator's
+// close of its tree is refused, and its stop and close act on it as on a member. The migration of
 // 20261122154645 marks each claim it finds by the release before's rule, and the workflow's start
 // writes the mark again from the Dispatch chain at each launch (supervise.Machine.MarkLaunch). But
 // a claim the release before wrote while a rollback held takes the mark's default, false, and the
@@ -450,10 +450,6 @@ func (w *workflowRuntime) bringMembersBack(ctx context.Context, tx pgx.Tx) error
 	if err != nil {
 		return err
 	}
-	project, err := claim.ProjectToken(w.dispatchProject)
-	if err != nil {
-		return err
-	}
 	for _, member := range members {
 		issue, err := w.records.Issue(ctx, tx, member.Key)
 		if err != nil {
@@ -462,7 +458,7 @@ func (w *workflowRuntime) bringMembersBack(ctx context.Context, tx pgx.Tx) error
 		if issue == nil {
 			return fmt.Errorf("bring back %s: the daemon records no such issue", member.Key)
 		}
-		if err := w.openMemberLifecycle(ctx, tx, project, member.Key); err != nil {
+		if err := w.openMemberLifecycle(ctx, tx, w.projectID, member.Key); err != nil {
 			return fmt.Errorf("bring back %s: %w", member.Key, err)
 		}
 		waits, err := w.engine.ReturnMemberToWork(ctx, tx, *issue, recordedReading(*issue))

@@ -72,6 +72,26 @@ func ObservedTrees(ctx context.Context, tx pgx.Tx, store Store, project string) 
 	return trees, nil
 }
 
+// StateTreesOf is Chains.StateTree of each of keys over the Dispatch chains of keys alone, as
+// ReadChainsOf reads them: the same walk (Store.ChainRowsOf) and the record of each key on it
+// (Store.IssuesByKey), and not the children ReadChainsOf reads beside them
+// (Store.DispatchChildren), which StateTree never reads (ObservedTrees): the trees are the same.
+func StateTreesOf(ctx context.Context, tx pgx.Tx, store Store, project string, keys []string) (map[string]string, error) {
+	rows, err := store.ChainRowsOf(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	chains, err := chainsOfRows(ctx, tx, store, project, rows, nil)
+	if err != nil {
+		return nil, err
+	}
+	trees := make(map[string]string, len(keys))
+	for _, key := range keys {
+		trees[key] = chains.StateTree(key)
+	}
+	return trees, nil
+}
+
 // watchTrees reads project's trees (ObservedTrees) before the first write of the transaction
 // that can move one, and registers the transaction's end to compare them with the trees it
 // leaves (settleTrees). With the state events off, a later write of the same transaction, and a

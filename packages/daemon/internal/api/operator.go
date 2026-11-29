@@ -185,15 +185,15 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 }
 
 // workflowIssue says whether issue is the workflow's rather than the operator's: the daemon records
-// it in its own project, or an issue above it on its Dispatch chain as the copy holds it is in
-// Legion's work (record.Chains.Above). A server with no record dependencies records nothing, and
-// every issue is the operator's there.
+// it in its own project (record.RecordedInProject), or an issue above it on its Dispatch chain as
+// the copy holds it is in Legion's work (record.Chains.Above). A server with no record
+// dependencies records nothing, and every issue is the operator's there.
 func (s *server) workflowIssue(ctx context.Context, issue string) (bool, error) {
 	if s.pool == nil {
 		return false, nil
 	}
 	return store.ReadOnly(ctx, s.pool, "read the record and the Dispatch chain of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		if recorded, err := s.ownRecord(ctx, tx, issue); err != nil || recorded {
+		if recorded, err := record.RecordedInProject(ctx, s.records, tx, s.project, issue); err != nil || recorded {
 			return recorded, err
 		}
 		chains, err := record.ReadChainsOf(ctx, tx, s.records, s.dispatchProject, []string{issue})
@@ -202,17 +202,6 @@ func (s *server) workflowIssue(ctx context.Context, issue string) (bool, error) 
 		}
 		return len(chains.Above(issue)) > 0, nil
 	})
-}
-
-// ownRecord says whether the daemon records issue in its own project, as tx reads it: a record of
-// the same key another project's daemon wrote is none of this one's.
-func (s *server) ownRecord(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	recorded, err := s.records.Issue(ctx, tx, issue)
-	if err != nil || recorded == nil {
-		return false, err
-	}
-	token, err := claim.ProjectToken(recorded.Project)
-	return err == nil && token == s.project, nil
 }
 
 // claimRequest is one operator request on an existing claim: event builds the request the claim's
@@ -696,9 +685,10 @@ func (s *server) operatorDone(r *http.Request, token claim.Token) {
 
 // closeScope is what the operator's close of a claim ends (closeTree): the whole tree it is the
 // root claim of, where no workflow issue backs the claim's issue, the close supervise's
-// closeRefusal allows by Deps.TreeClosable; and otherwise the claim's issue alone, which the
-// machine closes only where the operator holds that issue's lifecycle (Deps.OperatorHolds). A
-// server with no record dependencies records no issue.
+// closeRefusal allows by Deps.TreeClosable, which reads the same rule
+// (record.RecordedInProject); and otherwise the claim's issue alone, which the machine closes only
+// where the operator holds that issue's lifecycle (Deps.OperatorHolds). A server with no record
+// dependencies records no issue.
 type closeScope struct {
 	whole       bool
 	tree, issue string
@@ -710,7 +700,7 @@ func (s *server) closeScope(ctx context.Context, c supervise.Claim) (closeScope,
 		return scope, nil
 	}
 	recorded, err := store.ReadOnly(ctx, s.pool, "read the record of "+c.Issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return s.ownRecord(ctx, tx, c.Issue)
+		return record.RecordedInProject(ctx, s.records, tx, s.project, c.Issue)
 	})
 	scope.whole = !recorded
 	return scope, err

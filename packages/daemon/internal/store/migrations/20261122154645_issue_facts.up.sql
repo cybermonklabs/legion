@@ -255,7 +255,7 @@ alter table claims
 
 -- holds_gate is set on every claim the release before recorded on its tree's root, a claim whose
 -- issue is the tree it stores: that release's own rule for a root (claim.IsTreeRoot), the one
--- 20261122154644 marks the issues by. supervise.Claim's treeRoot reads the mark, so a root's
+-- 20261122154644 marks the issues by. supervise.Claim's TreeRoot reads the mark, so a root's
 -- architect left unmarked would be no tree's root: an operator's close of its tree would be
 -- refused, and the stop and the close would act on it as on a member. The workflow's start writes
 -- the mark again from the Dispatch chain at each launch (supervise.Machine.MarkLaunch), but the

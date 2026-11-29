@@ -556,21 +556,24 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return nil
 		}
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
-		roots, err := retroWakeRoots(ctx, tx, s.gateRootsOf(), project)
-		if err != nil {
-			return err
-		}
 		var generation int64
 		var issuePhase, status string
 		var retroHolds bool
-		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, `+retroHoldsPod("$3")+`
+		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, `+retroOpenOnIssue+`
 			from issues i where i.key = $1 and lower(i.project) = $2`,
-			release.Issue, project, roots).Scan(&generation, &issuePhase, &status, &retroHolds)
+			release.Issue, project).Scan(&generation, &issuePhase, &status, &retroHolds)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		// A pod a retro after a close holds (retroHoldsPod): the issue's own open retro, read with
+		// its row, or else the wake of a retro's finding the issue takes (takesRetroWake).
+		if !retroHolds {
+			if retroHolds, err = takesRetroWake(ctx, tx, s.gateRootsOf(), project, release.Issue); err != nil {
+				return err
+			}
 		}
 		live := pods.Standing{Phase: phase.Phase(issuePhase), Status: status, RetroHolds: retroHolds}.Live(outOfWorkflow)
 		if uint64(generation) != release.Generation || !live {

@@ -103,18 +103,23 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ende
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
 // a close holds (pods.IdleView.RetroHolds, pods.Standing.RetroHolds), where roots is the SQL text
 // of the gate roots that take the wake of a retro's finding now (retroWakeRoots, bound as a text
-// array): a retro after the close of the issue itself is open, whose agent works in the pod, or
-// the issue is one of roots, whose architect the wake of a finding brings back in the issue's pod.
-// Such a pod is the workflow's to run although its issue has left the workflow: an idle release
-// takes it as it takes the pod of an issue in the workflow, so a message to the released role
-// brings it back, and a left pod's close passes over it, since the retro's end, or for the
-// architect its idle release, stops it. Every read here that weighs a pod's standing
-// (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks it, so the store's
-// answer and the pod gate every other path reads (pods.Standing.Live) agree.
+// array): a retro after the close of the issue itself is open (retroOpenOnIssue), whose agent
+// works in the pod, or the issue is one of roots, whose architect the wake of a finding brings
+// back in the issue's pod. Such a pod is the workflow's to run although its issue has left the
+// workflow: an idle release takes it as it takes the pod of an issue in the workflow, so a message
+// to the released role brings it back, and a left pod's close passes over it, since the retro's
+// end, or for the architect its idle release, stops it. Every read here that weighs a pod's
+// standing asks it, so the store's answer and the pod gate every other path reads
+// (pods.Standing.Live) agree: a read over many issues (LeftPods, UnownedPods) asks it whole, and a
+// read of one issue (readIdleView, resumeStanding, IssueRelease) asks its first half with the
+// issue's row and its second, where the first is false, of that one issue (takesRetroWake).
 func retroHoldsPod(roots string) string {
-	return `(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
-	or i.key = any(` + roots + `::text[]))`
+	return `(` + retroOpenOnIssue + ` or i.key = any(` + roots + `::text[]))`
 }
+
+// retroOpenOnIssue is the first half of retroHoldsPod, over an issue row aliased i: a retro after
+// the close of the issue itself is open.
+const retroOpenOnIssue = `exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)`
 
 // retroWakeRoots is every issue of project whose architect takes the wake of a retro's finding
 // now, at the store's own clock: the gate root, on the Dispatch chain as read reads it (GateRoots,
@@ -129,8 +134,7 @@ func retroWakeRoots(ctx context.Context, tx pgx.Tx, read GateRoots, project stri
 	if read == nil {
 		return []string{}, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct w.issue from (`+pods.RetroWakeSQL("now()")+`) w
-		join issues i on i.key = w.issue where lower(i.project) = lower($1) order by w.issue`, project)
+	rows, err := tx.Query(ctx, `select distinct w.issue from (`+retroWakesOf+`) w order by w.issue`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the retros after a close of %s that hold a wake: %w", project, err)
 	}
@@ -151,6 +155,50 @@ func retroWakeRoots(ctx context.Context, tx pgx.Tx, read GateRoots, project stri
 	}
 	slices.Sort(roots)
 	return slices.Compact(roots), nil
+}
+
+// retroWakesOf selects, with project bound as $1 in either spelling, the issue (issue) of each
+// retro after a close of project that holds a wake now (pods.RetroWakeSQL).
+var retroWakesOf = `select w.issue from (` + pods.RetroWakeSQL("now()") + `) w
+	join issues i on i.key = w.issue where lower(i.project) = lower($1)`
+
+// takesRetroWake says whether issue is one of project's retroWakeRoots, reading the gate roots of
+// only the retros that can name it: a gate root on the Dispatch chain is the issue the chain starts
+// from or a link above it, so only a retro of issue itself, or of an issue that has issue above it
+// in the copy of Dispatch's issues, can. The walk up the copy follows every parent, of any project
+// and however far, so it holds every such retro and maybe more, each of which is one of project's,
+// and the answer is retroWakeRoots's; an issue no such retro names reads no chain.
+func takesRetroWake(ctx context.Context, tx pgx.Tx, read GateRoots, project, issue string) (bool, error) {
+	if read == nil {
+		return false, nil
+	}
+	rows, err := tx.Query(ctx, `with recursive wakes (issue) as (`+retroWakesOf+`),
+		above (issue, key, path) as (
+			select issue, issue, array[issue] from wakes
+			union all
+			select a.issue, d.parent, a.path || d.parent from above a join dispatch_issues d on d.key = a.key
+			where d.parent is not null and d.parent <> all(a.path))
+		select distinct issue from above where key = $2 order by issue`, project, issue)
+	if err != nil {
+		return false, fmt.Errorf("read the retros after a close of %s that hold a wake under %s: %w", project, issue, err)
+	}
+	issues, err := issueKeys(rows)
+	if err != nil {
+		return false, fmt.Errorf("read the retros after a close of %s that hold a wake under %s: %w", project, issue, err)
+	}
+	if len(issues) == 0 {
+		return false, nil
+	}
+	under, err := read(ctx, tx, issues)
+	if err != nil {
+		return false, fmt.Errorf("read the gate roots of the retros after a close of %s under %s: %w", project, issue, err)
+	}
+	for _, root := range under {
+		if root == issue {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // IdleReleaseRow is one outbox row a release writes, encoded by its caller (record.NewOutboxRow),
@@ -918,7 +966,7 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, records the record's half of the view (IdleRecords),
 // nil to read none of it, and gateRoots the reader of the gate roots a retro's wake holds
-// (retroWakeRoots), nil to read none.
+// (takesRetroWake), nil to read none.
 //
 // The issue's record counts only where its project is project's (issues.project holds the
 // Dispatch key, which the token lowercases), and any other record is read as none: the view
@@ -931,20 +979,18 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // clear. Every standing the rules read is the issue's own (R20 of dispatch://INFRA-3320): the
 // stored tree and its root's generation are read only for the rows the release before requires
 // (pods.IdleView.TreeGeneration), the issue's own generation where that root is not recorded.
-// Whether a retro after a close holds the pod (pods.IdleView.RetroHolds) is read in the same
-// statement (retroHoldsPod), over the gate roots a retro's wake holds (retroWakeRoots).
+// Whether a retro after a close holds the pod (pods.IdleView.RetroHolds, retroHoldsPod) is read
+// with the issue's row (retroOpenOnIssue) and, where no retro of the issue's own is open, over the
+// retros whose chain can name the issue (takesRetroWake), so an issue with no record reads no
+// retro's.
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, gateRoots GateRoots) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
-	roots, err := retroWakeRoots(ctx, tx, gateRoots, project)
-	if err != nil {
-		return pods.IdleView{}, err
-	}
 	var issueGeneration, treeGeneration int64
 	var issuePhase string
-	err = tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation,
+	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation,
 		coalesce((select root.generation from issues root where root.key = i.tree), i.generation),
-		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, `+retroHoldsPod("$3")+`
-		from issues i where i.key = $1 and lower(i.project) = $2`, issue, project, roots).Scan(
+		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, `+retroOpenOnIssue+`
+		from issues i where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &treeGeneration,
 		&view.AwaitingPerson, &view.Answered, &view.RetroHolds)
 	switch {
@@ -952,6 +998,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		return view, nil
 	case err != nil:
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
+	}
+	if !view.RetroHolds {
+		if view.RetroHolds, err = takesRetroWake(ctx, tx, gateRoots, project, issue); err != nil {
+			return pods.IdleView{}, err
+		}
 	}
 	view.Found = true
 	view.Phase = phase.Phase(issuePhase)

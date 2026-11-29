@@ -297,7 +297,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	issue.Hold, issue.Status = nil, status
 	told := func(at Standing) string { return task(issue, at, record.PhaseRow{}, pr, reason) }
 	if len(open) > 0 {
-		at, err := e.standingPart(ctx, tx, issue, w)
+		at, err := e.standingPart(ctx, tx, issue, w, pr)
 		if err != nil {
 			return err
 		}
@@ -321,7 +321,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, issue, w, role, told, phase.Held, true); err != nil {
+	if err := e.start(ctx, tx, issue, w, role, told, pr, phase.Held, true); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

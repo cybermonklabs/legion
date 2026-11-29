@@ -23,7 +23,7 @@ const endGateRootMoved = "its issue now stands elsewhere on its Dispatch chain (
 // root's prompt (R18 of dispatch://INFRA-3320). The machine relaunches the process in its own
 // session (relaunchUnderGateRoot), so the role's LEGION_TREE is the new gate root and its plugin
 // registers again (R22 of dispatch://INFRA-3320), an architect whose issue holds its own gate is
-// told the design gate steps and is read as a gate holder's (Claim.treeRoot), and the launch reads
+// told the design gate steps and is read as a gate holder's (Claim.TreeRoot), and the launch reads
 // the owner walk again for its prompt.
 type GateRootMoved struct {
 	Claim     claim.Token
@@ -48,7 +48,16 @@ func (c Claim) LaunchedRoot() bool {
 	if c.LaunchOwner != "" {
 		return c.LaunchOwner == c.Token
 	}
-	return c.LaunchedTree() == c.Issue
+	return claim.IsTreeRoot(c.Issue, c.LaunchedTree())
+}
+
+// LaunchedAt says whether the claim's last launch already names where moved says its issue stands:
+// moved's gate root (LaunchedTree), its answer to whether the issue holds its own gate (HoldsGate)
+// and its answer to whether the claim is its tree's root architect (LaunchedRoot). The daemon's
+// pass over the running architects posts moved to a claim that it does not hold for, and the
+// machine relaunches no claim it holds for (relaunchUnder), so the two read the one rule.
+func (c Claim) LaunchedAt(moved GateRootMoved) bool {
+	return c.LaunchedTree() == moved.Tree && c.HoldsGate == moved.HoldsGate && c.LaunchedRoot() == moved.Root
 }
 
 // relaunchUnderGateRoot is the GateRootMoved event's row, for the four states a claim holds its
@@ -64,20 +73,21 @@ func relaunchUnderGateRoot(m *Machine, ctx context.Context, ev Event) error {
 // for its prompt (Claim.LaunchOwner), the same replacement the stale-plugin lane makes
 // (replaceProcess), charged nothing, since the process did nothing wrong.
 //
-// A claim whose launch already names all three is decided nothing, so the pass's re-posts at every
-// sweep are free. A claim with a launch already waiting its turn in the wake pacing has the gate
-// root and the gate written for that launch, which reads them, and the owner walk, when it runs. So
-// does a claim whose record says its process died (Claim.DeathCharged, over the process it
-// records), whose death owes a relaunch a restart forgets: the boot's replay of that death
-// (RecordedDeath) or its next report raises it, and nothing is replaced here, since a replacement
-// would launch outside the boot's owed order and charge the death nothing. A claim in a turn keeps
-// its process until the turn ends (afterTurn), because what that turn has not pushed would be lost
-// with it, and the relaunch runs then. A claim with no process of its own has nothing to replace:
-// its next start writes the gate root and the gate for its next launch (Machine.MarkLaunch). A
-// relaunch the lifecycle recheck refuses, or one that ends with no launch at all, leaves the claim
-// as it found it, so the next sweep finds the claim again.
+// A claim whose launch already names all three (Claim.LaunchedAt) is decided nothing, so the
+// pass's re-posts at every sweep are free. A claim with a launch already waiting its turn in the
+// wake pacing has the gate root and the gate written for that launch, which reads them, and the
+// owner walk, when it runs. So does a claim whose record says its process died
+// (Claim.DeathCharged, over the process it records), whose death owes a relaunch a restart
+// forgets: the boot's replay of that death (RecordedDeath) or its next report raises it, and
+// nothing is replaced here, since a replacement would launch outside the boot's owed order and
+// charge the death nothing. A claim in a turn keeps its process until the turn ends (afterTurn),
+// because what that turn has not pushed would be lost with it, and the relaunch runs then. A claim
+// with no process of its own has nothing to replace: its next start writes the gate root and the
+// gate for its next launch (Machine.MarkLaunch). A relaunch the lifecycle recheck refuses, or one
+// that ends with no launch at all, leaves the claim as it found it, so the next sweep finds the
+// claim again.
 func (m *Machine) relaunchUnder(ctx context.Context, moved GateRootMoved) error {
-	if moved.Tree == "" || m.claim.LaunchedTree() == moved.Tree && m.claim.HoldsGate == moved.HoldsGate && m.claim.LaunchedRoot() == moved.Root {
+	if moved.Tree == "" || m.claim.LaunchedAt(moved) {
 		m.retree = GateRootMoved{}
 		return nil
 	}

@@ -1664,8 +1664,8 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 //
 // A claim on an issue the daemon does not record hears, as it holds for the phase: there is no
 // record only for a claim the workflow never made.
-// The claim asking is a gate holder's architect (supervise's treeRoot, which reads the claim's
-// HoldsGate), so the root read is the claim's own issue, never the tree it stores.
+// The claim asking is a gate holder's architect (supervise's Claim.TreeRoot, which reads the
+// claim's HoldsGate), so the root read is the claim's own issue, never the tree it stores.
 func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	var hears bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1992,26 +1992,34 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	return task, news, nil
 }
 
-// treeClosable answers supervise's Deps.TreeClosable: a claim whose issue a workflow record backs
-// closes when that issue leaves Legion's work, never on an operator's close of its root claim. It
-// reads the claim's own issue, never the tree the claim stores (R17 of dispatch://INFRA-3320).
-// The machine asks it where the close is decided rather than a round trip before it, for the
-// operator's own close and for a refused stop of the tree's root, whose refusal then names that
-// close. The workflow's own close is never asked: it holds that same issue record, so asking
-// would refuse exactly the closes the workflow is entitled to make. It is not a lock on what it
-// reads: admission and the engine commit issue records in their own transactions and take no
-// machine lock, so one can still land between this answer and the retire.
+// treeClosable answers supervise's Deps.TreeClosable: a claim whose issue a workflow record of the
+// daemon's own project backs (record.RecordedInProject, the rule the API's scope of the close
+// reads too) closes when that issue leaves Legion's work, never on an operator's close of its
+// root claim. It reads the claim's own issue, never the tree the claim stores (R17 of
+// dispatch://INFRA-3320). The machine asks it where the close is decided rather than a round trip
+// before it, for the operator's own close and for a refused stop of the tree's root, whose refusal
+// then names that close. The workflow's own close is never asked: it holds that same issue record,
+// so asking would refuse exactly the closes the workflow is entitled to make. It is not a lock on
+// what it reads: admission and the engine commit issue records in their own transactions and take
+// no machine lock, so one can still land between this answer and the retire. It reads in a
+// transaction of its own, since the machine asks it while holding its own lock and the answer may
+// take no lock of the daemon's.
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {
-	issue, err := w.recordedIssue(ctx, c.Issue)
+	var backed bool
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		backed, err = record.RecordedInProject(ctx, w.records, tx, w.projectID, c.Issue)
+		return err
+	})
 	if err != nil {
 		return false, fmt.Errorf("read whether a workflow issue backs %s: %w", c.Issue, err)
 	}
-	return issue == nil, nil
+	return !backed, nil
 }
 
-// recordedIssue reads one issue in a transaction of its own, which is what both supervisor
-// predicates need: the machine asks them while holding its own lock, and neither answer may take
-// a lock of the daemon's.
+// recordedIssue reads one issue in a transaction of its own, which is what a supervisor predicate
+// needs: the machine asks it while holding its own lock, and the answer may not take a lock of the
+// daemon's.
 func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*record.Issue, error) {
 	var issue *record.Issue
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

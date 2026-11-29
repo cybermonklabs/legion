@@ -312,7 +312,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	}
 	if err := e.start(ctx, tx, parent, w, role, func(at Standing) string {
 		return task(parent, at, last, pr, "")
-	}, phase.Held, false); err != nil {
+	}, pr, phase.Held, false); err != nil {
 		return false, err
 	}
 	// The release moves the parent into its retro as the pass into the retro would have

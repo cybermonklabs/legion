@@ -80,8 +80,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		if err != nil {
 			return err
 		}
-		live := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}.InWorkflow(outOfWorkflow)
-		if uint64(generation) != close.Generation || live {
+		inWorkflow := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}.InWorkflow(outOfWorkflow)
+		if uint64(generation) != close.Generation || inWorkflow {
 			return nil
 		}
 		var restarted bool

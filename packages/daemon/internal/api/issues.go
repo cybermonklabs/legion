@@ -24,35 +24,71 @@ type IssueStatusRequest struct {
 	Parent   string `json:"parent,omitempty"`
 }
 
-// Invalid is the refusal of a word of req the route does not take, its code and its message, ""
-// for none: the status is todo, backlog or icebox (INVALID_STATUS); children is include or unlink
-// (ChildrenArgument), with a backlog or icebox (INVALID_CHILDREN); parent is include
-// (ParentArgument), with a todo (INVALID_PARENT). The route answers it 400 (issueStatus, and
-// rerunChild for its parent argument), and `legion issue status` refuses its code as a usage error,
-// in the words of its own flags, before it reaches the daemon.
-func (req IssueStatusRequest) Invalid() (code, message string) {
+// Invalid is the refusal of a word of req the route does not take (StatusRefusal),
+// NoStatusRefusal for none: the status is todo, backlog or icebox (StatusNotTaken); children is
+// include or unlink (ChildrenNotTaken), with a backlog or icebox (ChildrenWithTodo); parent is
+// include (ParentNotTaken), with a todo (ParentOutOfTodo). The route answers it 400 with its code
+// and its message (issueStatus, and rerunChild for its parent argument), and `legion issue status`
+// refuses it as a usage error, in the words of its own flags, before it reaches the daemon.
+func (req IssueStatusRequest) Invalid() StatusRefusal {
 	switch {
 	case req.Status != "todo" && req.Status != "backlog" && req.Status != "icebox":
-		return "INVALID_STATUS", "status must be todo, backlog, or icebox"
-	case req.Children != "" && !ChildrenArgument(req.Children):
-		return "INVALID_CHILDREN", "children must be include or unlink"
+		return StatusNotTaken
+	case req.Children != "" && !childrenArgument(req.Children):
+		return ChildrenNotTaken
 	case req.Children != "" && req.Status == "todo":
-		return "INVALID_CHILDREN", "children goes with backlog or icebox, which move an issue out of work"
-	case req.Parent != "" && !ParentArgument(req.Parent):
-		return "INVALID_PARENT", "parent must be include"
+		return ChildrenWithTodo
+	case req.Parent != "" && !parentArgument(req.Parent):
+		return ParentNotTaken
 	case req.Parent != "" && req.Status != "todo":
-		return "INVALID_PARENT", "parent goes with todo, which moves an issue into work"
+		return ParentOutOfTodo
 	}
-	return "", ""
+	return NoStatusRefusal
 }
 
-// ChildrenArgument says whether word is a children argument the route takes: include or unlink.
-func ChildrenArgument(word string) bool {
+// StatusRefusal is which word of an IssueStatusRequest the route refuses, and why (Invalid). Its
+// code and its message are the route's answer (Code, Message); a caller that words the refusal in
+// terms of its own reads which one it is.
+type StatusRefusal int
+
+const (
+	// NoStatusRefusal is a request whose words the route takes.
+	NoStatusRefusal StatusRefusal = iota
+	// StatusNotTaken is a status other than todo, backlog or icebox.
+	StatusNotTaken
+	// ChildrenNotTaken is a children argument other than include or unlink.
+	ChildrenNotTaken
+	// ChildrenWithTodo is a children argument with a todo.
+	ChildrenWithTodo
+	// ParentNotTaken is a parent argument other than include.
+	ParentNotTaken
+	// ParentOutOfTodo is a parent argument with a backlog or icebox.
+	ParentOutOfTodo
+)
+
+// statusRefusalAnswers is the route's code and message of each StatusRefusal.
+var statusRefusalAnswers = [...]struct{ code, message string }{
+	NoStatusRefusal:  {},
+	StatusNotTaken:   {"INVALID_STATUS", "status must be todo, backlog, or icebox"},
+	ChildrenNotTaken: {"INVALID_CHILDREN", "children must be include or unlink"},
+	ChildrenWithTodo: {"INVALID_CHILDREN", "children goes with backlog or icebox, which move an issue out of work"},
+	ParentNotTaken:   {"INVALID_PARENT", "parent must be include"},
+	ParentOutOfTodo:  {"INVALID_PARENT", "parent goes with todo, which moves an issue into work"},
+}
+
+// Code is the code the route answers refusal with, "" for NoStatusRefusal.
+func (refusal StatusRefusal) Code() string { return statusRefusalAnswers[refusal].code }
+
+// Message is the message the route answers refusal with, "" for NoStatusRefusal.
+func (refusal StatusRefusal) Message() string { return statusRefusalAnswers[refusal].message }
+
+// childrenArgument says whether word is a children argument the route takes: include or unlink.
+func childrenArgument(word string) bool {
 	return word == intake.IncludeArgument || word == intake.UnlinkArgument
 }
 
-// ParentArgument says whether word is a parent argument the route takes: include.
-func ParentArgument(word string) bool {
+// parentArgument says whether word is a parent argument the route takes: include.
+func parentArgument(word string) bool {
 	return word == intake.IncludeArgument
 }
 
@@ -115,8 +151,8 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
 		return
 	}
-	if code, message := req.Invalid(); code != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, code, message)
+	if refusal := req.Invalid(); refusal != NoStatusRefusal {
+		s.writeFailure(w, r, http.StatusBadRequest, refusal.Code(), refusal.Message())
 		return
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)

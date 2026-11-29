@@ -1055,17 +1055,21 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	for _, child := range ordered {
 		call.Issues = append(call.Issues, intake.StatusCallIssue{Key: child.view.Key})
 	}
-	owned, err := s.callOwned(r.Context(), call, intake.ReleaseCall)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not judge the release over the copy of Dispatch's issues")
-		return
-	}
-	for i := range ordered {
-		child := &ordered[i]
-		if !owned || child.before != nil {
-			continue
+	// A view is readied for a child with no record alone, so a wave of recorded children asks the
+	// rule nothing here.
+	if slices.ContainsFunc(ordered, func(child releasedChild) bool { return child.before == nil }) {
+		owned, err := s.callOwned(r.Context(), call, intake.ReleaseCall)
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not judge the release over the copy of Dispatch's issues")
+			return
 		}
-		call.Issues[i].View, child.prepared = s.preparedView(r.Context(), child.view)
+		for i := range ordered {
+			child := &ordered[i]
+			if !owned || child.before != nil {
+				continue
+			}
+			call.Issues[i].View, child.prepared = s.preparedView(r.Context(), child.view)
+		}
 	}
 	result, ok := s.applyStatusCall(w, r, "waves/release", call)
 	if !ok {
@@ -1560,8 +1564,8 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// rerun_child's todo takes the parent argument set_status's todo takes.
-	if code, message := (IssueStatusRequest{Status: "todo", Parent: req.Parent}).Invalid(); code != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, code, message)
+	if refusal := (IssueStatusRequest{Status: "todo", Parent: req.Parent}).Invalid(); refusal != NoStatusRefusal {
+		s.writeFailure(w, r, http.StatusBadRequest, refusal.Code(), refusal.Message())
 		return
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)

@@ -2312,7 +2312,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return "", err
 		}
-		at, err := e.standingPart(ctx, tx, issue, w)
+		at, err := e.standingPart(ctx, tx, issue, w, pr)
 		if err != nil {
 			return "", err
 		}
@@ -2351,10 +2351,10 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return "", err
 		}
-		if err := e.start(ctx, tx, issue, w, phase.RoleFor(from), told, from, true); err != nil {
+		if err := e.start(ctx, tx, issue, w, phase.RoleFor(from), told, pr, from, true); err != nil {
 			return "", err
 		}
-	} else if err := e.restart(ctx, tx, issue, phase.RoleFor(from), told, start == retryInFreshSession, decided); err != nil {
+	} else if err := e.restart(ctx, tx, issue, phase.RoleFor(from), told, pr, start == retryInFreshSession, decided); err != nil {
 		return "", err
 	}
 	// The release puts the issue back in the phase the hold is from, which is no move between
@@ -2950,7 +2950,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	} else if err := e.start(ctx, tx, issue, w, starting, func(at Standing) string {
 		return task(issue, at, handoff, pr, reason)
-	}, from, movedBack); err != nil {
+	}, pr, from, movedBack); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

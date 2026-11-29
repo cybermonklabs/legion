@@ -113,7 +113,12 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
+	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status, pr, merged); err != nil {
 		return err
 	}
 	if err := e.leaveBases(ctx, tx, issue, status); err != nil {
@@ -135,11 +140,6 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		// daemon's log.
 		return e.releaseParkedClaim(ctx, tx, issue, status)
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
 	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
@@ -176,8 +176,11 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if err != nil {
 		return err
 	}
-	if err := e.tellAbove(ctx, tx, chains, issue.Key, status == "done", leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
-		return err
+	// A root has no architect above it to tell (tellAbove), so its notice is not composed.
+	if !chains.IsRoot(issue.Key) {
+		if err := e.tellAbove(ctx, tx, chains, issue.Key, status == "done", leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
+			return err
+		}
 	}
 	for _, key := range chains.Above(issue.Key) {
 		current, err := e.store.Issue(ctx, tx, key)
@@ -205,25 +208,20 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 // since the check opened (ranAgain) and this leave at status opens no check of a new merge: a park
 // in backlog, icebox or triage, a close_root, or a done with no merged pull request, or with the
 // merged pull request of the check's own merge (checksMerge), through dispatchIssue, transition or
-// LeaveUnresumable alike. A done whose merged pull request is another merge's leaves the check to
-// openCheck, which the same leave calls and which closes it as replaced by that merge. The close
-// is markCheckClosed's alone: the check closed with its look and that look's task ended
-// (retireLook), and no Dispatch status, no issue close and no suspension, since the leave queues
-// what the issue's claims and pod take as for an issue with no check. A done issue that a person
-// parks and sets done again never ran again, and keeps its check.
-func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+// LeaveUnresumable alike. pr is issue's pull request row as the leave read it, and merged whether
+// the leave is a done of a merged pull request. A done whose merged pull request is another merge's
+// leaves the check to openCheck, which the same leave calls and which closes it as replaced by that
+// merge. The close is markCheckClosed's alone: the check closed with its look and that look's task
+// ended (retireLook), and no Dispatch status, no issue close and no suspension, since the leave
+// queues what the issue's claims and pod take as for an issue with no check. A done issue that a
+// person parks and sets done again never ran again, and keeps its check.
+func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, pr *record.PullRequest, merged bool) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
 		return err
 	}
-	if status == record.DoneStatus {
-		pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
-			return nil
-		}
+	if merged && !e.checksMerge(*check, *pr) {
+		return nil
 	}
 	e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
 		"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)

@@ -62,10 +62,11 @@ func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload
 			"the retention of %s ends after the production check it owes, bound to end its last look by %s",
 			issue.Key, bound.UTC().Format(time.RFC3339)))}
 	}
-	if until, held, err := r.retroHold(ctx, row.Issue); err != nil || held {
-		if err != nil {
-			return err
-		}
+	until, held, err := r.retroHold(ctx, row.Issue)
+	if err != nil {
+		return err
+	}
+	if held {
 		return wait.Until(until, fmt.Sprintf("the retention of %s ends after the retro after a close that holds it, by %s",
 			issue.Key, until.UTC().Format(time.RFC3339)))
 	}

@@ -275,7 +275,7 @@ func (c Claim) Gone() bool { return IsGone(c.State) }
 // (Claim.HoldsGate, record.Chains.HoldsOwnGate). The daemon's outbox marks at each start on a
 // known chain, so a change of parent that makes the issue a root, or takes a root under a parent
 // that holds the gate, reaches the claim's next launch. The mark is what the machine reads a gate
-// holder's architect by (Claim.treeRoot); a claim already marked so writes nothing.
+// holder's architect by (Claim.TreeRoot); a claim already marked so writes nothing.
 //
 // A claim whose process runs, or is starting, keeps both as its launch carried them, since that
 // process holds what its launch told it: its LEGION_TREE, and, for an architect whose issue holds

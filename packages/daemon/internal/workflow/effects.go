@@ -509,11 +509,12 @@ const testerVerdictLabel = "Tester's verdict"
 //
 // told composes the start's task from where the work stands (standingPart), which start reads only
 // for a worker it starts: a phase that starts nobody is told no task, and done, which holds no
-// place in the line of an issue's plan, has no standing to name. w is the walk of issue's run as
-// its caller read it, after any move of its task (moveTask), which the standing and the entry read
-// in place of a read of their own: a transition reads its walk once.
+// place in the line of an issue's plan, has no standing to name. pr is the pull request told's
+// task names, nil for a task that names none, which the standing reads (standingPart). w is the
+// walk of issue's run as its caller read it, after any move of its task (moveTask), which the
+// standing and the entry read in place of a read of their own: a transition reads its walk once.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, told func(Standing) string,
-	from phase.Phase, movedBack bool,
+	pr *record.PullRequest, from phase.Phase, movedBack bool,
 ) error {
 	if role == "" {
 		return nil
@@ -524,7 +525,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 	if role == claim.RoleArchitect {
 		return e.startStandingStep(ctx, tx, issue, w)
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, issue, w, pr)
 	if err != nil {
 		return err
 	}
@@ -645,7 +646,7 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // whose turn then ended holds that entry as its given one and no pending delivery, so the entry
 // test alone would decline the retry's task and relaunch the worker with no prompt
 // (supervise.Machine.queue). Its task is told as start's is, from the standing it reads only for
-// a worker it starts.
+// a worker it starts, with pr the pull request that task names.
 //
 // It is marked decided as well (record.SuperviseRequest.Decided) where decided says someone
 // decided on it, the one phase worker's start that can be: the architect's retry_or_escalate, the
@@ -671,7 +672,9 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // sends it decorated: with the base-merge sentence where the issue is a parent in testing
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
-func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, told func(Standing) string, freshSession, decided bool) error {
+func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, told func(Standing) string, pr *record.PullRequest,
+	freshSession, decided bool,
+) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
@@ -679,7 +682,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, issue, w, pr)
 	if err != nil {
 		return err
 	}
@@ -1320,8 +1323,9 @@ const (
 // The retro of an issue whose pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
 // already, so a requirement it finds unmet goes to the architect of the issue's gate root on its
-// Dispatch chain (Standing.findingsTopic, which standingPart reads) rather than back to a step. A
-// standing that names no such topic names no architect.
+// Dispatch chain (Standing.findingsTopic, which standingPart reads for such a task alone,
+// namesFindings) rather than back to a step. A standing that names no such topic names no
+// architect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1347,7 +1351,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
-	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged && at.findingsTopic != "" {
+	if namesFindings(issue, pr) && at.findingsTopic != "" {
 		text += findingsClause(at.findingsTopic)
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergeForwardReviewOwed(*pr) {
@@ -1488,7 +1492,7 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // resumeTaskOn is the resume task of issue's phase on w, the walk of its run as its caller read
 // it, as it is composed: ResumeTask with none of a send's decorations.
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (string, error) {
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, issue, w, nil)
 	if err != nil {
 		return "", err
 	}

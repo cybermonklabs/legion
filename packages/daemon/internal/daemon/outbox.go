@@ -668,7 +668,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
 			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
-		follow, told = statusRefusalTold(r, row, value, cause)
+		follow, told = r.statusRefusalTold(row, value, cause)
 	case record.MessagePost:
 		follow = func(ctx context.Context, tx pgx.Tx) error {
 			return record.EnqueueFenced(ctx, tx, r.records, row.Issue, messagePostRefused(row.Issue, value, cause), r.now().UTC())
@@ -901,7 +901,7 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 // them, so the status executor carries that back on the failure it ends with
 // (statusWriteFailure); a cause carrying none ended the run before either write — the issue read
 // that opens it — and leaves both still to be made.
-func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
+func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
 	var failure *statusWriteFailure
 	var wrote statusWrites
 	if errors.As(cause, &failure) {
@@ -4694,7 +4694,7 @@ func launchOn(chains *record.Chains, key string) issueLaunch {
 		return issueLaunch{}
 	}
 	tree := chains.StateTree(key)
-	return issueLaunch{tree: tree, holdsGate: chains.HoldsOwnGate(key), root: len(chains.Above(key)) == 0 && tree == key}
+	return issueLaunch{tree: tree, holdsGate: chains.HoldsOwnGate(key), root: chains.IsRoot(key) && tree == key}
 }
 
 // launchOf reads issue's launch (launchOn) in a read-only transaction of its own just before a

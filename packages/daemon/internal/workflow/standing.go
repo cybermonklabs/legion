@@ -33,8 +33,8 @@ type Standing struct {
 	workingCopy, lines, owners string
 	// findingsTopic is the role topic of the architect of the issue's gate root on its Dispatch
 	// chain (gateRootTopic), which a retro's task names as where a requirement it finds unmet goes
-	// once the issue's pull request merged (task, findingsClause); standingPart reads it for a
-	// start in retro alone, and "" is a standing that names none.
+	// once the issue's pull request merged (task, findingsClause); standingPart reads it for such a
+	// task alone (namesFindings), and "" is a standing that names none.
 	findingsTopic string
 }
 
@@ -353,10 +353,11 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 // refused: no start of such a run names one, and a task that named none would read as an issue
 // with no plan rows.
 //
-// A start in retro also reads the role topic of the architect of the issue's gate root on its
-// Dispatch chain (gateRootTopic), which its task names where the issue's pull request has merged
-// (task). A record key that makes no claim token, which only a test writes, names none.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
+// The standing of a retro's task whose pull request pr merged (namesFindings) also reads the role
+// topic of the architect of the issue's gate root on its Dispatch chain (gateRootTopic), which that
+// task names (task). pr is the pull request the caller's task names, nil for a text that names
+// none. A record key that makes no claim token, which only a test writes, names no topic.
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) (Standing, error) {
 	var rows []record.PhaseRow
 	var err error
 	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
@@ -365,7 +366,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
-	if err != nil || issue.Phase != phase.Retro {
+	if err != nil || !namesFindings(issue, pr) {
 		return at, err
 	}
 	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
@@ -376,6 +377,13 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 		at.findingsTopic = topic
 	}
 	return at, nil
+}
+
+// namesFindings says whether the task of issue, whose pull request is pr (nil for none), names
+// where a requirement its retro finds unmet goes (findingsClause): a retro's task once the pull
+// request merged.
+func namesFindings(issue record.Issue, pr *record.PullRequest) bool {
+	return issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its

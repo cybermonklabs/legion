@@ -298,11 +298,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		}
 		var standing issueStanding
 		if len(roles) > 0 || len(unrecordedReleased) > 0 {
-			roots, err := retroWakeRoots(ctx, tx, s.gateRootsOf(), project)
-			if err != nil {
-				return err
-			}
-			if standing, err = resumeStanding(ctx, tx, issue, roots, outOfWorkflow); err != nil {
+			if standing, err = resumeStanding(ctx, tx, s.gateRootsOf(), project, issue, outOfWorkflow); err != nil {
 				return err
 			}
 		}
@@ -608,29 +604,36 @@ type issueStanding struct {
 	retroAgent claim.Token
 }
 
-// resumeStanding is issue's standing as a cancel reads it, with roots the gate roots a retro's wake
-// holds (retroWakeRoots). An issue the record no longer holds is not live. A pod a retro after a
-// close holds (retroHoldsPod) is live, as the pod gate reads it. The same statement reads the
-// issue's open retro after its close, the record the resume of that retro's agent takes its run
-// from (retroMarks): an issue holds one at most, and were there two, the newest run's is the one
-// read, as record.Postgres.OpenRetroOfIssue reads it.
-func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, roots []string, outOfWorkflow func(status string) bool) (issueStanding, error) {
+// resumeStanding is issue's standing as a cancel reads it, of project, with read the reader of the
+// gate roots a retro's wake holds (takesRetroWake). An issue the record no longer holds is not
+// live. A pod a retro after a close holds (retroHoldsPod) is live, as the pod gate reads it: the
+// issue's own open retro, read with its row (retroOpenOnIssue), or else the wake of a retro's
+// finding the issue takes. The same statement reads the issue's open retro after its close, the
+// record the resume of that retro's agent takes its run from (retroMarks): an issue holds one at
+// most, and were there two, the newest run's is the one read, as
+// record.Postgres.OpenRetroOfIssue reads it.
+func resumeStanding(ctx context.Context, tx pgx.Tx, read GateRoots, project, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
 	var generation, retroRun int64
 	var issuePhase, status, retroAgent string
 	var retroHolds bool
-	err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, `+retroHoldsPod("$2")+`,
+	err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, `+retroOpenOnIssue+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i
 		left join lateral (select generation, agent from run_retros
 			where issue = i.key and opened_at is not null and ended_at is null
 			order by generation desc limit 1) open_retro on true
-		where i.key = $1`, issue, roots).Scan(
+		where i.key = $1`, issue).Scan(
 		&generation, &issuePhase, &status, &retroHolds, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
 	if err != nil {
 		return issueStanding{}, fmt.Errorf("read %s for the resumes of its cancelled release: %w", issue, err)
+	}
+	if !retroHolds {
+		if retroHolds, err = takesRetroWake(ctx, tx, read, project, issue); err != nil {
+			return issueStanding{}, err
+		}
 	}
 	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}
 	ordinary := own.InWorkflow(outOfWorkflow)

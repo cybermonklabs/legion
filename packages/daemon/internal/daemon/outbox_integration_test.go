@@ -1194,11 +1194,13 @@ func (s *flakyOutboxStore) failedFinishes() int {
 
 // The daemon wires treeClosable into every claim's machine whenever a workflow is configured, and
 // an operator's close of a gate holder's architect claim is put to it: a claim whose own issue a
-// workflow record backs is refused and left as it was, since its tree ends with that issue's
-// close, and one whose issue the record does not hold closes. The predicate reads the claim's own
-// issue, never the tree the claim stores (R17 of dispatch://INFRA-3320), so each row's claim
-// stores the other row's tree: a predicate that read the stored tree would close the first and
-// refuse the second.
+// workflow record of the daemon's own project backs is refused and left as it was, since its tree
+// ends with that issue's close, and one whose issue the record does not hold closes. The predicate
+// reads the claim's own issue, never the tree the claim stores (R17 of dispatch://INFRA-3320), so
+// each of the first two rows' claim stores the other row's tree: a predicate that read the stored
+// tree would close the first and refuse the second. A record of the issue that another project's
+// daemon wrote in the same store backs no claim of this daemon (record.RecordedInProject), so the
+// close of that issue's claim closes, as the API's scope of the close reads it.
 func TestAnOperatorsCloseOfAWorkflowIssuesGateHolderIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1207,14 +1209,18 @@ func TestAnOperatorsCloseOfAWorkflowIssuesGateHolderIsRefused(t *testing.T) {
 	const unrecorded = "LEGION-300"
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
+	foreign := issue
+	foreign.Key, foreign.Tree, foreign.Project = "OTHER-9", "OTHER-9", "OTHER"
+	putOutboxIssue(t, pool, records, foreign)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.TreeClosable = (&workflowRuntime{pool: pool, records: records}).treeClosable // exactly what daemon.go wires in production
+	sup.deps.TreeClosable = (&workflowRuntime{pool: pool, records: records, projectID: "legion"}).treeClosable // exactly what daemon.go wires in production
 	for _, tc := range []struct {
 		name, issue, tree string
 		closes            bool
 	}{
 		{name: "the architect of a recorded issue, storing a tree the record does not hold", issue: issue.Key, tree: unrecorded},
 		{name: "the architect of an issue the record does not hold, storing a recorded tree", issue: unrecorded, tree: issue.Key, closes: true},
+		{name: "the architect of an issue another project's daemon records", issue: foreign.Key, tree: foreign.Key, closes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token, err := claim.NewToken("legion", tc.issue, claim.RoleArchitect)

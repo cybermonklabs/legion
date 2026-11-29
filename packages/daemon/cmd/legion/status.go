@@ -46,8 +46,8 @@ func runIssueStatus(ctx context.Context, c *operatorCall, req api.IssueStatusReq
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
-	if code, message := req.Invalid(); code != "" {
-		return refuse(c.cmd, "%s", issueStatusUsage(req, code, message))
+	if refusal := req.Invalid(); refusal != api.NoStatusRefusal {
+		return refuse(c.cmd, "%s", issueStatusUsage(req, refusal))
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -67,25 +67,23 @@ func runIssueStatus(ctx context.Context, c *operatorCall, req api.IssueStatusReq
 	return c.send(ctx, operator{base: op.base}, http.MethodPost, "/legion/v1/issues/status", req, writeLine)
 }
 
-// issueStatusUsage is the usage error of code, the refusal req.Invalid answered with message, in
-// the words of the command's own flags, naming the value it does not take. Each argument's code
-// names two refusals, which whether its value is a word the route takes at all
-// (api.ChildrenArgument, api.ParentArgument) tells apart: a value it takes was refused for the
-// status it came with. A code it does not know is said in the route's words.
-func issueStatusUsage(req api.IssueStatusRequest, code, message string) string {
-	switch {
-	case code == "INVALID_STATUS":
+// issueStatusUsage is the usage error of refusal, the refusal req.Invalid answered, in the words
+// of the command's own flags, naming the value it does not take. A refusal it does not word is
+// said in the route's words (api.StatusRefusal.Message).
+func issueStatusUsage(req api.IssueStatusRequest, refusal api.StatusRefusal) string {
+	switch refusal {
+	case api.StatusNotTaken:
 		return fmt.Sprintf("the status is todo, backlog or icebox, not %q", req.Status)
-	case code == "INVALID_CHILDREN" && api.ChildrenArgument(req.Children):
+	case api.ChildrenWithTodo:
 		return "--children goes with backlog or icebox, which move an issue out of work"
-	case code == "INVALID_CHILDREN":
+	case api.ChildrenNotTaken:
 		return fmt.Sprintf("--children is %s or %s, not %q", intake.IncludeArgument, intake.UnlinkArgument, req.Children)
-	case code == "INVALID_PARENT" && api.ParentArgument(req.Parent):
+	case api.ParentOutOfTodo:
 		return "--parent goes with todo, which moves an issue into work"
-	case code == "INVALID_PARENT":
+	case api.ParentNotTaken:
 		return fmt.Sprintf("--parent is %s, not %q", intake.IncludeArgument, req.Parent)
 	}
-	return message
+	return refusal.Message()
 }
 
 // writeLine writes a 2xx answer as the daemon served it, ending in a newline.
