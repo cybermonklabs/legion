@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -444,7 +447,12 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	polls := clocktest.New(time.Now())
 	start := polls.Now()
-	rig := newGoingRoutesRigPolledOn(t, nil, polls)
+	// The row proves its subject only where the stream's second frames read misses the ending
+	// and its state read answers it, so the stream reads its frames a third time: the rig's store
+	// counts the stream's frames reads (goingFramesReads).
+	reads := &goingFramesReads{}
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
@@ -521,7 +529,33 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if got := sink.text(); got != want {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)
 	}
+	if n := reads.n.Load(); n != 3 {
+		t.Fatalf("the stream read its frames %d times, want 3 (the first poll, the second whose frames read missed the ending its state read held, and the read that state sent it to): "+
+			"no ending was stored between the stream's two reads, so the row proves nothing of a stream that ends on the run merely holding one", n)
+	}
 }
+
+// goingFramesReads counts the frames reads (goingEventsAfter) a going stream sends inside its
+// polls' pipelined batches (readGoingStream).
+type goingFramesReads struct{ n atomic.Int64 }
+
+func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (r *goingFramesReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *goingFramesReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *goingFramesReads) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.SQL == goingEventsAfter {
+		r.n.Add(1)
+	}
+}
+
+func (r *goingFramesReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A run nobody asked for, an id that could be nobody's, and a run that is somebody else's are
 // one answer, word for word: an id tells a caller nothing it did not already know.
