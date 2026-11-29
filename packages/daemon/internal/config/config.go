@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -660,60 +661,38 @@ func classify(node *yaml.Node) error {
 // letter, 40 characters at most.
 var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
-// keyHexRun is a run of 8 or more hexadecimal digits, which no key of the configuration holds and
-// a lower-case hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub
-// token of 40).
-var keyHexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
-
-// keyAlphanumericRun is a run of 10 or more letters and digits; one that holds a digit is a
-// token's (a lower-case base36 token holds few runs of 8 hex digits), and no key of the
-// configuration holds one: its words are joined by "_", and none of 10 letters holds a digit.
-var keyAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
-
 // keyShape reports whether name has a key's shape: keyGrammar's, holding no token's run
-// (tokenShaped). An unknown key of that shape is named as written, so a
-// typo keeps its help (`unknown key dispach_url`); any other name, one holding an upper-case
-// letter, a "-", a ":", a "/", an "@", a space, a run of hex digits or a long run of letters and
-// digits, as a token (`sk-ant-…`, `ghp_…`, a hex key, a base36 token) or a URL does, is named by
-// its line alone (unknownKeyAt). A typo holding a "-" or an upper-case letter is named by its line
-// too; a short token of the grammar's letters (`abc_0123456`) is still named as written.
+// (redact.TokenShaped). No key of the configuration holds a run of 8 hex digits, which a lower-case
+// hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub token of 40),
+// a run of 10 letters and digits that holds a digit, as a lower-case base36 token does, or a run
+// of 16 letters and digits: its words are joined by "_", none of 10 letters holds a digit, and
+// none is 16 letters long. It decides only how a refusal names a name the loader refuses anyway:
+// an unknown key of that shape is named as written, so a typo keeps its help (`unknown key
+// dispach_url`); any other name, one holding an upper-case letter, a "-", a ":", a "/", an "@", a
+// space, a run of hex digits or a long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`,
+// a hex key, a base36 token) or a URL does, is named by its line alone (unknownKeyAt). A typo
+// holding a "-" or an upper-case letter is named by its line too; a short token of the grammar's
+// letters (`abc_0123456`) is still named as written.
 func keyShape(name string) bool {
-	return keyGrammar.MatchString(name) && !tokenShaped(name)
+	return keyGrammar.MatchString(name) && !redact.TokenShaped(name)
 }
 
-// tokenShaped reports whether name holds a token's run: a keyHexRun, or a keyAlphanumericRun that
-// holds a digit. No key of the configuration and no name of a role holds one. Both runs are of
-// lower-case letters and digits, so it finds a lower-case token, a hex key or a base36 token,
-// and seldom a token of mixed case (`ghp_…`, `sk-ant-…`, a base64 token), which rarely holds
-// such a run. So it is never a reader's guard alone: a reader names a name as written only when
-// it fits that reader's grammar too, the key grammar (keyShape) or the role grammar
-// (roleWordShape), neither of which a token holding an upper-case letter fits; tokenShaped refuses
-// the lower-case token that fits one, such as a 32-hex API key that starts with a letter, which
-// fits the role grammar (roleWord).
+// tokenShaped reports whether name, read in any case, holds a token's run (redact.TokenShaped, the
+// daemon's one token rule): a run of 8 hex digits, or a run of 10 letters and digits that holds a
+// digit or is 16 long. No key of the configuration and no name of a role holds one. It decides only
+// how a refusal names a value: a reader names a value as written only when it fits that reader's
+// grammar too, the key grammar (keyShape) or the role grammar (roleWordShape), neither of which a
+// token holding an upper-case letter fits, or a grammar that takes capitals, a repository's
+// (repositoryShape), an owner's, a workflow's file (workflowFilePattern) or a provider_keys
+// variable (providerVarName), whose token of mixed case (`glpat-…`, an access key's id) shows only
+// its run. A real name holding such a run (`Python3Utilities`) is then named by its place too:
+// only the printing narrows, never what the reader takes.
 func tokenShaped(name string) bool {
-	if keyHexRun.MatchString(name) {
-		return true
-	}
-	for _, run := range keyAlphanumericRun.FindAllString(name, -1) {
-		if strings.ContainsAny(run, "0123456789") {
-			return true
-		}
-	}
-	return false
-}
-
-// tokenShapedInAnyCase reports whether value holds a token's run (tokenShaped) read in lower case:
-// the check for a value a grammar that takes capitals accepted, a repository's (repositoryShape)
-// or an owner's, or a workflow's file (workflowFilePattern). Such a grammar takes a token of mixed
-// case (`ghp_…`, `sk-ant-…`), whose runs tokenShaped, reading lower-case letters and digits alone,
-// rarely finds as written. A real name holding such a run (`Python3Utilities`) is then named by its
-// place too: only the printing narrows, never what the reader takes.
-func tokenShapedInAnyCase(value string) bool {
-	return tokenShaped(strings.ToLower(value))
+	return redact.TokenShaped(name)
 }
 
 // keyShapeWords is keyShape as a refusal says it.
-const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // unknownKeyAt is the refusal of an unknown key whose name has no key's shape (keyShape), under the
 // mapping under names ("" at the file's root): its line, never its text. Such a name is no typo of
@@ -1180,11 +1159,11 @@ var providerVarName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 const providerVarRule = "must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)"
 
 // providerVarNamed is env, the variable of the provider_keys entry at entry (from 1), as a refusal
-// names it: as written where it holds no token's run in any case (tokenShapedInAnyCase), since
+// names it: as written where it holds no token's run in any case (tokenShaped), since
 // providerVarName takes capitals and an upper-case token, such as an access key's id, fits it, and
 // `the variable of entry n` otherwise.
 func providerVarNamed(env string, entry int) string {
-	if tokenShapedInAnyCase(env) {
+	if tokenShaped(env) {
 		return fmt.Sprintf("the variable of entry %d", entry)
 	}
 	return env
@@ -1280,7 +1259,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
 		if earlier, twice := seen[env]; twice {
-			if tokenShapedInAnyCase(env) {
+			if tokenShaped(env) {
 				return nil, fmt.Errorf("%s entry %d names the variable entry %d names: a variable is named once", key, entry, earlier)
 			}
 			return nil, fmt.Errorf("%s names %s twice", key, env)
@@ -1761,7 +1740,7 @@ func checkProviderKeyFiles(file fileConfig) error {
 		if key.File != "" {
 			// By the variable alone: the path can be the provider's key itself, pasted after `file:/`.
 			field := "provider_keys." + key.Env
-			if tokenShapedInAnyCase(key.Env) {
+			if tokenShaped(key.Env) {
 				field = fmt.Sprintf("provider_keys entry %d", index+1)
 			}
 			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
