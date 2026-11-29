@@ -1,0 +1,374 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
+import { runDispatchCli } from "../dispatch-cli";
+import { resetAdviceMemory } from "../dispatch-execute";
+
+// `dispatch answer` against a stub Dispatch: the ask read the command makes first, and
+// `POST /api/v1/asks/{id}/answer` answered as `answerAsk`
+// (packages/envoy/internal/dispatch/api/ask_transitions.go) answers it: the precondition
+// `expected_edited_at` held against the ask's own `edited_at`, refused `409 ASK_EDITED` when the
+// two differ, and the answer recorded in the name of the person the token names. The shape is
+// `dispatch-review.test.ts`'s: one stub server driven through `runDispatchCli`, with a temporary
+// state directory per row.
+
+const makeDirectory = temporaryDirectories("dispatch-answer");
+
+/** The Dispatch bearer each command is handed. */
+const TOKEN = fixtureSecret("dsp");
+
+/** The person the token names, whom Dispatch records every answer under. */
+const PERSON = "alice@example.com";
+
+const ASK_ID = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+const ASK_PATH = `/api/v1/asks/${ASK_ID}`;
+const ANSWER_PATH = `${ASK_PATH}/answer`;
+const EDITED_AT = "2026-11-28T10:00:00Z";
+const ANSWERED_AT = "2026-11-29T07:00:00Z";
+/** Dispatch's own words for an answer to a wording the caller did not read (`answerTransition`). */
+const ASK_EDITED_WORDS =
+  "the question changed after you reviewed it; review the latest version and confirm your answer";
+
+interface Recorded {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+const requests: Recorded[] = [];
+/** The Authorization header of each request, in the order of `requests`. */
+const authorizations: string[] = [];
+
+/** An open question on DSP-1 with two options, never edited. */
+function question(): Record<string, unknown> {
+  return {
+    id: ASK_ID,
+    issue_key: "DSP-1",
+    artifact_id: null,
+    author: { kind: "session", id: "ses-asker" },
+    kind: "question",
+    question: "Ship the release on Friday, or hold it for the staging soak?",
+    options: [
+      { label: "Ship", description: "Release Friday." },
+      { label: "Hold", description: "Wait one day for the soak." },
+    ],
+    multiple: true,
+    urgency: "med",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 1,
+    created_at: "2026-11-28T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    waiting_on: "human",
+    edited_at: null,
+  };
+}
+
+/** The ask as Dispatch holds it now. */
+let stored: Record<string, unknown> = question();
+/** A rewording another writer makes right after the command's read, or null for none. */
+let editAfterRead: string | null = null;
+
+// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
+const server = Bun.serve({
+  port: 0,
+  fetch: keyedLayer(async (request: Request) => {
+    const { pathname } = new URL(request.url);
+    const text = await request.text();
+    const body: unknown = text === "" ? undefined : JSON.parse(text);
+    requests.push({ method: request.method, path: pathname, body });
+    authorizations.push(request.headers.get("Authorization") ?? "");
+    if (pathname === ASK_PATH && request.method === "GET") {
+      const read = { ask: { ...stored }, replies: [], edits: [] };
+      if (editAfterRead !== null) {
+        stored = {
+          ...stored,
+          question: "Ship the release on Monday, or hold it for the staging soak?",
+          edited_at: editAfterRead,
+        };
+      }
+      return Response.json(read);
+    }
+    if (pathname === ANSWER_PATH && request.method === "POST") {
+      const sent = body as {
+        readonly selected?: string[] | null;
+        readonly text?: string | null;
+        readonly expected_edited_at?: string | null;
+      };
+      if (sent.expected_edited_at !== stored.edited_at) {
+        return Response.json({ code: "ASK_EDITED", error: ASK_EDITED_WORDS }, { status: 409 });
+      }
+      stored = {
+        ...stored,
+        state: "answered",
+        answer: {
+          user: PERSON,
+          selected: sent.selected ?? [],
+          text: sent.text ?? null,
+          at: ANSWERED_AT,
+          act: { session: "ses-1" },
+        },
+      };
+      return Response.json(stored);
+    }
+    return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
+  }),
+});
+
+afterAll(() => server.stop(true));
+
+let stateDir = "";
+beforeEach(() => {
+  requests.length = 0;
+  authorizations.length = 0;
+  stored = question();
+  editAfterRead = null;
+  stateDir = makeDirectory();
+  resetAdviceMemory();
+});
+
+async function run(
+  argv: readonly string[],
+  extra: Record<string, string | undefined> = {},
+  stdin = ""
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  let stdout = "";
+  let stderr = "";
+  const code = await runDispatchCli(
+    argv,
+    {
+      HOME: stateDir,
+      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_TOKEN: TOKEN,
+      DISPATCH_STATE_DIR: stateDir,
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: "ses-1",
+      ...extra,
+    },
+    {
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      readText: (path) => (path === "-" ? stdin : readFileSync(path, "utf-8")),
+      cwd: stateDir,
+    }
+  );
+  return { code, stdout, stderr };
+}
+
+/** The answers this run posted, each as its path and the body it carried. */
+function posted(): { readonly path: string; readonly body: unknown }[] {
+  return requests
+    .filter((recorded) => recorded.method === "POST")
+    .map(({ path, body }) => ({ path, body }));
+}
+
+/** What every answer of this test names as the session that made it: the session, with the
+ *  origin every session actor carries (its machine, host and directory). */
+const SESSION_ACTOR = expect.objectContaining({ kind: "session", id: "ses-1" });
+
+describe("dispatch answer", () => {
+  test("an answer with one option reads the ask, then posts the option, no text and the ask's edited_at (null: never edited), and prints what Dispatch recorded", async () => {
+    const { code, stdout, stderr } = await run(["answer", "--ask", ASK_ID, "--option", "Ship"]);
+
+    expect(stderr).toBe("");
+    expect(code, stdout).toBe(0);
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${ASK_PATH}`,
+      `POST ${ANSWER_PATH}`,
+    ]);
+    expect(posted()).toEqual([
+      {
+        path: ANSWER_PATH,
+        body: { selected: ["Ship"], text: null, expected_edited_at: null, actor: SESSION_ACTOR },
+      },
+    ]);
+    expect(stdout).toBe(
+      `Answered ask ${ASK_ID} on DSP-1 as user ${PERSON}, acting through session ses-1.\nSelected: Ship\n`
+    );
+  });
+
+  test("an answer with text alone, read from --text-file, sends no option and the edited_at the read gave", async () => {
+    stored = { ...question(), edited_at: EDITED_AT };
+    const file = `${stateDir}/answer.md`;
+    await Bun.write(file, "Hold it: the soak found a leak on Thursday.\n");
+
+    const { code, stdout } = await run(["answer", "--ask", ASK_ID, "--text-file", file]);
+
+    expect(code, stdout).toBe(0);
+    expect(posted()).toEqual([
+      {
+        path: ANSWER_PATH,
+        body: {
+          selected: [],
+          text: "Hold it: the soak found a leak on Thursday.\n",
+          expected_edited_at: EDITED_AT,
+          actor: SESSION_ACTOR,
+        },
+      },
+    ]);
+    expect(stdout).toBe(
+      `Answered ask ${ASK_ID} on DSP-1 as user ${PERSON}, acting through session ses-1.\nText: "Hold it: the soak found a leak on Thursday.\\n"\n`
+    );
+  });
+
+  test("an answer with two options and text from stdin sends both options and the text", async () => {
+    const { code, stdout } = await run(
+      ["answer", "--ask", ASK_ID, "--option", "Ship", "--option", "Hold", "--text-file", "-"],
+      {},
+      "Ship the web client, hold the daemon."
+    );
+
+    expect(code, stdout).toBe(0);
+    expect(posted()).toEqual([
+      {
+        path: ANSWER_PATH,
+        body: {
+          selected: ["Ship", "Hold"],
+          text: "Ship the web client, hold the daemon.",
+          expected_edited_at: null,
+          actor: SESSION_ACTOR,
+        },
+      },
+    ]);
+    expect(stdout).toBe(
+      `Answered ask ${ASK_ID} on DSP-1 as user ${PERSON}, acting through session ses-1.\nSelected: Ship, Hold\nText: "Ship the web client, hold the daemon."\n`
+    );
+  });
+
+  test("an answer that names neither an option nor text is refused before any request", async () => {
+    const { code, stdout } = await run(["answer", "--ask", ASK_ID]);
+
+    expect(code).toBe(2);
+    expect(stdout).toStartWith("dispatch answer was not called:");
+    expect(stdout).toContain("An answer gives at least one option or a text");
+    expect(requests).toEqual([]);
+  });
+
+  test("an ask edited between the read and the write is refused ASK_EDITED, nothing is recorded, and the refusal says to read it again", async () => {
+    stored = { ...question(), edited_at: EDITED_AT };
+    editAfterRead = "2026-11-29T06:59:00Z";
+
+    const { code, stdout } = await run(["answer", "--ask", ASK_ID, "--option", "Ship"]);
+
+    expect(code).toBe(1);
+    // The write named the wording the command read; Dispatch held it against the newer one.
+    expect(posted()).toEqual([
+      {
+        path: ANSWER_PATH,
+        body: {
+          selected: ["Ship"],
+          text: null,
+          expected_edited_at: EDITED_AT,
+          actor: SESSION_ACTOR,
+        },
+      },
+    ]);
+    expect(stored.state).toBe("open");
+    expect(stdout).toStartWith(`ASK_EDITED: ${ASK_EDITED_WORDS}`);
+    expect(stdout).toContain(
+      `ask ${ASK_ID} changed after this command read it at edited_at ${EDITED_AT}, so nothing was recorded`
+    );
+    expect(stdout).toContain(`dispatch read --ref dispatch://DSP-1/ask/${ASK_ID}`);
+  });
+
+  test("an approval request is refused with exit 2 before anything is posted, naming the dispatch review that reviews its document", async () => {
+    stored = {
+      ...question(),
+      kind: "approval",
+      question: "Approve spec.md at version 4?",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+      multiple: false,
+      approval: {
+        artifact_id: "artifact-spec",
+        name: "spec.md",
+        version: 4,
+        requested_version: 4,
+      },
+      approval_artifact: { project: "DSP", slug: "spec-md", name: "spec.md", primary: true },
+    };
+
+    const { code, stdout } = await run(["answer", "--ask", ASK_ID, "--option", "Approve"]);
+
+    expect(code).toBe(2);
+    expect(stdout).toStartWith("dispatch answer was not called: 1 problem");
+    expect(stdout).toContain(
+      `ask ${ASK_ID} is an approval request: its answer is a review of spec.md at version 4`
+    );
+    expect(stdout).toContain(
+      "dispatch review --issue DSP-1 --version 4 --verdict <approved|changes_requested>"
+    );
+    expect(posted()).toEqual([]);
+    expect(stored.state).toBe("open");
+  });
+
+  test("an approval request on another document of the issue names that document in the review", async () => {
+    stored = {
+      ...question(),
+      kind: "approval",
+      question: "Approve design.md at version 2?",
+      approval: {
+        artifact_id: "artifact-design",
+        name: "design.md",
+        version: 2,
+        requested_version: 2,
+      },
+      approval_artifact: { project: "DSP", slug: "design-md", name: "design.md", primary: false },
+    };
+
+    const { code, stdout } = await run(["answer", "--ask", ASK_ID, "--option", "Approve"]);
+
+    expect(code).toBe(2);
+    expect(stdout).toContain(
+      "dispatch review --issue DSP-1 --artifact artifact-design --version 2 --verdict <approved|changes_requested>"
+    );
+    expect(posted()).toEqual([]);
+  });
+
+  // The owner's token, given for one call with `--token-file`, is the bearer of the read and of the
+  // write alike, over the broker route DISPATCH_TOKEN_BROKER=1 forces and the bearer the shell
+  // holds: C10's answer made inside a session in the owner's name.
+  test("--token-file is the bearer of both the read and the write, over the session's own credential", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = `${stateDir}/owner-token`;
+    await Bun.write(tokenFile, `${owner}\n`);
+    const projected = `${stateDir}/projected-token`;
+    await Bun.write(projected, `${fixtureSecret("proj")}\n`);
+
+    const { code, stdout } = await run(
+      ["answer", "--ask", ASK_ID, "--option", "Hold", "--token-file", tokenFile],
+      {
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: "http://127.0.0.1:9",
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+      }
+    );
+
+    expect(code, stdout).toBe(0);
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${ASK_PATH}`,
+      `POST ${ANSWER_PATH}`,
+    ]);
+    expect(authorizations).toEqual([`Bearer ${owner}`, `Bearer ${owner}`]);
+    expect(stdout).not.toContain(owner);
+  });
+
+  test("an ask named by a prefix or by a reference to a comment is refused before any request", async () => {
+    for (const ask of ["7430fab3", `dispatch://DSP-1/comment/${ASK_ID}`]) {
+      requests.length = 0;
+      const { code, stdout } = await run(["answer", "--ask", ask, "--option", "Ship"]);
+      expect(code, ask).toBe(2);
+      expect(stdout, ask).toStartWith("dispatch answer was not called:");
+      expect(requests, ask).toEqual([]);
+    }
+  });
+});

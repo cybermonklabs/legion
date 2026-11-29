@@ -686,6 +686,8 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
 
 - `dispatch ask`, `dispatch message`, `dispatch edit-ask`, `dispatch comment`, `dispatch doc-edit`
   and `dispatch request-approval`
+- `dispatch answer`, which records a person's answer to an ask in their name: its options and its
+  text are under review
 - the four corrections of a post the gate already reviewed: `dispatch edit-comment`,
   `dispatch delete-comment`, `dispatch edit-message` and `dispatch delete-message`. An edit's new
   body is the text under review, as the `comment` or `message` that posted it was; a delete

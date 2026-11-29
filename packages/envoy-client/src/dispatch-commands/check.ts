@@ -31,6 +31,8 @@ import {
 } from "./context";
 import { dispatchRefFromUrl } from "./links";
 import {
+  answerAskIdProblem,
+  askId,
   askIdProblem,
   commentIdProblem,
   innerRefProblem,
@@ -53,6 +55,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_issue: true,
   dispatch_edit_ask: true,
   dispatch_resolve_ask: true,
+  dispatch_answer: true,
   dispatch_resolve_comment: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
@@ -163,11 +166,18 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
   switch (tool) {
     case "dispatch_edit_ask":
     case "dispatch_resolve_ask":
+    case "dispatch_answer":
     case "dispatch_follow":
     case "dispatch_unfollow": {
       const ask = optionalString(args, "ask");
       if (ask?.startsWith("dispatch://") && parseDispatchRef(ask)?.kind !== "ask") {
         problems.push(itemRefProblem(ask) ?? askIdProblem);
+      } else if (
+        tool === "dispatch_answer" &&
+        ask !== undefined &&
+        normalizeUUID(askId({ ask })) === undefined
+      ) {
+        problems.push(answerAskIdProblem);
       }
       // dispatch_follow and dispatch_unfollow name a comment thread by any comment of it instead
       // of an ask.

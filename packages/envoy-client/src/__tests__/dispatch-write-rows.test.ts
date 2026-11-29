@@ -145,6 +145,17 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
   },
   {
+    method: "answerAsk",
+    route: "POST /api/v1/asks/{id}/answer",
+    call: (client) =>
+      client.answerAsk("ask-1", {
+        selected: ["Ship"],
+        text: null,
+        expected_edited_at: null,
+        actor,
+      }),
+  },
+  {
     method: "requestApproval",
     route: "POST /api/v1/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),

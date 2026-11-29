@@ -163,6 +163,16 @@ var DispatchTools = []DispatchTool{
 		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"kind\":\"retracted\",\"reason\":\"A newer question supersedes this one.\"}"),
 	},
 	{
+		Name:        "dispatch_answer",
+		Description: "Answer an open ask as the person your token names: what that person's answer on the ask's card in Dispatch records. The command reads the ask first and sends the edited_at it read as the answer's expected_edited_at, so Dispatch refuses an ask edited after that read with 409 ASK_EDITED and records nothing: read the ask again and answer what it asks now. options names the options the answer chooses by their labels, at most one on a single-select ask; text is the answer's own words, at most 32000 characters. An answer gives at least one of the two. An approval request is refused before anything is sent: its answer is a review of a document version, which dispatch review records at the version the refusal names. Dispatch takes an answer only from a token that holds the person scope, and refuses any other with 403 OAUTH_SCOPE_REQUIRED. An option the ask does not list, or a second one on a single-select ask, is 400 INVALID_ANSWER; an ask already answered is 409 ASK_CLOSED, and one already resolved 409 ASK_RESOLVED. With --token-file, the file's token is the one credential of the read and of the answer alike.",
+		Arguments: []ToolField{
+			{Name: "ask", Kind: ToolFieldString, Required: true, Description: "The ask to answer: its whole id (uuid), or a dispatch://KEY/ask/<id> or dispatch://PROJECT/artifact/<slug>/ask/<id> reference with the whole id."},
+			{Name: "options", Kind: ToolFieldArray, Description: "The label of an option the answer chooses, exactly as the ask lists it; repeated, one per option, for a multi-select ask.", Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+			{Name: "text", Kind: ToolFieldString, Description: "The answer's own words, beside the options or in their place."},
+		},
+		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"options\":[\"Ship\"]}"),
+	},
+	{
 		Name:        "dispatch_resolve_comment",
 		Description: "Resolve a review comment thread once it has been addressed - typically your own comment after the document was fixed. Any session or human may resolve any open comment on an open issue or project document. To reopen a resolved comment, the credential must hold the person scope: a browser sign-in, or a personal token that holds it. Not for asks: use dispatch resolve-ask.",
 		Arguments: []ToolField{

@@ -29,6 +29,12 @@ export function normalizeUUID(value: string): string | undefined {
 }
 
 export const askIdProblem = "ask must be a bare ask id or a dispatch://.../ask/<id> reference";
+/** The refusal of a `dispatch answer` ask that names no whole ask id, which `argumentProblems`
+ *  gives before the call and `answerCommand` repeats where it is reached without that check. An
+ *  answer settles an ask for a person, so no prefix, matched against asks the caller may never
+ *  have read, stands for the ask it answers. */
+export const answerAskIdProblem =
+  "ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers";
 export const commentIdProblem =
   "comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - " +
   "or a dispatch://.../comment/<id> reference";

@@ -2676,6 +2676,26 @@ console.log(JSON.stringify(args, null, 2));
     // And each one is marked, so the CLI posts it as it posts a reviewed comment.
     expect(markersIn(g.store)).toHaveLength(4);
   }, 30_000);
+  // An answer records a person's answer in their name, so the gate reviews it as a literal write,
+  // on the options and the text its dry run printed, and marks it so the CLI posts it. `dispatch
+  // answers`, the list of a session's answers, writes nothing and is no reviewed call.
+  test("dispatch answer is reviewed under its tool name, on the option and the text it sends", async () => {
+    const g = bind({ env: STUB, cwd: work });
+    const ask = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    await g.bash("ls", "dispatch answers");
+    await g.bash("an", `dispatch answer --ask ${ask} --option Hold --text 'Hold it for the soak.'`);
+    expect(g.dryRuns.map((r) => r.script)).toEqual([
+      `dispatch answer --ask ${ask} --option Hold --text 'Hold it for the soak.' --dry-run`,
+    ]);
+    expect(g.entries.map((e) => [e.toolCallId, e.tool, e.outcome])).toEqual([
+      ["an", "dispatch_answer", "verdict"],
+    ]);
+    expect(g.calls).toHaveLength(1);
+    expect(g.calls[0].user).toContain(toolLine("dispatch answer"));
+    expect(g.calls[0].user).toContain('"option": "Hold"');
+    expect(g.calls[0].user).toContain('"text": "Hold it for the soak."');
+    expect(markersIn(g.store)).toHaveLength(1);
+  }, 30_000);
   test("a command the agent already runs with --dry-run or --help stores nothing and is not reviewed", async () => {
     const g = bind({ env: STUB, cwd: work });
     await g.bash("a", "dispatch ask --dry-run --issue X-1 --question q");

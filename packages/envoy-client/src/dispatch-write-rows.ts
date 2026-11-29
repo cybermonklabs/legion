@@ -266,6 +266,18 @@ export const WRITE_ROWS = {
     ...ask,
     resolution: z.looseObject({ reason: z.string() }).optional(),
   }),
+  /** An answer as `answerCommand` reads it: the answer Dispatch recorded, which the route answers
+   *  as null on an ask with none, and prints in place of what the call sent where it holds one. */
+  answerAsk: z.looseObject({
+    ...ask,
+    answer: z
+      .looseObject({
+        user: z.string(),
+        selected: z.array(z.string()).nullable(),
+        text: z.string().nullable(),
+      })
+      .nullable(),
+  }),
   createProject: z.looseObject({
     key: z.string(),
     name: z.string(),

@@ -112,6 +112,7 @@ const validCalls = {
     kind: "retracted",
     reason: "A newer question supersedes this one.",
   },
+  dispatch_answer: { ask: "ask-1", options: ["Ship"] },
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
@@ -263,6 +264,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_ask",
       "dispatch_edit_ask",
       "dispatch_resolve_ask",
+      "dispatch_answer",
       "dispatch_resolve_comment",
       "dispatch_follow",
       "dispatch_unfollow",
@@ -1790,6 +1792,39 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", version: 2 },
       { issue: "DSP-1", version: 2, verdict: "rejected" },
       { issue: "DSP-1", version: 2, verdict: "approved", state: "approved" },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  // ask_transitions.go refuses an answer of a question with neither a selected option nor a text
+  // Go's strings.TrimSpace leaves something of (400 INVALID_ANSWER); the command refuses it first.
+  test("dispatch_answer takes an ask with options, a text or both, refuses neither, and names the rule", () => {
+    const schema = schemaFor("dispatch_answer");
+    const ask = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    for (const answer of [
+      { options: ["Ship"] },
+      { text: "Hold it for the soak." },
+      { options: ["Ship", "Hold"], text: "Ship the web client, hold the daemon." },
+      { options: [], text: "\uFEFF" },
+    ]) {
+      expect(schema.safeParse({ ask, ...answer }).success, JSON.stringify(answer)).toBe(true);
+    }
+    for (const answer of [{}, { options: [] }, { text: "" }, { text: " \n\u0085" }]) {
+      const refused = schema.safeParse({ ask, ...answer });
+      expect(refused.success, JSON.stringify(answer)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(answer)
+      ).toEqual([
+        "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.",
+      ]);
+    }
+    for (const args of [
+      { options: ["Ship"] },
+      { ask, options: [""] },
+      { ask, options: ["Ship"], selected: ["Ship"] },
     ]) {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
     }
