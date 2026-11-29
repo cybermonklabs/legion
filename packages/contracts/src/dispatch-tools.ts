@@ -906,12 +906,45 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as a decision block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_edit_comment and dispatch_delete_comment each name the
- *  comment they act on, written once so the three say it the same way. */
+/** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
+ *  dispatch_follow and dispatch_unfollow each name the comment they act on, written once so the
+ *  five say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+/** The rule of dispatch_follow and dispatch_unfollow: each acts on one ask or one comment
+ *  thread. */
+const FOLLOW_TARGET_RULE =
+  "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
+
+/** The arguments dispatch_follow and dispatch_unfollow both take: the ask or the comment thread
+ *  they act on. */
+function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolArgumentsShape {
+  return {
+    ask: z
+      .string()
+      .describe(
+        "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
+      )
+      .optional(),
+    comment: z
+      .string()
+      .describe(
+        `Any comment of the thread, its first or a reply. ${COMMENT_ARGUMENT} A bare 8+ hex prefix of its id works too, and the result names the comment's full id.`
+      )
+      .optional(),
+  };
+}
+
+const followTargetValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => {
+    const input = value as { readonly ask?: unknown; readonly comment?: unknown };
+    return (input.ask === undefined) !== (input.comment === undefined);
+  },
+  message: FOLLOW_TARGET_RULE,
+};
 
 /** How dispatch_edit_message and dispatch_delete_message each name the message they act on. Both
  *  act on an issue message alone, which is the one kind a dispatch:// reference addresses. */
@@ -1940,20 +1973,36 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_follow",
-    example: { ask: "01234567-0000-4000-8000-000000000001", action: "follow" },
+    example: { ask: "01234567-0000-4000-8000-000000000001" },
     description:
-      "Follow or unfollow an ask. Every session that opens or replies to an ask follows it: its answer, " +
-      "edits, resolution, and replies reach that session directly. Unfollow to stop; follow to rejoin or " +
-      "to hear an ask you never wrote to. Whole-issue subscription is separate: envoy_subscribe " +
-      "notifications.dispatch.issue.<KEY>.>",
-    arguments: (z) => ({
-      ask: z
-        .string()
-        .describe(
-          "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
-        ),
-      action: z.enum(["follow", "unfollow"]).describe("follow | unfollow"),
-    }),
+      "Follow an ask or a comment thread, so what is written in it reaches this session directly. " +
+      "Every session that opens or replies to an ask follows it: its answer, edits, resolution and replies reach that session. " +
+      "Every session that writes a comment in a thread follows that thread: its later replies, and their edits and deletes, " +
+      "reach that session; the thread's resolution and reopening reach the author of its first comment, and a person's also reach " +
+      "the issue's claim holder and the session the issue is routed to, as every comment event a person writes does. " +
+      "Follow to rejoin an ask or a thread this session left with dispatch unfollow, or to hear one it never wrote in. " +
+      "A comment in an ask's thread is refused with 409 ASK_THREAD: follow that ask instead, naming it with ask. " +
+      `${FOLLOW_TARGET_RULE} Whole-issue subscription is separate: envoy_subscribe notifications.dispatch.issue.<KEY>.>`,
+    arguments: followTargetArguments,
+    validation: followTargetValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_unfollow",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Unfollow an ask, or leave a comment thread. " +
+      "Leaving a comment thread stops its later replies, their edits and deletes, and its resolution and reopening from reaching this session, " +
+      "including what reached it as a writer of the thread's document or of the issue's spec. " +
+      "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it. " +
+      "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, " +
+      "until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it. " +
+      "Unfollowing an ask stops what reached this session as the ask's follower; the issue's claim holder and the session the issue is routed to " +
+      "still get a person's answer and replies on it, and so does a writer of the issue's spec on an issue nobody routes or claims. " +
+      "A comment in an ask's thread is refused with 409 ASK_THREAD: unfollow that ask instead, naming it with ask. " +
+      `${FOLLOW_TARGET_RULE} dispatch follow rejoins either.`,
+    arguments: followTargetArguments,
+    validation: followTargetValidation,
     strict: true,
   },
   {
@@ -3267,7 +3316,9 @@ export const dispatchToolSpecs = [
       "issue's spec or Verification document passes only on a credential that proves the " +
       "architect's session. A role-holder publication then passes only on a credential that " +
       "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-      "broker token that names P. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
+      "broker token that names P. A result recorded on an issue of the project then stores the " +
+      "role its session holds only on a credential that proves that session, and no role on any " +
+      "other. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
       "any credential that may write the project's issues may send. off sends DELETE on the same " +
       "path, which needs the person scope: a credential without it is refused with 403 " +
       "OAUTH_SCOPE_REQUIRED, and the shared token and a pod's token hold none. A token scoped to " +
@@ -3276,7 +3327,8 @@ export const dispatchToolSpecs = [
       "does not exist and for a private project that it does not name. Only the project's " +
       "roll-out issue turns it on, once the project's daemon and pods write with their own " +
       "tokens. Turned on before that, it stops every architect write and every role-holder " +
-      "publication on the shared token, until a person turns it off. The answer names the " +
+      "publication on the shared token, and stores every result recorded on the shared token " +
+      "with no role, until a person turns it off. The answer names the " +
       "project and the setting as Dispatch stored it.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose setting to change, such as CORE."),
@@ -3379,6 +3431,8 @@ export const dispatchToolSpecs = [
       "mentions of it, messages to it and replies to its messages. Each item names its time, its writer, what it is, its " +
       "dispatch:// reference and its issue or document, an answer's question and choices, and the words, never cut. " +
       "Run it when the list of people's answers on a model request says it left older items out. " +
+      "dispatch unfollow --comment <id> leaves a comment thread: its later replies stop reaching this session, except a reply that mentions it, " +
+      "every reply until this session releases the issue's claim if it holds it (dispatch claim --release), and every reply while the issue's route names it. " +
       "It reads this session's id from CLAUDE_CODE_SESSION_ID under Claude Code and DISPATCH_SESSION_ID elsewhere, so a subagent reads its parent's.",
     arguments: (z) => ({
       as_of: asOfArgument(

@@ -705,8 +705,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	// The architect told is the one that owns the issue now (owningArchitect): the issue's own
 	// while its claim holds its role, else the nearest one above it that does, else the tree
 	// root's. A phase the architect itself holds (accepting) is that same architect's acceptance,
-	// so it is told once, as the owner; and an architect this settlement woke would be the issue's
-	// own released claim, which holds its role and so is that owner too.
+	// so it is told once, as the owner; and an architect this settlement woke is that owner, which
+	// the same walk named in this transaction (settlementWaker), so its wake task tells it.
 	recipients := []roleRecipient{}
 	if woken != claim.RoleArchitect {
 		owner, err := e.owningArchitect(ctx, tx, *issue)

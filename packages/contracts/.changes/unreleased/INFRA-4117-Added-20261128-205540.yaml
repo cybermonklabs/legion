@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The fixtures in `fixtures/dispatch-version-blocks` hold `plan-with-owner.json`, a version read
+  whose task block `f` names its sub-owner in `owner` (kind `string`) and whose task blocks `f1`
+  and `f2` name `f` as their `parent`, as a Dispatch at block schema 8 serves it.
+time: 2026-11-28T20:55:40Z
+custom:
+    Issue: INFRA-4117
