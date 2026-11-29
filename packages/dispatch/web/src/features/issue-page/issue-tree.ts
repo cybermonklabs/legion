@@ -101,7 +101,7 @@ export interface NodeChip {
    *  (`BLOCK_ATTRIBUTE_LABELS`). Absent for an edge the chip's own name says enough about. */
   readonly label?: string;
   /** The `dispatch://` address of the version that last held the target, where the batched
-   *  reference read answers it gone with one (`ReferenceTarget.last_held`, R9 of INFRA-5705): a
+   *  reference read answers it gone with one (`ReferenceTarget.last_held`, Graph editing's R9): a
    *  block of a document pinned to a version, which the row's chip draws as its gone word linked
    *  to that version on the page (`NodeRow.tsx`'s `Chip`, `graph-edit/last-held.ts`). Absent for
    *  every target something answers to, and for a gone one the read names no version of
@@ -606,7 +606,7 @@ export function buildIssueTree(reads: IssueTreeReads): TreeNode {
   const drafts = treeDraftsFrom(tree, reads, words);
   addDecisions(drafts, reads, words, () => askNodeIds(drafts, tree, reads));
   // A node its words cite that the names read answers deleted, with the version that last held
-  // it, is a chip of the row as well (R9 of INFRA-5705), so the chip and the words open one
+  // it, is a chip of the row as well (Graph editing's R9), so the chip and the words open one
   // version.
   addLastHeldChips(drafts, reads, words);
   const root = assemble(reads.issue, [...drafts.values()], words.chipOf);

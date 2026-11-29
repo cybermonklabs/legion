@@ -62,7 +62,7 @@ import {
 } from "./row-edits";
 
 /**
- * The node menu of Graph's focused row (INFRA-5705's R1 to R8): the WAI-ARIA menu button and
+ * The node menu of Graph's focused row (this part's R1 to R8): the WAI-ARIA menu button and
  * menu, as `lenses/LensMenu.tsx` draws its own, which `NodeRow.tsx`'s `RowActs` draws after Copy
  * reference on the focused row in Graph alone, where part W's Lens act leaves the row for the
  * menu's last entry. Every other row of Graph keeps the control's place (`RowMenuPlace`), so the

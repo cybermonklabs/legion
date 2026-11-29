@@ -10094,7 +10094,7 @@ test("a line drawn after the reader's row left the outline and they pressed a co
 // last of the tree's reads answers, which can be after a read that answered first drew the rows
 // and the reader moved to one of them by keys: the page places no focus of its own until every
 // read has answered, so they entered the outline with Tab. The address then opens without the
-// fragment, with no line in the outline's place (R9 of INFRA-5705, the architect's decision on
+// fragment, with no line in the outline's place (Graph editing's R9, the architect's decision on
 // its plan task t12; the issue holds no document, so no read of the block is asked), as the
 // issue's own address opens: on the outline's first row, and never with the focus left on the
 // page's body. Here the messages' read is the last to answer.
@@ -11272,7 +11272,7 @@ test("under a view whose slot is filled, an item's address beside the view's dra
 // draws a line in the outline's place that says what the link names is not on this issue's page,
 // with the focus on it, as an item the issue holds none of does. A `#b-` fragment on the issue's
 // own address naming a block no read holds opens that address without the fragment instead, with
-// no line (R9 of INFRA-5705, the architect's decision on its plan task t12), and the outline is
+// no line (Graph editing's R9, the architect's decision on its plan task t12), and the outline is
 // drawn there.
 test("the children an address names that the issue has none of draw a line saying so, with the focus on it, and a block no read holds opens the address without it", async () => {
   setViewport(1440);

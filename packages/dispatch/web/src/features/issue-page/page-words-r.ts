@@ -1,6 +1,6 @@
 /**
  * Part R's words for the new issue page: the node menu of Graph's focused row, its grey reasons,
- * the delete's count and confirm, and the line a refused write draws (INFRA-5705, decision 427).
+ * the delete's count and confirm, and the line a refused write draws (Graph editing, decision 427).
  * `page-words-parts.ts` joins them into `page-words.ts`.
  *
  * This file follows part T's: it holds no table of its own and exports nothing but its default,

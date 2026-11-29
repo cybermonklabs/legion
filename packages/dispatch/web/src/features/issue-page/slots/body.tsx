@@ -196,7 +196,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // A document's address whose `#b-` fragment names a block the outline read lacks, once every
   // read the tree is built from has answered and the outline read is held whole, opens the
   // version that last held the block, or the same address without it, with no line (R9 of
-  // INFRA-5705, `useLastHeldAddress`), by one read of its own where the tree cites the block
+  // Graph editing, `useLastHeldAddress`), by one read of its own where the tree cites the block
   // nowhere, since the names read then names it not. The Spec view's own address is its slot's
   // (`view-spec.tsx`), and an address naming no document is `useUnqualifiedLastHeld`'s (below).
   // Graph's read is read as Graph draws it (`useTakenTree`).
@@ -219,7 +219,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // `#b-` fragment names a block no read holds, where the outline would say in its place that no
   // row stands for it, sends one `reference-targets` read of the block in each document of the
   // issue, and opens the one version its answer names, else the same address without the
-  // fragment, with no line (R9 and R12 of INFRA-5705, the architect's decision on plan task t12,
+  // fragment, with no line (R9 and R12 of Graph editing, the architect's decision on plan task t12,
   // `useUnqualifiedLastHeld`). The outline stays drawn while that read is out, and its landing
   // waits on it; where it is refused, the line is drawn as before. The Decisions filter's address
   // and every other address keep the line.

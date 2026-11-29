@@ -24,7 +24,7 @@ import { type NewPlace, type Place, type PlaceLine, placingOf, standsAt } from "
 import { ownPathTo } from "./row-reveal";
 
 /**
- * Graph's new rows (INFRA-5705's R3): a row New row below, New row under or Enter at the end of
+ * Graph's new rows (this part's R3): a row New row below, New row under or Enter at the end of
  * a block made, drawn at once at the place `placement.ts` gave it, before the room holds its
  * block, and kept drawn there until the one `PATCH` that places its node is taken.
  *

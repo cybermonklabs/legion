@@ -4,7 +4,7 @@ import type { TreeAnswer, TreeAnswerNode } from "../tree-read/tree-read";
 
 /**
  * Which entry of the node menu is grey, and the body of each write that is not (R2 to R5 of
- * INFRA-5705's spec, its Design's "Which entry is grey"). One pure module: the verdicts read the
+ * this part's spec, its Design's "Which entry is grey"). One pure module: the verdicts read the
  * held tree read (`PlacementInput.held`, every page the page has loaded merged into it, with each
  * taken move drawn over it), the nodes whose children may go on past the loaded pages as the
  * server's walk of its own read stands them (`PlacementInput.open`), whether a taken move left the
@@ -19,7 +19,7 @@ import type { TreeAnswer, TreeAnswerNode } from "../tree-read/tree-read";
  * `document` is set on a typed block of the spec, the Verification document or the plan and
  * gives that block's band; it is absent on a block of the issue's own fragment, which is the
  * band of the issue's own fragment. Under one
- * parent the blocks stand in the order INFRA-1253 R7 gives - spec, the issue's own fragment,
+ * parent the blocks stand in the order the tree model's R7 gives - spec, the issue's own fragment,
  * Verification, plan - and a rank stays within its document's band, so a move names a sibling of
  * the node's own document alone.
  *
@@ -227,7 +227,7 @@ const NONE: readonly TreeAnswerNode[] = [];
 /** No node whose latest taken move a read does not show (`siblingPlace`'s `unshown`). */
 const NO_IDS: ReadonlySet<string> = new Set();
 
-/** The bands of INFRA-1253 R7, in the order the server stands them under one parent. The band of
+/** The tree model's bands (R7), in the order the server stands them under one parent. The band of
  *  other documents is last and never appears: the tree read leaves their blocks out. */
 const BAND = { own: 1, plan: 3, spec: 0, verification: 2 } as const;
 
@@ -454,7 +454,7 @@ function childrenIn(walk: Walk, parent: string): readonly TreeAnswerNode[] {
   return walk.children.get(parent) ?? NONE;
 }
 
-/** The band of `node` among its parent's children (INFRA-1253 R7). */
+/** The band of `node` among its parent's children (the tree model's R7). */
 export function bandOf(node: TreeAnswerNode): number {
   const slug = node.document?.slug;
   if (slug === undefined) return BAND.own;

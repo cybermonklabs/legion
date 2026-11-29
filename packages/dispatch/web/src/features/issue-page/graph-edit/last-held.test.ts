@@ -42,7 +42,7 @@ import {
 } from "./last-held-store";
 
 /**
- * A citation of a deleted node opens the version that last held it (R9 of INFRA-5705's spec):
+ * A citation of a deleted node opens the version that last held it (R9 of this part's spec):
  * `graph-edit/last-held.ts` and the surfaces that draw a reference to a node the server answers
  * gone (`GET /api/v1/reference-targets`, whose member `last_held` the server gained).
  *

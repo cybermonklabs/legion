@@ -35,7 +35,7 @@ import { settledState, settledValue } from "./settled";
 /**
  * What the rows of `e2e/issue-page-r.e2e.ts` seed, gate on and read: Graph's node menu, its moves,
  * its delete, its new rows and Retype, and the link of a reference to a node a delete took
- * (INFRA-5705, part R of the new issue page).
+ * (Graph editing, part R of the new issue page).
  *
  * - **The words** are `page-words-r.ts`'s (`EDIT_LABELS`, `EDIT_LINES`), with part W's Lens act
  *   and the page's shared tables. Neither this file nor the rows import a module of
@@ -56,7 +56,7 @@ import { settledState, settledValue } from "./settled";
  *   one. `graphEditIds` names each node by the id the server's tree read gives it, never one this
  *   file builds.
  * - **The gates**, each a `Gate` read by `owedUnless` (`e2e/issue-page-t-tree.ts`), built as
- *   `convertedGate` is there: `deleteRouteGate` (INFRA-1253's `DELETE` of a node, in
+ *   `convertedGate` is there: `deleteRouteGate` (the tree model's `DELETE` of a node, in
  *   `GET /api/v1`), `roomWriteGate` (part Y's editor writing through the issue's one room),
  *   `proseRowGate` (part T's prose draft step drawing the seeded prose block as a row) and
  *   `criterionEditorGate` (part Y's criterion row and its block editor).
@@ -155,7 +155,7 @@ export const SEED_WORDS = {
   /** The paragraph the c-retype row types into the child's own fragment, under that comment. */
   childParagraph: "The child's design paragraph.",
   /** The child's spec: one paragraph of a role document, which the tree read leaves out
-   *  (INFRA-1253 R2), so it is no node of the child's tree read. */
+   *  (the tree model's R2), so it is no node of the child's tree read. */
   childSpec: "The child views the spec of the issue above it.",
   comment: "Does a refused move store nothing either?",
   criterion: "The reader edits the graph by keyboard alone.",
@@ -470,7 +470,7 @@ export async function seedGraphEdit(): Promise<GraphEditSeed> {
 
   // The prose block: a paragraph at the end of the issue's own fragment, which stands under the
   // issue, moved under the criterion by alice. Naming the criterion alone places it after the
-  // statements, since the fragment's band stands after the spec's (INFRA-1253 R7).
+  // statements, since the fragment's band stands after the spec's (the tree model's R7).
   const tree = (await treeOf(key)).tree ?? "";
   expect(tree, `${key} is not born converted: its tree read names no tree artifact`).not.toBe("");
   await insertInto(tree, "end", `${SEED_WORDS.prose}\n`);
@@ -539,7 +539,7 @@ export interface GraphEditIds {
   readonly childCheck: string;
   /** The child's own paragraph, a prose block of the child's own fragment, in the child's tree
    *  read; undefined until a reader types one there, since the child's spec is a role document
-   *  whose prose the tree read leaves out (INFRA-1253 R2) and the seed writes none. */
+   *  whose prose the tree read leaves out (the tree model's R2) and the seed writes none. */
   readonly childParagraph: string | undefined;
   /** The person's comment on the third statement's text, which part T draws in the margin beside
    *  that statement, not as a row. */
@@ -669,10 +669,10 @@ export function writtenByAlice(node: IssueTreeNode | undefined): boolean {
 // The gates.
 // ---------------------------------------------------------------------------------------------
 
-/** The route INFRA-1253's delete of a node serves, as `GET /api/v1` lists it. */
+/** The route the tree model's delete of a node serves, as `GET /api/v1` lists it. */
 const NODE_ROUTE = "/api/v1/issues/{key}/nodes/{id}";
 
-/** INFRA-1253's `DELETE /api/v1/issues/{key}/nodes/{id}` and its dry run: the server's own index,
+/** `DELETE /api/v1/issues/{key}/nodes/{id}` and its dry run: the server's own index,
  *  `GET /api/v1`, lists the route. Read through the signed-in page's own request context. */
 export async function deleteRouteGate(page: Page): Promise<Gate> {
   const response = await page.request.get("/api/v1");
@@ -686,7 +686,7 @@ export async function deleteRouteGate(page: Page): Promise<Gate> {
           member(route, "method") === "DELETE" && member(route, "path") === NODE_ROUTE
       ),
     owed:
-      "owed until INFRA-1253's DELETE /api/v1/issues/{key}/nodes/{id} is on this branch's " +
+      "owed until the tree model's DELETE /api/v1/issues/{key}/nodes/{id} is on this branch's " +
       `base (deleteRouteGate): GET /api/v1 lists no such route here; ${OWED_BY}`,
   };
 }

@@ -168,7 +168,7 @@ type graphEditReads struct {
 	person, agent *graphEditExchange
 }
 
-// graphEditSeed is the seed of the Verification document of INFRA-5705 (its first paragraph),
+// graphEditSeed is the seed of the Verification document of Graph editing (its first paragraph),
 // made through the handlers on a server of the move's tests (moveRig), with the addresses of its
 // nodes as the node routes take them.
 type graphEditSeed struct {
@@ -226,7 +226,7 @@ func (h *graphEditSettling) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // TestGraphEditWebFixture writes, and with no flag holds to the committed bytes, the answers the
 // graph-edit unit tests of the issue page read: graph-edit/__fixtures__/graph-edit.json under
 // packages/dispatch/web/src/features/issue-page. Each answer is the handlers' own, made through
-// the routes on the seed of INFRA-5705's Verification document (its first paragraph), with the
+// the routes on the seed of Graph editing's Verification document (its first paragraph), with the
 // names below in place of each value a run makes afresh. `go test ./internal/dispatch/api/ -run
 // '^TestGraphEditWebFixture$' -args -update` rewrites the file; with no flag the test fails where
 // the file differs from what the handlers answer, naming the stale member and the first path in it
@@ -580,7 +580,7 @@ func (s *graphEditSeed) paged(t *testing.T, whole *graphEditExchange) map[string
 
 // moved is the member moved: the third statement indented under the second, outdented back under
 // the criterion after the second with the placement_seq the indent answered, moved up before the
-// second and down after it again, each as R4 of INFRA-5705's spec writes its body.
+// second and down after it again, each as R4 of Graph editing's spec writes its body.
 func (s *graphEditSeed) moved(t *testing.T) map[string]any {
 	t.Helper()
 	s.staleTag = s.tag(t, "<statement-3>", s.statement3)

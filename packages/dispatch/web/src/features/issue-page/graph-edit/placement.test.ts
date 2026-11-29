@@ -18,7 +18,7 @@ import { retypeKinds } from "./room-writes";
 
 /**
  * Which entry of the node menu is grey, and the body of each write that is not: `graph-edit/placement.ts`
- * (R2 to R5 of INFRA-5705's spec, its Design's "Which entry is grey").
+ * (R2 to R5 of this part's spec, its Design's "Which entry is grey").
  *
  * The interface this file expects of `placement.ts`. It is a pure module: it reads the held tree
  * read and nothing else, holds no rule only the server decides (whether a parent is in the walk,

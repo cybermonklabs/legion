@@ -409,7 +409,7 @@ const ROW_LAST_HELD = "data-row-last-held";
 
 /** Where a row's link to `reference` goes while the batched read answers its target gone with the
  *  version that last held it (`lastHeld`, each gone reference with that version where the read
- *  names one, `useKnownLastHeldReferences`, R9 of INFRA-5705): that version's address on the page
+ *  names one, `useKnownLastHeldReferences`, Graph editing's R9): that version's address on the page
  *  (`lastHeldPath`). Undefined for a reference `names` names, one the read named no version of
  *  and one whose version the page cannot read: its link goes to `RowReference.path` and reads
  *  `rowReferenceWords`, as before. */

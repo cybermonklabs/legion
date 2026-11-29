@@ -78,7 +78,7 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
 
 /**
  * Holds the box of the editor in `host` shut while it draws no block of a new row yet
- * (INFRA-5705's R3), and, where `focus`, puts the focus in its editable, so the row stands empty
+ * (Graph editing's R3), and, where `focus`, puts the focus in its editable, so the row stands empty
  * until the reader's first character writes its block: the editor holds the whole document, and
  * its box would draw the rest of it in the row. The editable takes the focus as `caretInBlock`
  * gives it, and the key that types the first character is the row's to write (`confineKey`'s
@@ -173,7 +173,7 @@ export const MAC_PLATFORM = /Mac|iP(hone|[oa]d)/;
 export type Point = readonly [node: Node, offset: number];
 
 /** The two keys of a new node that Graph's editor takes with the caret at the end of a block's
- *  text (INFRA-5705's R3): Enter, a new row below (`new_below`, the menu's entry), and
+ *  text (Graph editing's R3): Enter, a new row below (`new_below`, the menu's entry), and
  *  Shift+Enter, a paragraph inside the block (`paragraph`), which Enter makes there today. */
 export type EndKey = "new_below" | "paragraph";
 
@@ -596,7 +596,7 @@ const BLOCK_ID_PROPERTY = "blockId";
  *
  * A transaction of the editor's own that Graph makes on purpose applies wherever it lands too:
  * one carrying `GRAPH_EDIT_META` (`graph-edit/room-writes.ts`) - a new row's block, written
- * at the end of the document with the selection in it (INFRA-5705's R3), which `heldBlock`
+ * at the end of the document with the selection in it (Graph editing's R3), which `heldBlock`
  * names already, so the reader's next letters keep to it; and a retype of the held block (R5),
  * which leaves the selection at the end of the block's words, so what the editor appends to it
  * keeps to the block.

@@ -22,7 +22,7 @@ import {
 import { ownPathTo } from "./row-reveal";
 
 /**
- * Graph's move keys in a row's editor (INFRA-5705's R4): with the caret in the text of a block R2
+ * Graph's move keys in a row's editor (this part's R4): with the caret in the text of a block R2
  * admits, Tab indents the node, Shift+Tab outdents it, Alt+Shift+Up moves it up and Alt+Shift+Down
  * moves it down, in a list item of the block too. The row's editor hands each such key here before
  * the editor or the browser acts on it (`node-caret.ts`' `confineKey`, through `useNodeEditing.ts`'

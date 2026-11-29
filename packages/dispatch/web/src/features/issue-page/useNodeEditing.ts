@@ -71,7 +71,7 @@ export interface NodeEditing {
 }
 
 /**
- * What the tree and Graph's move keys (`graph-edit/move-keys.ts`, INFRA-5705's R4) hand each other
+ * What the tree and Graph editing's move keys (`graph-edit/move-keys.ts`, R4) hand each other
  * through a row's editing: `take`, Graph's, takes a move key pressed with the caret in the node's
  * block of the edited row `row` and answers whether it took it (`node-caret.ts`'s `confineKey`),
  * and so Enter and Shift+Enter with the caret at the end of that block (R3, `EndKey`);
@@ -776,7 +776,7 @@ export function useNodeEditing({
         return hold.current === "on";
       }
       if (offRow || unheld) return endUnplaced(row, rowsFocus, offRow);
-      // A new row of Graph's (`MoveKeyBridge.fresh`, INFRA-5705's R3) whose block the editor does
+      // A new row of Graph editing (`MoveKeyBridge.fresh`, R3) whose block the editor does
       // not draw yet takes the caret with none - the box shut, the editable focused once the hold
       // is on - and is looked at again as the reader's first character draws the block; then the
       // caret stays where their typing left it, in the block, rather than at its start.

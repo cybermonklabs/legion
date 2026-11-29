@@ -2,7 +2,7 @@ import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath, parseNodeReference } from "../../refs/routes";
 
 /**
- * The address on the new issue page that a citation of a deleted node opens (R9 of INFRA-5705's
+ * The address on the new issue page that a citation of a deleted node opens (R9 of this part's
  * spec): the version that last held the node, as the server names it in `last_held` of the
  * batched reference read's member for a gone block (`GET /api/v1/reference-targets`).
  *

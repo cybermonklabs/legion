@@ -288,7 +288,7 @@ export function IssueTree({
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
-  // In Graph, the new rows the reader made (INFRA-5705's R3), each drawn at its place until the
+  // In Graph, the new rows the reader made (Graph editing's R3), each drawn at its place until the
   // one `PATCH` that places its node is taken (`graph-edit/new-rows.ts`): every row, key and focus
   // of the tree below reads the tree with them.
   const lensAct = useLensAct();

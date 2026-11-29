@@ -422,7 +422,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     !messages.isPending &&
     !results.isPending &&
     !who.isPending;
-  // R9 and R12 of INFRA-5705: the Spec view's own address naming, by its `#b-` fragment, a block
+  // R9 and R12 of Graph editing: the Spec view's own address naming, by its `#b-` fragment, a block
   // the read the view draws from conclusively lacks - its own view read once held, else the
   // outline read, as `presetView` draws it, with no page of it left, and no node of the block in
   // it or in the tree drawn from the reads (`lastHeldAsk`) - adds that block's reference to this
@@ -581,7 +581,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   );
   usePublishReferenceNames(published);
   // Beside them go the versions that last held each gone reference, by the rule its chip
-  // carries one by (`targetLastHeld`, R9 of INFRA-5705), so a reference in a node's words opens
+  // carries one by (`targetLastHeld`, Graph editing's R9), so a reference in a node's words opens
   // the version its chip does (`graph-edit/last-held-store.ts`); none until the names answer.
   const lastHeld = useMemo(
     () => (named === undefined ? undefined : targetLastHeld(named)),

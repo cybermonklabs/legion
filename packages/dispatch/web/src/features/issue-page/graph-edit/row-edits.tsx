@@ -29,7 +29,7 @@ import {
 
 /**
  * What the rows of Graph's outline share for the node menu of the focused row
- * (`graph-edit/RowMenu.tsx`, INFRA-5705's R1 to R8): the issue the writes are for, the delete's
+ * (`graph-edit/RowMenu.tsx`, this part's R1 to R8): the issue the writes are for, the delete's
  * confirm, which outlives the menu and the row's focus, and the outline's way of taking the reader
  * to a row. `TreeRows.tsx` makes them (`useRowEdits`) in Graph alone, where the Lens act leaves
  * the row for the menu; Conversation and every filter draw their rows as today, with no menu.
@@ -72,7 +72,7 @@ export interface RowReveal {
 }
 
 /**
- * What the issue's room editor gives the node menu and the editor's keys (INFRA-5705's
+ * What the issue's room editor gives the node menu and the editor's keys (this part's
  * R3 and R5, through part Y's room; `IssueTree.tsx` gives Graph's, `new-row-editing.ts`): the
  * entries that write in the room, and what the menu's verdicts read of it. Where none is given
  * (`OutlineEdits.editor`), New row below, New row under and Retype are grey on a row that takes

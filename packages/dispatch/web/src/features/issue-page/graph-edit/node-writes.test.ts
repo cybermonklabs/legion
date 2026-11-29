@@ -59,7 +59,7 @@ import { bandOf, openOf, placementOf, standsAt } from "./placement";
 import { verdictsFor } from "./row-edits";
 
 /**
- * The writes of Graph's node menu: `graph-edit/node-writes.ts` (R4, R7, R8 of INFRA-5705's spec),
+ * The writes of Graph's node menu: `graph-edit/node-writes.ts` (R4, R7, R8 of this part's spec),
  * and the header the two node routes need, in `api/client.ts` (`withIfMatch`, and the sender that
  * puts the header on the request) and in `features/writes/write-storage.ts` (the kept request).
  *

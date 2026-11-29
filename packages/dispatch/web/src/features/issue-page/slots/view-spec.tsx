@@ -57,7 +57,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // it (`useIssueTree`, `EVENT_FRESH`): staleness is per observer, so under the app's 30 s
   // `staleTime` the view opened later would ask for it again.
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  // Where the address opens instead, which the page's names read publishes (R9 of INFRA-5705,
+  // Where the address opens instead, which the page's names read publishes (R9 of Graph editing,
   // `useLastHeldOpening`), so the view reads it with no tree of its own.
   const lastHeldAddress = useLastHeldOpening(issue.key);
   // The address's own node, resolved against the whole tree and kept by the view
@@ -100,7 +100,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   return (
     <NoTooltips>
       {/* A block the address names by its `#b-` fragment that the read the view draws from lacks
-          opens the version that last held it, or the view without the block (R9 of INFRA-5705,
+          opens the version that last held it, or the view without the block (R9 of Graph editing,
           `useLastHeldOpening`). The view stays drawn until the router moves, so each tree beside
           it keeps the names read it holds. */}
       {lastHeldAddress === undefined ? null : <Navigate replace to={lastHeldAddress} />}

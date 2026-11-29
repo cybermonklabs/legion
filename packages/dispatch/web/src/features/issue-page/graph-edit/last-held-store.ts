@@ -2,7 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useId, useLayoutEffect, useSyncExternalStore } from "react";
 
 /**
- * The versions that last held the gone references a page read (R9 of INFRA-5705's spec), shared
+ * The versions that last held the gone references a page read (R9 of this part's spec), shared
  * with every surface that draws one: a row's words (`RowText.tsx`) and the address fallback
  * (`last-held-address.ts`' `useLastHeldAddress`). The page's one batched names read answers each
  * gone reference with its `last_held` (`useIssueTree.ts`, `last-held-chips.ts`' `targetLastHeld`),

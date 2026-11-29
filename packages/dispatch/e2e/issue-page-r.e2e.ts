@@ -91,7 +91,7 @@ import { expect, type Page, type Request, type Route, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
- * The browser rows of part R of the new issue page (INFRA-5705): Graph's node menu, its moves by
+ * The browser rows of part R of the new issue page: Graph's node menu, its moves by
  * the menu and by key, its delete with the confirm that names the count, its new rows and Retype,
  * the greys of every act a node does not take, the refusals the server gives, the link of a
  * reference to a node a delete took, and the requests the editing adds - one row for each title
@@ -1820,7 +1820,7 @@ test("Retype gives a prose block another kind", async ({ browser }) => {
 
     // The child, a view of the spec (decision 359). The child's own fragment holds a prose block
     // only after a reader types one there: its spec's paragraph is prose of a role document, which
-    // the tree read leaves out (INFRA-1253 R2), and the seed writes none. So the row writes a
+    // the tree read leaves out (the tree model's R2), and the seed writes none. So the row writes a
     // person's comment on the child, as the seed writes the converted issue's, and types a new
     // row under it in the child's own Graph: a prose block under a comment, where criterion is
     // grey for the view alone and a statement would be offered by any schema but the view's.
@@ -2770,7 +2770,7 @@ test("Graph sends no request of its editing until the reader acts", async ({ bro
 
 // ---------------------------------------------------------------------------------------------
 // The tester's red rows of the round at b0aa52ce: each pins one defect that the round found on the
-// real stack, or in the preview of the copies of INFRA-1196 and INFRA-3570, and that no row above
+// real stack, or in the preview of the copies of two real issues, and that no row above
 // reads. No check of the Verification document names them yet; each fails at that head on the
 // message its own assertion names.
 // ---------------------------------------------------------------------------------------------

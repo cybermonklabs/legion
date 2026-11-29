@@ -44,7 +44,7 @@ import type { RowEditor, RowReveal } from "./row-edits";
 import { ownPathTo, ownPathWhere } from "./row-reveal";
 
 /**
- * How Graph's outline makes and edits a new row (INFRA-5705's R3), and retypes a prose block (R5),
+ * How Graph's outline makes and edits a new row (this part's R3), and retypes a prose block (R5),
  * with the tree's own editing (`useNodeEditing.ts`) and the issue's one room: the room editor the
  * node menu and the editor's keys are given (`row-edits.tsx`' `RowEditor`), the editing's way of
  * putting the caret in a row whose block the room does not hold yet (`MoveKeyBridge`'s `fresh`

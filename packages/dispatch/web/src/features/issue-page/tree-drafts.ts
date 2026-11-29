@@ -248,7 +248,7 @@ export function deletedPostLine(deleted: PostDeletion): string {
 /**
  * The version that last held `target`, as a reference to it carries it (`NodeChip.lastHeld`):
  * the `last_held` the batched reference read answers for a target that is gone (R9 of
- * INFRA-5705), and nothing for a target something answers to, which the read never names one for
+ * Graph editing), and nothing for a target something answers to, which the read never names one for
  * and no chip carries one of. The one rule a chip (`treeContext`'s `chipOf`) and the names the
  * page publishes (`graph-edit/last-held-chips.ts`' `targetLastHeld`) read it by.
  */

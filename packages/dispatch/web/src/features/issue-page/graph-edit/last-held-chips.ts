@@ -6,7 +6,7 @@ import { lastHeldPath } from "./last-held";
 
 /**
  * The tree's chips and the page's published map for a citation of a node the batched reference
- * read answers gone with the version that last held it (R9 of INFRA-5705's spec): the model's
+ * read answers gone with the version that last held it (R9 of this part's spec): the model's
  * side of `last-held.ts`, which the tree (`issue-tree.ts`' `buildIssueTree`) and the page's names
  * read (`useIssueTree.ts`) call, so both read a target's `last_held` by the one rule a chip
  * carries it by (`tree-drafts.ts`' `lastHeldOf`).
@@ -14,7 +14,7 @@ import { lastHeldPath } from "./last-held";
 
 /**
  * A chip for each node a draft's own words cite that the batched reference read answers gone
- * with the version that last held it (R9 of INFRA-5705): the chip `chipOf` makes from that
+ * with the version that last held it (R9 of this part): the chip `chipOf` makes from that
  * answer (`NodeChip.lastHeld`), which the row's `Chip` draws as the page's gone word linked to
  * that version (`NodeRow.tsx`), as the row's words draw the same reference in place
  * (`RowText.tsx`), so a comment citing a node deleted in Graph reads it on a chip as well. The
@@ -88,7 +88,7 @@ function citedAddresses(words: string): readonly string[] {
  * read (`reads.targets`) that is gone, by its address, with the version that last held it where
  * the read names one, read by the rule a chip naming the target carries it by (`lastHeldOf`,
  * `NodeChip.lastHeld`), so a chip and a reference in a node's words open one version (R9 of
- * INFRA-5705), and undefined where it names none. A short reference the read answered ambiguous
+ * this part), and undefined where it names none. A short reference the read answered ambiguous
  * is left out: it names no one target, gone or not (`NodeChip.ambiguous`). No reference in it is
  * among `targetNaming`'s `readings`: a gone target is named by nothing.
  */

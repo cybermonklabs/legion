@@ -39,7 +39,7 @@ import {
 } from "./placement";
 
 /**
- * The writes of Graph's node menu (R4, R6, R7 and R8 of INFRA-5705's spec): the moves of a node,
+ * The writes of Graph's node menu (R4, R6, R7 and R8 of this part's spec): the moves of a node,
  * its delete and the delete's dry run, the line a row draws for a write that did not go, and the
  * re-read of the outline after them. The menu (`RowMenu.tsx`) and the editor's keys call these
  * same writes.
@@ -109,7 +109,7 @@ import {
  * a literal: each is `ANSWER_LINES`' or `CONTROL_LABELS`', from `page-words-r.ts`.
  */
 
-/** The route of a node's move and of its delete (dispatch://INFRA-1253 R7). */
+/** The route of a node's move and of its delete (the tree model's R7). */
 const NODE_ROUTE = "/api/v1/issues/{key}/nodes/{id}";
 
 /** What the delete takes in its query: `dry_run`, or the `expected_count` the confirm named. */

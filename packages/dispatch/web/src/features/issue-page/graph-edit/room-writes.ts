@@ -7,7 +7,7 @@ import type { BlockSchema } from "../../../api/types";
 import { RETYPE_KINDS, type RetypeAttributes, type RetypeKind } from "./placement";
 
 /**
- * Part R's writes of the issue's one room (INFRA-5705's R3, and R5's retype): the transactions
+ * Part R's writes of the issue's one room (this part's R3, and R5's retype): the transactions
  * the page itself dispatches in a row's editor that break the row's hold on its block on purpose
  * (`node-caret.ts`' `holdEditsToBlock`). Each carries `GRAPH_EDIT_META`, which the hold admits and
  * no edit of the reader's carries, so `keepsToBlock` reads every other transaction as before.

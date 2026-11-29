@@ -83,7 +83,7 @@ import { GRAPH_EDIT_META } from "./room-writes";
 
 /**
  * The node menu of Graph's focused row, drawn in the outline as Graph draws it (`RowMenu.tsx`;
- * R1, R2, R6, R8 and R12 of INFRA-5705's spec): the page's own stage at `/issues/CORE-1/graph`
+ * R1, R2, R6, R8 and R12 of this part's spec): the page's own stage at `/issues/CORE-1/graph`
  * under the page's providers (`slots/stage-fixtures.tsx`), its tree read answered by the server's
  * own answer of `__fixtures__/graph-edit.json`, and the two node routes and the lens catalogue
  * answered at `fetch` (`answerRequests`), so each request the menu sends is one the case answers
@@ -796,7 +796,7 @@ test("a press on the fallback line tries the act again", async () => {
 /** `held` as the server reads it once it took the move `answer` of `node`, made since the page
  *  read `held`: the node and what stands under it, which the walk keeps together, under the
  *  answer's `parent`, first among that parent's children - an `after` of null, on a block of the
- *  spec, whose band stands first under any parent (dispatch://INFRA-1253 R7) - with the answer's
+ *  spec, whose band stands first under any parent (the tree model's R7) - with the answer's
  *  `placement_seq`, and the parent named as the read names it on the children it holds already;
  *  every other node as `held` holds it. The parent holds no conversation node, which the walk
  *  reads before its ranked children. */
