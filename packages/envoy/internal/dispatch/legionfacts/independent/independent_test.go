@@ -156,7 +156,7 @@ func TestAStepOfADeploymentRoleReadsAlikeOnBothSides(t *testing.T) {
 		exec("seed "+worked.key+"'s "+worked.role, `
 			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, $2, 'comment.created', $3::text::jsonb, '{}', false, $4)
-		`, worked.key, worked.seq, legiontest.SessionActor(worked.role, worked.key), at(worked.hour))
+		`, worked.key, worked.seq, legionseed.SessionActor(worked.role, worked.key), at(worked.hour))
 	}
 	for _, observed := range []struct {
 		key, field, value string
