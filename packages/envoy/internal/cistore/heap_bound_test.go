@@ -17,7 +17,6 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -283,12 +282,13 @@ func residentRead(t *testing.T) (int64, uint32) {
 
 func mib(b int64) string { return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20)) }
 
-// heapServer is the child process that runs the test's NATS server and fills its bucket.
+// heapServer is the child process that runs the test's NATS server and fills its bucket. output is
+// the child's output that is not a reply, kept for a failure to print.
 type heapServer struct {
 	url     string
 	stdin   io.WriteCloser
 	replies <-chan string
-	output  *lockedText
+	output  *logtest.Buffer
 }
 
 // startHeapServer runs this test binary again as TestTheCIStoreHeapServer, in a process of its
@@ -310,7 +310,7 @@ func startHeapServer(t *testing.T) *heapServer {
 	if err != nil {
 		t.Fatalf("the server child's output: %v", err)
 	}
-	output := &lockedText{}
+	output := &logtest.Buffer{}
 	child.Stderr = output
 	if err := child.Start(); err != nil {
 		t.Fatalf("start the server child: %v", err)
@@ -380,24 +380,6 @@ func (s *heapServer) reply(t *testing.T, what string) string {
 		t.Fatalf("%s: the child answered %q; its output:\n%s", what, line, s.output.String())
 	}
 	return line
-}
-
-// lockedText is the child's output that is not a reply, kept for a failure to print.
-type lockedText struct {
-	mu   sync.Mutex
-	text strings.Builder
-}
-
-func (l *lockedText) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.text.Write(p)
-}
-
-func (l *lockedText) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.text.String()
 }
 
 // TestTheCIStoreHeapServer is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles:
