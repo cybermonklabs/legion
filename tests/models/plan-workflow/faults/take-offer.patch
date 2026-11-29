@@ -1,4 +1,4 @@
-# take-offer (R24): an agent takes a head only when Legion told it one. Dropping it breaks terminates.
+# take-offer (R24): an agent takes a head only when Legion told it one. Dropping it breaks measureDecreases.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@

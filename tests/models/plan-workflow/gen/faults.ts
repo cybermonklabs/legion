@@ -164,13 +164,13 @@ export const FAULTS: Fault[] = [
     name: "repeat-attestation",
     cites: "R24",
     rule: "Legion tells a target's new head only after the target passed a repeat attestation",
-    breaks: "terminates",
+    breaks: "measureDecreases",
   },
   {
     name: "take-offer",
     cites: "R24",
     rule: "an agent takes a head only when Legion told it one",
-    breaks: "terminates",
+    breaks: "measureDecreases",
   },
   {
     name: "last-at-head",

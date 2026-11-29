@@ -18,8 +18,7 @@ module sim_deep {
   action init = wf::init
   action step = wf::step
 
-  // Every property is a plain definition: the runner names the one it checks (`--invariant=<name>`,
-  // `--temporal=<name>`), and a check of `terminates` checks no invariant beside it.
+  // Every property is a plain definition: the runner names the ones it checks (`--invariant=<name>`).
   val attestedDone = wf::attestedDone
   val attestedMerge = wf::attestedMerge
   val noOwnPass = wf::noOwnPass
@@ -40,7 +39,6 @@ module sim_deep {
   val onlyAllowedStartsOnFixtures = wf::onlyAllowedStartsOnFixtures
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
   val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
-  temporal terminates = wf::terminates
   val measureDecreases = wf::measureDecreases
 
   val didMerge = wf::didMerge

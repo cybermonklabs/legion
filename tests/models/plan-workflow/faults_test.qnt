@@ -28,6 +28,10 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "preserve-done", REDUCED = true, CI_FAILURES = 1) as pdr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "rejoin-repaired", REDUCED = false, CI_FAILURES = 1) as rr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "rejoin-repaired", REDUCED = true, CI_FAILURES = 1) as rrr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "repeat-attestation", REDUCED = false, CI_FAILURES = 1) as ra from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "repeat-attestation", REDUCED = true, CI_FAILURES = 1) as rar from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "take-offer", REDUCED = false, CI_FAILURES = 1) as tk from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "take-offer", REDUCED = true, CI_FAILURES = 1) as tkr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "all-attesters", REDUCED = false, CI_FAILURES = 1) as aa from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "all-attesters", REDUCED = true, CI_FAILURES = 1) as aar from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "early-inputs", REDUCED = false, CI_FAILURES = 1) as ei from "./faults"
@@ -166,6 +170,20 @@ module faults_test {
     .then(rrr::settle(1)).then(rrr::rejoin(1)).then(rrr::acquire(1)).then(rrr::acquire(0)).then(rrr::pass(1, false))
     .then(rrr::settle(1)).then(rrr::acquire(2)).then(rrr::pass(0, true)).then(rrr::settle(0)).then(rrr::pass(2, false))
     .then(rrr::settle(1)).then(rrr::ciReport(1, "pass")).then(rrr::ciReport(0, "pass")).expect(not(rrr::completion))
+
+  // Legion tells task 0's head though no failed attestation of it passed again: nothing changes, so the
+  // step does not make the measure smaller, and Legion can tell it again without end.
+  run repeatAttestationTest = ra::initPlan(earlyPlan).then(ra::tellAttested(0))
+    .expect(ra::viol.contains("measure"))
+  run repeatAttestationReducedTest = rar::initPlan(earlyPlan).then(rar::tellAttested(0))
+    .expect(rar::viol.contains("measure"))
+
+  // Task 0's implementer takes a head that Legion never told it: nothing changes, so the step does not
+  // make the measure smaller, and the agent can take it again without end.
+  run takeOfferTest = tk::initPlan(earlyPlan).then(tk::startTask(0)).then(tk::acquire(0)).then(tk::takeHead(0))
+    .expect(tk::viol.contains("measure"))
+  run takeOfferReducedTest = tkr::initPlan(earlyPlan).then(tkr::startTask(0)).then(tkr::acquire(0))
+    .then(tkr::takeHead(0)).expect(tkr::viol.contains("measure"))
 
   run allAttestersTest = aa::initPlan(afterAttester).then(aa::startTask(0)).then(aa::acquire(0))
     .then(aa::pass(0, true)).then(aa::settle(0)).then(aa::startTask(1)).then(aa::acquire(1))

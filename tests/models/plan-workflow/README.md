@@ -76,9 +76,10 @@ The state (`WorkflowState` in `workflow.qnt`) holds, for each task, its phase (w
 passed, merging, done, stopped), its head as a set of commits, the head its current group read, and its fix; for each
 step, its state, its report, its runs and its failures; the passes each attesting step recorded, with the head it read
 and the agent that recorded it; main; each task's merges and retros; the notices Legion sent; the offers of an attested
-head; the budgets of the environment; the waiting defects; and whether the issue closed. A commit's id names its step,
-and so its task, its agent and whether it is behaviour (an implementation step's commit) or a cleanup (an attesting
-step's commit, root R26). Every fact that depends only on the plan is computed once at init and never changes.
+head; the budgets of the environment; the waiting defects; whether the issue closed; and the completion measure of the
+state itself (see "Properties"). A commit's id names its step, and so its task, its agent and whether it is behaviour
+(an implementation step's commit) or a cleanup (an attesting step's commit, root R26). Every fact that depends only on
+the plan is computed once at init and never changes.
 
 Each action is a guard `canX` and an effect; `step` fires any enabled action, and `workEnabled` is exactly the union of
 the guards, so that a state where nothing can happen is visible to an invariant.
@@ -118,7 +119,7 @@ Each run is one plan under one text, chosen at init among the pairs the refusals
 Each property states a paragraph of the issue spec's R2. A transition monitor (`broken` in `workflow.qnt`) reads the
 state before and after each action and records the name of each property the action breaks; the monitors are written
 from R2's words, not from the guards, so that a planted fault that removes a guard is still seen. `completion`,
-`noSilentStuck` and `restartable` read the current state. `terminates` is temporal and only TLC checks it.
+`noSilentStuck` and `restartable` read the current state.
 
 | R2 paragraph | Property | What it says | Kind in the manifest |
 | --- | --- | --- | --- |
@@ -138,7 +139,7 @@ from R2's words, not from the guards, so that a planted fault that removes a gua
 | Completion | `completion` | In every state some action can happen, or the issue closed, or a task stopped with its owner told and nothing else can happen. | violate (finding) |
 | Completion | `noSilentStuck` | In every state some action can happen, or someone was told. | violate (finding) |
 | Completion | `restartable` | While the owner has a later version left, every stopped task can start again. | hold |
-| Completion | `terminates` | Under weak fairness of the step, every run reaches a state where no work can happen: no cycle. | hold (temporal) |
+| Completion | `measureDecreases` | Every step makes the completion measure smaller, so every run is finite: no cycle, and no step that changes nothing. | hold |
 | Refusals | the refusal faults | Each refusal removed lets in a plan that breaks a property (see the faults); every plan the model admits keeps every hold property. | — |
 
 `completionOnFixtures`, `onlyAllowedStartsOnFixtures`, `oneRetroPerMergeOnFixtures` and `attestedMergeOnFixtures` are
@@ -152,11 +153,18 @@ first the budgets left (later versions, stops, refused merges, defects, failed C
 left (failed reports not acted on, returned targets, rechecks to wait for, commits not yet in each head and on main, in
 the variant the passes that are or will be stale, CI results and fixes, the groups and steps left in each task, waiting
 defects, notices and offers to send, the close). An act that moves work back (a return, a replay, a restart) is paid by
-an entry above the ones it raises. A step that does not make the measure smaller breaks the property: `broken` records
-`measure`. Such a list cannot get smaller forever, so where it holds every run is finite, with no fairness assumption;
-where `completion` holds too, a run that cannot go on ends closed or with a task stopped and its owner told.
-`plan_workflow`, `deep` and `sim_deep` define it, and the manifest does not name it yet: whether it replaces
-`terminates` waits for a measurement.
+an entry above the ones it raises. A step that its task will still run (an idle step of a waiting task, or of a later
+group of a running one) counts among the passes that will be stale as it will once ready, on its task's head, so that
+a task's start or a group's advance raises no entry. A return to a later group (of a target, or one that ends a replay)
+can leave a step of an earlier group ready or active: the steps left count it, and in the variant it counts as stale,
+since it reports on whatever base its task then holds. A step that does not make the measure smaller breaks the
+property: `broken` records `measure`. Each state stores its own measure (`measured`), so that each step computes the
+measure of the state it reaches and no other. Such a list cannot get smaller forever, so where it holds every run is
+finite, with no fairness assumption; where `completion` holds too, a run that cannot go on ends closed or with a task
+stopped and its owner told. `measureDecreases` replaces the temporal property `terminates` (under weak fairness of the
+step, every run reaches a state where no work can happen), by the decision of the issue's architect
+(dispatch://INFRA-6542/comment/e55907af-2436-4beb-8b59-6854ba1ebdaa): it is one more invariant of the one TLC run of the
+hold properties, where `terminates` cost a TLC run of its own, and the simulator checks it too.
 
 ## Witnesses
 
@@ -174,9 +182,9 @@ happens.
 | `didJoinedReturn` | a group of several steps returned once after every report | `onlyAllowedStarts` |
 | `didNoticeFailed` | Legion told a started task's agent that a task it needs failed its attestation | `attestedMerge` |
 | `didEarlyStart` | a task started before a task it needs was attested | `startOrder`, `attestedMerge` |
-| `didTakeHead` | an agent took an attested head it was told | `attestedMerge`, `terminates` |
+| `didTakeHead` | an agent took an attested head it was told | `attestedMerge`, `measureDecreases` |
 | `didStalePass` | a later write made a pass stale | `attestedDone`, `completion` |
-| `didConfirm` | (variant) a stale pass ran again | `completion`, `terminates` |
+| `didConfirm` | (variant) a stale pass ran again | `completion`, `measureDecreases` |
 | `didSubstitute` | (variant) a fresh agent took an attesting step whose agent wrote part of the change | `noOwnPass` |
 | `didAgentWait` | a ready step waited while its agent did another step | `oneStepPerAgent` |
 | `didFix` | a fix pushed a commit | `fixAlone`, `oneFixPerHead`, `noLostWork` |
@@ -198,8 +206,9 @@ so can the sub-owner's report (`action-subReport`), the control of the witness c
 `faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the fault's fixture plan) in `drop.qnt`; `gen/faults.ts` writes
 every patch. `faults_test.qnt` reaches each fault's violation by fixed actions on its fixture's plan, unreduced and
 reduced, except `preserve-done`, whose test runs plan `shared`: on its fixture's plan the reduction closes the issue
-before the owner can stop the Done task. The manifest's entry lists each fault whose break a ci stage reaches (the
-simulator, or TLC for `terminates`), with the one property it breaks.
+before the owner can stop the Done task. `repeat-attestation` and `take-offer` have no fixture: their runs start from
+every setup, and their tests run plan `early`. The manifest's entry lists each fault whose break the ci simulation
+reaches, with the one property it breaks.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |
@@ -215,8 +224,8 @@ simulator, or TLC for `terminates`), with the one property it breaks.
 | `default-common-head` | R25 | The default steps' acceptance starts only when the tester and the reviewer passed one head. | `onlyAllowedStartsOnFixtures` |
 | `preserve-done` | R7 | A done task does not return, and no stop reaches it. | `doneStays` |
 | `rejoin-repaired` | R24 | An attesting task reads a returned target again only after its implementation step passed again. | `completionOnFixtures` |
-| `repeat-attestation` | R24 | Legion tells a new attested head after a failed attestation passed again. | `terminates` |
-| `take-offer` | R24 | An agent takes only a head Legion told it, in a started task. | `terminates` |
+| `repeat-attestation` | R24 | Legion tells a new attested head after a failed attestation passed again. | `measureDecreases` |
+| `take-offer` | R24 | An agent takes only a head Legion told it, in a started task. | `measureDecreases` |
 | `last-at-head` | R7 | A task is done only when its last step passed at its head. | none (see below) |
 | `all-attesters` | R7, R24, R26 | A task is done only when each step that attests it passed at a head that holds its head, by an agent with no commit of it. | `attestedDone` |
 | `early-inputs` | R24 | A task that started before an input was attested is done only when that input is attested at a head it holds. | `attestedMergeOnFixtures` |
@@ -268,12 +277,12 @@ R3 asks the README to say, for each such fault, whether a property is missing or
 - `close-ci`: the spec does not need the rule given the others: a task is done only when CI passed at its head
   (`current-ci`), and nothing changes a done task's head, so the close's own CI condition is never the one that stops it.
 - `v-cleanup-readonly`: the spec does not need the rule within the model's bounds: the budget of cleanup commits
-  (`CLEANUPS`) already ends the re-reads it exists to end. Without that budget, `terminates` is the property for it.
+  (`CLEANUPS`) already ends the re-reads it exists to end. Without that budget, `measureDecreases` is the property
+  for it.
 - `refuse-joined-key`: the spec does not need the rule: with the refusal dropped, R6's one-step-per-agent serialises
   the two joined steps, and every property holds (the first model's finding 6).
 - `v-late-defect`: it breaks its property by fixed actions (`faults_test.qnt`), and random runs at the ci samples reach
   it too rarely to put in the manifest (measured rates in REPORT.md).
-- `repeat-attestation`, `take-offer`: they break `terminates`, which only TLC checks.
 
 ## Reductions
 
@@ -329,12 +338,13 @@ R3 asks the README to say, for each such fault, whether a property is missing or
 A run is a plan, a text, and these bounds (`Bounds` in `plan_form.qnt`): `k` failed reports for each step, `ciFails`
 failed CI results for each named task, `cleanups` cleanup commits for each attesting step, `mergeRefusals` refused merges
 for each task, `stops` and `versions` of the owner, and `defects` the retro or merger may report. A commit's id is its
-step and its run, below ten runs. Every action is bounded by them, so every run ends (`terminates`).
+step and its run, below ten runs. Every action is bounded by them, so every run ends (`measureDecreases`).
 
 ### Depths
 
 Each number is from a build Job of 4 CPUs and 16 GiB, TLC with 4 workers and a 12 GiB heap, Quint 0.35.0 and
-Apalache 0.62.4; REPORT.md names each Job and its head.
+Apalache 0.62.4; REPORT.md names each Job and its head. A number for `terminates` is from before `measureDecreases`
+replaced it (see "Properties"), when it was a TLC run of its own.
 
 - **`ci`.** `models.py run plan-workflow --depth ci` took 1,410 s for this model at the head that REPORT.md names:
   tools 6 s, typecheck 14 s, `quint test` 50 s, the simulate stage 661 s (82 Quint calls, of which the simulation itself
@@ -351,7 +361,7 @@ Apalache 0.62.4; REPORT.md names each Job and its head.
   for the whole family; the issue's architect has this measured, with the methods that may (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
 - **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
   each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
-  modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 72 TLC runs, and beside the
+  modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 71 TLC runs, and beside the
   other models of the manifest this model's `timeout` at `deep` is 240 s. Measured on INFRA-1232 normal with the
   setups, hold run and `terminates`: with one refused merge and one defect, 68 s and 123 s (153,773 distinct states),
   the bound of `deep.qnt`; with one refused merge alone, 40 s and 73 s; with one cleanup, 132 s and 260 s; with one

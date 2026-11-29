@@ -70,7 +70,7 @@
         { "name": "onlyAllowedStartsOnFixtures", "kind": "hold" },
         { "name": "oneRetroPerMergeOnFixtures", "kind": "hold" },
         { "name": "attestedMergeOnFixtures", "kind": "hold" },
-        { "name": "terminates", "kind": "hold", "temporal": true },
+        { "name": "measureDecreases", "kind": "hold" },
         { "name": "didMerge", "kind": "witness" },
         { "name": "didReturnAfterAttestation", "kind": "witness" },
         { "name": "didFix", "kind": "witness" },
@@ -159,12 +159,12 @@
         {
           "name": "repeat-attestation",
           "patch": "tests/models/plan-workflow/faults/repeat-attestation.patch",
-          "violates": "terminates"
+          "violates": "measureDecreases"
         },
         {
           "name": "take-offer",
           "patch": "tests/models/plan-workflow/faults/take-offer.patch",
-          "violates": "terminates"
+          "violates": "measureDecreases"
         },
         {
           "name": "all-attesters",

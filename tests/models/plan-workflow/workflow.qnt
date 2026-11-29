@@ -113,7 +113,10 @@ module workflow {
     present: Set[int], repairing: Set[int], announce: Set[int], paused: Set[int],
     restarted: Set[int], tookHead: bool, joinedReturn: bool, nextChanged: bool,
     sent: int -> Offer, toTell: int -> Offer,
-    probeBack: int -> ProbeBack
+    probeBack: int -> ProbeBack,
+    // The completion measure of this state (`measure`), a function of the rest: each step computes the
+    // measure of the state it reaches alone and compares it with this one.
+    measured: List[int]
   }
   // Arguments for action selection and transition monitors, not state.
   type Args = { id: int, push: bool, targets: Set[int], ret: int, res: str }
@@ -224,27 +227,29 @@ module workflow {
     val ts = i.tasks
     val ss = i.steps
     val b = r.bounds
+    val initial = {
+      info: i, phase: ts.mapBy(_ => Wait), pos: ts.mapBy(_ => -1),
+      head: ts.mapBy(_ => Set()), startHead: ts.mapBy(_ => Set()), base: ts.mapBy(_ => Set()),
+      sst: ss.mapBy(_ => Idle), rep: ss.mapBy(_ => noRep), writes: ss.mapBy(_ => 0),
+      nfail: ss.mapBy(_ => 0), passes: Set(), mainSet: Set(),
+      retros: ts.mapBy(_ => 0), merges: ts.mapBy(_ => 0), notices: Set(),
+      offers: ts.mapBy(_ => Set()), waitOn: ts.mapBy(_ => Set()), early: ts.mapBy(_ => Set()),
+      ci: ts.mapBy(_ => "none"), fix: ts.mapBy(_ => noFix), fixedAt: Set(),
+      left: {
+        ciFails: ts.mapBy(t => if (b.ciTasks.contains(t)) b.ciFails else 0),
+        cleanups: ss.mapBy(_ => b.cleanups), mergeRefusals: ts.mapBy(_ => b.mergeRefusals),
+        stops: b.stops, versions: b.versions, defects: b.defects
+      },
+      defects: 0, closed: false, subst: ss.mapBy(_ => -1), probe: ts.mapBy(_ => Set()),
+      present: i.initial,
+      repairing: Set(), announce: Set(), paused: Set(), restarted: Set(),
+      tookHead: false, joinedReturn: false, nextChanged: false,
+      sent: ts.mapBy(_ => noOffer), toTell: ts.mapBy(_ => noOffer), probeBack: ts.mapBy(_ => noProbe),
+      measured: List()
+    }
     all {
       setups.contains(r),
-      state' = {
-        info: i, phase: ts.mapBy(_ => Wait), pos: ts.mapBy(_ => -1),
-        head: ts.mapBy(_ => Set()), startHead: ts.mapBy(_ => Set()), base: ts.mapBy(_ => Set()),
-        sst: ss.mapBy(_ => Idle), rep: ss.mapBy(_ => noRep), writes: ss.mapBy(_ => 0),
-        nfail: ss.mapBy(_ => 0), passes: Set(), mainSet: Set(),
-        retros: ts.mapBy(_ => 0), merges: ts.mapBy(_ => 0), notices: Set(),
-        offers: ts.mapBy(_ => Set()), waitOn: ts.mapBy(_ => Set()), early: ts.mapBy(_ => Set()),
-        ci: ts.mapBy(_ => "none"), fix: ts.mapBy(_ => noFix), fixedAt: Set(),
-        left: {
-          ciFails: ts.mapBy(t => if (b.ciTasks.contains(t)) b.ciFails else 0),
-          cleanups: ss.mapBy(_ => b.cleanups), mergeRefusals: ts.mapBy(_ => b.mergeRefusals),
-          stops: b.stops, versions: b.versions, defects: b.defects
-        },
-        defects: 0, closed: false, subst: ss.mapBy(_ => -1), probe: ts.mapBy(_ => Set()),
-        present: i.initial,
-        repairing: Set(), announce: Set(), paused: Set(), restarted: Set(),
-        tookHead: false, joinedReturn: false, nextChanged: false,
-        sent: ts.mapBy(_ => noOffer), toTell: ts.mapBy(_ => noOffer), probeBack: ts.mapBy(_ => noProbe)
-      },
+      state' = initial.with("measured", measure(initial)),
       viol' = Set()
     }
   }
@@ -1034,20 +1039,23 @@ module workflow {
   pure def sumTasks(w: WorkflowState, f: int => int): int = w.info.tasks.fold(0, (n, t) => n + f(t))
   pure def sumSteps(w: WorkflowState, f: int => int): int = w.info.steps.fold(0, (n, s) => n + f(s))
   pure def sstRank(st: SState): int = match st { | Idle => 0 | Ready => 2 | Active => 1 | Reported => 0 }
-  // Work left in a task: a later group is less work; within a group, a ready step is more than an
-  // active one, which is more than a reported one.
+  // Work left in a task: a later group is less work; a ready step is more than an active one, which is
+  // more than an idle or a reported one. Every step of the task counts, not only those of its current
+  // group: a return to a later group (one of a target, or one that ends a replay) can leave a step of an
+  // earlier group ready or active, and its report is still to come.
   pure val GROUP_WEIGHT = 16
   pure def taskRank(w: WorkflowState, t: int): int = {
     val g = nGroups(w, t)
-    val cur = current(w, t).fold(0, (n, s) => n + sstRank(w.sst.get(s)))
-    match w.phase.get(t) {
+    val stepRank = stepsOf(w, t).fold(0, (n, s) => n + sstRank(w.sst.get(s)))
+    val phaseRank = match w.phase.get(t) {
       | Done => 0
       | Stopped => 0
       | Merging => 1
       | Last => 2
-      | Run => 3 + (g - 1 - w.pos.get(t)) * GROUP_WEIGHT + cur
+      | Run => 3 + (g - 1 - w.pos.get(t)) * GROUP_WEIGHT
       | Wait => 4 + g * GROUP_WEIGHT
     }
+    phaseRank + stepRank
   }
   // A failed report of the current group not acted on yet: 3 while it waits for its group's settle,
   // 2 once handed to a fix, 1 while its task pauses for a returned target.
@@ -1062,12 +1070,20 @@ module workflow {
     if (st == "wait") 8 else if (st == "run") 6 else if (st == "ended") 4 else if (st == "drain") 2 else 0
   // A step whose pass is stale, or whose pass will be: it is still to report, on a base that does not
   // hold its task's head (a step of the last group or the default steps' attesters) or a live
-  // target's head. Only the variant runs a stale step again (`confirm`), so only the variant counts it.
+  // target's head. A step that its task will still run (an idle step of a waiting task, or of a later
+  // group of a running one) counts as it will once ready: its group's start reads its task's head, which
+  // only grows, so a start or a group's advance does not raise the count. A step left ready or active
+  // outside its task's current group (`taskRank`) reports on whatever base its task then holds, the empty
+  // one past the last group: it counts as stale. Only the variant runs a stale step again (`confirm`), so
+  // only the variant counts it.
   pure def willBeStale(w: WorkflowState, s: int): bool = {
     val t = task(w, s)
-    staleStep(w, t, s) or (pendingStep(w, s) and (
-      (readsOwnHead(w, t, s) and not(w.head.get(t).subseteq(w.base.get(t)))) or
-      tgt(w, s).exists(j => w.phase.get(j) != Done and not(w.head.get(j).subseteq(w.base.get(t))))))
+    val toRun = w.sst.get(s) == Idle and Set(Wait, Run).contains(w.phase.get(t))
+    val leftBehind = pendingStep(w, s) and not(current(w, t).contains(s))
+    val base = if (toRun) w.head.get(t) else w.base.get(t)
+    staleStep(w, t, s) or leftBehind or ((toRun or pendingStep(w, s)) and (
+      (readsOwnHead(w, t, s) and not(w.head.get(t).subseteq(base))) or
+      tgt(w, s).exists(j => w.phase.get(j) != Done and not(w.head.get(j).subseteq(base)))))
   }
   pure def measure(w: WorkflowState): List[int] = {
     // Every commit a run can make: at most MAX_RUNS for each step (`commitOf`).
@@ -1142,8 +1158,8 @@ module workflow {
         (label == "reportDefect" and before.phase != after.phase)),
       ("closeOnlyWhenDone", not(before.closed) and after.closed and
         (not(allDone(after)) or not(allCiPass(after)) or after.defects != 0)),
-      // Every step makes the completion measure smaller.
-      ("measure", not(lexLess(measure(after), measure(before))))
+      // Every step makes the completion measure smaller: each state stores its own (`measured`).
+      ("measure", not(lexLess(after.measured, before.measured)))
     )
     checks.filter(c => c._2).map(c => c._1)
   }
@@ -1208,10 +1224,14 @@ module workflow {
     }
   }
   // No act follows the close: `step` offers none (`enabledWork`), and a test's act after it is refused.
-  action applyStep(updated, label, args) = all {
-    not(state.closed),
-    state' = updated,
-    viol' = viol.union(broken(state, updated, label, args))
+  // The state reached stores its own measure (`measured`), the one measure each step computes.
+  action applyStep(updated, label, args) = {
+    val after = updated.with("measured", measure(updated))
+    all {
+      not(state.closed),
+      state' = after,
+      viol' = viol.union(broken(state, after, label, args))
+    }
   }
 
   // INFRA-6542 R2: Attestation
@@ -1246,13 +1266,10 @@ module workflow {
   invariant onlyAllowedStartsOnFixtures = onFixtures("onlyAllowedStarts", onlyAllowedStarts)
   invariant oneRetroPerMergeOnFixtures = onFixtures("oneRetroPerMerge", oneRetroPerMerge)
   invariant attestedMergeOnFixtures = onFixtures("attestedMerge", attestedMerge)
-  // INFRA-6542 R2: Completion. Under fair scheduling every run reaches a state where
-  // nothing is enabled: it fails on any reachable cycle of state-changing steps, and on
-  // an action that stays enabled while it changes nothing. TLC checks it.
-  temporal terminates = weakFair(step, (state, viol)).implies(eventually(not(workEnabled(state))))
   // INFRA-6542 R2: Completion, as a safety property. `broken` records "measure" when a step does not make
-  // the completion measure smaller (`measure`). Where it holds every run is finite, with no fairness
-  // assumption; where `completion` holds too, a run that cannot go on ends closed or stopped with its owner told.
+  // the completion measure smaller (`measure`): a cycle of steps, or a step that changes nothing, breaks
+  // it. Where it holds every run is finite and ends where nothing is enabled, with no fairness assumption;
+  // where `completion` holds too, a run that cannot go on ends closed or stopped with its owner told.
   invariant measureDecreases = not(viol.contains("measure"))
 
   // The witnesses, as plain definitions: `quint run --observation=<name>` reaches one, and a run

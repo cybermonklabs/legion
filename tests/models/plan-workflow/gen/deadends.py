@@ -39,9 +39,11 @@ def write_module(name, config, text, mode, marked):
              "  action init = all { wf::init, fin' = false }"]
     if marked:
         lines += ["  action step = if (wf::workEnabled(wf::state)) all { wf::step, fin' = false }",
-                  "    else all { wf::state' = wf::state.with(\"ci\", wf::state.info.tasks.mapBy(t =>",
-                  '      if (wf::started(wf::state, t)) wf::state.ci.get(t) else "none"))',
-                  '      .with("tookHead", false).with("joinedReturn", false).with("nextChanged", false),',
+                  "    else all { wf::state' = {",
+                  "      val forgot = wf::state.with(\"ci\", wf::state.info.tasks.mapBy(t =>",
+                  '        if (wf::started(wf::state, t)) wf::state.ci.get(t) else "none"))',
+                  '        .with("tookHead", false).with("joinedReturn", false).with("nextChanged", false)',
+                  '      forgot.with("measured", wf::measure(forgot)) },',
                   "      wf::viol' = wf::viol, fin' = true }"]
     else:
         lines += ["  action step = all { wf::step, fin' = false }"]

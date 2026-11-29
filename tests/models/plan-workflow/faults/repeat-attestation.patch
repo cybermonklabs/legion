@@ -1,4 +1,4 @@
-# repeat-attestation (R24): Legion tells a target's new head only after the target passed a repeat attestation. Dropping it breaks terminates.
+# repeat-attestation (R24): Legion tells a target's new head only after the target passed a repeat attestation. Dropping it breaks measureDecreases.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@
