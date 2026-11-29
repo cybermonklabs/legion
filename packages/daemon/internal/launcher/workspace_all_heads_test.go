@@ -3,9 +3,13 @@ package launcher
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -13,9 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A pause's clean-disk proof must include a side head that no working copy or
-// bookmark reaches, and a commit reachable only through a nonstandard Git ref.
-func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
+// allHeadsDisk is an issue pod's disk where provisioning lays it out (workspace.Location), since
+// the read's guards derive the shared clone from the workspace's place in that layout: a bare
+// origin whose main holds one commit, the shared clone colocated with jj, the issue's jj workspace
+// beside it on main, and a launcher whose workspace that is.
+type allHeadsDisk struct {
+	t               *testing.T
+	run             fixturegit.Runner
+	root, clone, ws string
+	launcher        *rig
+}
+
+func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
+	t.Helper()
 	root := t.TempDir()
 	run := fixturegit.Isolated(t, filepath.Join(root, "home"))
 	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
@@ -39,22 +53,121 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
 	run.Run(clone, fixturegit.JJInit(clone, true)...)
 	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
-	g := newSessionRig(t, Config{Workspace: ws})
-	read := func() shimwire.WorkspaceWorkResult {
-		t.Helper()
-		var request shimwire.WorkspaceWork
-		if err := json.Unmarshal([]byte(`{"id":"all-heads","issue":"LEGION-208","timeoutMs":120000,"allHeads":true}`), &request); err != nil {
-			t.Fatal(err)
-		}
-		got, ok := g.roleConn.answer(request).(shimwire.WorkspaceWorkResult)
-		if !ok || !got.OK {
-			t.Fatalf("all-head read = %+v, want a successful launcher read", got)
-		}
-		if !got.AllHeads {
-			t.Fatalf("launcher did not affirm the requested all-head proof: %+v", got)
-		}
-		return got
+	return &allHeadsDisk{t: t, run: run, root: root, clone: clone, ws: ws, launcher: newSessionRig(t, Config{Workspace: ws})}
+}
+
+// answer is the launcher's answer to one all-head read, a refusal included.
+func (d *allHeadsDisk) answer() shimwire.WorkspaceWorkResult {
+	d.t.Helper()
+	var request shimwire.WorkspaceWork
+	if err := json.Unmarshal([]byte(`{"id":"all-heads","issue":"LEGION-208","timeoutMs":120000,"allHeads":true}`), &request); err != nil {
+		d.t.Fatal(err)
 	}
+	got, ok := d.launcher.roleConn.answer(request).(shimwire.WorkspaceWorkResult)
+	if !ok || got.ID != request.ID {
+		d.t.Fatalf("the launcher answered %#v, want the result of the all-head read", got)
+	}
+	return got
+}
+
+// read is the launcher's answer to an all-head read that must succeed and affirm its scope.
+func (d *allHeadsDisk) read() shimwire.WorkspaceWorkResult {
+	d.t.Helper()
+	got := d.answer()
+	if !got.OK {
+		d.t.Fatalf("all-head read = %+v, want a successful launcher read", got)
+	}
+	if !got.AllHeads {
+		d.t.Fatalf("launcher did not affirm the requested all-head proof: %+v", got)
+	}
+	return got
+}
+
+// rev is the object rev names in the clone.
+func (d *allHeadsDisk) rev(rev string) string {
+	d.t.Helper()
+	return d.run.Run(d.clone, "git", "rev-parse", "--verify", rev)
+}
+
+// treeWith is origin main's tree with one file more, name holding content, written to the
+// clone's object store through an index of its own, so neither the clone's index nor its working
+// tree changes.
+func (d *allHeadsDisk) treeWith(name, content string) string {
+	d.t.Helper()
+	file := filepath.Join(d.root, name)
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		d.t.Fatal(err)
+	}
+	blob := d.run.Run(d.clone, "git", "hash-object", "-w", "--no-filters", file)
+	index := d.run.With("GIT_INDEX_FILE=" + filepath.Join(d.root, name+".index"))
+	index.Run(d.clone, "git", "read-tree", "refs/remotes/origin/main")
+	index.Run(d.clone, "git", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+name)
+	return index.Run(d.clone, "git", "write-tree")
+}
+
+// gitOnlyCommit writes object, the text of a commit object, to the clone's object store as it is
+// (git hash-object, which keeps every header, a signature's too) and points ref, a ref jj never
+// imports, at it. It answers the commit's id.
+func (d *allHeadsDisk) gitOnlyCommit(ref, object string) string {
+	d.t.Helper()
+	file := filepath.Join(d.root, "commit-object")
+	if err := os.WriteFile(file, []byte(object), 0o644); err != nil {
+		d.t.Fatal(err)
+	}
+	id := d.run.Run(d.clone, "git", "hash-object", "-t", "commit", "-w", file)
+	d.run.Run(d.clone, "git", "update-ref", ref, id)
+	return id
+}
+
+// commitObject is the text of a commit object over tree with parents and message. Where armor is
+// not empty it carries a gpgsig header: a signature block of that armor, whose second line is the
+// blank continuation line (a single space) that an armored PGP signature holds after its headers.
+func commitObject(tree string, parents []string, armor, message string) string {
+	var object strings.Builder
+	object.WriteString("tree " + tree + "\n")
+	for _, parent := range parents {
+		object.WriteString("parent " + parent + "\n")
+	}
+	object.WriteString("author Legion test <legion-test@example.invalid> 1700000000 +0000\n")
+	object.WriteString("committer Legion test <legion-test@example.invalid> 1700000000 +0000\n")
+	if armor != "" {
+		object.WriteString("gpgsig -----BEGIN " + armor + "-----\n \n AAAA\n -----END " + armor + "-----\n")
+	}
+	object.WriteString("\n" + message)
+	return object.String()
+}
+
+// markerProgram writes a program under root that leaves the file left and fails, as a program a
+// role names in the clone's configuration, which the read must never run. It reads no standard
+// input: git keeps a transport program's input open until the remote answers.
+func markerProgram(t *testing.T, root, name string) (program, left string) {
+	t.Helper()
+	left = filepath.Join(root, name+"-ran")
+	program = filepath.Join(root, name+".sh")
+	if err := testexec.WriteFile(program, []byte("#!/bin/sh\ntouch '"+left+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return program, left
+}
+
+// markerRan is whether the marker program that leaves left has run since the last call, which
+// removes the file.
+func markerRan(t *testing.T, left string) bool {
+	t.Helper()
+	if _, err := os.Stat(left); err != nil {
+		return false
+	}
+	if err := os.Remove(left); err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
+// A pause's clean-disk proof must include a side head that no working copy or
+// bookmark reaches, and a commit reachable only through a nonstandard Git ref.
+func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
+	d := newAllHeadsDisk(t)
+	run, root, clone, ws, read := d.run, d.root, d.clone, d.ws, d.read
 	if got := read(); got.Count != 0 || got.Changed || got.Head == "" {
 		t.Fatalf("clean disk = %+v, want no work", got)
 	}
@@ -117,5 +230,162 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	described := run.Run(ws, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
 	if got := read(); !slices.Contains(got.Commits, described) {
 		t.Fatalf("unpublished described empty commit = %+v, want %s kept", got, described)
+	}
+}
+
+// The all-head read decides a commit only Git holds as the launcher, which holds every role's
+// launcher token, over the shared clone, whose .git/config every role can write. A role that sets
+// log.showSignature there and names a signature program for each format Git verifies
+// (gpg.program for an OpenPGP block, gpg.ssh.program with an allowed-signers file for an SSH one,
+// gpg.x509.program for an X.509 one), and points refs jj never imports at signed commits, gets no
+// program run: the read reads such a commit with plumbing alone, which verifies no signature. It
+// still decides each one: a described commit is work, an undescribed one with a change is work, and
+// an undescribed one with no change is not, though its signature holds a blank continuation line.
+func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *testing.T) {
+	d := newAllHeadsDisk(t)
+	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
+	changed := d.treeWith("signed-change", "a change only Git holds\n")
+	var markers, work, undescribed []string
+	for _, format := range []struct{ name, key, armor string }{
+		{"gpg", "gpg.program", "PGP SIGNATURE"},
+		{"ssh", "gpg.ssh.program", "SSH SIGNATURE"},
+		{"x509", "gpg.x509.program", "SIGNED MESSAGE"},
+	} {
+		program, left := markerProgram(t, d.root, format.name)
+		d.run.Run(d.clone, "git", "config", format.key, program)
+		markers = append(markers, left)
+		ref := "refs/archive/signed-" + format.name
+		work = append(work,
+			d.gitOnlyCommit(ref+"-described", commitObject(baseTree, []string{base}, format.armor, "work signed with "+format.name+"\n")),
+			d.gitOnlyCommit(ref+"-changed", commitObject(changed, []string{base}, format.armor, "")))
+		undescribed = append(undescribed, d.gitOnlyCommit(ref+"-unchanged", commitObject(baseTree, []string{base}, format.armor, "")))
+	}
+	allowed := filepath.Join(d.root, "allowed-signers")
+	if err := os.WriteFile(allowed, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.run.Run(d.clone, "git", "config", "gpg.ssh.allowedSignersFile", allowed)
+	d.run.Run(d.clone, "git", "config", "log.showSignature", "true")
+
+	got := d.read()
+	for _, left := range markers {
+		if markerRan(t, left) {
+			t.Errorf("the all-head read ran %s, which the clone's configuration names", strings.TrimSuffix(filepath.Base(left), "-ran"))
+		}
+	}
+	slices.Sort(work)
+	if listed := slices.Sorted(slices.Values(got.Commits)); got.Count != len(work) || !slices.Equal(listed, work) {
+		t.Fatalf("all-head read of signed Git-only commits = %+v, want exactly the described and the changed ones %v, not the undescribed unchanged ones %v", got, work, undescribed)
+	}
+}
+
+// The all-head read decides whether a commit only Git holds is work as WorkRevset decides a jj
+// commit: a described commit is work, and an undescribed one is work only where it holds a change.
+// A root commit's change is its whole tree, so a root commit over origin main's tree is work and
+// one over the empty tree is not. A merge holds a change where its tree differs from any parent's,
+// so a merge that keeps main's tree over a parent that adds a file is work, and a merge whose tree
+// and parents' trees are one tree is not.
+func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testing.T) {
+	d := newAllHeadsDisk(t)
+	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
+	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	side := d.gitOnlyCommit("refs/archive/side", commitObject(d.treeWith("side-change", "a change one parent holds\n"), []string{base}, "", ""))
+	same := d.gitOnlyCommit("refs/archive/same", commitObject(baseTree, []string{base}, "", ""))
+	work := []string{
+		side,
+		d.gitOnlyCommit("refs/archive/root", commitObject(baseTree, nil, "", "")),
+		d.gitOnlyCommit("refs/archive/merge", commitObject(baseTree, []string{base, side}, "", "")),
+	}
+	notWork := []string{
+		same,
+		d.gitOnlyCommit("refs/archive/empty-root", commitObject(emptyTree, nil, "", "")),
+		d.gitOnlyCommit("refs/archive/even-merge", commitObject(baseTree, []string{base, same}, "", "")),
+	}
+	got := d.read()
+	slices.Sort(work)
+	if listed := slices.Sorted(slices.Values(got.Commits)); got.Count != len(work) || !slices.Equal(listed, work) {
+		t.Fatalf("all-head read of undescribed Git-only commits = %+v, want exactly the ones with a change %v, not %v", got, work, notWork)
+	}
+}
+
+// `git stash` keeps each stash as an entry of refs/stash's reflog: refs/stash names only the
+// newest, and stash@{1} and older are in the reflog alone. The all-head read counts the commits of
+// every entry, so after two stashes the first one's work commit and index commit count beside the
+// second one's. Each stash's change is staged, so each index commit is a commit of its own: two
+// index commits of one tree, parent and message made in one second are one commit.
+func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
+	d := newAllHeadsDisk(t)
+	for _, change := range []string{"first stash\n", "second stash\n"} {
+		if err := os.WriteFile(filepath.Join(d.clone, "base"), []byte(change), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.run.Run(d.clone, "git", "add", "base")
+		d.run.Run(d.clone, "git", "stash", "push", "--quiet")
+	}
+	stashes := []string{d.rev("stash@{0}"), d.rev("stash@{0}^2"), d.rev("stash@{1}"), d.rev("stash@{1}^2")}
+	if distinct := slices.Compact(slices.Sorted(slices.Values(stashes))); len(distinct) != len(stashes) {
+		t.Fatalf("the two stashes' work and index commits are %v, want four commits", stashes)
+	}
+	got := d.read()
+	for _, id := range stashes {
+		if !slices.Contains(got.Commits, id) {
+			t.Errorf("all-head read after two stashes = %+v, want stash commit %s counted", got, id)
+		}
+	}
+	if got.Count != len(stashes) {
+		t.Fatalf("all-head read after two stashes counted %d commits, want the %d of the two stashes: %+v", got.Count, len(stashes), got)
+	}
+}
+
+// A partial clone fetches an object it lacks from its promisor remote when a command needs it, and
+// the fetch runs the program the clone's configuration names for that remote's transport:
+// core.sshCommand for an ssh:// remote. A role can write that configuration and point a ref jj
+// never imports at an undescribed commit whose tree the clone lacks, which the read must diff to
+// decide. The read's environment carries GIT_NO_LAZY_FETCH=1 (launcherReadEnv), so Git fetches
+// nothing: the program never runs, and the read fails closed, naming the commit it could not
+// decide; the daemon keeps the pod of a read that could not be made.
+//
+// The row first shows that a diff of that commit runs the program under the read's environment
+// less GIT_NO_LAZY_FETCH, so a read that fetches would be seen, and that this git honours the
+// variable at all: git 2.45.0 and later do, as do the 2024 security releases 2.39.4, 2.40.2,
+// 2.41.1, 2.42.2, 2.43.4 and 2.44.1, and a distribution's build of an older version can carry that
+// fix too, so the row asks git rather than read its version. Where this git ignores the variable,
+// the row skips outside CI and fails on GitHub Actions (skipOutsideCI), whose runners carry a newer
+// git.
+func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames(t *testing.T) {
+	d := newAllHeadsDisk(t)
+	const missingTree = "2222222222222222222222222222222222222222"
+	lazy := d.gitOnlyCommit("refs/archive/lazy", commitObject(missingTree, []string{d.rev("refs/remotes/origin/main")}, "", ""))
+	program, left := markerProgram(t, d.root, "ssh")
+	for _, setting := range [][2]string{
+		{"remote.lazy.url", "ssh://example.invalid/lazy"},
+		{"remote.lazy.promisor", "true"},
+		{"extensions.partialClone", "lazy"},
+		{"core.sshCommand", program},
+	} {
+		d.run.Run(d.clone, "git", "config", setting[0], setting[1])
+	}
+	diffRan := func(extra ...string) bool {
+		t.Helper()
+		env := slices.DeleteFunc(launcherReadEnv(t.TempDir()), func(entry string) bool { return strings.HasPrefix(entry, "GIT_NO_LAZY_FETCH=") })
+		diff := exec.Command("git", "--git-dir="+filepath.Join(d.clone, ".git"), "diff-tree", "-r", lazy)
+		diff.Dir, diff.Env = d.clone, append(env, extra...)
+		_ = diff.Run() // it fails either way: the tree is missing whether Git tried to fetch it or not
+		return markerRan(t, left)
+	}
+	if !diffRan() {
+		t.Fatalf("a diff of %s under the read's environment less GIT_NO_LAZY_FETCH ran no %s, so this row cannot tell a read that fetches from one that does not", lazy, program)
+	}
+	if diffRan("GIT_NO_LAZY_FETCH=1") {
+		version, _ := exec.Command("git", "version").Output()
+		skipOutsideCI(t, "%s lazy-fetches through a promisor remote under GIT_NO_LAZY_FETCH=1, which git 2.45.0 and later honour: this row needs such a git, as the worker image and GitHub's runners carry", strings.TrimSpace(string(version)))
+	}
+
+	got := d.answer()
+	if markerRan(t, left) {
+		t.Fatalf("the all-head read ran %s, the core.sshCommand of the clone's promisor remote: %+v", program, got)
+	}
+	if got.OK || !strings.Contains(got.Error, lazy) {
+		t.Fatalf("the all-head read of a commit whose tree the clone lacks = %+v, want a refusal naming %s", got, lazy)
 	}
 }

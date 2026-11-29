@@ -12,8 +12,8 @@ import (
 // issue pod's launcher makes it where no role process runs (R6 of #5285). A pod
 // update round that replaces the pod without waiting for every role reads it to name what goes
 // with the pod, and the idle release, the release of a pod no claim owns and the close of a left
-// pod read it to take the pod only when it holds no work. They use ReadWork,
-// except that an unused post-pause disk requires ReadAllWork's complete proof.
+// pod read it to take the pod only when it holds no work. They use ReadWork, except that a disk a
+// project's pause holds unused takes ReadAllWork, which reads more of jj's and Git's commits.
 
 // WorkRevset is the work the read counts: every commit under a workspace's working copy or a
 // local bookmark, less three kinds of commit that are not work.
@@ -59,12 +59,41 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, global .
 	return readWork(run, jj, dir, WorkRevset, global...)
 }
 
-// ReadAllWork includes every visible jj commit and every non-internal Git ref,
-// including side heads, tags and nonstandard refs. jj's internal refs retain
-// hidden rewrite snapshots, which are not unpublished work. Origin-reachable
-// and undescribed empty commits do not count either.
+// allWorkRevset is the jj half of ReadAllWork: every visible commit, less what origin's branches
+// and tags reach and less each commit with neither a change nor a description.
+const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`
+
+// ReadAllWork is the read of a disk a project's pause holds unused: ReadWork's head and change, and
+// as work every commit that origin's branches and tags do not reach and that has a change or a
+// description, wherever jj or Git keeps it. It reads, in the workspace dir and the shared clone the
+// layout puts beside it:
+//   - every commit jj lists as visible (all()): a working copy's, a bookmark's, a side head that
+//     no working copy or bookmark reaches, and a commit a fetch left visible;
+//   - every commit Git reaches from a ref other than refs/jj/* (a branch, a local tag, refs/stash,
+//     refs/notes/*, a ref of any other name) or from the HEAD of any of the clone's Git
+//     worktrees;
+//   - every commit Git reaches from an entry of refs/stash's reflog, where `git stash` keeps
+//     stash@{1} and older.
+//
+// It leaves out jj's hidden commits and refs/jj/*, where jj keeps the commits a rewrite hid: those
+// are earlier states of visible commits, not unpublished work. jj decides the commits it lists, and
+// Git each commit only Git holds (gitCommitIsWork).
+//
+// A commit a fetch left visible counts, though WorkRevset leaves it out: after origin rewrote or
+// deleted a branch and a role fetched, jj keeps the branch's old commits visible with no bookmark
+// (git.abandon-unreachable-commits = false), and the read does not tell them from a side head a
+// role made. So a pod whose disk holds such commits is kept, never deleted: the post-pause release
+// holds it as unowned_unpushed_work, and a round keeps it, until a role of the issue runs again and
+// the ordinary read applies.
+//
+// Every git the read runs is plumbing over the guarded clone's Git directory, never a .git a role
+// wrote in the workspace, with no pager and with signature verification and the file monitor
+// turned off above the clone's configuration (gitReadOptions). The clone's own configuration,
+// which a role can write, still loads, so run's environment must also keep a git from fetching an
+// object the clone lacks (GIT_NO_LAZY_FETCH=1, internal/launcher's launcherReadEnv). A git that
+// fails fails the read.
 func ReadAllWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
-	head, changed, work, err = readWork(run, jj, dir, `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`, global...)
+	head, changed, work, err = readWork(run, jj, dir, allWorkRevset, global...)
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -72,17 +101,20 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir string, globa
 	if err != nil {
 		return "", false, nil, err
 	}
-	// Use the guarded clone, never a role-written .git pointer in the workspace.
 	git := func(args ...string) (string, error) {
-		return run(append([]string{"git", "--git-dir=" + filepath.Join(located.Clone, ".git")}, args...)...)
+		return run(append(append([]string{"git"}, gitReadOptions(located.Clone)...), args...)...)
 	}
 	// jj knows which tags came from origin; an unpushed local tag is work.
 	tags, err := run(append(append([]string{jj}, global...), "log", "-R", dir, "--ignore-working-copy", "-r", `remote_tags(remote=exact:"origin")`, "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("read origin's tags: %w", err)
 	}
-	args := []string{"rev-list", "--exclude=refs/jj/*", "--all", "--not", "--remotes=origin"}
-	args = append(args, OutputLines(tags)...)
+	stashes, err := stashReflog(git)
+	if err != nil {
+		return "", false, nil, err
+	}
+	args := append([]string{"rev-list", "--exclude=refs/jj/*", "--all"}, stashes...)
+	args = append(append(args, "--not", "--remotes=origin"), OutputLines(tags)...)
 	refs, err := git(args...)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("read Git refs: %w", err)
@@ -91,17 +123,61 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir string, globa
 		if slices.Contains(work, id) {
 			continue
 		}
-		// Git-only commits need not be in jj's index. Git also decides whether
-		// such a commit has a description or a change, including a root commit.
-		content, err := git("show", "--format=%B", "--raw", "--root", "-m", "--no-renames", "--no-ext-diff", "--no-textconv", id)
+		holds, err := gitCommitIsWork(git, id)
 		if err != nil {
-			return "", false, nil, fmt.Errorf("read Git commit %s: %w", id, err)
+			return "", false, nil, err
 		}
-		if strings.TrimSpace(content) != "" {
+		if holds {
 			work = append(work, id)
 		}
 	}
 	return head, changed, work, nil
+}
+
+// gitReadOptions are the options before the subcommand of every git ReadAllWork runs: no pager,
+// the Git directory of clone, the shared clone the guards hold to the layout, and two settings that
+// outrank the clone's own configuration, no signature verification (log.showSignature) and no file
+// monitor (core.fsmonitor).
+func gitReadOptions(clone string) []string {
+	return []string{"--no-pager", "--git-dir=" + filepath.Join(clone, ".git"), "-c", "log.showSignature=false", "-c", "core.fsmonitor=false"}
+}
+
+// stashReflog is the commit of every entry of refs/stash's reflog, newest first, through git, which
+// runs one git of ReadAllWork's: `git stash` keeps stash@{1} and older there alone. A clone with no
+// refs/stash has none, which is no error.
+func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
+	refs, err := git("for-each-ref", "--format=%(refname)", "refs/stash")
+	if err != nil {
+		return nil, fmt.Errorf("read whether refs/stash exists: %w", err)
+	}
+	if !slices.Contains(OutputLines(refs), "refs/stash") {
+		return nil, nil
+	}
+	entries, err := git("rev-list", "--walk-reflogs", "refs/stash")
+	if err != nil {
+		return nil, fmt.Errorf("read refs/stash's reflog: %w", err)
+	}
+	return OutputLines(entries), nil
+}
+
+// gitCommitIsWork decides commit id, which only Git holds, as WorkRevset decides a jj commit,
+// through git: it is work where it has a description or a change. The description is the text
+// after the first blank line of the commit object (git cat-file): a header's continuation line,
+// such as a signature's, starts with a space, so no header holds a blank line. A change is a
+// difference from any parent's tree, and a root commit's is its whole tree (git diff-tree --root -m).
+func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool, error) {
+	object, err := git("cat-file", "commit", id)
+	if err != nil {
+		return false, fmt.Errorf("read Git commit %s: %w", id, err)
+	}
+	if _, description, _ := strings.Cut(object, "\n\n"); strings.TrimSpace(description) != "" {
+		return true, nil
+	}
+	changes, err := git("diff-tree", "--no-commit-id", "--root", "-m", "-r", "--raw", "--no-renames", id)
+	if err != nil {
+		return false, fmt.Errorf("read Git commit %s's change: %w", id, err)
+	}
+	return changes != "", nil
 }
 
 func readWork(run func(args ...string) (string, error), jj, dir, revset string, global ...string) (head string, changed bool, work []string, err error) {

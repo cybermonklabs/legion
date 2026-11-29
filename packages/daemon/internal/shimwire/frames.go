@@ -945,7 +945,11 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
-	// AllHeads includes every jj head and Git ref; the result affirms that scope.
+	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork)
+	// in place of the ordinary one: every visible jj commit, every commit Git reaches from a ref
+	// other than refs/jj/* or from a Git worktree's HEAD, and every entry of refs/stash's reflog,
+	// less what origin's branches and tags reach. jj's hidden commits and refs/jj/* are not read.
+	// Only a pod's launcher makes this read, and its result affirms it (WorkspaceWorkResult.AllHeads).
 	AllHeads bool `json:"allHeads,omitempty"`
 }
 
@@ -956,7 +960,10 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
+// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
+// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
+// that could not be made. It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
 	ID       string   `json:"id"`
