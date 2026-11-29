@@ -57,6 +57,65 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 	return pool
 }
 
+// A confirmed conflict with main is still recorded during testing, even if required CI has no
+// result on the head. Main can move again before the tester finishes. Neither move should ask the
+// implementer to merge or tell the tester to stop. The recorded conflict requires a merge forward
+// when the task reaches merging.
+func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
+	t.Parallel()
+	pr := record.PullRequest{Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
+	pool := plannedConflictIssue(t, phase.Testing, pr, "implementer", "tester")
+
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	push := basePushOntoMain
+	for i, head := range []string{conflictHead, forwardHead} {
+		elapsed := time.Duration(i) * time.Hour
+		if i > 0 {
+			// The tester can push its evidence during the round. The next move of main can
+			// give that head a conflict too, even though no required check has run there.
+			applyRefusingNothing(t, pool, readsAfter(elapsed), intake.PullRequestSynchronized{
+				Repo: push.Repo, Number: 42, Branch: "legion/LEGION-208", Base: push.Branch,
+				HeadSHA: head, Before: conflictHead, Sender: "legion-tester[bot]"})
+			push.After = "base-3"
+		}
+		applyRefusingNothing(t, pool, readsAfter(elapsed), push)
+		read := conflictingRead(rules)
+		read.HeadSHA = head
+		applyRefusingNothing(t, pool, readsAfter(elapsed), read)
+		applyRefusingNothing(t, pool, readsAfter(elapsed+conflictConfirmWait), read)
+		pr := recordedPR(t, pool, "LEGION-208")
+		if pr.ConflictingHead != head {
+			t.Fatalf("after main moved to %s, recorded conflict = %q, want %q", push.After, pr.ConflictingHead, head)
+		}
+		if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
+			t.Errorf("after main moved to %s, merge-forward messages = %+v, want no ask or tester hold", push.After, messages)
+		}
+		if got := issuePhase(t, pool); got != phase.Testing {
+			t.Fatalf("after main moved to %s, phase = %s, want testing", push.After, got)
+		}
+	}
+
+	applyRefusingNothing(t, pool, readsAfter(2*time.Hour), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: forwardHead,
+		HandoffRecord: "test-1", HandoffVersion: 1})
+	if got := issuePhase(t, pool); got != phase.Retro {
+		t.Fatalf("after the tester's pass, phase = %s, want retro", got)
+	}
+	applyRefusingNothing(t, pool, readsAfter(3*time.Hour), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: forwardHead})
+	if got := issuePhase(t, pool); got != phase.Merging {
+		t.Fatalf("after retro's completion, phase = %s, want merging", got)
+	}
+	read := conflictingRead(rules)
+	read.HeadSHA = forwardHead
+	applyRefusingNothing(t, pool, readsAfter(4*time.Hour), read)
+	want := mergerAsked()
+	want.Head = forwardHead
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{want}) {
+		t.Fatalf("after entering merging and reading the conflict again, merge-forward messages = %+v, want only %+v", got, want)
+	}
+}
+
 // askedInReviewing is a pull request whose record holds the implementer's ask of the merge forward
 // of conflictHead, made in reviewing while a check the base requires was not green, and not landed.
 // Where every step of the task has run, a conflict waits for the merger (cybermonklabs/legion#4979),
