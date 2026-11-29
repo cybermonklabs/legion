@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -1092,7 +1092,9 @@ func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.
 		{"the start the store would not answer", false, stoppedLine, startedLine},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			// The server logs a start's end on a goroutine of its own (startUnderWay), which can
+			// still write while this test reads, so the log is one a writer and a reader may share.
+			var logged testlog.Buffer
 			h := compactHarnessLogging(t, nil, slog.New(slog.NewJSONHandler(&logged, nil)))
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			if row.startAnswers {
