@@ -18,7 +18,7 @@ func TestFailedChecksLeavesOutRunningAndQueuedChecks(t *testing.T) {
 		},
 		Statuses: map[string]Status{"legacy": {State: "pending"}},
 	}
-	if got, want := FailedChecks(s), []string{"lint"}; !slices.Equal(got, want) {
+	if got, want := SummaryOf(s).FailedChecks(), []string{"lint"}; !slices.Equal(got, want) {
 		t.Fatalf("FailedChecks = %v, want %v: a running, queued or pending check is no failure", got, want)
 	}
 }

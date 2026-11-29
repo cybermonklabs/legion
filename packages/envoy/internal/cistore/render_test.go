@@ -319,7 +319,7 @@ func TestFailedChecksMatchesTheSummary(t *testing.T) {
 	s.Checks["check-148"] = Check{Status: "completed", Conclusion: "cancelled"}
 	s.Checks["check-147"] = Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
 	want := []string{"check-148", "check-149", "error", "legacy", "timeout"}
-	if got := FailedChecks(s); !slices.Equal(got, want) {
+	if got := SummaryOf(s).FailedChecks(); !slices.Equal(got, want) {
 		t.Fatalf("FailedChecks = %v, want %v", got, want)
 	}
 	sum := renderSummary(s)

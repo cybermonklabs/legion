@@ -202,12 +202,6 @@ func SummaryOf(s State) Summary {
 	return renderSummary(s)
 }
 
-// FailedChecks names every failed or cancelled run and failed commit status of the record,
-// sorted: the names its settlement's FailedChecks gives.
-func FailedChecks(s State) []string {
-	return renderSummary(s).FailedChecks()
-}
-
 // FailedChecks names every check the settlement puts in its failed or cancelled group, and every
 // commit status in failure or error, sorted and each once: a check run and a status of one name
 // are one name here. Which group a run is in stays the listener's classification (classify),

@@ -26,10 +26,8 @@ const (
 // reserves for it, so the complete passes and the queue refreshes share one connection, one lease
 // and one GraphQL pace (query, githubapp.GraphQLWait), and never run at once.
 //
-//   - A complete Pass at start and at each tick of WindowReconcileInterval, each under
-//     duty.Exclusive with that period, as duty.RunLeased runs a loop: one process serves each
-//     period however many run, and a process of the release before this one, which ran the pass
-//     under the same lease name and period, shares the periods with it.
+//   - A complete Pass at start and at each tick of WindowReconcileInterval. duty.Exclusive
+//     allows only one process to serve each period.
 //   - Between them, on each wake (the hub's on MergeWindowQueueChannel, which a queue move
 //     notifies, and which the hub also signals after each LISTEN), RefreshQueues under the same
 //     lease with no period, no sooner than windowWakeGap after the last refresh began. A wake
