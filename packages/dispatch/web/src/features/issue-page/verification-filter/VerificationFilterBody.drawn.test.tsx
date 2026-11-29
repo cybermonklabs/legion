@@ -1254,7 +1254,7 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     const issueRow = filtered.container.querySelector('[role="tree"] > [data-verification-issue]');
     expect(issueRow?.getAttribute("tabindex")).toBe("0");
     expect(issueRow?.querySelector("[data-verification-summary]")).not.toBeNull();
-    // Its summary, its legend of seven and its chips are the whole issue's, as with no query.
+    // Its summary, its legend of every check state and its chips are the whole issue's, as with no query.
     for (const selector of [
       "[data-verification-covered]",
       "[data-verification-legend]",
@@ -1272,7 +1272,11 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     expect(textsOf(filtered, "[data-verification-covered]")).toEqual([
       `2 ${VERIFICATION_WORDS.of} 3 ${VERIFICATION_WORDS.covered}`,
     ]);
-    expect(filtered.container.querySelectorAll("[data-check-legend-state]")).toHaveLength(7);
+    expect(
+      [...filtered.container.querySelectorAll("[data-check-legend-state]")].map((entry) =>
+        entry.getAttribute("data-check-legend-state")
+      )
+    ).toEqual(Object.keys(NODE_STATE_WORDS.check));
     expect(textsOf(filtered, "[data-verification-chip]")).toEqual([
       `${VERIFICATION_WORDS.all} 3`,
       `${VERIFICATION_WORDS.states.met} 1`,

@@ -451,7 +451,9 @@ stageOwnPassReview(1, [farewellControl, approve], reviewPass);
 stageOwnPassReview(2, [farewellControl, approve]);
 stageOwnPassReview(3, [approve], reviewPass);
 stageOwnPassReview(4, [reject]);
-stageOwnPassReview(5, [attestReview(head, "REQUEST_CHANGES", "The pass of kA needs another look.")]);
+stageOwnPassReview(5, [
+  attestReview(head, "REQUEST_CHANGES", "The pass of kA needs another look."),
+]);
 stageOwnPassReview(6, [], undefined, [reviewHandoff]);
 stageOwnPassReview(7, [farewellControl, approve], { ...reviewPass, session: "rig-tester" });
 // Calls can be logged out of time order. A later approval cannot cure the first approval.
@@ -468,7 +470,10 @@ stageOwnPassReview(
   ],
   reviewPass
 );
-stageOwnPassReview(11, [farewellControl, approve, reject], { ...reviewPass, commit_sha: attesterH1 });
+stageOwnPassReview(11, [farewellControl, approve, reject], {
+  ...reviewPass,
+  commit_sha: attesterH1,
+});
 stageOwnPassReview(12, [{ ...reject, exit: 1 }], undefined, [
   { ...reviewHandoff, author: { kind: "session", id: "rig-tester" } },
 ]);

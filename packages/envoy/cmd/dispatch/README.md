@@ -1971,8 +1971,8 @@ The four that run passes (`duty.RunWoken`) start two passes no closer together t
   Like `20261123080000`, it uses bounded writes alone.
   Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7, the version `pmdoc/schema/blocks.json` declares, in the same shape.
   It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
-  Migration `20261128205540` adds `plan_task`'s `owner` attribute node and moves every block type to version 8.
-  Migration `20261129052317` adds `check`'s `branches` attribute node and moves every block type to version 12.
+  Migration `20261128205540` adds `plan_task`'s `owner` and moves every block type to version 8.
+  Migration `20261129052317` adds `check`'s `branches` and moves every block type to version 12.
   Both use bounded writes and need `btree_gin` applied first, as `20261127114415` does.
   Each read runs in one read-only transaction at repeatable read, so a migration that commits while it reads is read whole by the next read, never half.
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.

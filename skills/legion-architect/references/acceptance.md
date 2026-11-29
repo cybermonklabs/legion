@@ -51,21 +51,8 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave the issue in `accepting`.
-Then start the last round with `request_backward_move`.
-In its reason, name the children that closed and the checks of the parent that need their code.
-
-- If a tester step comes before your acceptance, send it to `testing`.
-  The tester sizes that round like any other.
-
-- If no tester step comes before your acceptance but a reviewer step does, send it to `reviewing`.
-  The reviewer's run of those checks is the round.
-
-- If neither step comes before your acceptance, send it to `implementing`.
-  The implementer's evidence for those checks at the head is the round.
-
-For `reviewing` or `implementing`, tell that role in the reason to run those checks on the head merged with the base tip, in its own checkout.
-Tell it not to push that merge and to record each result at the head with that base commit.
-
+Then start the last round: `request_backward_move` to `testing` where a tester step precedes your acceptance, else to `reviewing` where a reviewer step does, else to `implementing`, its reason naming the closed children and the parent's checks that need their code.
+The tester sizes that round like any other; a reviewer's or implementer's reason has it run those checks on the head merged with the base tip in its own checkout, push that merge nowhere and record each result at the head with that base commit.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
 A child's merge while the parent waits needs no move of its own:

@@ -56,11 +56,15 @@ if (!name?.trim()) {
 console.log(\`Goodbye, \${name}!\`);
 `;
 const shout = (guard: boolean) => `const name = Bun.argv[2] ?? "";
-${guard ? `if (!name.trim()) {
+${
+  guard
+    ? `if (!name.trim()) {
   console.error("usage: shout.ts <name>");
   process.exit(2);
 }
-` : ""}console.log(\`HELLO, \${name.toUpperCase()}!\`);
+`
+    : ""
+}console.log(\`HELLO, \${name.toUpperCase()}!\`);
 `;
 const GREET_TEST = `import { expect, test } from "bun:test";
 import { greet } from "./greet";

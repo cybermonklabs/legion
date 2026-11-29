@@ -56,7 +56,8 @@ batch_runs attester-commit 1 1 1800000000 "$cases" head control`,
   expect(all.stdout.toString().trim().split("\n")).toEqual(
     ["head", "control"].flatMap((label, i) =>
       ATTESTER_CASES.map(
-        (name, j) => `attester-commit ${label} 1 ${ATTESTER_CASES.length * i + j + 1} 1800000000 ${name}`
+        (name, j) =>
+          `attester-commit ${label} 1 ${ATTESTER_CASES.length * i + j + 1} 1800000000 ${name}`
       )
     )
   );
@@ -92,9 +93,9 @@ test("only own-pass accepts a tester session ID, and the seed command requires a
         false
       );
     }
-    expect(await seed.main(["attester-commit", "unused", "cleanup", ...args, testerSessionId])).toBe(
-      false
-    );
+    expect(
+      await seed.main(["attester-commit", "unused", "cleanup", ...args, testerSessionId])
+    ).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
