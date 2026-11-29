@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -133,17 +132,10 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 // test, and settler runs on a fake clock that nothing moves, so the one settlement settler runs is
 // the one a run arms at once (SettleNow), a timer of no delay that the fake fires as it is armed.
 // A settlement runs on the service's own goroutine, so a run's write ends once the block's ask is
-// there, which the settlement's commit puts there. Shutdown's drain budget runs on that fake clock
-// too, so the shared wait bounds settler's shutdown (docstest.Shutdown, testwait.Context), and the
-// context is taken before the cleanup is registered, so its cancel runs after the shutdown.
+// there, which the settlement's commit puts there.
 func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
 	settler := docs.New(docs.Deps{Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
-	shutdown := testwait.Context(t)
-	t.Cleanup(func() {
-		if err := docstest.Shutdown(t, shutdown, settler); err != nil {
-			t.Errorf("shut down the settling document service: %v", err)
-		}
-	})
+	shutDownAtEnd(t, settler)
 	return storeWriter{
 		name: "createAskBlock",
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},

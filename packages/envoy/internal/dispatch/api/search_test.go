@@ -548,11 +548,15 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 }
 
 // seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
-// n.", in one transaction as the message route writes one (createStoredMessage), and answers their
-// ids. Each message's id and created_at are drawn before anything is written; its node is planned
-// by planMessageNode, written before its row (graphstore.QueueNodes), and what that write states
-// is appended after the row (graphstore.QueueCaused). The seed records no event, so those facts
-// carry none (graphstore.NoEvent), where the route's carry the message's own.
+// n.", and answers their ids. It writes each message's row and its graph node, as
+// createStoredMessage writes them, in one transaction, and leaves out of that transaction the
+// issue's owner lock (lockIssue), a keyed request's recovery point (queueRequestKeyRecovery), the
+// event, and the block and reference index (planPendingItem, indexWrite). Search reads none of
+// those: its keyword message arm reads the row and its issue, the filter over every arm reads the
+// node's visibility (searchKindsCTE), and the page reads message_blocks only for the blocks a
+// meaning window covers (searchPageAndTailReading), which a server with no embedder has none of.
+// The seed records no event, so the node's facts carry none (graphstore.NoEvent), where the
+// route's carry the message's own.
 func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
 	t.Helper()
 	ctx := context.Background()
