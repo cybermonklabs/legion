@@ -60,7 +60,11 @@ func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.S
 }
 
 // cachedRouteStatusServer is routeStatusServer keeping the TTLs register sets, and also returns
-// the server, so a test can shorten them before its first read.
+// the server, so a test can shorten them before its first read. The server's clock stands still
+// (clocktest.Held), so the bound on its read of the listener's sessions (routeRosterTimeout, on
+// Deps.Clock) and the listener client's window never end a read: the stand-in answers every call
+// at once, and its answer alone decides each roster, however late a loaded machine carries it.
+// The TTLs are judged on the database's clock, which a test moves by a write (expireStoredRoster).
 func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +90,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	t.Cleanup(listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	return handler, database, served
 }
 
