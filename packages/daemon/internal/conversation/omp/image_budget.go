@@ -103,7 +103,8 @@ type imageCountClamp struct {
 // sdk.ts:5237 runs before dropUnreadableContextImages (:5242), as the first request of a resumed
 // process runs it: the clamp remembers no drop yet, the session's ImageDropEntryType entries are
 // its record (sessionImageDropRecord), and the caller's prompt sends no image. The record the pin
-// would write goes to opts.RecordImageDrop. It refuses a session where the pin's clamp throws.
+// would write goes to opts.RecordImageDrop. It refuses a session where the clamp names an image
+// with no data or asks a fallback boundary with no from model: there the pin's clamp throws.
 func clampImageCount(messages []llmMessage, entries []*entry, provider, api, model string, opts Options) ([]llmMessage, error) {
 	if opts.TextOnly {
 		return messages, nil
@@ -113,8 +114,30 @@ func clampImageCount(messages []llmMessage, entries []*entry, provider, api, mod
 	recorded := recordedImageDrops(entries)
 	// Looked up before the images are counted: once a prune brought them under the budget, the drops still go.
 	turn, recordedKeys, found := c.conversationOf(messages, recorded)
-	if !found && c.countImages(messages) <= c.budget {
-		return messages, nil
+	if !found {
+		// countImages (:57–61) reads each computer result's screenshot.image_url on Responses
+		// (sentScreenshotBytes, :114–119), which throws on one that is neither a string nor null
+		// ("… is not a function", measured on the pinned binary).
+		if err := c.unreadableScreenshotURL(messages); err != nil {
+			return nil, err
+		}
+		if c.countImages(messages) <= c.budget {
+			return messages, nil
+		}
+	}
+	// imageHash (:307–314) hands each image's data to Bun.hash, which throws on a missing or null
+	// one ("data must be a string, ArrayBuffer, ArrayBufferView or Blob", measured on the pinned
+	// Bun 1.4.5). Only a Bash execution's or file mention's image gets here without data.
+	if turn, ok := c.dataLessImageTurn(messages); ok {
+		return nil, conversation.Unknown("%s holds an image block with no data, which the pinned Oh My Pi's image-count clamp cannot name before it sends a request", turn)
+	}
+	// imageHash also keys a WeakMap by each Responses computer result's screenshot, which throws
+	// on a string, number or boolean ("WeakMap keys must be objects or non-registered symbols",
+	// measured on the pinned binary).
+	for _, m := range messages {
+		if shot, ok := c.screenshot(m); ok && len(shot) > 0 && shot[0] != '{' && shot[0] != '[' {
+			return nil, conversation.Unknown("tool result %s has a computer screenshot that is not an object, which the pinned Oh My Pi's image-count clamp cannot name before it sends a request", m.toolCallID)
+		}
 	}
 	names := c.imageKeys(messages)
 	var inherited []string
@@ -151,6 +174,15 @@ func clampImageCount(messages []llmMessage, entries []*entry, provider, api, mod
 	forced := sent > c.budget
 	excess := 0
 	if forced {
+		// newestMessageImageCount (:76–82) reads the screenshot.image_url of each Responses
+		// computer result from the newest message back to the newest with images.
+		newest := len(messages) - 1
+		for newest >= 0 && c.messageImageCount(messages[newest]) == 0 {
+			newest--
+		}
+		if err := c.unreadableScreenshotURL(messages[max(newest, 0):]); err != nil {
+			return nil, err
+		}
 		// A forced drop keeps half the budget, or as many of the newest message's images as the
 		// budget carries if more.
 		excess = sent - min(c.budget, max((c.budget+1)/2, c.newestMessageImageCount(messages)))
@@ -169,7 +201,10 @@ func clampImageCount(messages []llmMessage, entries []*entry, provider, api, mod
 		}
 		positions = append(positions, position)
 	}
-	clamped := c.dropImagesAt(messages, positions)
+	clamped, err := c.dropImagesAt(messages, positions)
+	if err != nil {
+		return nil, err
+	}
 	if !found {
 		turn, found = c.oldestImageTurn(messages)
 	}
@@ -363,16 +398,33 @@ func (c imageCountClamp) oldestImageTurn(messages []llmMessage) (string, bool) {
 	return "", false
 }
 
+// dataLessImageTurn is the turn of the first image imageKeys names whose data is missing or null.
+func (c imageCountClamp) dataLessImageTurn(messages []llmMessage) (string, bool) {
+	for _, m := range messages {
+		if _, ok := c.screenshot(m); m.role == "assistant" || ok {
+			continue
+		}
+		if slices.ContainsFunc(m.blocks, func(b block) bool { return b.Type == "image" && b.noData }) {
+			return turnOf(m), true
+		}
+	}
+	return "", false
+}
+
 // turnOf is turnOf (provider-image-budget.ts:321–325): the role Oh My Pi's convertToLlm gives the
-// message, its timestamp as JavaScript prints it, and a tool result's call id.
+// message, its timestamp as JavaScript's template literal prints it (undefined when absent, null
+// for a JSON null, NaN for an entry time Date cannot read), and a tool result's call id.
 func turnOf(m llmMessage) string {
 	role := m.role
 	if m.developer {
 		role = "developer"
 	}
 	stamp := "undefined"
-	if m.timestamp != nil {
+	switch {
+	case m.timestamp != nil:
 		stamp = jsNumber(*m.timestamp)
+	case m.untimed != "":
+		stamp = m.untimed
 	}
 	if m.role == "toolResult" {
 		return role + ":" + stamp + ":" + m.toolCallID
@@ -417,9 +469,9 @@ func (c imageCountClamp) imageKeys(messages []llmMessage) []string {
 // image loses its provider payload; a message left with no block gets the omission text; a
 // Responses computer result whose screenshot goes keeps only its text and loses its metadata
 // (clampContent, clampUserMessage, clampDeveloperMessage, clampToolResultMessage, :172–241).
-func (c imageCountClamp) dropImagesAt(messages []llmMessage, positions []int) []llmMessage {
+func (c imageCountClamp) dropImagesAt(messages []llmMessage, positions []int) ([]llmMessage, error) {
 	if len(positions) == 0 {
-		return messages
+		return messages, nil
 	}
 	out := slices.Clone(messages)
 	passed, position := 0, 0
@@ -437,6 +489,11 @@ func (c imageCountClamp) dropImagesAt(messages []llmMessage, positions []int) []
 	for i, m := range out {
 		if m.role == "assistant" || passed == len(positions) {
 			continue
+		}
+		// clampToolResultMessage reads a Responses computer screenshot's image_url while drops
+		// remain (sentScreenshotBytes, :222).
+		if err := c.unreadableScreenshotURL(out[i : i+1]); err != nil {
+			return nil, err
 		}
 		if _, ok := c.screenshot(m); ok {
 			if !take() {
@@ -478,7 +535,24 @@ func (c imageCountClamp) dropImagesAt(messages []llmMessage, positions []int) []
 			out[i].payload = nil
 		}
 	}
-	return out
+	return out, nil
+}
+
+// unreadableScreenshotURL refuses the first Responses computer result among messages whose
+// screenshot's image_url is neither a string nor null: sentScreenshotBytes (:114–119) calls
+// imageUrl?.slice(0, 5).toLowerCase() on it, which throws.
+func (c imageCountClamp) unreadableScreenshotURL(messages []llmMessage) error {
+	for _, m := range messages {
+		shot, ok := c.screenshot(m)
+		var fields map[string]json.RawMessage
+		if !ok || json.Unmarshal(shot, &fields) != nil {
+			continue
+		}
+		if url := fields["image_url"]; url != nil && string(url) != "null" && !startsJSON(url, '"') {
+			return conversation.Unknown("tool result %s has a computer screenshot whose image_url is not a string, which the pinned Oh My Pi's image-count clamp reads before it sends a request", m.toolCallID)
+		}
+	}
+	return nil
 }
 
 // jsNumber is a JSON number as JavaScript's Number::toString prints it.

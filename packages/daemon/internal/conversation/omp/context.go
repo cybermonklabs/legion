@@ -21,6 +21,9 @@ type llmMessage struct {
 	payload              json.RawMessage
 	stringInput          bool
 	timestamp, rewriteAt *float64
+	// untimed is what turnOf prints for a nil timestamp where it is not undefined: "null" for a
+	// message's JSON null, "NaN" for an entry time Date reads as NaN (messageTime, entryTime).
+	untimed string
 	// assistant
 	api, provider, model, stopReason    string
 	continued                           bool
@@ -201,7 +204,7 @@ func buildContext(entries []*entry) (*sessionContext, error) {
 				// An exactTail payload uses the first message's time, not its entry's time.
 				at := entryMillis(path[first].Timestamp)
 				if summary.exactCompactionTail && path[first].Type == "message" {
-					at = path[first].Message.Timestamp
+					at = path[first].Message.Timestamp.value
 				}
 				if at != nil {
 					predatesTail := *at - 1
@@ -257,9 +260,13 @@ func buildContext(entries []*entry) (*sessionContext, error) {
 				at++
 			}
 		}
+		stamp, err := entryTime(source)
+		if err != nil {
+			return nil, err
+		}
 		messages = slices.Insert(messages, at, llmMessage{
 			role: "user", developer: true, customType: contextNotesType,
-			timestamp: entryMillis(source.Timestamp), blocks: []block{{Type: "text", Text: notes}},
+			timestamp: stamp.value, untimed: stamp.untimed, blocks: []block{{Type: "text", Text: notes}},
 		})
 	}
 	messages = stripDanglingToolCalls(messages)
@@ -503,8 +510,12 @@ func compactionSummary(c *entry) (summary llmMessage, remote *conversation.Nativ
 	if c.Method == handoffCompactionMethod {
 		template = handoffSummaryTemplate
 	}
-	stamp := entryMillis(c.Timestamp)
-	summary = llmMessage{role: "user", timestamp: stamp, rewriteAt: stamp, blocks: []block{{Type: "text", Text: render(template, "{{summary}}", c.Summary)}}}
+	stamp, err := entryTime(c)
+	if err != nil {
+		return llmMessage{}, nil, err
+	}
+	summary = llmMessage{role: "user", timestamp: stamp.value, untimed: stamp.untimed, rewriteAt: stamp.value,
+		blocks: []block{{Type: "text", Text: render(template, "{{summary}}", c.Summary)}}}
 	if raw, ok := c.PreserveData[openaiRemoteCompaction]; ok {
 		var candidate struct {
 			Provider           string            `json:"provider"`
@@ -565,6 +576,23 @@ func entryMillis(stamp string) *float64 {
 	return &ms
 }
 
+// entryTime is the timestamp of the message an entry makes, new Date(entry.timestamp).getTime()
+// (agent/src/compaction/messages.ts createBranchSummaryMessage, createCompactionSummaryMessage,
+// createCustomMessage): the RFC 3339 time the pin writes, or NaN for a text with no ASCII digit
+// (measured on the pinned Bun). Date also reads texts that RFC 3339 does not ("2026-11-29", "1"
+// and "Nov 29 2026", measured), and gives 0 for a null and NaN for an absent key, which Go reads
+// alike, so any other timestamp refuses: the reader could not name the turn as the pin does.
+func entryTime(e *entry) (messageTime, error) {
+	if ms := entryMillis(e.Timestamp); ms != nil {
+		return messageTime{value: ms}, nil
+	}
+	if e.Timestamp != "" && !strings.ContainsAny(e.Timestamp, "0123456789") {
+		return messageTime{untimed: "NaN"}, nil
+	}
+	return messageTime{}, conversation.Unknown("%s entry %s has the timestamp %q, which the reader cannot read as JavaScript's Date does",
+		e.Type, e.ID, e.Timestamp)
+}
+
 // entryMessages is what one path entry contributes to the model context (appendMessage, then
 // convertToLlm): a message entry's message, a custom message, a branch summary; nothing for any
 // other entry.
@@ -584,13 +612,21 @@ func entryMessages(e *entry) ([]llmMessage, error) {
 		if e.Attribution != nil {
 			attribution = *e.Attribution
 		}
-		return customMessages(customType, e.Content, attribution, "custom message "+e.ID, entryMillis(e.Timestamp), false)
+		stamp, err := entryTime(e)
+		if err != nil {
+			return nil, err
+		}
+		return customMessages(customType, e.Content, attribution, "custom message "+e.ID, stamp, false)
 	case "branch_summary":
 		if e.Summary == "" {
 			return nil, nil
 		}
-		stamp := entryMillis(e.Timestamp)
-		return []llmMessage{{role: "user", timestamp: stamp, rewriteAt: stamp, blocks: []block{{Type: "text", Text: render(branchSummaryTemplate, "{{summary}}", e.Summary)}}}}, nil
+		stamp, err := entryTime(e)
+		if err != nil {
+			return nil, err
+		}
+		return []llmMessage{{role: "user", timestamp: stamp.value, untimed: stamp.untimed, rewriteAt: stamp.value,
+			blocks: []block{{Type: "text", Text: render(branchSummaryTemplate, "{{summary}}", e.Summary)}}}}, nil
 	}
 	return nil, nil
 }
@@ -608,7 +644,7 @@ func messageEntryMessages(e *entry) ([]llmMessage, error) {
 			blocks = steeringBlocks(blocks)
 		}
 		turn := llmMessage{role: "user", blocks: blocks, developer: m.Role == "developer",
-			attribution: m.Attribution, payload: m.ProviderPayload, timestamp: m.Timestamp}
+			attribution: m.Attribution, payload: m.ProviderPayload, timestamp: m.Timestamp.value, untimed: m.Timestamp.untimed}
 		turn.stringInput = startsJSON(m.Content, '"')
 		if m.Role == "user" {
 			turn.rewriteAt = m.HistoryRewriteAt
@@ -634,7 +670,7 @@ func messageEntryMessages(e *entry) ([]llmMessage, error) {
 		const userInterruptFlag = 0x0400_0000 // ai/src/error/flags.ts: UserInterrupt
 		return []llmMessage{{
 			role: "assistant", blocks: blocks, api: m.API, provider: m.Provider, model: m.Model,
-			stopReason: m.StopReason, payload: m.ProviderPayload, continued: continued, timestamp: m.Timestamp,
+			stopReason: m.StopReason, payload: m.ProviderPayload, continued: continued, timestamp: m.Timestamp.value,
 			userInterrupted: m.StopReason == "aborted" &&
 				(int64(m.ErrorID)&userInterruptFlag != 0 || m.ErrorMessage == "Interrupted by user"),
 			hasRequestControls: m.RequestControls != nil,
@@ -652,20 +688,30 @@ func messageEntryMessages(e *entry) ([]llmMessage, error) {
 		synthetic := string(details["__synthetic"]) == "true"
 		return []llmMessage{{role: "toolResult", blocks: blocks, toolCallID: m.ToolCallID, toolName: stripXdPrefix(m.ToolName), isError: m.IsError,
 			synthetic: synthetic, notExecuted: synthetic && string(details["executed"]) == "false", rewriteAt: m.PrunedAt,
-			providerMetadata: m.ProviderMetadata, timestamp: m.Timestamp}}, nil
+			providerMetadata: m.ProviderMetadata, timestamp: m.Timestamp.value, untimed: m.Timestamp.untimed}}, nil
 	case "custom":
 		return customMessages(m.CustomType, m.Content, m.Attribution, where, m.Timestamp, false)
 	case "hookMessage":
 		return customMessages(m.CustomType, m.Content, m.Attribution, where, m.Timestamp, true)
 	case "fileMention":
 		if m.Files != nil {
+			// convertOne reads file.image of each file (session/messages.ts:1216–1217), which
+			// throws on a null ("null is not an object …", measured on the
+			// pinned binary), so the pin sends nothing.
+			if slices.ContainsFunc(m.Files, func(f mentionedFile) bool { return f.null }) {
+				return nil, conversation.Unknown("%s holds a null among its files, which the pinned Oh My Pi reads before it sends a request", where)
+			}
 			return fileMentionMessages(m), nil
 		}
 	case "bashExecution", "pythonExecution":
 		if m.ExcludeFromContext {
 			return nil, nil
 		}
-		return []llmMessage{executionMessage(m)}, nil
+		turn, err := executionMessage(m, where)
+		if err != nil {
+			return nil, err
+		}
+		return []llmMessage{turn}, nil
 	}
 	return nil, conversation.Unknown("message role %q", m.Role)
 }
@@ -673,7 +719,7 @@ func messageEntryMessages(e *entry) ([]llmMessage, error) {
 // customMessages is convertToLlm's custom message: a collaborator's prompt in the steering
 // envelope and a skill the user invoked as user turns, images split into a user turn of their own,
 // anything else a developer message.
-func customMessages(customType string, content json.RawMessage, attribution, where string, timestamp *float64, hook bool) ([]llmMessage, error) {
+func customMessages(customType string, content json.RawMessage, attribution, where string, stamp messageTime, hook bool) ([]llmMessage, error) {
 	markerType := customType
 	if hook {
 		// Continuation and interrupted-thinking markers are custom messages,
@@ -681,7 +727,7 @@ func customMessages(customType string, content json.RawMessage, attribution, whe
 		markerType = ""
 	}
 	one := func(blocks []block) llmMessage {
-		return llmMessage{role: "user", blocks: blocks, customType: markerType, timestamp: timestamp}
+		return llmMessage{role: "user", blocks: blocks, customType: markerType, timestamp: stamp.value, untimed: stamp.untimed}
 	}
 	developer := func(blocks []block) llmMessage {
 		turn := one(blocks)

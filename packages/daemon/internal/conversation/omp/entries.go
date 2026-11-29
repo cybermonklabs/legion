@@ -69,7 +69,7 @@ type message struct {
 	Content          json.RawMessage `json:"content"`
 	Attribution      string          `json:"attribution"`
 	Steering         bool            `json:"steering"`
-	Timestamp        *float64        `json:"timestamp"`
+	Timestamp        messageTime     `json:"timestamp"`
 	HistoryRewriteAt *float64        `json:"historyRewriteAt"`
 	ProviderPayload  json.RawMessage `json:"providerPayload"`
 	// assistant
@@ -98,7 +98,7 @@ type message struct {
 	Output             string        `json:"output"`
 	ExitCode           *float64      `json:"exitCode"`
 	Cancelled          bool          `json:"cancelled"`
-	Images             []block       `json:"images"`
+	Images             imageBlocks   `json:"images"`
 	Meta               executionMeta `json:"meta"`
 	// fileMention
 	Files []mentionedFile `json:"files"`
@@ -128,12 +128,110 @@ type block struct {
 	NativeBlock      json.RawMessage `json:"block"`
 	From             json.RawMessage `json:"from"`
 	To               json.RawMessage `json:"to"`
+	// noData marks an image block whose data is missing or null as JSON.parse reads it, the
+	// last of repeated keys (dataLessImages).
+	noData bool
+	// null marks a JSON null where a Bash execution's images hold a block (imageBlocks).
+	null bool
 }
 
 type mentionedFile struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
 	Image   *block `json:"image"`
+	// null marks a JSON null in the place of a file (mentionedFile.UnmarshalJSON).
+	null bool
+}
+
+// UnmarshalJSON marks the file's image noData (dataLessImages), and the file null where JSON
+// holds null in its place.
+func (f *mentionedFile) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*f = mentionedFile{null: true}
+		return nil
+	}
+	type plain mentionedFile
+	if err := json.Unmarshal(raw, (*plain)(f)); err != nil || f.Image == nil || f.Image.Type != "image" {
+		return err
+	}
+	var image struct {
+		Image struct {
+			Data jsonHasValue `json:"data"`
+		} `json:"image"`
+	}
+	if err := json.Unmarshal(raw, &image); err != nil {
+		return err
+	}
+	f.Image.noData = !bool(image.Image.Data)
+	return nil
+}
+
+// imageBlocks is a Bash execution's images, each marked noData (dataLessImages), and each JSON
+// null in their place marked null.
+type imageBlocks []block
+
+func (l *imageBlocks) UnmarshalJSON(raw []byte) error {
+	var blocks []block
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return err
+	}
+	var present []jsonHasValue
+	if err := json.Unmarshal(raw, &present); err == nil && len(present) == len(blocks) {
+		for i := range blocks {
+			blocks[i].null = !bool(present[i])
+		}
+	}
+	dataLessImages(raw, blocks)
+	*l = blocks
+	return nil
+}
+
+// dataLessImages marks noData each image block of blocks, decoded from the array raw, whose data
+// JSON.parse reads as missing or null: Go keeps a string over a later null of a repeated key, and
+// JavaScript keeps the later null. It reads no image bytes again.
+func dataLessImages(raw json.RawMessage, blocks []block) {
+	if !slices.ContainsFunc(blocks, func(b block) bool { return b.Type == "image" }) {
+		return
+	}
+	var fields []struct {
+		Data jsonHasValue `json:"data"`
+	}
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != len(blocks) {
+		return
+	}
+	for i := range blocks {
+		blocks[i].noData = blocks[i].Type == "image" && !bool(fields[i].Data)
+	}
+}
+
+// jsonHasValue is whether a JSON key holds a value other than null, as JSON.parse reads it. Go
+// hands it the value's bytes in place, so it copies none.
+type jsonHasValue bool
+
+func (p *jsonHasValue) UnmarshalJSON(raw []byte) error {
+	*p = string(raw) != "null"
+	return nil
+}
+
+// messageTime is a message's timestamp as JSON.parse reads it: a number, or none, which turnOf
+// prints as untimed says.
+type messageTime struct {
+	value *float64
+	// untimed is "null" for a JSON null, and empty, for undefined, when the key is absent.
+	untimed string
+}
+
+func (t *messageTime) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*t = messageTime{untimed: "null"}
+		return nil
+	}
+	var value float64
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	*t = messageTime{value: &value}
+	return nil
 }
 
 // parsed is a session's records as Oh My Pi's loader reads them.
@@ -253,18 +351,12 @@ func parseBlocks(raw json.RawMessage, allowed map[string]bool, where string) ([]
 // 585–599, #imageBlockTokens :393–395, image-tokens.ts:61–62 base64ImageSize), and throws there.
 func parseInputBlocks(raw json.RawMessage, where string) ([]block, error) {
 	blocks, err := parseBlocks(raw, inputBlocks, where)
-	if err != nil || !slices.ContainsFunc(blocks, func(b block) bool { return b.Type == "image" && b.Data == "" }) {
-		return blocks, err
+	if err != nil {
+		return nil, err
 	}
-	// Only an image with empty data can lack it; read those blocks' keys.
-	var fields []map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return blocks, nil
-	}
-	for i, b := range blocks {
-		if data := fields[i]["data"]; b.Type == "image" && (data == nil || string(data) == "null") {
-			return nil, conversation.Unknown("%s holds an image block with no data, which the pinned Oh My Pi cannot count before it sends a request", where)
-		}
+	dataLessImages(raw, blocks)
+	if slices.ContainsFunc(blocks, func(b block) bool { return b.noData }) {
+		return nil, conversation.Unknown("%s holds an image block with no data, which the pinned Oh My Pi cannot count before it sends a request", where)
 	}
 	return blocks, nil
 }

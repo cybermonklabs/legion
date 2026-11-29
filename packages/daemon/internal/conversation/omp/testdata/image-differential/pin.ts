@@ -20,13 +20,21 @@ function excerpt(text: string, start: string, end: string) {
   if (first < 0 || last < 0) throw new Error(`Missing pinned source excerpt: ${start}`);
   return text.slice(first, last);
 }
+// OMP_IMAGE_PIN_NO_PIXEL_LIMIT=1 lifts Bun's default maxPixels from the pin's
+// decode probe: the image differential check's third negative control.
+const probe = excerpt(loading, "const DECODE_PROBE_EDGE_PX", "/** Converts an image to PNG");
+const unlimited = probe.replaceAll(
+  "new Bun.Image(bytes)",
+  "new Bun.Image(bytes, { maxPixels: Number.MAX_SAFE_INTEGER })"
+);
+if (unlimited === probe) throw new Error("Missing the pinned decode probe's Bun.Image call");
 const module = [
   excerpt(
     mime,
     "export const IMAGE_METADATA_HEADER_BYTES",
     "export function readImageMetadataSync"
   ),
-  excerpt(loading, "const DECODE_PROBE_EDGE_PX", "/** Converts an image to PNG"),
+  process.env.OMP_IMAGE_PIN_NO_PIXEL_LIMIT === "1" ? unlimited : probe,
   uri,
   lru,
   typeGuards,
@@ -57,6 +65,6 @@ for (const row of cases) {
   } = await dropUnreadableContextImages({ messages: [message] }, { api: "openai-responses" });
   const part = row.uri === undefined ? rewritten.content[0] : rewritten.providerPayload.items[0];
   results[row.name] = part.text ?? "";
-  if (row.name.endsWith("-pixels-at")) Bun.gc(true);
+  if (row.name.endsWith("-pixels-at") || row.name.includes("-budget-")) Bun.gc(true);
 }
 await Bun.write(output, JSON.stringify(results));

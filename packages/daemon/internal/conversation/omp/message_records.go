@@ -2,13 +2,22 @@ package omp
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/conversation"
 )
 
 // executionMessage mirrors bashExecutionToText and pythonExecutionToText. Only
-// Bash records carry images into the rebuilt request.
-func executionMessage(m *message) llmMessage {
+// Bash records carry images into the rebuilt request, each marked noData where
+// its data is missing or null (imageBlocks). A JSON null among a Bash run's
+// images refuses the session: convertOne spreads it into the user content
+// (session/messages.ts:1173–1184), and the pin reads its type before it sends a
+// request (provider-image-budget.ts:64–73 messageImageCount and :1032–1036
+// replaceUnreadableContent), which throws ("null is not an object (evaluating
+// 'e.type')", measured on the pinned binary).
+func executionMessage(m *message, where string) (llmMessage, error) {
 	var text strings.Builder
 	bash := m.Role == "bashExecution"
 	if bash {
@@ -43,9 +52,12 @@ func executionMessage(m *message) llmMessage {
 	}
 	blocks := []block{{Type: "text", Text: text.String()}}
 	if bash {
+		if slices.ContainsFunc(m.Images, func(b block) bool { return b.null }) {
+			return llmMessage{}, conversation.Unknown("%s holds a null among its images, which the pinned Oh My Pi reads before it sends a request", where)
+		}
 		blocks = append(blocks, m.Images...)
 	}
-	return llmMessage{role: "user", attribution: "user", timestamp: m.Timestamp, blocks: blocks}
+	return llmMessage{role: "user", attribution: "user", timestamp: m.Timestamp.value, untimed: m.Timestamp.untimed, blocks: blocks}, nil
 }
 
 // executionMeta is the output metadata the pinned Bash and Python runners
@@ -216,7 +228,8 @@ func formatOutputBytes(n int) string {
 }
 
 // fileMentionMessages sends the text-only files first, then the image files
-// and their images. Responses accepts images in the user slot only.
+// and their images, each marked noData where its data is missing or null
+// (mentionedFile.UnmarshalJSON). Responses accepts images in the user slot only.
 func fileMentionMessages(m *message) []llmMessage {
 	var textFiles, imageFiles []string
 	var images []block
@@ -241,7 +254,8 @@ func fileMentionMessages(m *message) []llmMessage {
 	}{{textFiles, nil, true}, {imageFiles, images, false}} {
 		if len(fragment.files) > 0 {
 			blocks := append([]block{{Type: "text", Text: strings.Join(fragment.files, "\n")}}, fragment.images...)
-			out = append(out, llmMessage{role: "user", attribution: "user", developer: fragment.developer, timestamp: m.Timestamp, blocks: blocks})
+			out = append(out, llmMessage{role: "user", attribution: "user", developer: fragment.developer, timestamp: m.Timestamp.value,
+				untimed: m.Timestamp.untimed, blocks: blocks})
 		}
 	}
 	return out

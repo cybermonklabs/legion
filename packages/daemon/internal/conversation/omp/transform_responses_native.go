@@ -187,24 +187,29 @@ func replayFunctionArguments(raw string) string {
 
 // omitUnreadableImages modifies only replay items. A user or developer payload
 // can carry an image even when its generic message content contains only text.
-func (i *responsesHistoryItem) omitUnreadableImages() {
+// The error is an *imageBudgetError.
+func (i *responsesHistoryItem) omitUnreadableImages() error {
 	if i.kind == "input_image" {
-		if note := imageURIOmission(i.stringField("image_url")); note != "" {
+		note, err := imageURIOmission(i.stringField("image_url"))
+		if err != nil {
+			return err
+		}
+		if note != "" {
 			i.kind = "input_text"
 			clear(i.fields)
 			i.fields["type"] = json.RawMessage(`"input_text"`)
 			i.fields["text"], _ = json.Marshal(note)
 			i.raw, _ = json.Marshal(i.fields)
-			return
+			return nil
 		}
 	}
 	content := i.fields["content"]
 	if !startsJSON(content, '[') {
-		return
+		return nil
 	}
 	var parts []json.RawMessage
 	if json.Unmarshal(content, &parts) != nil {
-		return
+		return nil
 	}
 	changed := false
 	for at, raw := range parts {
@@ -215,7 +220,11 @@ func (i *responsesHistoryItem) omitUnreadableImages() {
 		if json.Unmarshal(raw, &part) != nil || part.Type != "input_image" {
 			continue
 		}
-		if note := imageURIOmission(part.ImageURL); note != "" {
+		note, err := imageURIOmission(part.ImageURL)
+		if err != nil {
+			return err
+		}
+		if note != "" {
 			parts[at], _ = json.Marshal(struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -227,11 +236,12 @@ func (i *responsesHistoryItem) omitUnreadableImages() {
 		i.fields["content"], _ = json.Marshal(parts)
 		i.raw, _ = json.Marshal(i.fields)
 	}
+	return nil
 }
 
 // shapeNativeResponsesItems repairs and filters the replay copy. It leaves the
-// saved Payload alone.
-func shapeNativeResponsesItems(raw []json.RawMessage, assistant bool) []json.RawMessage {
+// saved Payload alone. The error is an *imageBudgetError.
+func shapeNativeResponsesItems(raw []json.RawMessage, assistant bool) ([]json.RawMessage, error) {
 	items := make([]responsesHistoryItem, 0, len(raw))
 	type callKey struct{ kind, id string }
 	var queues map[callKey][]bool
@@ -245,7 +255,9 @@ func shapeNativeResponsesItems(raw []json.RawMessage, assistant bool) []json.Raw
 		}
 		item.kind = item.stringField("type")
 		if !assistant {
-			item.omitUnreadableImages()
+			if err := item.omitUnreadableImages(); err != nil {
+				return nil, err
+			}
 		}
 		kind := item.kind
 		switch kind {
@@ -317,14 +329,14 @@ func shapeNativeResponsesItems(raw []json.RawMessage, assistant bool) []json.Raw
 		}
 	}
 	if !hasOutput {
-		return nil
+		return nil, nil
 	}
 	out := make([]json.RawMessage, 0, len(items))
 	if !hasBlank {
 		for _, item := range items {
 			out = append(out, item.raw)
 		}
-		return out
+		return out, nil
 	}
 	var pending []json.RawMessage
 	removed := false
@@ -349,7 +361,7 @@ func shapeNativeResponsesItems(raw []json.RawMessage, assistant bool) []json.Raw
 			out = append(out, item.raw)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // repairNativeResponsesToolCalls applies repairOrphanResponsesToolCalls to

@@ -4,32 +4,42 @@ package omp
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/conversation"
 )
 
 type imageDiffCase struct {
 	Name, Format, MIME, Data string
 	URI                      *string
-	Damaged                  bool
+	Damaged, Large           bool
 }
 
 // TestPinnedOMPImageDifferential is not part of CI. Set OMP_IMAGE_ARCHIVE to
 // the .omp-pin Linux x64 release archive, OMP_IMAGE_SOURCE to that tag's
 // checkout and OMP_IMAGE_RESULTS to a private output TSV. It needs uv to run
 // the fixture generator with pinned Pillow codecs. It never uses a provider.
+// OMP_IMAGE_SMALL=1 leaves out every case whose generation or decode allocates
+// more than about 64 MiB. OMP_IMAGE_PIN_NO_PIXEL_LIMIT=1 makes the pin side
+// skip Bun's pixel limit, a negative control.
 func TestPinnedOMPImageDifferential(t *testing.T) {
 	archive, source, results := os.Getenv("OMP_IMAGE_ARCHIVE"), os.Getenv("OMP_IMAGE_SOURCE"), os.Getenv("OMP_IMAGE_RESULTS")
 	if archive == "" || source == "" || results == "" {
@@ -38,9 +48,21 @@ func TestPinnedOMPImageDifferential(t *testing.T) {
 	dir := t.TempDir()
 	binary := differentialBinary(t, archive, source, dir)
 	casesPath := filepath.Join(dir, "cases.json")
-	imageDiffCommand(t, "uv", "run", "--no-project", "--with", "pillow==12.0.0", "--with", "pillow-heif==1.1.1", "python", "testdata/image-differential/cases.py", casesPath)
+	generate := []string{"run", "--no-project", "--with", "pillow==12.0.0", "--with", "pillow-heif==1.1.1", "python", "testdata/image-differential/cases.py", casesPath}
+	if os.Getenv("OMP_IMAGE_SMALL") == "1" {
+		generate = append(generate, "--small")
+	}
+	imageDiffCommand(t, "uv", generate...)
 	var cases []imageDiffCase
 	readImageDiffJSON(t, casesPath, &cases)
+	large := 0
+	for _, row := range cases {
+		if row.Large {
+			large++
+		}
+	}
+	t.Logf("%d cases, %d of them large; small: %t; pin side skips its pixel limit: %t", len(cases), large,
+		os.Getenv("OMP_IMAGE_SMALL") == "1", os.Getenv("OMP_IMAGE_PIN_NO_PIXEL_LIMIT") == "1")
 
 	pinPath := filepath.Join(dir, "pin.json")
 	cmd := exec.CommandContext(t.Context(), binary, "testdata/image-differential/pin.ts", source, casesPath, pinPath)
@@ -53,15 +75,12 @@ func TestPinnedOMPImageDifferential(t *testing.T) {
 	if len(pin) != len(cases) {
 		t.Fatalf("pinned Bun reported %d cases, want %d", len(pin), len(cases))
 	}
+	distinct := imageDiffDistinctInputs(cases)
 	pathFilter := os.Getenv("OMP_IMAGE_CASE_PREFIX") // For isolated negative controls.
 	if pathFilter == "" {
-		formatCount := make(map[string]int)
-		for _, row := range cases {
-			formatCount[row.Format]++
-		}
 		for _, format := range []string{"jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "avif"} {
-			if formatCount[format] < 500 {
-				t.Fatalf("%s cases = %d, want at least 500", format, formatCount[format])
+			if n := distinct[format]; n < 500 {
+				t.Fatalf("%s cases with distinct bytes = %d, want at least 500", format, n)
 			}
 		}
 	}
@@ -72,10 +91,11 @@ func TestPinnedOMPImageDifferential(t *testing.T) {
 	defer out.Close()
 	tsv := csv.NewWriter(out)
 	tsv.Comma = '\t'
-	if err := tsv.Write([]string{"case", "format", "class", "pinned Bun", "Go reader"}); err != nil {
+	if err := tsv.Write([]string{"case", "format", "class", "pinned Bun", "Go reader", "reader bytes allocated", "header bound"}); err != nil {
 		t.Fatal(err)
 	}
 	var selected, unexpected int
+	var largest uint64
 	counts := make(map[string]map[string]int)
 	for _, row := range cases {
 		if !strings.HasPrefix(row.Name, pathFilter) {
@@ -87,22 +107,49 @@ func TestPinnedOMPImageDifferential(t *testing.T) {
 			t.Fatalf("pinned Bun did not report case %q", row.Name)
 		}
 		var got string
-		if row.Name == "png-pixel-memory" {
-			got = imageDiffCheckMemory(t, row)
-		} else if row.URI != nil {
-			got = imageURIOmission(*row.URI)
-		} else if reason := inlineImageFailure(row.MIME, row.Data); reason != "" {
-			got = imageOmission(row.MIME, reason)
+		var refusal error
+		input := len(row.Data)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if row.URI != nil {
+			input = len(*row.URI)
+			got, refusal = imageURIOmission(*row.URI)
+		} else {
+			var reason string
+			if reason, refusal = inlineImageFailure(row.MIME, row.Data); reason != "" {
+				got = imageOmission(row.MIME, reason)
+			}
 		}
-		class := imageDiffClass(row, want, got)
+		runtime.ReadMemStats(&after)
+		// The memory reading less the decoded bytes of the input, which the check allocates first.
+		allocated := (after.TotalAlloc - before.TotalAlloc) - min(after.TotalAlloc-before.TotalAlloc, uint64(base64.StdEncoding.DecodedLen(input)))
+		largest = max(largest, allocated)
+		bound := imageDiffBound(row)
+		class := imageDiffClass(row, want, got, refusal)
+		switch {
+		case allocated > maxImageDecodeBytes:
+			class = "decode-over-budget"
+		case bound != 0 && allocated > bound:
+			class = "allocation-over-bound"
+		}
 		if counts[row.Format] == nil {
 			counts[row.Format] = make(map[string]int)
 		}
 		counts[row.Format][class]++
-		if class == "unexpected" {
+		switch class {
+		case "both-keep", "same-note":
+		default:
+			t.Logf("difference: %s %s %s", row.Format, class, row.Name)
+		}
+		if class == "unexpected" || class == "decode-over-budget" || class == "allocation-over-bound" {
 			unexpected++
 		}
-		if err := tsv.Write([]string{row.Name, row.Format, class, imageDiffVerdict(want), imageDiffVerdict(got)}); err != nil {
+		verdict := imageDiffVerdict(got)
+		if refusal != nil {
+			verdict = "refused: " + refusal.Error()
+		}
+		if err := tsv.Write([]string{row.Name, row.Format, class, imageDiffVerdict(want), verdict,
+			strconv.FormatUint(allocated, 10), strconv.FormatUint(bound, 10)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -116,37 +163,53 @@ func TestPinnedOMPImageDifferential(t *testing.T) {
 	}
 	slices.Sort(formats)
 	for _, format := range formats {
-		noted, mismatches := 0, 0
+		noted, differences := 0, 0
 		for class, n := range counts[format] {
 			if class != "both-keep" && class != "same-note" {
-				mismatches += n
+				differences += n
 			}
 			if class == "same-note" || class == "damaged-decoder-reason" {
 				noted += n
 			}
 		}
-		t.Logf("%s both note=%d differences=%d %v", format, noted, mismatches, counts[format])
+		t.Logf("%s distinct=%d both-keep=%d both-note=%d budget-refusals=%d differences=%d %v", format, distinct[format],
+			counts[format]["both-keep"], noted, counts[format]["budget-refusal"], differences, counts[format])
 	}
-	t.Logf("%d cases, %d unexpected differences; see %s", selected, unexpected, results)
+	t.Logf("%d cases, %d unexpected differences, largest reader allocation %d bytes; see %s", selected, unexpected, largest, results)
 	if selected == 0 || unexpected != 0 {
 		t.Fail()
 	}
 }
 
-func imageDiffClass(row imageDiffCase, want, got string) string {
+// imageDiffClass classes a case by the pin's verdict, want, and the reader's, got or refusal.
+// The pin has no decode budget: the reader's budget refusal stands only for a header bound over
+// it, named in a conversation.ErrUnknownFormat refusal, and never where the pin gives its
+// pixel-limit note. A disagreement on the pixel limit is never a decoder difference.
+func imageDiffClass(row imageDiffCase, want, got string, refusal error) string {
+	var budget *imageBudgetError
+	if errors.As(refusal, &budget) {
+		if errors.Is(refusal, conversation.ErrUnknownFormat) && budget.bound > maxImageDecodeBytes &&
+			strings.Contains(refusal.Error(), strconv.FormatUint(budget.bound, 10)) && !strings.Contains(want, "exceeds maxPixels") {
+			return "budget-refusal"
+		}
+		return "unexpected"
+	}
+	if refusal != nil {
+		return "unexpected"
+	}
 	switch {
 	case want == got && want == "":
 		return "both-keep"
 	case want == got:
 		return "same-note"
+	case strings.Contains(want, "exceeds maxPixels") || strings.Contains(got, "exceeds maxPixels"):
+		return "unexpected"
 	case row.Damaged && strings.Contains(got, " data (Image: ") &&
 		(row.Format == "jpeg" || row.Format == "png" || row.Format == "gif"):
 		if want == "" {
 			return "damaged-bun-keeps"
 		}
-		if !strings.Contains(want, "exceeds maxPixels") && !strings.Contains(got, "exceeds maxPixels") {
-			return "damaged-decoder-reason"
-		}
+		return "damaged-decoder-reason"
 	case row.Damaged && want == imageOmission(row.MIME, imageDecodeFailed) && got == "" && row.Format == "webp":
 		body, err := base64.StdEncoding.DecodeString(row.Data)
 		if err == nil {
@@ -159,33 +222,97 @@ func imageDiffClass(row imageDiffCase, want, got string) string {
 	return "unexpected"
 }
 
+// imageDiffDistinctInputs counts, for each format, the inline cases with distinct bytes: copies
+// of the same bytes, which the pin's verdict cache keys alike, count once.
+func imageDiffDistinctInputs(cases []imageDiffCase) map[string]int {
+	seen := make(map[[2]string]bool)
+	counts := make(map[string]int)
+	for _, row := range cases {
+		if key := [2]string{row.Format, row.Data}; row.URI == nil && !seen[key] {
+			seen[key] = true
+			counts[row.Format]++
+		}
+	}
+	return counts
+}
+
+func TestImageDiffDistinctInputsCountsBytesOnce(t *testing.T) {
+	uri := "data:image/png;base64,AAAA"
+	cases := []imageDiffCase{
+		{Format: "png", MIME: "image/png", Data: "AAAA"}, {Format: "png", MIME: "image/gif", Data: "AAAA"},
+		{Format: "png", MIME: "image/png", Data: "AAAB"}, {Format: "gif", MIME: "image/gif", Data: "AAAA"},
+		{Format: "uri", URI: &uri},
+	}
+	if got, want := imageDiffDistinctInputs(cases), map[string]int{"png": 2, "gif": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("distinct inputs = %v, want %v", got, want)
+	}
+}
+
+// imageDiffBound is the header bound of the bytes Go's decoder allocates for an inline PNG,
+// JPEG or GIF the reader may decode, or 0 for any other case.
+func imageDiffBound(row imageDiffCase) uint64 {
+	if row.URI != nil {
+		return 0
+	}
+	body, err := base64.StdEncoding.DecodeString(row.Data)
+	if err != nil {
+		return 0
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(body))
+	if err != nil {
+		return 0
+	}
+	width, height := uint64(cfg.Width), uint64(cfg.Height)
+	switch format {
+	case "png":
+		return pngDecodeBound(body, width, height)
+	case "jpeg":
+		return jpegDecodeBound(body, width, height)
+	case "gif":
+		return gifDecodeBound(width, height)
+	}
+	return 0
+}
+
+// The classifier never passes a disagreement on the pixel limit or the budget as a decoder
+// difference: not for a damaged image the pin keeps, nor one both note.
+func TestImageDiffClass(t *testing.T) {
+	png := func(damaged bool) imageDiffCase {
+		return imageDiffCase{Name: "case", Format: "png", MIME: "image/png", Damaged: damaged}
+	}
+	tooLarge, failed := imageOmission("image/png", imageOverMaxPixels), imageOmission("image/png", imageDecodeFailed)
+	decoder := imageOmission("image/png", "Image: png: invalid format: not enough pixel data")
+	over := &imageBudgetError{mime: "image/png", bound: maxImageDecodeBytes + 1}
+	for _, tc := range []struct {
+		name      string
+		row       imageDiffCase
+		want, got string
+		refusal   error
+		class     string
+	}{
+		{"both keep", png(false), "", "", nil, "both-keep"},
+		{"same note", png(false), tooLarge, tooLarge, nil, "same-note"},
+		{"damaged, the pin keeps", png(true), "", decoder, nil, "damaged-bun-keeps"},
+		{"damaged, both note", png(true), failed, decoder, nil, "damaged-decoder-reason"},
+		{"damaged, the pin keeps, the reader at the pixel limit", png(true), "", tooLarge, nil, "unexpected"},
+		{"damaged, the pin at the pixel limit", png(true), tooLarge, decoder, nil, "unexpected"},
+		{"intact, the reader notes", png(false), "", decoder, nil, "unexpected"},
+		{"budget refusal", png(false), "", "", over, "budget-refusal"},
+		{"budget refusal where the pin is at the pixel limit", png(false), tooLarge, "", over, "unexpected"},
+		{"budget refusal within the budget", png(false), "", "", &imageBudgetError{mime: "image/png", bound: maxImageDecodeBytes}, "unexpected"},
+		{"another error", png(false), "", "", errors.New("plum"), "unexpected"},
+	} {
+		if class := imageDiffClass(tc.row, tc.want, tc.got, tc.refusal); class != tc.class {
+			t.Errorf("%s: class = %q, want %q", tc.name, class, tc.class)
+		}
+	}
+}
+
 func imageDiffVerdict(note string) string {
 	if note == "" {
 		return "keep"
 	}
 	return note
-}
-
-func imageDiffCheckMemory(t *testing.T, row imageDiffCase) string {
-	t.Helper()
-	body, err := base64.StdEncoding.DecodeString(row.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	reason := imageBytesFailure(row.MIME, body)
-	runtime.ReadMemStats(&after)
-	allocated := after.TotalAlloc - before.TotalAlloc
-	t.Logf("oversized PNG: %d bytes allocated, reason %q", allocated, reason)
-	if allocated > 1<<20 || reason != imageOverMaxPixels {
-		t.Errorf("oversized PNG should refuse from the header with at most 1 MiB allocated")
-	}
-	if reason != "" {
-		return imageOmission(row.MIME, reason)
-	}
-	return ""
 }
 
 func imageDiffCommand(t *testing.T, program string, args ...string) string {

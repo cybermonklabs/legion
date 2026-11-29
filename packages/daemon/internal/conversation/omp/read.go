@@ -113,16 +113,26 @@ func (s *Session) Answered(questionID string) bool { return s.answered[questionI
 // does, then replaces unreadable inline images with a text note. The clamp counts and names
 // every image, and on Responses each computer screenshot, before that replacement. It drops
 // the images that the session's newest ImageDropEntryType entry for the conversation and
-// budget drops, on any branch and under the budget too. In a session with no such entry, it
-// drops the oldest images past the budget in the history before the newest reply, if the
-// target model gave that reply. When the remaining images still exceed the budget, it drops
-// the oldest down to half the budget, rounded up, or to the image count of the newest message
-// with images if that is larger and within the budget. A message left with no block gets the
-// pin's provider-image-limit note. Read assumes that the caller's prompt sends no image.
-// ImageCountBudget and RecordImageDrop describe the budget and the record the pin writes.
+// budget drops, on any branch and under the budget too. In a session with no ImageDropEntryType
+// entry at all, it drops the oldest images past the budget in the history before the newest
+// reply, if the target model gave that reply. When the remaining images still exceed the budget,
+// it drops the oldest down to half the budget, rounded up, or to the image count of the newest
+// message with images if that is larger, and it never keeps more than the budget. A message
+// left with no block gets the pin's provider-image-limit note. Read assumes that the caller's
+// prompt sends no image. ImageCountBudget and RecordImageDrop describe the budget and the record
+// the pin writes.
+// Read decodes a JPEG, PNG or GIF only after it bounds, from the header, the bytes Go's decoder
+// allocates for it. An image within the pin's pixel limit whose bound is over 256 MiB refuses
+// the session (conversation.ErrUnknownFormat), with the message that holds it and the bound.
 // The pin throws and sends no request, so Read refuses the session, when user, developer,
-// custom or tool result content holds an image block with no data, or when the clamp needs
-// the newest reply's model and that reply's fallback boundary names no from model.
+// custom or tool result content holds an image block with no data; when a Bash execution or
+// a file mention holds one that the clamp names or that is sent inline; when a tool result's
+// computer metadata has no screenshot; or when the clamp needs the newest reply's model and
+// that reply's fallback boundary names no from model.
+// The clamp names a turn by its timestamp as JavaScript prints it. A custom message, branch
+// summary, compaction or context notes entry makes its turn's timestamp with JavaScript's Date,
+// which reads more than RFC 3339; such an entry whose timestamp is empty, or is not RFC 3339 and
+// holds a digit, refuses the session.
 // For Responses, Read carries the recorded detail. The sender defaults unrecorded detail
 // to auto and clamps original to auto if the resolved endpoint does not support original.
 // The session does not record images.blockImages or whether a route strips images
@@ -254,6 +264,9 @@ func Read(content []byte, opts Options) (*Session, error) {
 	s.API = built.api
 	if !supportedTarget(provider, s.API, model) {
 		return nil, conversation.Unknown("target provider %q, API %q, model %q is not supported", provider, s.API, model)
+	}
+	if err := computerResultWithoutScreenshot(built.messages); err != nil {
+		return nil, err
 	}
 	if built.messages, err = clampImageCount(built.messages, p.entries, provider, s.API, model, opts); err != nil {
 		return nil, err

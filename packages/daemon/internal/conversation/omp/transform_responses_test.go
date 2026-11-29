@@ -120,7 +120,10 @@ func TestNativeResponsesHistoryShaping(t *testing.T) {
 		{"hidden only", `[{"type":"reasoning","encrypted_content":"discard"},{"type":"message","role":"assistant","content":" "}]`, `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := shapeNativeResponsesItems(readItems(tc.input), true)
+			got, err := shapeNativeResponsesItems(readItems(tc.input), true)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if want := readItems(tc.want); !reflect.DeepEqual(got, want) {
 				t.Fatalf("replay items = %s, want %s", got, want)
 			}

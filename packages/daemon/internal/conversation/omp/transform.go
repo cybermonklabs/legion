@@ -2,6 +2,7 @@ package omp
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -53,25 +54,40 @@ func toRequest(messages []llmMessage, t target) ([]conversation.Message, error) 
 		if t.prefixBinding && m.rewriteAt != nil && (latestRewrite == nil || *m.rewriteAt > *latestRewrite) {
 			latestRewrite = m.rewriteAt
 		}
+		if m.role == "user" || m.role == "toolResult" {
+			// dropUnreadableContextImages reads image.data.length of each image it sends inline
+			// (provider-image-budget.ts:951–952, 1040–1041), which throws on a missing or null one.
+			// Only a Bash execution's or file mention's image gets here without data.
+			if slices.ContainsFunc(m.blocks, func(b block) bool { return b.Type == "image" && b.noData && sendsInlineImageBytes(b, t) }) {
+				return nil, conversation.Unknown("context message %d (%s) holds an image block with no data, which the pinned Oh My Pi reads before it sends a request",
+					i+1, turnOf(m))
+			}
+		}
 		if t.textOnly && (m.role == "user" || m.role == "toolResult") {
 			m.blocks = replaceHistoryImages(m.blocks)
 		}
 		var err error
 		switch m.role {
 		case "user":
-			out[i] = userMessage(m, t)
-			if t.api == conversation.OpenAIResponses && out[i].Native != nil &&
+			out[i], err = userMessage(m, t)
+			if err == nil && t.api == conversation.OpenAIResponses && out[i].Native != nil &&
 				out[i].Native.Kind == conversation.OpenAIResponsesHistory {
 				native := *out[i].Native
-				native.Items = shapeNativeResponsesItems(native.Items, false)
+				native.Items, err = shapeNativeResponsesItems(native.Items, false)
 				out[i].Native = &native
 			}
 		case "assistant":
 			rewritten := latestRewrite != nil && m.timestamp != nil && *m.timestamp <= *latestRewrite
 			out[i], err = assistantMessage(m, t, i == latest, rewritten, ids)
 		case "toolResult":
-			out[i] = toolResultMessage(m, t)
-			out[i].Content[0].ToolCallID = ids.result(m.toolCallID)
+			out[i], err = toolResultMessage(m, t)
+			if err == nil {
+				out[i].Content[0].ToolCallID = ids.result(m.toolCallID)
+			}
+		}
+		var budget *imageBudgetError
+		if errors.As(err, &budget) {
+			return nil, conversation.Unknown("context message %d (%s) holds %v", i+1, turnOf(m), budget)
 		}
 		if err != nil {
 			return nil, err
@@ -115,10 +131,13 @@ func replaceHistoryImages(blocks []block) []block {
 }
 
 // userMessage converts the saved text and inline images. Both encoders omit blank input text.
-func userMessage(m llmMessage, t target) conversation.Message {
+func userMessage(m llmMessage, t target) (conversation.Message, error) {
 	msg := conversation.Message{Role: conversation.User, Native: m.native}
 	for _, b := range m.blocks {
-		converted, keep := inputBlock(b, t)
+		converted, keep, err := inputBlock(b, t)
+		if err != nil {
+			return conversation.Message{}, err
+		}
 		if keep && (converted.Type != conversation.Text || !blank(converted.Text)) {
 			msg.Content = append(msg.Content, converted)
 		}
@@ -133,7 +152,7 @@ func userMessage(m llmMessage, t target) conversation.Message {
 			}
 		}
 		if msg.Native != nil && msg.Native.Kind == conversation.AnthropicCompaction {
-			return msg
+			return msg, nil
 		}
 		if m.developer {
 			markAnthropicDeveloper(&msg, m.attribution, m.payload, m.stringInput, t)
@@ -146,48 +165,73 @@ func userMessage(m llmMessage, t target) conversation.Message {
 			msg.Native = responsesInputHistory(m.payload, t.provider)
 		}
 	}
-	return msg
+	return msg, nil
 }
 
-func toolResultMessage(m llmMessage, t target) conversation.Message {
+func toolResultMessage(m llmMessage, t target) (conversation.Message, error) {
 	result := conversation.Block{Type: conversation.ToolResult, ToolCallID: m.toolCallID, ToolName: m.toolName, IsError: m.isError,
 		ProviderMetadata: m.providerMetadata}
-	if unreadableComputerScreenshot(result.ProviderMetadata) {
+	unreadable, err := unreadableComputerScreenshot(result.ProviderMetadata)
+	if err != nil {
+		return conversation.Message{}, err
+	}
+	if unreadable {
 		result.ProviderMetadata = nil
 	}
 	for _, b := range m.blocks {
-		converted, keep := inputBlock(b, t)
+		converted, keep, err := inputBlock(b, t)
+		if err != nil {
+			return conversation.Message{}, err
+		}
 		if keep {
 			result.Content = append(result.Content, converted)
 		}
 	}
-	return conversation.Message{Role: conversation.Tool, Content: []conversation.Block{result}}
+	return conversation.Message{Role: conversation.Tool, Content: []conversation.Block{result}}, nil
 }
 
-// inputBlock selects the image source the target encoder uses.
-func inputBlock(b block, t target) (conversation.Block, bool) {
+// inputBlock selects the image source the target encoder uses: a file of the target's provider,
+// then a URL, then the inline data. The error is an *imageBudgetError.
+func inputBlock(b block, t target) (conversation.Block, bool, error) {
 	switch b.Type {
 	case "text":
-		return conversation.Block{Type: conversation.Text, Text: b.Text}, true
+		return conversation.Block{Type: conversation.Text, Text: b.Text}, true, nil
 	case "image":
 		image := conversation.Block{Type: conversation.Image, Detail: b.Detail}
-		// File IDs are scoped to the provider family of the encoder.
-		if b.ProviderFile.ID != "" &&
-			((t.api == conversation.AnthropicMessages && b.ProviderFile.Provider == "anthropic") ||
-				(t.api == conversation.OpenAIResponses && b.ProviderFile.Provider == "openai")) {
+		if targetsProviderFile(b, t) {
 			image.ImageFileID = b.ProviderFile.ID
 		} else if b.URL != "" {
 			image.ImageURL = b.URL
 		} else {
-			if reason := inlineImageFailure(b.MimeType, b.Data); reason != "" {
-				return conversation.Block{Type: conversation.Text, Text: imageOmission(b.MimeType, reason)}, true
+			reason, err := inlineImageFailure(b.MimeType, b.Data)
+			if err != nil {
+				return conversation.Block{}, false, err
+			}
+			if reason != "" {
+				return conversation.Block{Type: conversation.Text, Text: imageOmission(b.MimeType, reason)}, true, nil
 			}
 			image.ImageData = b.Data
 			image.MediaType = b.MimeType
 		}
-		return image, true
+		return image, true, nil
 	}
-	return conversation.Block{}, false
+	return conversation.Block{}, false, nil
+}
+
+// targetsProviderFile reports whether the image names a file of the target encoder's provider
+// family, which the encoder sends in place of its data.
+func targetsProviderFile(b block, t target) bool {
+	return b.ProviderFile.ID != "" &&
+		((t.api == conversation.AnthropicMessages && b.ProviderFile.Provider == "anthropic") ||
+			(t.api == conversation.OpenAIResponses && b.ProviderFile.Provider == "openai"))
+}
+
+// sendsInlineImageBytes is sendsInlineImageBytes (provider-image-budget.ts:980–1009) for the two
+// targets: an image sends its data unless it names a file of the target's provider, or a URL on a
+// model that takes images (supportsRemoteImageUrls, blob-broker/context-images.ts:31–45, true for
+// both targets unless the model is text-only).
+func sendsInlineImageBytes(b block, t target) bool {
+	return !targetsProviderFile(b, t) && (b.URL == "" || t.textOnly)
 }
 
 // assistantMessage replays an assistant turn after the common history transforms
@@ -201,7 +245,9 @@ func assistantMessage(m llmMessage, t target, latest, rewritten bool, ids normal
 	msg.Native = native
 	hiddenEmpty := false
 	if native != nil && t.api == conversation.OpenAIResponses {
-		native.Items = shapeNativeResponsesItems(native.Items, true)
+		if native.Items, err = shapeNativeResponsesItems(native.Items, true); err != nil {
+			return conversation.Message{}, err
+		}
 		hiddenEmpty = native.Items == nil
 		if hiddenEmpty {
 			msg.Native = nil

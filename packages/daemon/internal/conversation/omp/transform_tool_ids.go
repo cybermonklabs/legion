@@ -186,8 +186,8 @@ func bunHash(s string) string {
 	return strconv.FormatUint(wyhash(s), 36)
 }
 
-// wyhash is Bun.hash of a string (Bun 1.4.5): Zig's std.hash.Wyhash with seed 0 over the
-// string's UTF-8 bytes. It reads the string in place, so a large image costs no copy.
+// wyhash is Bun.hash of a string (Bun 1.4.5): the wyhash algorithm with seed 0 over the string's
+// UTF-8 bytes. It reads the string in place, so a large image costs no copy.
 func wyhash(s string) uint64 {
 	secret := [4]uint64{0xa0761d6478bd642f, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3}
 	mix := func(a, b uint64) uint64 {

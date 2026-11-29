@@ -153,23 +153,31 @@ func TestReadAppliesRecordedImageDrops(t *testing.T) {
 }
 
 // The clamp names a turn as the pin's turnOf does: the role convertToLlm gives it, developer
-// included, its timestamp as JavaScript prints it ("undefined" for none), and a tool result's call
-// id. A recorded drop finds its image only by that name.
+// included, its timestamp as JavaScript prints it ("undefined" for none, "null" for a JSON null,
+// the last of a repeated key, and "NaN" for an entry time Date cannot read), and a tool result's
+// call id. A recorded drop finds its image only by that name.
 func TestReadNamesImageTurnsAsThePinDoes(t *testing.T) {
 	call := assistantEntry("openai", conversation.OpenAIResponses, "gpt-test", "toolUse", `[{"type":"toolCall","id":"call_1|fc_1","name":"read","arguments":{}}]`)
 	for _, tc := range []struct {
 		name, turn string
 		entries    []string
 		at         int
+		kept       string
 	}{
 		{"developer", "developer:10", []string{
-			`{"type":"message","message":{"role":"developer","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"attribution":"agent","timestamp":10}}`}, 0},
+			`{"type":"message","message":{"role":"developer","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"attribution":"agent","timestamp":10}}`}, 0, "Kept."},
 		{"tool result", "toolResult:3:call_1|fc_1", []string{call,
-			`{"type":"message","message":{"role":"toolResult","toolCallId":"call_1|fc_1","toolName":"read","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"isError":false,"timestamp":3}}`}, 1},
+			`{"type":"message","message":{"role":"toolResult","toolCallId":"call_1|fc_1","toolName":"read","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"isError":false,"timestamp":3}}`}, 1, "Kept."},
 		{"fractional timestamp", "user:10.5", []string{
-			`{"type":"message","message":{"role":"user","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"timestamp":10.5}}`}, 0},
+			`{"type":"message","message":{"role":"user","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"timestamp":10.5}}`}, 0, "Kept."},
 		{"no timestamp", "user:undefined", []string{
-			`{"type":"message","message":{"role":"user","content":[` + textBlock("Kept.") + `,` + fixturePNG + `]}}`}, 0},
+			`{"type":"message","message":{"role":"user","content":[` + textBlock("Kept.") + `,` + fixturePNG + `]}}`}, 0, "Kept."},
+		{"null timestamp", "user:null", []string{
+			`{"type":"message","message":{"role":"user","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"timestamp":null}}`}, 0, "Kept."},
+		{"repeated null timestamp", "user:null", []string{
+			`{"type":"message","message":{"role":"user","content":[` + textBlock("Kept.") + `,` + fixturePNG + `],"timestamp":10,"timestamp":null}}`}, 0, "Kept."},
+		{"entry time Date cannot read", "user:NaN", []string{
+			`{"type":"custom_message","customType":"note","content":[` + fixturePNG + `],"display":true,"timestamp":"not a date"}`}, 0, "Images attached to note."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture()
@@ -183,8 +191,27 @@ func TestReadNamesImageTurnsAsThePinDoes(t *testing.T) {
 			if s.Messages[tc.at].Role == conversation.Tool {
 				got = got[0].Content
 			}
-			if !reflect.DeepEqual(got, []conversation.Block{text("Kept.")}) || drops != nil {
+			if !reflect.DeepEqual(got, []conversation.Block{text(tc.kept)}) || drops != nil {
 				t.Errorf("content = %+v and drops %+v, want the image dropped by its recorded name", got, drops)
+			}
+		})
+	}
+}
+
+// An entry time Date reads apart from RFC 3339 refuses the session: Date reads "2026-11-29" as a
+// time and an empty one as NaN when absent and 0 when null, so the reader cannot name the turn.
+func TestReadRefusesAnEntryTimeItCannotName(t *testing.T) {
+	for _, tc := range []struct {
+		stamp   string
+		refused bool
+	}{{`"2026-11-29"`, true}, {`""`, true}, {`"1"`, true}, {`"not a date"`, false}, {`"2026-11-29T01:02:03.456Z"`, false}} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			f := newFixture()
+			f.add(`{"type":"custom_message","customType":"note","content":"Noted.","display":true,"timestamp":` + tc.stamp + `}`)
+			f.add(claudeEntry("stop", `[{"type":"text","text":"Seen."}]`))
+			_, err := Read(f.bytes(), Options{})
+			if refused := errors.Is(err, conversation.ErrUnknownFormat); refused != tc.refused || (!tc.refused && err != nil) {
+				t.Errorf("Read error = %v, want refused %t", err, tc.refused)
 			}
 		})
 	}
@@ -247,8 +274,9 @@ func TestReadInfersUnrecordedImageDrops(t *testing.T) {
 }
 
 // Images over the budget with no drop to keep go down to half the budget, or the newest message's
-// images, oldest first. A message left empty gets the pin's note; a message that loses an image
-// loses its provider payload, so a Responses user turn replays its blocks.
+// images, oldest first, and never more than the budget. A message left empty gets the pin's note;
+// a message that loses an image loses its provider payload, so a Responses user turn replays its
+// blocks.
 func TestReadForcesImageDrops(t *testing.T) {
 	t.Run("anthropic", func(t *testing.T) {
 		f := newFixture()
@@ -262,6 +290,22 @@ func TestReadForcesImageDrops(t *testing.T) {
 			{Role: conversation.User, Content: []conversation.Block{text("More."), pngImage, pngImage}},
 		})
 		want := []RecordedImageDrop{{Turn: "user:10", Budget: 2, Dropped: []string{"user:10:" + fixturePNGHash}}}
+		if !reflect.DeepEqual(drops, want) {
+			t.Errorf("recorded drops = %+v, want %+v", drops, want)
+		}
+	})
+	t.Run("newest message past the budget", func(t *testing.T) {
+		f := newFixture()
+		f.add(imageUserEntry(11, fixturePNG))
+		f.add(claudeEntry("stop", `[{"type":"text","text":"Seen."}]`))
+		f.add(imageUserEntry(13, textBlock("Three."), fixturePNG, fixturePNG, fixturePNG))
+		s, drops := readWithDrops(t, f.bytes(), Options{ImageCountBudget: 2})
+		assertMessages(t, s.Messages, []conversation.Message{
+			user(providerImageOmission),
+			claude(text("Seen.")),
+			{Role: conversation.User, Content: []conversation.Block{text("Three."), pngImage, pngImage}},
+		})
+		want := []RecordedImageDrop{{Turn: "user:11", Budget: 2, Dropped: []string{"user:11:" + fixturePNGHash, "user:13:" + fixturePNGHash}}}
 		if !reflect.DeepEqual(drops, want) {
 			t.Errorf("recorded drops = %+v, want %+v", drops, want)
 		}
@@ -292,7 +336,11 @@ func TestReadClampsImagesBeforeUnreadableOnes(t *testing.T) {
 	f.add(claudeEntry("stop", `[{"type":"text","text":"Seen."}]`))
 	f.add(imageUserEntry(20, textBlock("More."), broken, fixturePNG))
 	s, drops := readWithDrops(t, f.bytes(), Options{ImageCountBudget: 2})
-	note := imageOmission("image/png", imageBytesFailure("image/png", []byte("plum")))
+	reason, err := imageBytesFailure("image/png", []byte("plum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := imageOmission("image/png", reason)
 	assertMessages(t, s.Messages, []conversation.Message{
 		user(providerImageOmission),
 		claude(text("Seen.")),
@@ -349,29 +397,114 @@ func TestReadCountsResponsesComputerScreenshots(t *testing.T) {
 }
 
 // User, developer, custom and tool result content with an image block whose data is missing or
-// null refuses the session: the pin's pre-prompt token count reads that data and throws. Empty
-// data, an assistant image and an execution's images, which the count skips, still read.
+// null, as JSON.parse reads a repeated key, refuses the session: the pin's pre-prompt token count
+// reads that data and throws. A Bash execution's or file mention's image, which that count skips,
+// refuses where the pin reads its data later: where it is sent inline (dropUnreadableContextImages,
+// a URL counting as inline on a text-only model) or where the count clamp names it (Bun.hash).
+// Empty data and an assistant image still read.
 func TestReadRefusesAnImageBlockWithNoData(t *testing.T) {
 	const missing, null = `{"type":"image","mimeType":"image/png"}`, `{"type":"image","mimeType":"image/png","data":null}`
+	const repeated = `{"type":"image","mimeType":"image/png","data":"` + attachmentFixturePNG + `","data":null}`
+	const url = `{"type":"image","mimeType":"image/png","url":"https://example.invalid/image.png"}`
+	const file = `{"type":"image","mimeType":"image/png","providerFile":{"provider":"anthropic","id":"file_1"}}`
 	content := func(image string) string { return `[` + textBlock("Look.") + `,` + image + `]` }
+	execution := func(images ...string) string {
+		return `{"type":"message","message":{"role":"bashExecution","command":"true","output":"","timestamp":10,"images":[` + strings.Join(images, ",") + `]}}`
+	}
+	mention := func(image string) string {
+		return `{"type":"message","message":{"role":"fileMention","files":[{"path":"a.png","image":` + image + `}],"timestamp":10}}`
+	}
 	for _, tc := range []struct {
 		name, entry string
+		opts        Options
 		refused     bool
 	}{
-		{"user", imageUserEntry(10, textBlock("Look."), missing), true},
-		{"user null", imageUserEntry(10, textBlock("Look."), null), true},
-		{"developer", `{"type":"message","message":{"role":"developer","content":` + content(missing) + `,"timestamp":10}}`, true},
-		{"tool result", `{"type":"message","message":{"role":"toolResult","toolCallId":"toolu_1","toolName":"read","content":` + content(missing) + `,"timestamp":3}}`, true},
-		{"custom message", `{"type":"custom_message","customType":"note","content":` + content(missing) + `}`, true},
-		{"empty data", imageUserEntry(10, textBlock("Look."), `{"type":"image","mimeType":"image/png","data":""}`), false},
-		{"assistant", claudeEntry("stop", content(missing)), false},
-		{"execution", `{"type":"message","message":{"role":"bashExecution","command":"true","output":"","timestamp":10,"images":[` + missing + `]}}`, false},
+		{"user", imageUserEntry(10, textBlock("Look."), missing), Options{}, true},
+		{"user null", imageUserEntry(10, textBlock("Look."), null), Options{}, true},
+		{"user repeated null", imageUserEntry(10, textBlock("Look."), repeated), Options{}, true},
+		{"developer", `{"type":"message","message":{"role":"developer","content":` + content(missing) + `,"timestamp":10}}`, Options{}, true},
+		{"tool result", `{"type":"message","message":{"role":"toolResult","toolCallId":"toolu_1","toolName":"read","content":` + content(missing) + `,"timestamp":3}}`, Options{}, true},
+		{"custom message", `{"type":"custom_message","customType":"note","content":` + content(missing) + `}`, Options{}, true},
+		{"empty data", imageUserEntry(10, textBlock("Look."), `{"type":"image","mimeType":"image/png","data":""}`), Options{}, false},
+		{"assistant", claudeEntry("stop", content(missing)), Options{}, false},
+		{"execution", execution(missing), Options{}, true},
+		{"execution null", execution(null), Options{}, true},
+		{"execution repeated null", execution(repeated), Options{}, true},
+		{"execution URL", execution(url), Options{}, false},
+		{"execution URL clamped", execution(url, fixturePNG), Options{ImageCountBudget: 1}, true},
+		{"execution URL text-only", execution(url), Options{TextOnly: true}, true},
+		{"execution provider file", execution(file), Options{}, false},
+		{"file mention", mention(missing), Options{}, true},
+		{"file mention null", mention(null), Options{}, true},
+		{"file mention provider file", mention(file), Options{}, false},
+		{"execution null element", execution(fixturePNG, `null`), Options{}, true},
+		{"python null element", `{"type":"message","message":{"role":"pythonExecution","code":"1","output":"","timestamp":10,"images":[null]}}`, Options{}, false},
+		{"file mention null file", `{"type":"message","message":{"role":"fileMention","files":[{"path":"a.txt","content":"plum"},null],"timestamp":10}}`, Options{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture()
 			f.add(tc.entry)
 			f.add(claudeEntry("stop", `[{"type":"text","text":"Seen."}]`))
-			_, err := Read(f.bytes(), Options{})
+			_, err := Read(f.bytes(), tc.opts)
+			if refused := errors.Is(err, conversation.ErrUnknownFormat); refused != tc.refused || (!tc.refused && err != nil) {
+				t.Errorf("Read error = %v, want refused %t", err, tc.refused)
+			}
+		})
+	}
+}
+
+// On Responses the pin's count clamp reads each computer result's screenshot. A screenshot that
+// is a string, number or boolean throws where the clamp names images (imageHash keys a WeakMap by
+// it). An image_url that is neither a string nor null throws where the clamp reads it
+// (sentScreenshotBytes): countImages in a session with no record, newestMessageImageCount in a
+// forced drop, and dropImagesAt while drops remain. On Anthropic, on a text-only model and past
+// the last drop the session reads.
+func TestReadRefusesScreenshotsTheClampCannotRead(t *testing.T) {
+	turns := func(api string) (call, reply string) {
+		if api == conversation.AnthropicMessages {
+			return claudeEntry("toolUse", `[{"type":"toolCall","id":"call_screen","name":"computer","arguments":{}}]`),
+				claudeEntry("stop", `[{"type":"text","text":"Seen."}]`)
+		}
+		return assistantEntry("openai", conversation.OpenAIResponses, "gpt-test", "toolUse", `[{"type":"toolCall","id":"call_screen","name":"computer","arguments":{}}]`),
+			assistantEntry("openai", conversation.OpenAIResponses, "gpt-test", "stop", `[{"type":"text","text":"Seen."}]`)
+	}
+	result := func(screenshot string) string {
+		return withMessageFields(toolResultEntry("call_screen", "computer", "Shot.", false), `,"providerMetadata":{"type":"computer","screenshot":`+screenshot+`}`)
+	}
+	url := func(value string) string { return result(`{"type":"computer_screenshot","image_url":` + value + `}`) }
+	look := imageUserEntry(10, textBlock("Look."), fixturePNG)
+	drop := imageDropEntry("user:10", 200, "user:10:"+fixturePNGHash)
+	more, dropForced := imageUserEntry(20, textBlock("More."), fixturePNG, fixturePNG), imageDropEntry("user:10", 2, "user:10:"+fixturePNGHash)
+	responses, anthropic := conversation.OpenAIResponses, conversation.AnthropicMessages
+	for _, tc := range []struct {
+		name, api string
+		order     func(call, result, reply string) []string
+		result    string
+		opts      Options
+		refused   bool
+	}{
+		{"string screenshot named", responses, func(c, r, y string) []string { return []string{look, c, r, y} }, result(`"x"`), Options{ImageCountBudget: 1}, true},
+		{"number screenshot named", responses, func(c, r, y string) []string { return []string{look, c, r, y} }, result(`5`), Options{ImageCountBudget: 1}, true},
+		{"boolean screenshot named", responses, func(c, r, y string) []string { return []string{look, c, r, y} }, result(`true`), Options{ImageCountBudget: 1}, true},
+		{"string screenshot under the budget", responses, func(c, r, y string) []string { return []string{look, c, r, y} }, result(`"x"`), Options{}, false},
+		{"string screenshot on Anthropic", anthropic, func(c, r, y string) []string { return []string{look, c, r, y} }, result(`"x"`), Options{ImageCountBudget: 1}, false},
+		{"number image_url counted", responses, func(c, r, y string) []string { return []string{c, r, y} }, url(`5`), Options{}, true},
+		{"object image_url counted", responses, func(c, r, y string) []string { return []string{c, r, y} }, url(`{}`), Options{}, true},
+		{"array image_url counted", responses, func(c, r, y string) []string { return []string{c, r, y} }, url(`[]`), Options{}, true},
+		{"null image_url", responses, func(c, r, y string) []string { return []string{c, r, y} }, url(`null`), Options{}, false},
+		{"number image_url on a text-only model", responses, func(c, r, y string) []string { return []string{c, r, y} }, url(`5`), Options{TextOnly: true}, false},
+		{"number image_url on Anthropic", anthropic, func(c, r, y string) []string { return []string{c, r, y} }, url(`5`), Options{}, false},
+		{"number image_url past the last drop", responses, func(c, r, y string) []string { return []string{look, c, r, y, drop} }, url(`5`), Options{}, false},
+		{"number image_url before a drop", responses, func(c, r, y string) []string { return []string{c, r, look, y, drop} }, url(`5`), Options{}, true},
+		{"number image_url newest in a forced drop", responses, func(c, r, y string) []string { return []string{look, more, c, r, y, dropForced} }, url(`5`), Options{ImageCountBudget: 2}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call, reply := turns(tc.api)
+			f := newFixture()
+			for _, e := range tc.order(call, tc.result, reply) {
+				f.add(e)
+			}
+			_, err := Read(f.bytes(), tc.opts)
 			if refused := errors.Is(err, conversation.ErrUnknownFormat); refused != tc.refused || (!tc.refused && err != nil) {
 				t.Errorf("Read error = %v, want refused %t", err, tc.refused)
 			}
