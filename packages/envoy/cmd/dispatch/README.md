@@ -5534,13 +5534,13 @@ Each item below names a rule, then what a caller meets.
 
 - Lists
 
-  Every list answers with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
+  Every list answers `{items, total, limit, offset}`, with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
   The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting the global log costs about ten times its page and counting the dismissed threads counts every thread the caller has ever dismissed.
   A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
 
 - Refusals
 
-  One condition answers one code on every route: a loop through parents and one through dependencies are both `409 ISSUE_CYCLE`.
+  Every refusal is `{code, error}`, the code a constant of one list (`internal/dispatch/api/apicode`), and one condition answers one code on every route: a loop through parents and one through dependencies are both `409 ISSUE_CYCLE`.
   `/api/v1` keeps its own codes, each rendered from the same constant under the name and status `/api/v1` gave it.
 
 - The query and the body

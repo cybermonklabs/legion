@@ -4,8 +4,8 @@ custom:
 body: |-
   Dispatch serves `/api/v2` beside `/api/v1`, every route in one shape. Each list answers
   `{items, total, limit, offset}` within the route's `limit` bounds, the global event log and a
-  person's dismissed threads with `total: null`;
-  a query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`,
+  person's dismissed threads with `total: null`; each refusal is `{code, error}`, its code one of
+  one declared list; a query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`,
   naming the key and every key the route declares; every `POST`, `PATCH`, `PUT` and `DELETE` takes
   an `Idempotency-Key`, and a `PUT` whose whole body equals the object's present state, sent by the
   caller the object records as having set it (by anyone, for an object that records no setter; for a

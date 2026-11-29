@@ -489,7 +489,7 @@ no refusal codes for them, a query key they do not declare is not refused, and t
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
 `/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
-`unsettled` member a document's text read adds among them), each answer
+`unsettled` member a document's text read adds among them), an answer
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, after which every
 `/api/v1` path answers `410 API_V1_ENDED`

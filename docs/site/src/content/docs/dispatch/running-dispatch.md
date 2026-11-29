@@ -953,15 +953,15 @@ the same list.
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
 answers they had but for a few fixes of this release (the `unsettled` member a document's text
-read adds among them), and from that release on each answer
+read adds among them), and from that release on an answer
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log does not name it.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
 as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`
-input. While the instant is ahead, every `/api/v1` answer carries a `Sunset` header naming it.
-Once it has passed, every path under `/api/v1` answers `410 API_V1_ENDED`, pointing to
+input. While the instant is ahead, an `/api/v1` answer carries a `Sunset` header naming it.
+Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED`, pointing to
 `GET /api/v2`. Dispatch reads the clock on each request, so the end needs no restart, and it
 refuses to start on a value that is not an RFC 3339 time. Unset, `/api/v1` has no end: leave it so
 until no client you run still calls `/api/v1`, since such a client fails every call once it ends.

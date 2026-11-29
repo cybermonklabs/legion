@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to "+
 			"exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds "+
 			"that transaction's start as created_at and is seen only once it commits, so a window should end some time "+
-			"before now. A row, with "+
+			"before now. A row is {id, created_at, project, actor_kind, actor_id, outcome, reason, force, title, "+
+			"spec_sha256, parent, issue, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with "+
 			"no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; "+
 			"an issue create the gate refused has this row, written before the answer), forced, nudged, passed or "+
 			"not_made, and "+

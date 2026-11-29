@@ -249,6 +249,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 // carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
 // binary) sends, and the /api/v1 path the client still calls.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
+	t.Parallel()
 	served := &syncBuffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)

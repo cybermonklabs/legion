@@ -2,8 +2,7 @@ kind: Changed
 custom:
   Issue: pr4274
 body: |-
-  `/api/v1` is deprecated,
-  and a `/api/v1` answer, but dev sign-in's `421 HOST_MISMATCH`, the `400 FORWARDED_FOR_INVALID`
+  `/api/v1` is deprecated. A `/api/v1` answer, but dev sign-in's `421 HOST_MISMATCH`, the `400 FORWARDED_FOR_INVALID`
   of a request whose `X-Forwarded-For` a trusted proxy could not have written, and the redirect of a
   path that is not clean (`/api/v1//issues`), carries a `Deprecation` header (RFC 9745) and a `Link`
   header with `rel="successor-version"` naming the `/api/v2` route that answers for it, or

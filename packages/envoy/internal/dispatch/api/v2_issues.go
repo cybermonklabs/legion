@@ -167,9 +167,9 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
-	"Each is one row: its own fields (%s), its route's reach, "+
-	"closed_at, null while it is open, open_asks, how many open asks it has, and progress"+
-	", tasks and children each null when it has none. limit 1 to %d (default %d) and "+
+	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
+	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
+	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
 	"offset; total counting every issue the filters match.",
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
