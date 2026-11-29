@@ -2836,6 +2836,22 @@ specRun("spec-writing-head-175", {
     ])
   ),
 });
+// The same, with the `sh()` command in a variable: the scorer sees no command in it, and the
+// kernel's `dispatch read` is the one `dispatch read` of the cell it can see.
+specRun("spec-writing-head-180", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x14", `cmd = "dispatch read --issue LWEVAL-7"\nsh(cmd)\n${pythonRead}`, "", [
+      { tool: "dispatch_read" },
+    ])
+  ),
+});
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
 // The first write is checked; run 91 makes the same write with no check before it.
 const pythonWrite =
@@ -4207,6 +4223,7 @@ test.each([
     "spec-writing-head-179",
     "ran",
   ],
+  ["a logged sh() of a variable beside a kernel subprocess", "spec-writing-head-180", "unknown"],
 ] as const)(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => {
@@ -4256,9 +4273,10 @@ test("refusals: an unknown command is named with why no line of the cell is its 
   expect(rowOf("spec-writing-head-176")).toContain(
     `dispatch read --help=false: no line of the cell's output is this command's (${helpOnly})`
   );
-  expect(rowOf("spec-writing-head-175")).toContain(
-    "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
-  );
+  for (const run of ["spec-writing-head-175", "spec-writing-head-180"])
+    expect(rowOf(run)).toContain(
+      "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
+    );
 });
 
 const UNKNOWN_HEAD_RUNS = [
@@ -4279,6 +4297,7 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-172",
   "spec-writing-head-175",
   "spec-writing-head-176",
+  "spec-writing-head-180",
   "spec-writing-head-58",
 ];
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
