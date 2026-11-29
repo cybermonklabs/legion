@@ -12,6 +12,7 @@ const REASONS = {
   3: "3. Signed out (`signedOut`), the page takes the shell and every composer away, which `app-sign-out.test.tsx` holds to the same rule as (2).",
   4: "4. In `AppShell`, above every host, the layout draws the shell around the page: the compact header with its Menu and the Inbox's Peek (whose drawer is the Inbox files' reason), the navigation drawer and the focus it keeps (`useDialog`), the sidebar or its rail, the main column's classes and its statement that the document scrolls its content (`DOCUMENT_SCROLL_ATTRIBUTE`), by which the foot's hook gives `<main>` its end room below the page (`useFootInset`), and the keyboard fit of a page that fills the screen (`useKeyboardFit`). Each draws or moves something beside the route element and the margin a host is in, never them, so no composer moves, and the rows above make their moves at the test page's width.",
   5: "5. On the new issue page, once its reader turns it on (`issueFrame`), the shell draws the frame's icon rail beside the page where the width allows it (`railFits`, `iconRailShown`) in place of the sidebar and its rail, its navigation sheet over the page at every width (`shellNavigation`: the rail's foot control and the header's `☰` open it), and no compact header of its own, and it draws the navigation's contents compact there (`NavigationContents`' `compact`). Each draws or moves something beside the route element and the margin a host is in, as (4) says, so no composer moves.",
+  6: "6. On an address of the Evals tab, the shell draws its later parts (the margin, the search bar, the Inbox drawer, the keyboard help, the reference hover card's host and the mounted live views) once the tab's first screen has painted, or BOOT_WORK_HOLD_MS after the page started at the latest (`useLaterShellParts`, `features/shell/later-work.ts`), and on every other address in its first commit. No composer of the margin is open before that paint, and a part once drawn stays drawn whatever holds later (`later-work.test.tsx`), so no composer moves and no draft is dropped.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -73,6 +74,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("AppShell | InboxDrawer | form | <div className>", { reason: REASONS[4] }),
   ...answers("AppShell | MarginColumn | form | <div className>", { reason: REASONS[4] }),
+  ...answers("AppShell | MarginColumn | conditional | (laterParts) ? …", { reason: REASONS[6] }),
   ...answers("AppShell | - | form | (isCompactViewport && !issueFrame) ? …", {
     reason: REASONS[4],
   }),

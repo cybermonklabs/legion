@@ -22,6 +22,7 @@ const REASONS = {
   10: "10. The box answers its thread's root message and is drawn only while the read holds it (`root === undefined` draws none), so a read without the root leaves no message to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
   11: "11. Below the reading column's width the Inbox page lists short rows, which draw no box, and the one row the reader opens is read in place of the list in the column's own `ReadingPane`, so its box is the column's and what ends it is (9)'s. The drawer (`pane={false}`) draws every thread row as a card that draws its thread's own box at every width (`ThreadRowCard`), so no move takes a box from one row to another there, and each box stays at its thread while its row is listed; what ends a card's box is (9)'s: closing the drawer the compact header's Peek opens (`inboxDrawerOpen`), the row leaving the list. The box's own moves are the same `MessageThreadBody`'s as the rows above. The layout's other branches in `Inbox` and `usePaneSelection` pick, focus and scroll the row, open and close the reading view, and draw the list beside the column, and move no box; the app shell's forms are the sign-in file's.",
   12: "12. A root message its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer under a deleted root, and the box leaves the page as a read without the root takes it (10): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the message was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`), as `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it for a comment thread's box.",
+  13: "13. On an address of the Evals tab, the shell draws the Inbox drawer, with its later parts, once the tab's first screen has painted, or BOOT_WORK_HOLD_MS after the page started at the latest (`useLaterShellParts`, `features/shell/later-work.ts`), and on every other address in its first commit. The drawer is closed until the reader opens it, which it cannot before it is drawn, and once drawn it stays drawn whatever holds later (`later-work.test.tsx`), so no box is drawn or ended by the wait, and what ends a box is (9)'s, as (11) says.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -111,6 +112,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers("AppShell | InboxDrawer | form | open={inboxDrawerOpen}", { reason: REASONS[11] }),
+  ...answers("AppShell | InboxDrawer | conditional | (laterParts) ? …", { reason: REASONS[13] }),
   ...answers(
     "MessageThreadBody | MessageThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | lifetime | <MentionComposer mutationKey={threadSendKey(thread.thread_id)}>",
     cells(`${HOST} · the page reloaded, then back`)
