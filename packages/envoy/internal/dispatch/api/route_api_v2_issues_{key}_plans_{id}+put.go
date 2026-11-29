@@ -25,9 +25,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
 			"missing to it. The actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
-			"project's daemon whose broker token names P and proves that session (403 STEP_WRITER otherwise). Before " +
-			"the airlock a bearer caller names its own session, so any caller whose credential proves no session can " +
-			"name the session of the issue's project's daemon. A closed issue takes it too, and no write appends an issue event. Answers 200 the plan " +
+			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
+			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
+			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
+			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
+			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
+			"project's daemon writes only while it holds legion-status. A closed issue takes it too, and no write appends an issue event. Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
 			"and version null for a default plan. A value outside its form, a need that names no task of the plan " +
 			"among them, is 400 PLAN_INPUT naming the field, a " +

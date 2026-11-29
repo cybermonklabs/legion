@@ -1229,6 +1229,14 @@ SCOPE_OUTPUT = "every_job"
 # How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
 # filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
+# The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
+# job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# The two outputs that select the job and its Go step may read it, and only as their second term,
+# right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
+TWO_BUILDS_OUTPUT = "two_builds_alone"
+TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
+TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
 
 
 def handed_on(document: dict) -> set:
@@ -1252,7 +1260,10 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
     'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
     main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them.
+    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
+    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
+    them with, and any other read of it is refused, since it would select another job on a
+    dispatch that runs the two-build job alone.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1357,6 +1368,13 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                 f"so the output is empty on every run"))
             elif step_id == SCOPE_STEP_ID and name == SCOPE_OUTPUT and step_id not in filter_steps:
                 continue
+            elif step_id == SCOPE_STEP_ID and name == TWO_BUILDS_OUTPUT and step_id not in filter_steps:
+                if output not in TWO_BUILDS_OUTPUTS or not " ".join(text.split()).startswith(TWO_BUILDS_TERM):
+                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                    f"steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT}, which only "
+                                                    f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
+                                                    f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
+                                                    f"previous build runs that job alone"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "

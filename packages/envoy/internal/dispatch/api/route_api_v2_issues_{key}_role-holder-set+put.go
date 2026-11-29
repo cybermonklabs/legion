@@ -21,9 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"another project's daemon and names that project P. Every other credential is 403 "+
 			"ROLE_HOLDER_FORBIDDEN, the shared token whose actor names that session included. With it off, the actor "+
 			"must be session legion-daemon:<project>, or session legion-daemon:<P> of another project's daemon whose "+
-			"broker token names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a "+
-			"bearer caller names its own session, so any caller whose credential proves no session can name the "+
-			"session of the issue's project's daemon. While the project's proven_sessions is on (PATCH "+
+			"broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a "+
+			"bearer caller names its own session, so a caller whose credential proves no session and acts for no "+
+			"person, such as the shared token, can name the session of the issue's project's daemon, and a credential "+
+			"that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 "+
+			"ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the "+
+			"issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH "+
 			"/api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker "+
 			"token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair "+
 			"records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a "+
