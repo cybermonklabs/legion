@@ -93,10 +93,11 @@ import { verdictsFor } from "./row-edits";
  *     (`heldRead`), the server's read as the cache holds it with each earlier answer of the queue
  *     written over it at the place it names, or the one its body asked for (the answer's
  *     `parent`, `after` and `placement_seq`); with the nodes whose children may go on past the
- *     loaded pages as the server's walk stands them (`openOf`); and with whether an answer left
- *     the node right after a sibling past those pages (`placeUnread`). The cache keeps the
- *     server's read as it answered it. The body goes as one `PATCH` through the write store with
- *     `withIfMatch`;
+ *     loaded pages as the server's walk stands them (`openOf`); with whether an answer left the
+ *     node right after a sibling past those pages (`placeUnread`); and with the nodes drawn at a
+ *     place the server's read does not show (`unshown`): all of them `planningOf`'s. The cache
+ *     keeps the server's read as it answered it. The body goes as one `PATCH` through the write
+ *     store with `withIfMatch`;
  *   - `lines: ReadonlyMap<string, { text: string }>`, the line of each row by read id, which a
  *     refusal and a drop write: `refusalLine`'s `text`, then, where moves were dropped, their
  *     count and `ANSWER_LINES.dropped_move` or `dropped_moves` ("2 moves were not sent");
@@ -235,6 +236,7 @@ function verdictsOn(held: TreeAnswer, node: string) {
     open: openOf(held),
     placeUnread: false,
     unplaced: false,
+    unshown: new Set(),
   });
 }
 
@@ -3643,10 +3645,12 @@ test("a node whose taken move the server's read shows is evidence of the place r
   expect(cursors, "the reads after the two moves").toEqual([null, null]);
 });
 
-// The same two moves, and then Move up on the bullet list: it goes from where Move down left the
-// heading, right after the table, as the page draws it.
+// The same two moves, and then Move up on the bullet list while the heading's chain could still be
+// reading pages: each page past the two is held out, so a chain that read one would still be out.
+// The Move up goes from where Move down left the heading, right after the table, as the page
+// draws it.
 test("a Move up behind two taken moves goes from where they left the nodes", async () => {
-  answerPagesHoldingReread(lastPage);
+  answerPagesHoldingReread(() => new Promise<never>(() => {}));
   const parent = `issue/${KEY}`;
   const patches = answerPatches(
     { body: { after: HEADING, parent, placement_seq: "<seq:tree/table>@2" }, status: 200 },
@@ -3921,4 +3925,255 @@ test("a read that drops a move but holds its node on no page leaves the chain re
     ids.indexOf(LAST_OWN) + 1
   );
   expect(heldNode(client, PAGED)?.parent?.id).toBe(KEY);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Review round 14: a move that names or passes a sibling drawn at a place the server's read does
+// not show reads the next page first; the child an answer names is looked up where earlier moves
+// put it; a node leaves the unshown nodes once its latest move is shown; and Outdent, which names
+// no sibling, never reads first.
+// ---------------------------------------------------------------------------------------------
+
+/** The cursor of the page past a read cut short. */
+const REST = "<cursor:rest>";
+
+/** `twoPages` with the paragraph under the question, at the end of the question's subtree, cut
+ *  right after the heading, with the read's context, naming the page past it. */
+const headingCut: TreeAnswer = (() => {
+  const nodes = (twoPages.nodes ?? []).filter((node) => node.id !== PAGED);
+  const at = nodes.findIndex((node) => node.id === UNDER_CRITERION) + 1;
+  const question = nodeOf(twoPages, "<criterion>").parent;
+  const moved = [
+    ...nodes.slice(0, at),
+    { ...pagedParagraph, parent: question },
+    ...nodes.slice(at),
+  ];
+  const end = moved.findIndex((node) => node.id === HEADING);
+  return {
+    ...twoPages,
+    cursor: REST,
+    nodes: moved.filter((node, index) => index <= end || node.role === "context"),
+  };
+})();
+
+/** Outdent on the paragraph of `headingCut`, answered after the code block, the last block of the
+ *  issue's own fragment, which no loaded page holds: the paragraph is drawn right after the
+ *  heading, at a place the server's read does not show. */
+async function outdentPastTheHeading(writes: () => NodeWrites): Promise<void> {
+  await act(async () => {
+    await writes().move(PAGED, "outdent");
+  });
+}
+
+// On `headingCut`, Outdent on the paragraph is answered after the code block, which no loaded
+// page holds: the paragraph is drawn right after the heading, and the page past the two is read
+// for its place, and held out. Move down on the heading names the paragraph, which the server's
+// read does not show there, so the menu and the chain read that page first, and the chain joins
+// the page already out: no `PATCH` goes from the guess.
+test("Move down on the row above a node at a place the server's read does not show reads the next page first", async () => {
+  const { cursors } = answerPagesHoldingReread(() => new Promise<never>(() => {}));
+  const patches = answerPatches(outdentedTo(LAST_OWN));
+  const { client, writes } = mount(headingCut);
+  await outdentPastTheHeading(writes);
+  expect(heldChildIds(client, KEY).slice(-2), "the issue's last children").toEqual([
+    HEADING,
+    PAGED,
+  ]);
+  expect(menuVerdicts(client, HEADING).move_down, "the menu's Move down").toEqual({
+    kind: "read_next",
+  });
+  act(() => {
+    void writes().move(HEADING, "move_down");
+  });
+  await waitInAct(50);
+  expect(patches.calls, "Move down went from the guess").toHaveLength(1);
+  expect(cursors, "the reads after Move down").toEqual([REST]);
+});
+
+// The same, with the page past the two refused: the Outdent's chain ends, and Move down on the
+// heading reads that page again, which is refused again, so it ends refused with R8's line and
+// sends no `PATCH`. R7's re-read is held out.
+test("Move down on the row above a node at a place a refused page leaves unshown ends with R8's line", async () => {
+  const { cursors } = answerPagesHoldingReread(refusedPage);
+  const patches = answerPatches(outdentedTo(LAST_OWN));
+  const { writes } = mount(headingCut);
+  await outdentPastTheHeading(writes);
+  await rereadsGone(cursors, 1);
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await writes().move(HEADING, "move_down");
+  });
+  expect(outcome).toMatchObject({ status: "refused" });
+  expect(patches.calls, "Move down went from the guess").toHaveLength(1);
+  expect(cursors, "the reads after Move down").toEqual([REST, null, REST]);
+  expect(writes().lines.get(HEADING)?.text).toContain(ANSWER_LINES.not_made);
+});
+
+// The same Outdent, its page refused; the heading is then placed right after the paragraph, a
+// place the server's read does not show either. Move up on the heading passes the paragraph, so
+// it reads the page past the two first, which is refused, and ends with R8's line, sending no
+// `PATCH`. R7's re-read is held out.
+test("Move up past a node at a place the server's read does not show reads the next page first", async () => {
+  const { cursors } = answerPagesHoldingReread(refusedPage);
+  const parent = `issue/${KEY}`;
+  const body = { after: PAGED, parent };
+  const patches = answerPatches(outdentedTo(LAST_OWN), {
+    body: { ...body, placement_seq: "<seq:tree/heading>@2" },
+    status: 200,
+  });
+  const { client, writes } = mount(headingCut);
+  await outdentPastTheHeading(writes);
+  await rereadsGone(cursors, 1);
+  await act(async () => {
+    await placeNode(client, KEY, HEADING, body, "new_below");
+  });
+  await rereadsGone(cursors, 2);
+  expect(heldChildIds(client, KEY).slice(-2), "the issue's last children").toEqual([
+    PAGED,
+    HEADING,
+  ]);
+  expect(menuVerdicts(client, HEADING).move_up, "the menu's Move up").toEqual({
+    kind: "read_next",
+  });
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await writes().move(HEADING, "move_up");
+  });
+  expect(outcome).toMatchObject({ status: "refused" });
+  expect(patches.calls, "Move up went from the guess").toHaveLength(2);
+  expect(writes().lines.get(HEADING)?.text).toContain(ANSWER_LINES.not_made);
+});
+
+/** `twoPages` cut right after the paragraph of the bullet list's second item, with the read's
+ *  context, naming the page past it. */
+const listItemCut: TreeAnswer = (() => {
+  const nodes = twoPages.nodes ?? [];
+  const end = nodes.findIndex((node) => node.id === "<tree/bullet_list/list_item/paragraph>");
+  return {
+    ...twoPages,
+    cursor: REST,
+    nodes: nodes.filter((node, index) => index <= end || node.role === "context"),
+  };
+})();
+
+// On `listItemCut`, Outdent on the bullet list's second item is answered after the bullet list, a
+// place the server's read shows, so the item stands under the issue right after the list. Move
+// down on the list then names the item, and is answered so: the item is looked up where the
+// Outdent put it, under the issue, and its move is shown, so it is evidence of the place right
+// after it and no page past the two is read. R7's re-read is held out.
+test("a node a shown move put under another parent is evidence of the place right after it there", async () => {
+  const { cursors } = answerPagesHoldingReread(lastPage);
+  const item = "<tree/bullet_list/list_item>";
+  const parent = `issue/${KEY}`;
+  const patches = answerPatches(
+    { body: { after: "<tree/bullet_list>", parent, placement_seq: "<seq:item>@2" }, status: 200 },
+    { body: { after: item, parent, placement_seq: "<seq:tree/bullet_list>@2" }, status: 200 }
+  );
+  const { writes } = mount(listItemCut);
+  await act(async () => {
+    await writes().move(item, "outdent");
+  });
+  await act(async () => {
+    await writes().move("<tree/bullet_list>", "move_down");
+  });
+  expect(patches.calls.map((call) => call.body)).toEqual([
+    { after: "<tree/bullet_list>", parent },
+    { after: item, parent },
+  ]);
+  await rereadsGone(cursors, 2);
+  expect(cursors, "the reads after the two moves").toEqual([null, null]);
+});
+
+// On `underQuestion`, Outdent on the third statement puts it under the question, right after the
+// criterion, a place the server's read shows; the paragraph is then placed right after the
+// statement under the question. The statement is looked up where the Outdent put it, so the
+// place is shown, and no page past the first is read. R7's re-read is held out.
+test("a placing right after a node a shown move put under another parent reads no page past it", async () => {
+  const { cursors } = answerPagesHoldingReread(lastPage);
+  const question = "ask/<question>";
+  const body = { after: STATEMENT, parent: question };
+  answerPatches(
+    {
+      body: { after: "<criterion>", parent: question, placement_seq: "<seq:statement-3>@2" },
+      status: 200,
+    },
+    { body: { ...body, placement_seq: OUTDENT_SEQ }, status: 200 }
+  );
+  const { client, writes } = mount(underQuestion);
+  await act(async () => {
+    await writes().move(STATEMENT, "outdent");
+  });
+  await act(async () => {
+    await placeNode(client, KEY, PAGED, body, "new_below");
+  });
+  await rereadsGone(cursors, 2);
+  expect(cursors, "the reads after the outdent and the placing").toEqual([null, null]);
+});
+
+// On `twoPagesAndMore`, the heading is placed under the child issue, a place the server's read
+// does not show; its page is refused. It is then placed back under the issue right after the
+// paragraph, a place that read shows, so the heading leaves the nodes that are no evidence. The
+// table is then placed right after the heading: the heading shows that place, and no page past
+// the two is read. R7's re-read is held out.
+test("a node whose latest move is shown after an earlier move was not is evidence again", async () => {
+  const { cursors } = answerPagesHoldingReread(refusedPage);
+  const parent = `issue/${KEY}`;
+  const away = { after: null, parent: "issue/<child>" };
+  const back = { after: PAGED, parent };
+  const table = { after: HEADING, parent };
+  answerPatches(
+    { body: { ...away, placement_seq: "<seq:tree/heading>@2" }, status: 200 },
+    { body: { ...back, placement_seq: "<seq:tree/heading>@3" }, status: 200 },
+    { body: { ...table, placement_seq: "<seq:tree/table>@2" }, status: 200 }
+  );
+  const { client } = mount(twoPagesAndMore);
+  const placings = [
+    [HEADING, away],
+    [HEADING, back],
+    ["<tree/table>", table],
+  ] as const;
+  for (const [count, [node, body]] of placings.entries()) {
+    await act(async () => {
+      await placeNode(client, KEY, node, body, "new_below");
+    });
+    await rereadsGone(cursors, count + 1);
+  }
+  expect(cursors, "the reads after the three placings").toEqual([
+    "<cursor:third>",
+    null,
+    null,
+    null,
+  ]);
+});
+
+// On `underQuestion`, the second statement is placed under the paragraph, after a sibling gone
+// there: a place the server's read does not show, right after a sibling no loaded page holds;
+// its page is refused. Outdent on the statement names no sibling, so it goes at once, under the
+// question, without reading that page. R7's re-read is held out.
+test("an Outdent of a node left right after a sibling past a refused page goes without reading it", async () => {
+  const { cursors } = answerPagesHoldingReread(refusedPage);
+  const question = "ask/<question>";
+  const body = { after: "<gone-under-paragraph>", parent: PAGED };
+  const patches = answerPatches(
+    { body: { ...body, placement_seq: "<seq:statement-2>@2" }, status: 200 },
+    {
+      body: { after: "<criterion>", parent: question, placement_seq: "<seq:statement-2>@3" },
+      status: 200,
+    }
+  );
+  const { client, writes } = mount(underQuestion);
+  await act(async () => {
+    await placeNode(client, KEY, "<statement-2>", body, "new_below");
+  });
+  await rereadsGone(cursors, 1);
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await writes().move("<statement-2>", "outdent");
+  });
+  expect(outcome).toEqual({ status: "taken" });
+  expect(patches.calls[1]?.body, "the Outdent").toEqual({ parent: question });
+  expect(cursors.slice(0, 2), "the reads before the Outdent's re-read").toEqual([
+    firstPage.cursor,
+    null,
+  ]);
 });

@@ -10,18 +10,15 @@ import type { DrawnRow } from "../tree-fold";
 import { readNextTreePage, type TreeAnswer } from "../tree-read/tree-read";
 import { READER_ACTS } from "../useNodeEditing";
 import {
-  drawnRead,
   heldRead,
   type NewEntry,
   type NodeWritesIssue,
-  placeUnread,
-  serverRead,
+  planningOf,
   useNodeActs,
 } from "./node-writes";
 import {
   type NewPlace,
   type NewVerdict,
-  openOf,
   type PlaceLine,
   type Placement,
   type PlacementRow,
@@ -231,29 +228,24 @@ export interface VerdictsAsk {
   readonly unplaced: boolean;
 }
 
-/** Each entry's verdict for the node `ask` names (`placementOf`), from Graph's held read as it
- *  stands now (`editingRead`), with that read, with the nodes whose children may go on past the
- *  loaded pages as the server's walk of its read stands them (`openOf`), and with whether a taken
- *  move left the node right after a sibling past the loaded pages (`placeUnread`), as the chain
- *  plans the node's acts; undefined where that read is of no converted issue or does not hold the
- *  node. The node menu and the editor's keys read the verdicts so. */
+/** Each entry's verdict for the node `ask` names (`placementOf`), from the node's planning
+ *  (`node-writes.ts`' `planningOf`), as the chain plans the node's acts, on Graph's held read as
+ *  the outline's editor holds it (`editingOf`); undefined where that read is of no converted
+ *  issue or does not hold the node. The node menu and the editor's keys read the verdicts so. */
 export function verdictsFor(
   client: QueryClient,
   outline: Pick<OutlineEdits, "editor" | "issue">,
   ask: VerdictsAsk
 ): { readonly held: TreeAnswer; readonly verdicts: Placement } | undefined {
-  const { key } = outline.issue;
-  const server = serverRead(client, key);
-  if (server === undefined) return undefined;
-  const held = editingOf(drawnRead(client, key, server), outline, ask.node);
-  if (held === undefined) return undefined;
+  const planning = planningOf(client, outline.issue.key, ask.node);
+  const held = editingOf(planning?.held, outline, ask.node);
+  if (planning === undefined || held === undefined) return undefined;
   const verdicts = placementOf({
+    ...planning,
     closed: outline.issue.closed,
     held,
     kinds: ask.kinds,
     node: ask.node,
-    open: openOf(server),
-    placeUnread: placeUnread(client, key, server, ask.node),
     row: ask.row,
     unplaced: ask.unplaced,
     zoomRoot: outline.issue.zoomRoot,

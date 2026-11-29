@@ -47,7 +47,9 @@ import { retypeKinds } from "./room-writes";
  *     pages, as the server's walk of its read stands them (`openOf` of that read); here the held
  *     read is the server's, so `openOf(held)`;
  *   - `input.placeUnread: boolean`, whether a taken move left the node right after a sibling past
- *     the loaded pages: Indent, Move up and Move down are then `read_next`; false here.
+ *     the loaded pages: Indent, Move up and Move down are then `read_next`; false here;
+ *   - `input.unshown: ReadonlySet<string>`, the nodes drawn at a place the server's read does not
+ *     show: a move that names or passes one as a sibling is `read_next`; none here.
  *   A node id the held read lacks is a bug of the caller: `placementOf` throws.
  * - A verdict is one of these, each entry's typed by the ones it can be: a move's grey, `move` or
  *   `read_next`, a new row's grey, `new` or `read_next`, Retype's grey or `retype`, and Delete's
@@ -102,6 +104,7 @@ function place(node: string, extra: Partial<PlacementInput> = {}, held: TreeAnsw
     open: openOf(held),
     placeUnread: false,
     unplaced: false,
+    unshown: new Set(),
     ...extra,
   });
 }
