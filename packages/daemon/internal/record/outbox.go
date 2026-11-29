@@ -2707,10 +2707,11 @@ func MergeForwardWorker(step MergeForwardStep, at phase.Phase) (claim.Role, bool
 
 // OpenMergeForward is the merge forward pr's record holds while it is the open ask of the head pr
 // stands at - an ask of that head that has not landed (MergeForward.Landed), on a pull request
-// that is open - and whether it is. A close keeps the record's ask (workflow's Engine.closed), but
-// a closed pull request gets no push and no landing, so nothing it holds is owed and no worker
-// waits for it; a reopen drops the ask (workflow's pullRequestOpened). Every reader of the record's
-// ask reads this one rule, the workflow's drop of it on a move into awaiting_children among them.
+// that is open - and whether it is. A close keeps the record's ask (workflow's Engine.closed), and
+// so does a reopen (pullRequestOpened). While the pull request is closed, the record retains the
+// ask but treats no merge as owed, and no worker is told to wait. Sends wait for the pull request
+// to be open again. Every reader of the record's open ask reads this one rule, including the
+// workflow's drop of it on a move into awaiting_children.
 // Two checks of the state stand apart, on purpose, since neither reads the record's ask: the
 // workflow's mergeForward guards the writing of a new ask, so a closed pull request is asked
 // nothing, and its leftMergeForwardAt ends every queued row of a pull request that is not open,
@@ -2750,8 +2751,9 @@ func MergeForwardOwedAt(asked MergeForward, at phase.Phase) bool {
 // It is the one rule of whether the merge of that head is owed to a role, which every reader of the
 // ask reads: the workflow's mergeForward, which asks no second role while it is; the hold at each
 // start and the completion fence (MergeForwardHolds); the landed message (mergeForwardLanded); the
-// delivery of each row (leftMergeForwardAt); and the ask sent again at the asked role's next launch
-// (askAgainAtLaunch) and to the merger's launch at the move into merging (askMergerAtEntry).
+// delivery of each row (leftMergeForwardAt); the ask sent again at the asked role's next launch
+// (askAgainAtLaunch) and to the merger's launch at the move into merging (askMergerAtEntry); and
+// the ask queued at a reopen (askAtReopen).
 func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 	asked, open := OpenMergeForward(pr)
 	return asked, open && MergeForwardOwedAt(asked, at)
