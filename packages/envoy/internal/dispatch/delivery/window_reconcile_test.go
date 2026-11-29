@@ -53,6 +53,7 @@ type windowTestGitHub struct {
 	failSearchOf string // a repository whose search GitHub refuses as a whole
 	stackRefused bool   // the search refuses its first node's stack fields
 	beforeQueue  func()
+	queue        []any // the merge queue's entries; none when nil
 	directReads  int
 	restPulls    int // REST reads of a pull request, which the window never makes
 }
@@ -103,7 +104,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = map[string]any{"nameWithOwner": fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
-				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "search("):
 			if !strings.Contains(body.Query, "stack{") || !strings.Contains(body.Query, "stackEntry{") {
 				t.Error("the search does not ask for the pull request's stack")
@@ -547,6 +548,136 @@ func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.directReads != 1 {
 		t.Fatalf("two passes read the merged #30 directly %d times, want once", fake.directReads)
+	}
+}
+
+// Each writer of pull_request_reviews keys a reviewer by one spelling, GraphQL's: GitHub's webhooks
+// and REST name an App's account `name[bot]`, and GraphQL's Bot.login names it `name`. A row for
+// each writer, each with a bot and a person: the intake's review envelope, and the reconcile's
+// search.
+func TestBothWritersKeyAReviewerByOneSpelling(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, writer, login, want string
+	}{
+		{"the intake, a bot", "intake", "legion-reviewer[bot]", "legion-reviewer"},
+		{"the intake, a person", "intake", "alice", "alice"},
+		{"the reconcile, a bot as GraphQL names it", "reconcile", "legion-reviewer", "legion-reviewer"},
+		{"the reconcile, a bot named as REST names it", "reconcile", "legion-reviewer[bot]", "legion-reviewer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			switch row.writer {
+			case "intake":
+				payload, err := json.Marshal(map[string]string{"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "7", "head_sha": "head-7",
+					"author": row.login, "review_id": "70", "state": "approved", "commit_id": "head-7", "submitted_at": "2026-01-01T00:00:00Z"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, string(payload)); err != nil {
+					t.Fatal(err)
+				}
+			case "reconcile":
+				pull := windowTestPull(7, "main")
+				pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
+					map[string]any{"databaseId": 70, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z", "author": map[string]any{"login": row.login}, "commit": map[string]any{"oid": "head-7"}},
+				}}
+				fake.mu.Lock()
+				fake.pulls = []map[string]any{pull}
+				fake.mu.Unlock()
+				if err := r.Pass(t.Context()); err != nil {
+					t.Fatalf("Pass: %v", err)
+				}
+			}
+			var reviewers []string
+			for _, review := range windowFactsOf(t, r, 7).Reviews {
+				reviewers = append(reviewers, review.Reviewer)
+			}
+			if !slices.Equal(reviewers, []string{row.want}) {
+				t.Fatalf("the %s wrote %q's review under %q, want %q", row.writer, row.login, reviewers, row.want)
+			}
+		})
+	}
+}
+
+// A stack GitHub answers without its number or trunk is no answer about the stack: that pull
+// request's stack is marked unread, nothing is written as its stack, and the pass reads the rest.
+func TestAnIncompleteStackMarksOnlyItsStackUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	pull := windowTestPull(7, "main")
+	pull["stack"] = map[string]any{"number": 3, "baseRefName": nil, "size": 2}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{pull}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("an incomplete stack failed the read of the repository: %v", err)
+	}
+	p := windowFactsOf(t, r, 7)
+	if !slices.Contains(p.Facts.Unread, "stack") || p.Facts.StackHead != "" || p.Facts.StackNumber != nil {
+		t.Fatalf("#7's facts after an incomplete stack = %+v, want its stack unread and none written", p.Facts)
+	}
+	if len(p.Reviews) != 1 {
+		t.Fatalf("#7's reviews = %+v, want alice's approval read beside the stack", p.Reviews)
+	}
+}
+
+// A merge queue entry GitHub answers with no pull request names no pull request to mark, so the
+// pass leaves every queue flag as it was rather than taking the others out of the queue, records
+// the entries it could read, and goes on. A complete queue read then takes #7 out.
+func TestAQueueEntryWithNoPullRequestLeavesTheQueueAsItWas(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"head-7"}`); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.queue = []any{map[string]any{"headCommit": map[string]any{"oid": "group-9"}, "pullRequest": nil}}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("a queue entry with no pull request failed the read of the repository: %v", err)
+	}
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil || read.Repository == nil || !slices.Equal(read.MergeGroups, []string{"group-9"}) {
+		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
+	}
+	if !windowFactsOf(t, r, 7).Facts.Queued {
+		t.Fatal("a queue entry GitHub answered without its pull request took #7 out of the queue")
+	}
+	fake.mu.Lock()
+	fake.queue = nil
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if windowFactsOf(t, r, 7).Facts.Queued {
+		t.Fatal("a complete queue read with no entry left #7 queued")
+	}
+}
+
+// The reconcile's own write of the base never undoes a push event that moved it during the
+// pass: a pass that began at b1 and read b1 from GitHub keeps the b2 a push wrote meanwhile.
+func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.beforeQueue = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base","after":"b2"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
+		t.Fatalf("the base after a pass that read base and a push to b2 during it = %+v, %v; want b2", read.Repository, err)
 	}
 }
 

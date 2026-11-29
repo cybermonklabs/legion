@@ -3,7 +3,8 @@
 -- The merge window's reviews (dispatch://INFRA-6534): each reviewer's latest opinion of a pull
 -- request, which says whether an approval stands on the pull request's head.
 --   repo, number   the pull request, as pull_request_heads names one.
---   reviewer       the review's author.
+--   reviewer       the review's author, as GraphQL spells the login: an App's `name[bot]` is
+--                  `name` (delivery/window_facts.go, windowReviewer).
 --   review_id      GitHub's id of the review; with submitted_at, the order two opinions of one
 --                  reviewer are kept in (delivery/window_facts.go, writeWindowReview).
 --   state          'APPROVED', 'CHANGES_REQUESTED', or 'DISMISSED' once GitHub dismissed it.

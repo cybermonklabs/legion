@@ -89,7 +89,10 @@ type WindowRead struct {
 // is the time of the newest event and a reconcile read that began before it writes nothing
 // over it (WindowReconcile); a close, a reopen or a retarget touches it too, which wakes the
 // evaluator through the trigger. A row an event creates has its state unread until an event or
-// a read gives its draft flag: a review or a settlement says nothing of it.
+// a read gives its draft flag: a review or a settlement says nothing of it. A push moves the
+// default branch's recorded head only from the head it extends (its before): a push GitHub
+// delivers late, or delivers again, never moves the base back, and the reconcile settles any
+// base no push extends.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -110,7 +113,8 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	case "push":
 		tag, err := pool.Exec(ctx, `
 			update merge_window_repositories set base_sha = $3
-			where repo = $1 and 'refs/heads/' || default_branch = $2`, repo, p["ref"], p["after"])
+			where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
+			repo, p["ref"], p["after"], p["before"])
 		return tag.RowsAffected() > 0, err
 	case "pr", "review", "checks":
 		return recordWindowPullRequest(ctx, pool, repo, p, payload)
@@ -286,7 +290,8 @@ func recordWindowPullRequestEvent(ctx context.Context, tx pgx.Tx, repo string, n
 }
 
 // writeWindowReview stores a reviewer's opinion unless the row already holds a later one, by
-// submission time and then review id: GitHub may deliver two reviews in either order.
+// submission time and then review id: GitHub may deliver two reviews in either order. Both writers
+// store through it, so one reviewer is one row whichever wrote it (windowReviewer).
 func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview) error {
 	_, err := tx.Exec(ctx, `
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -294,8 +299,17 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview) erro
 		on conflict (repo, number, reviewer) do update
 		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at
 		where (excluded.submitted_at, excluded.review_id) > (pull_request_reviews.submitted_at, pull_request_reviews.review_id)`,
-		r.Repo, r.Number, r.Reviewer, r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt)
+		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt)
 	return err
+}
+
+// windowReviewer is the one spelling a reviewer is keyed by: GraphQL's. GitHub's webhooks and
+// REST name a GitHub App's account `name[bot]`, and GraphQL's Bot.login names the same account
+// `name`, so the intake's review and the reconcile's read of it would otherwise be two rows, and a
+// bot's later opinion would stand beside its earlier one. GraphQL already answers a person named
+// `name` and the App `name[bot]` alike, so this joins no two reviewers the search kept apart.
+func windowReviewer(login string) string {
+	return strings.TrimSuffix(login, "[bot]")
 }
 
 // rollbackWindow rolls a window write back on a context of its own, as UpsertPullRequestHead's
