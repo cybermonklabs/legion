@@ -44,7 +44,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 	writeAskBeforeClose(t, service, artifactID, actor)
 	closeTestIssue(t, service)
 	reopenTestIssue(t, service)
-	service.settle = 20 * time.Millisecond
+	service.settle = DefaultSettle
 	service.ScheduleSettlement(artifactID)
 	// ScheduleSettlement arms the timer synchronously via scheduleSettle.
 	fake.Advance(service.settle)
@@ -99,15 +99,16 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	waitForAskAuthor(t, restarted, artifactID, actor)
 }
 
-// newRestartedService resumes settlements from the previous process's database. Its
-// shutdown drain uses the same deadline as the shared wait for shutdown itself.
+// newRestartedService resumes settlements from the previous process's database, with
+// production's settle delay on a fake the test moves. Its shutdown drain uses the same deadline as
+// the shared wait for shutdown itself.
 func newRestartedService(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.Held()
 	service := New(Deps{
 		Store:                 database,
 		Events:                events.NewBroker(),
-		Settle:                20 * time.Millisecond,
+		Settle:                DefaultSettle,
 		Clock:                 fake,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
@@ -211,7 +212,7 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 	`, artifactID, writer); err != nil {
 		t.Fatalf("store the pending-settlement row: %v", err)
 	}
-	service.settle = 20 * time.Millisecond
+	service.settle = DefaultSettle
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
@@ -378,7 +379,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	writeAskBeforeClose(t, service, artifactID, asking)
 	closeTestIssue(t, service)
 	reopenTestIssue(t, service)
-	service.settle = 20 * time.Millisecond
+	service.settle = DefaultSettle
 	service.ScheduleSettlement(artifactID)
 	// ScheduleSettlement arms the timer synchronously via scheduleSettle.
 	fake.Advance(service.settle)

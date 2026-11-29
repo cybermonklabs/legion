@@ -119,13 +119,16 @@ func newTestService(t *testing.T) (*Service, string) {
 	return newTestServiceTo(t, nil)
 }
 
-// newTestServiceOnClock is newTestService with the service running on serviceClock.
+// newTestServiceOnClock is newTestService with the service running on serviceClock, with
+// production's settle delay (DefaultSettle): a settlement its timer fires runs once the test moves
+// serviceClock past the delay, never on a shortened real-clock timer.
 func newTestServiceOnClock(t *testing.T, serviceClock clock.Clock) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
 	deps.Clock = serviceClock
+	deps.Settle = DefaultSettle
 	return newTestServiceWith(t, deps), artifactID
 }
 
