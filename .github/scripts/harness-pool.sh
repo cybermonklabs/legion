@@ -56,20 +56,30 @@
 # it runs, so GITHUB_STEP_SUMMARY, GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH and GITHUB_STATE name
 # files of its own entry instead, and the wait adds what the harness wrote to its step summary to
 # the wait's own. A harness cannot set an output, an environment variable or a path for a later
-# step. The pool's state is a directory, HARNESS_POOL_DIR (default
-# $RUNNER_TEMP/harness-pool), with one numbered entry per harness: its name, its log, its start
-# once it has a slot, the end of its command, and, after that, its exit status and seconds. A
-# harness whose process went away without writing its status is a failure, never a pass.
+# step. The pool's state is a directory, HARNESS_POOL_DIR (default $RUNNER_TEMP/harness-pool),
+# with one numbered entry per harness: its name, its turn (below), its log, its start once it has
+# a slot, the end of its command, and, after that, its exit status and seconds. A harness whose
+# process went away without writing its status is a failure, never a pass.
+#
+# A harness waits for its slot in two parts, so that a long queue costs the harnesses running next
+# to no CPU: 74 harnesses queued for 4 slots, each counting every entry twice a second beside a
+# stamper of its own (below), took 1.68 cores from the four running. Until every harness queued
+# before it has started or is gone, a harness waits on one entry alone, the one queued just before
+# it: it takes that entry's turn, a lock on `<entry>.turn` that its recorder holds until it has
+# written its start, which costs nothing while it waits and ends as that entry starts or its
+# recorder is gone (next_in_line). Then, next in line, it starts its stamper and counts the
+# running harnesses every HARNESS_POOL_POLL until it has a slot (admit).
 #
 # Beside the log of each harness the pool records when each of its lines was written. GitHub
 # stamps a job's log by the line, and a pooled harness's log reaches GitHub only when the wait
 # prints it at the end, so every line of it carries the wait's time and each case's own time is
-# lost. .github/scripts/harness_line_times.py, started by the recorder before the harness and
-# reading the log beside it, writes `<epoch seconds with microseconds>\t<the line's bytes>` per
-# line to `<entry>.lines`. Once the harness's command has returned, the recorder writes
-# `<entry>.ended`, from which no count gives the entry a slot, and only then asks the stamper to
-# stop: the stamper then reads the log to its end and writes the bytes it stamped to
-# `<entry>.lines.end`, beside which the recorder writes the log's own size as `<entry>.logbytes`.
+# lost. .github/scripts/harness_line_times.py, started by the recorder once its harness is next
+# in line for a slot (above) and before the harness, and reading the log beside it, writes
+# `<epoch seconds with microseconds>\t<the line's bytes>` per line to `<entry>.lines`. Once the
+# harness's command has returned, the recorder writes `<entry>.ended`, from which no count gives
+# the entry a slot, and only then asks the stamper to stop: the stamper then reads the log to its
+# end and writes the bytes it stamped to `<entry>.lines.end`, beside which the recorder writes
+# the log's own size as `<entry>.logbytes`.
 # So a queued harness takes the slot while the recorder drains a slow or hung stamper, and the
 # wait still waits for the entry's status. A reader takes the record as whole only when the two
 # sizes agree (.github/scripts/harness_case_times.py), and the recorder writes the entry's exit
@@ -118,7 +128,7 @@ if ! [[ $seconds_per_minute =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::harness-pool: HARNESS_POOL_SECONDS_PER_MINUTE is '$seconds_per_minute', not a positive whole number" >&2
   exit 2
 fi
-# How often a harness waiting for a slot, and the wait, look again. Not part of any verdict.
+# How often the harness next in line for a slot, and the wait, look again. Not part of any verdict.
 poll=${HARNESS_POOL_POLL:-0.5}
 # The stamper the recorder starts beside each harness, on the harness's log (header above).
 line_times=${HARNESS_POOL_LINE_TIMES:-$(dirname "${BASH_SOURCE[0]}")/harness_line_times.py}
@@ -177,8 +187,8 @@ lost_running() {
 # has ended and whose recorder has not yet written their status, `waiting` to those still queued
 # for one, and `ahead` to those queued before <base> that have not started. A draining entry
 # holds no slot, since what is left of it is the record, which may not keep a harness waiting.
-# It forks nothing but for a lost entry, since every queued harness and the wait ask it twice a
-# second.
+# It forks nothing but for a lost entry, since the harness next in line and the wait ask it twice
+# a second.
 count() {
   local entry other mine=${1:-}
   mine=${mine##*/}
@@ -205,10 +215,40 @@ count() {
   done
 }
 
+# next_in_line <base> <that entry's own turn>: returns once every entry queued before that one has
+# started or is gone: it is then next in line for a slot. It waits on one entry alone, the nearest
+# before it that has done neither, by taking that entry's turn, the lock on `<entry>.turn` which
+# its recorder holds from the start of run until it has written its start: the wait costs no CPU,
+# and ends as that entry starts or as its recorder goes, however it went, since the kernel lets go
+# of a dead process's locks. An entry gone without a start never starts, so the one before it
+# decides instead. A turn taken while its entry has neither started nor gone is one its recorder
+# did not yet hold, having not yet begun, so the wait looks again a poll later. The process that
+# takes the turn is not given this entry's own: a recorder killed while it waits would otherwise
+# keep the entry queued after it waiting until that process ended.
+next_in_line() {
+  local turn=$2 id=${1##*/} before
+  id=$((10#$id))
+  while ((id > 0)); do
+    printf -v before '%s/%03d' "$dir" $((id - 1))
+    if [[ -e $before.started ]]; then
+      return 0
+    fi
+    if ! alive "$before"; then
+      id=$((id - 1))
+      continue
+    fi
+    flock "$before.turn" true {turn}>&- || true
+    if [[ ! -e $before.started ]] && alive "$before"; then
+      sleep "$poll"
+    fi
+  done
+}
+
 # admit <base>: returns once that entry may take a slot: its start has written its name (and so
 # its pid, which the counts read), no entry queued before it is still waiting, and fewer than the
 # slots are running. An entry is admitted only once every one before it has written its start, so
-# two never take the last slot together.
+# two never take the last slot together. run calls it once the entry is next in line
+# (next_in_line), so of the entries queued one alone counts.
 admit() {
   until [[ -e $1.name ]] && count "$1" && ((ahead == 0 && running < slots)); do
     sleep "$poll"
@@ -262,12 +302,12 @@ start() {
 }
 
 # run <base> <minutes or empty> <command>...: the background half of start, in a session of its
-# own. Waits for the entry's slot, then runs the command, in a session of its own again, into its
-# log; once the command has returned it writes `.ended`, which gives up the slot (count), drains
-# the stamper, and writes the harness's seconds and then its exit status, the status last and by
-# a rename, so an entry with a status is complete. The command's own session keeps this recorder
-# alive through a harness that signals its whole process group, so even that harness ends with a
-# status rather than with none.
+# own. Waits for its turn (next_in_line) and its slot (admit), then runs the command, in a session
+# of its own again, into its log; once the command has returned it writes `.ended`, which gives up
+# the slot (count), drains the stamper, and writes the harness's seconds and then its exit status,
+# the status last and by a rename, so an entry with a status is complete. The command's own
+# session keeps this recorder alive through a harness that signals its whole process group, so
+# even that harness ends with a status rather than with none.
 #
 # The command starts with SIGINT and SIGQUIT at their defaults, as a step's own shell starts. This
 # recorder was started with `&` by a shell without job control, which starts it with both ignored
@@ -282,24 +322,33 @@ start() {
 # shellcheck disable=SC2016 # the harness's first process, not this shell, expands these
 publish_then_run='printf "%s\n" "$$" > "$1.session"; if [[ -e $1.lost ]]; then exit 125; fi; shift; exec "$@"'
 run() {
-  local base=$1 minutes=$2 queued started frac start_ms ended status=0 inner=0 cpu bound stamper
+  local base=$1 minutes=$2 queued started frac start_ms ended status=0 inner=0 cpu bound stamper turn
   shift 2
   queued=$(date +%s.%N)
+  # This entry's turn, which the entry queued after it waits on (next_in_line): held from here
+  # until this entry's start is written below, or until this recorder is gone.
+  exec {turn}> "$base.turn"
+  flock "$turn"
   export GITHUB_STEP_SUMMARY="$base.step-summary" GITHUB_OUTPUT="$base.github-output" \
     GITHUB_ENV="$base.github-env" GITHUB_PATH="$base.github-path" GITHUB_STATE="$base.github-state"
   # A Python harness, and a Python program a harness runs, writes its lines to the log when it
   # prints them rather than a block at a time, so the stamper below gives each its own time.
   export PYTHONUNBUFFERED=1
-  # The log and the stamper before the slot, and the harness only once the stamper is reading:
-  # an interpreter takes a fifth of a second to start, and a line written before the stamper's
-  # first read would carry that read's time rather than its own. An entry queued before this one
-  # has written its start by the time this one is admitted (`admit`), so the start written below,
-  # after the wait, still holds the slot accounting. The harness's own redirection truncates this
-  # empty file and writes it as it always did. The stamper is given this recorder's pid and its
-  # start time, so that it ends itself whenever the recorder is gone, however early that is.
+  # The log first, the stamper once this entry is next in line, and the harness only once it has
+  # its slot and the stamper is reading: an interpreter takes a fifth of a second to start, and a
+  # line written before the stamper's first read would carry that read's time rather than its
+  # own, so the entry next in line starts its stamper while it still waits for the slot, and an
+  # entry further back, whose stamper would read its empty log twenty times a second, has none.
+  # Every entry queued before this one has written its start by the time this one is admitted
+  # (`admit`), so the start written below, after the wait, still holds the slot accounting. The
+  # harness's own redirection truncates this empty file and writes it as it always did. The
+  # stamper is given this recorder's pid and its start time, so that it ends itself whenever the
+  # recorder is gone, however early that is, and not this entry's turn, which it would hold past
+  # the start.
   : > "$base.log"
+  next_in_line "$base" "$turn"
   proc_start "$$" || pstart=0
-  "$line_times" "$base.log" "$base.lines" "$base.lines.stop" "$base.lines.end" "$$" "$pstart" &
+  "$line_times" "$base.log" "$base.lines" "$base.lines.stop" "$base.lines.end" "$$" "$pstart" {turn}>&- &
   stamper=$!
   admit "$base"
   if ! stamper_reading "$base" "$stamper"; then
@@ -313,6 +362,8 @@ run() {
   fi
   started=$(date +%s.%N)
   echo "$started" > "$base.started"
+  # Started: the entry queued after this one is next in line now.
+  exec {turn}>&-
   if [[ -n $minutes ]]; then
     bound=$((minutes * seconds_per_minute))
     # The minutes as given, for the wait's message, and the bound in seconds, for its judgement.
