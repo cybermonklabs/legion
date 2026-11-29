@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
@@ -380,6 +381,15 @@ func UseMetadataServer(o *gcp.Options) {
 	defaults := gcp.Options{}.WithDefaults()
 	o.MetadataToken = defaults.MetadataToken
 	o.MetadataPrincipal = defaults.MetadataPrincipal
+}
+
+// UseMetadataServerOn is UseMetadataServer with the bounds of the token and email reads on clk
+// (gcp.MetadataTokenOn, gcp.MetadataPrincipalOn), for a test that moves those bounds itself: a
+// read its stand-in holds (StartPartialMetadataServer) ends only once the test moves clk to the
+// read's bound.
+func UseMetadataServerOn(o *gcp.Options, clk clock.Clock) {
+	o.MetadataToken = gcp.MetadataTokenOn(clk)
+	o.MetadataPrincipal = gcp.MetadataPrincipalOn(clk)
 }
 
 // errUnarmed is the failure of a collaborator Failing stands in for.
