@@ -7,6 +7,7 @@ import {
   bindTheIssuePagesKeys,
   hear,
   hearTheReader,
+  holdThePagePortForEachRow,
   keydown,
   pageOf,
   pointerdown,
@@ -16,6 +17,7 @@ import {
 import { keepTheReadersPlace, moveTheBox } from "./readers-place";
 import { followThePress, movesTheReader, whatItDoes } from "./readers-scroll";
 
+holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);
 
 // The page's own shortcuts, as the issue page registers them, in the application's registry:

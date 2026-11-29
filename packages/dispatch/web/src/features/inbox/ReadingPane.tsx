@@ -9,7 +9,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
-import { moveTheBox } from "../doc/readers-place";
+import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -253,10 +253,10 @@ function ApprovalBody({
     //
     // The start is written straight rather than through `scrollElementToTop`: that one measures
     // the move against the drawn rects, and where nothing is laid out every rect is zero and
-    // the move computes to nothing. It goes through `moveTheBox` all the same, so the write is
+    // the move computes to nothing. It goes through `putTheBoxAt` all the same, so the write is
     // recorded as the page's own place-keeping and no landing correction watching this column
     // reads it as the reader (`readers-place.ts`).
-    moveTheBox(column, -column.scrollTop);
+    putTheBoxAt(column, 0);
     // Once for each request, and the hold is what says so: let go here, it answers no to every
     // later pass of this request - a new version of the document, or a read that failed and
     // recovered - and the next request the reader opens arms a hold of its own.

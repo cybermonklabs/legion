@@ -16,16 +16,7 @@ import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-sc
  *  diagram lands on its block once the diagram draws" failed 14 runs of 50 on two processors
  *  beside a full shard, every logged failure stopped at the limit before the diagrams had
  *  settled. A reader who moves on in the meantime stops the watch themselves. */
-export const LIMIT_MS = 30_000;
-
-/** How long a drawing must hold still to be read as settled: long enough that a run of cards
- *  landing one after another is waited out once rather than chased, short enough that a reader
- *  who followed a link sees the target without reading somewhere else first. This watch waits
- *  out no quiet of its own - it corrects in the frame after each movement (below) - so the one
- *  correction reading it is the Inbox column's own hold on the document it opened
- *  (`holdSection`, `features/inbox/pane-placement.ts`). That hold reads this rather than a
- *  number of its own, so the two cannot drift apart. */
-export const QUIET_MS = 200;
+const LIMIT_MS = 30_000;
 
 /** How long the movement a correction started is still that correction's own. A scroll this
  *  watch makes is instant (`FOCUS_SCROLL`, `@legion/proof-editor`, and no `scroll-behavior:

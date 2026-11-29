@@ -14,3 +14,10 @@
  *  have long since taken over - which ends the placement itself, as their first press, scroll,
  *  touch or key in the column always does (`pane-placement.ts`). */
 export const COLUMN_LIMIT_MS = 3_000;
+
+/** How long the column's drawing must hold still to be read as settled: long enough that a run
+ *  of cards landing one after another is waited out once rather than chased, short enough that a
+ *  reader who opened a section sees it without reading somewhere else first. It is the column's
+ *  own, as its bound is: the page's landing correction waits out no quiet, and corrects in the
+ *  frame after each movement of what stands above its target (`refocus-when-settled.ts`). */
+export const COLUMN_QUIET_MS = 200;

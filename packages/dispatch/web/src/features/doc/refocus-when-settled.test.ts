@@ -4,6 +4,7 @@ import { waitFor } from "@testing-library/react";
 import {
   bindTheIssuePagesKeys,
   eventOf,
+  holdThePagePortForEachRow,
   type ReadersStep,
   THE_READERS_CASES,
 } from "../../__tests__/readers-place-harness";
@@ -23,6 +24,8 @@ import { scrollElementToTop } from "./scroll-block";
  *  a drawn root grows only when its test says it did. */
 let sizes: ResizeControl;
 let restoreScroll: (() => void) | undefined;
+
+holdThePagePortForEachRow();
 
 beforeEach(() => {
   sizes = installResizeObserver();
@@ -65,7 +68,7 @@ function drawnRoot(): {
   };
 }
 
-/** Longer than the quiet the re-run waits out, so a row proving no re-run came waits past the
+/** Longer than the frame the re-run corrects in, so a row proving no re-run came waits past the
  *  moment one would have; a row proving one came waits for the run itself. */
 const AFTER_THE_QUIET = 300;
 

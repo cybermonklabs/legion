@@ -7,9 +7,8 @@
  * draws later still, and every block landing above the heading pushes it down again, so the
  * placement is applied on every drawing pass rather than once. Both clocks start at the first of
  * those passes rather than at this call, because a column whose document has not drawn yet would
- * otherwise spend its bound waiting for the first block. The quiet is the document's own
- * re-run's (`QUIET_MS`, `features/doc/refocus-when-settled.ts`), so the two cannot drift apart;
- * the bound is the column's own, declared beside it (`COLUMN_LIMIT_MS`, `column-limit.ts`).
+ * otherwise spend its bound waiting for the first block. The quiet and the bound are the
+ * column's own, declared beside it (`COLUMN_QUIET_MS`, `COLUMN_LIMIT_MS`, `column-limit.ts`).
  *
  * The reader's press, scroll, touch or key is read on the column and not on the window: the list
  * beside it moves the selection with `j` and `k`, and a window-wide reading would end the next
@@ -19,9 +18,8 @@
  * correction, which watches the same column, reads it as the page holding the reader still
  * rather than as the reader taking the column over.
  */
-import { QUIET_MS } from "../doc/refocus-when-settled";
 import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
-import { COLUMN_LIMIT_MS } from "./column-limit";
+import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 
 /** What a reader does to move on from where the column put them. */
 const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
@@ -50,7 +48,7 @@ export function holdSection(
   bounds?: { limitMs?: number; quietMs?: number }
 ): SectionHold {
   const limitMs = bounds?.limitMs ?? COLUMN_LIMIT_MS;
-  const quietMs = bounds?.quietMs ?? QUIET_MS;
+  const quietMs = bounds?.quietMs ?? COLUMN_QUIET_MS;
   let writes = true;
   let quiet: number | undefined;
   let limit: number | undefined;

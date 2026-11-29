@@ -5,7 +5,8 @@
  * `documentTop` under the top of the scrollport, a page that scrolls by `window.scrollY` or a
  * column that scrolls by its own `scrollTop`, a `ResizeObserver` the rows fire, the listeners the
  * modules register on the window held here for the rows to call, and animation frames that pass
- * when a row says so. A file that uses it calls `restoreTheBrowser` after each row.
+ * when a row says so. A file that uses it calls `holdThePagePortForEachRow` once and
+ * `restoreTheBrowser` after each row.
  *
  * It also holds what both watches over the reader's place are read against - the keepers'
  * (`readers-scroll.test.ts`) and the landing correction's (`refocus-when-settled.test.ts`): one
@@ -14,19 +15,18 @@
  * own way: through the listeners this harness holds (`hearTheReader`), or dispatched on the page.
  */
 
+import { afterEach, beforeEach } from "bun:test";
+
 import { appKeymap } from "../features/shell/keymap";
 
 export const BLOCK_HEIGHT = 100;
 
 /** The page's own placing port, which a browser reads as `document.documentElement.clientHeight`
- *  - the window less a horizontal scrollbar - and happy-dom lays out as 0. A row that is not
- *  about that scrollbar reads the window's own height, as a page with no horizontal scrollbar
- *  does; a row that is sets `height` and has it put back after it. */
+ *  - the window less a horizontal scrollbar - and happy-dom lays out as 0. In each row of a file
+ *  that uses this harness (`holdThePagePortForEachRow`), a row that is not about that scrollbar
+ *  reads the window's own height, as a page with no horizontal scrollbar does; a row that is sets
+ *  `height` and has it put back after it. */
 export const thePagePort = { height: window.innerHeight };
-Object.defineProperty(document.documentElement, "clientHeight", {
-  configurable: true,
-  get: () => thePagePort.height,
-});
 
 export interface Page {
   readonly drawn: HTMLElement;
@@ -99,12 +99,6 @@ export function pageOf(blocks: number, documentTop: number): DocumentPage {
   drawn.getClientRects = () =>
     (hidden ? [] : [drawn.getBoundingClientRect()]) as unknown as DOMRectList;
   document.body.append(drawn);
-  // How tall the page stands, which is what tells a scroll made to answer for a growth from
-  // one the reader made (`pageHeight`).
-  Object.defineProperty(document.documentElement, "scrollHeight", {
-    configurable: true,
-    get: () => topOf(blocks) + scrollY,
-  });
   const page: DocumentPage = {
     drawn,
     frame,
@@ -221,6 +215,26 @@ export function frame(): void {
   const due = [...frames.values()];
   frames = new Map();
   for (const callback of due) callback(performance.now());
+}
+
+/** Makes the page's placing port read `thePagePort.height` for each row of the calling file,
+ *  and puts happy-dom's own back after it, so no other file reads it. A file that uses this
+ *  harness calls it once, at its top. */
+export function holdThePagePortForEachRow(): void {
+  const root = document.documentElement;
+  let port: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+    Object.defineProperty(root, "clientHeight", {
+      configurable: true,
+      get: () => thePagePort.height,
+    });
+  });
+  afterEach(() => {
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
+    thePagePort.height = window.innerHeight;
+  });
 }
 
 /** The browser's own pieces the modules reach for: `ResizeObserver`, the page's scroll offset,

@@ -10,16 +10,22 @@ const NEWEST_TURN_SELECTOR = "[data-turn]";
  *  the screen below it (`MentionComposer`'s docked form). */
 const COMPOSER_SELECTOR = '[aria-label="Comment composer"]';
 
+/** What the conversation draws that the box carrying it is found from: the newest card, or the
+ *  composer while no card is drawn. */
+function whatTheyAreIn(): HTMLElement | null {
+  return (
+    document.querySelector<HTMLElement>(NEWEST_TURN_SELECTOR) ??
+    document.querySelector<HTMLElement>(COMPOSER_SELECTOR)
+  );
+}
+
 /** The box that carries the conversation: the column of a reading pane, or the page itself
  *  (`null`) where the page scrolls it. Every reading of where the reader is below is taken
  *  against it rather than against the window, which in a column is a number the reader never
  *  moves - so the reader always read as following the latest turn, and every placement was
- *  written to a page the column does not move (`features/doc/readers-place.ts`). The box is
- *  found from the newest card, or from the composer while no card is drawn. */
+ *  written to a page the column does not move (`features/doc/readers-place.ts`). */
 function theBoxThatCarriesThem(): HTMLElement | null {
-  const inIt =
-    document.querySelector<HTMLElement>(NEWEST_TURN_SELECTOR) ??
-    document.querySelector<HTMLElement>(COMPOSER_SELECTOR);
+  const inIt = whatTheyAreIn();
   return inIt === null ? null : whatScrolls(inIt);
 }
 
@@ -131,7 +137,15 @@ export function useFollowLatest({
     followedAt.current = whereTheReaderIs(scroller);
   }, []);
   useEffect(() => {
-    const onScroll = () => {
+    const onScroll = (event?: Event) => {
+      // A scroll of a box the conversation is not in - the margin, Details, a code block - moves
+      // nothing the reading below is taken against, so it is not read: the listener hears every
+      // box of the page for as long as the conversation is drawn. The page's own scroll is the
+      // document's, which is no element.
+      if (event?.target instanceof Element) {
+        const inIt = whatTheyAreIn();
+        if (inIt === null || !event.target.contains(inIt)) return;
+      }
       const nextAtTop = followsLatest();
       atTopRef.current = nextAtTop;
       setAtTop(nextAtTop);
