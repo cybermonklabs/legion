@@ -2731,14 +2731,12 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // view, which queues nothing.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), the issues such an approval can queue, and no view where the
-// listing holds no row of the issue: an issue that is not parked or carries no label, which the
-// approval cannot queue. The row holds each field the decision reads (status, parent, label and
-// primary document) and none of the issue's documents, asks or children, so the read takes as
-// long for an issue with a long history as for a new one. The issue's detail (GetIssue) carries
-// each version of each document, and for an issue whose detail ran to 9.7 MB its read took 11 s,
-// past the Dispatch client's bound on one request: each approval a person made of that issue
-// failed its preparation until the intake gave the event up.
+// (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and
+// no view where the listing holds no row of the issue: an issue that is not parked or carries no
+// label, which the approval cannot queue. The row holds each field the decision reads (status,
+// parent, label and primary document) and none of the issue's documents, asks or children, so the
+// read does not grow with one issue's history, as a read of the issue's detail (GetIssue), which
+// carries each version of each document, does.
 //
 // The view is the issue as it is now, so it cannot say whether the status changed after the
 // approval. For an approval that needs the issue's whole Dispatch event log

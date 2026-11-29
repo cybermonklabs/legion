@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -31,9 +32,9 @@ import (
 // chainDispatch answers ListIssues with listed, GetIssue with each issue's detail as Dispatch
 // shows it in issues, refusing a key it shows none of, or one failing names, with Dispatch's
 // trouble, and ParkedLabelled with the issues of issues it shows parked and labelled, as
-// Dispatch's listing filters them, refusing the read where failing names any issue of the
-// project. reads counts each key's GetIssue calls, and parkedReads each project's ParkedLabelled
-// calls.
+// Dispatch's listing filters them, in key order, refusing the read where failing names any issue
+// of the project. reads counts each key's GetIssue calls, and parkedReads each project's
+// ParkedLabelled calls.
 type chainDispatch struct {
 	outboxDispatch
 	listed      []dispatch.IssueSummary
@@ -68,8 +69,9 @@ func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dis
 		return nil, errors.New("Dispatch is restarting")
 	}
 	var parked []dispatch.IssueSummary
-	for _, issue := range d.issues {
-		if !strings.HasPrefix(issue.Key, project+"-") || !issue.HandedOver || (issue.Status != "backlog" && issue.Status != "icebox") {
+	for _, key := range slices.Sorted(maps.Keys(d.issues)) {
+		issue := d.issues[key]
+		if !strings.HasPrefix(issue.Key, project+"-") || !issue.HandedOver || !dispatch.Parked(issue.Status) {
 			continue
 		}
 		parked = append(parked, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,

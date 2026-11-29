@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,9 +16,9 @@ import (
 // writes the daemon owns; callers preserve the order ListIssues returns when deciding admission.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
-	// ParkedLabelled is the project's issues that carry LegionLabel and stand in backlog or
-	// icebox, as Dispatch's listing answers them: the issues a person's approval can queue as that
-	// person's handover, read with none of an issue's documents, asks or children.
+	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
+	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
+	// can queue that person's handover, read with none of an issue's documents, asks or children.
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	GetIssue(ctx context.Context, key string) (Issue, error)
 	SetStatus(ctx context.Context, key, status string) (Issue, error)
@@ -211,6 +212,14 @@ type PlanTask struct {
 // not the issue's route, because a route has Dispatch publish every event of the issue to the
 // route's topic, while a label only marks it.
 const LegionLabel = "legion"
+
+// ParkedStatuses are the statuses of a parked issue: a person's approval of the primary document of
+// a labelled root in one of them queues that root as the person's handover
+// (intake.DispatchArtifact.MayQueueHandover), and ParkedLabelled lists the issues in them.
+var ParkedStatuses = []string{"backlog", "icebox"}
+
+// Parked says whether status is one of ParkedStatuses.
+func Parked(status string) bool { return slices.Contains(ParkedStatuses, status) }
 
 // CarriesLegionLabel says whether labels include LegionLabel. Dispatch keeps a label's case as it
 // was typed and holds labels differing only in case as one label, so the match ignores case.

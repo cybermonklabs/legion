@@ -443,18 +443,18 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, status
-// backlog or icebox. Such an approval queues the root as the person's handover unless the root's
-// tree is live or its status changed after the approval (StatusChangedSeq), which the workflow
-// decides. The daemon reads the issue's event log for it when it prepares the fact (NeedsEventLog),
-// and the workflow decides from it, so the read side and the deciding side test one predicate.
+// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
+// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
+// unless the root's tree is live or its status changed after the approval (StatusChangedSeq), which
+// the workflow decides. The daemon reads the issue's event log for it when it prepares the fact
+// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
+// one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	parked := view.Status == "backlog" || view.Status == "icebox"
-	return view.Parent == nil && view.HandedOver && parked && view.PrimaryArtifactID == a.ArtifactID
+	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version

@@ -142,45 +142,33 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 	}
 }
 
-// largeIssueDispatch is eventLogDispatch whose read of an issue's detail never answers within the
-// client's bound, as Dispatch's detail of an issue with a long history does not (9.7 MB, read in
-// 11 s against the client's 10 s bound): GetIssue counts the read and fails with the client's
-// timeout.
-type largeIssueDispatch struct {
-	eventLogDispatch
-}
-
-func (d *largeIssueDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
-	if d.reads == nil {
-		d.reads = map[string]int{}
-	}
-	d.reads[key]++
-	return dispatch.Issue{}, fmt.Errorf("call Dispatch GET /api/v1/issues/%s: %w", key, context.DeadlineExceeded)
-}
-
 // A review event is prepared with Dispatch's view of the issue it is on
 // (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
 // of an earlier one, in one read of the listing of the issue's project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), and never from the issue's detail, which for an issue with a
-// long history does not answer within the client's bound: a session's approval, a carried
-// approval, a changes request and a version event read nothing and carry no view, and a read that
-// fails fails the preparation, so the event is delivered again. The view is the issue's row of the
-// listing, and no view where the listing holds no row of it: a root Dispatch shows in todo, or one
-// that carries no label. The issue's Dispatch event log is read, once, only for such an approval
-// that carries a sequence and that the view shows can queue its root
-// (intake.DispatchArtifact.MayQueueHandover: here a parked labelled root whose primary document is
-// the one approved): a person's approval of an issue the listing does not hold, and one with no
-// sequence, read the listing alone, and a failed read of the log fails the preparation, naming the
-// issue. The log served here is empty, so it leaves StatusChangedSeq at 0, and every prepared fact
-// is the decoded one apart from its view.
+// (dispatch.Client.ParkedLabelled), and never from the issue's detail: a session's approval, a
+// carried approval, a changes request and a version event read nothing and carry no view, and a
+// read that fails fails the preparation, so the event is delivered again. The view is the issue's
+// own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
+// in todo, or one that carries no label. The listing always holds another parked labelled root,
+// listed first, so a view taken from any row but the issue's own fails each case. The issue's
+// Dispatch event log is read, once, only for such an approval that carries a sequence and that the
+// view shows can queue its root (intake.DispatchArtifact.MayQueueHandover: here a parked labelled
+// root whose primary document is the one approved): a person's approval of an issue the listing
+// does not hold, and one with no sequence, read the listing alone, and a failed read of the log
+// fails the preparation, naming the issue. The log served here is empty, so it leaves
+// StatusChangedSeq at 0, and every prepared fact is the decoded one apart from its view.
 func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testing.T) {
 	t.Parallel()
-	const project, key = "LEGION", "LEGION-755"
+	const project, key, other = "LEGION", "LEGION-755", "LEGION-100"
 	person := dispatch.Actor{Kind: "user", ID: "sami"}
 	approval := intake.DispatchArtifact{Key: key, ArtifactID: "art-1", Kind: intake.DispatchArtifactApproved, Version: 9, Actor: person,
 		Mark: record.EventMark{Seq: 9}}
 	shown := dispatch.Issue{Key: key, Status: "backlog", Title: key, Rank: "A", HandedOver: true, Labels: []string{dispatch.LegionLabel},
 		PrimaryArtifactID: "art-1", LastSeq: 40}
+	// otherRoot is another parked labelled root of the project, whose key sorts before key's, so the
+	// listing names it first.
+	otherRoot := dispatch.Issue{Key: other, Status: "icebox", Title: other, Rank: "B", HandedOver: true, Labels: []string{dispatch.LegionLabel},
+		PrimaryArtifactID: "art-2", LastSeq: 12}
 	for _, tc := range []struct {
 		name string
 		fact func(fact intake.DispatchArtifact) intake.DispatchArtifact
@@ -232,8 +220,8 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			if tc.unlabelled {
 				view.HandedOver, view.Labels = false, nil
 			}
-			client := &largeIssueDispatch{eventLogDispatch{logErrs: map[string]error{key: tc.logErr}}}
-			client.issues = map[string]dispatch.Issue{key: view}
+			client := &eventLogDispatch{logErrs: map[string]error{key: tc.logErr}}
+			client.issues = map[string]dispatch.Issue{key: view, other: otherRoot}
 			if tc.failing {
 				client.failing = key
 			}
