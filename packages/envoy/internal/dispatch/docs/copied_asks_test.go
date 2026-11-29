@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -308,18 +310,14 @@ func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 }
 
 // requireOneOpenAskOn waits for the settlement a retraction arms on document: exactly one open ask
-// under blockID on the issue, on document. It waits as long as a room's own work may take
-// (roomWait), and fails naming the asks it read last.
+// under blockID on the issue, on document. Its one bound is the shared wait's, and it fails naming
+// the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
-	var open []string
-	if testwait.Holds(roomWait(t), 20*time.Millisecond, func() bool {
-		open = openAsksUnder(t, service, blockID)
-		return len(open) == 1 && open[0] == document
-	}) {
-		return
-	}
-	t.Fatalf("open asks under %s = %v, want one, on the copy %s", blockID, open, document)
+	testwait.Until(t, fmt.Sprintf("one open ask under %s, on the copy %s", blockID, document), func() ([]string, bool) {
+		open := openAsksUnder(t, service, blockID)
+		return open, len(open) == 1 && open[0] == document
+	})
 }
 
 // A block pasted into a second document and then cut from its first, the destination settling
@@ -466,6 +464,7 @@ func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t 
 	t.Parallel()
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
+			t.Parallel()
 			service, original := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
@@ -554,6 +553,7 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 	for _, closing := range []string{"answered", "resolved"} {
 		for name, write := range writes {
 			t.Run(closing+"/"+name, func(t *testing.T) {
+				t.Parallel()
 				service, original := newTestServiceTo(t, logger)
 				service.settle = time.Hour
 				seedServiceText(t, service, original, "Context\n\n"+shipBlock)
@@ -636,6 +636,7 @@ func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
+			t.Parallel()
 			service, original := newTestServiceTo(t, logger)
 			service.settle = time.Hour
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
@@ -682,6 +683,7 @@ func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 	for _, closing := range []string{"answered", "resolved"} {
 		for _, restoration := range []string{"settlement", "boot"} {
 			t.Run(closing+"/"+restoration, func(t *testing.T) {
+				t.Parallel()
 				service, original := newTestService(t)
 				service.settle = time.Hour
 				seedServiceText(t, service, original, "Context\n\n"+shipBlock)
@@ -749,6 +751,7 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 	ctx := context.Background()
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
+			t.Parallel()
 			service, original := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
@@ -1002,13 +1005,9 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	})
 	settleCurrentGeneration(t, service, original)
 
-	var open []string
-	var shown map[string]string
-	pending := -1
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		open = openAsksUnder(t, service, "shared")
-		shown = map[string]string{}
+	testwait.Until(t, "one open ask under shared on a copy that the other two name, and no settlement pending", func() (string, bool) {
+		open := openAsksUnder(t, service, "shared")
+		shown := map[string]string{}
 		for _, copy := range copies {
 			text, err := service.Text(context.Background(), copy)
 			if err != nil {
@@ -1016,13 +1015,10 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 			}
 			shown[copy] = text
 		}
-		pending = pendingSettlements(t, service)
-		if len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+		pending := pendingSettlements(t, service)
+		reading := fmt.Sprintf("open asks under shared = %v, pending settlements = %d; copies:\n%v", open, pending, shown)
+		return reading, len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown)
+	})
 }
 
 // sharesOneAsk reports whether opener, a copy holding the block's one open ask, is one of copies
@@ -1053,48 +1049,71 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 // copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
 const copyLockWait = "%" + projectCopiesLock + "%"
 
-// settlementBarrier is a settlement hook (afterSettleLock, afterSettleReconcile) that holds each
-// settlement calling it until all n have called it or wait on their project's copy lock
-// (lockProjectCopies). It runs on settlement's goroutine, so a failed read is reported with
-// t.Errorf and lets the settlement go on.
-func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
+// settlementBarrier holds each settlement that calls its hook (afterSettleLock,
+// afterSettleReconcile) until the test opens it, which the test does once all n have called it or
+// wait on their project's copy lock (lockProjectCopies). The hook runs on settlement's goroutine,
+// where no wait may fail the test, so it holds the settlement and does nothing else: the wait for
+// the n is the test goroutine's (open), which fails naming what it read last. A settlement that
+// calls the hook once the barrier is open goes straight on. The hook also lets its settlement go
+// once the shared wait's context ends (testwait.Context), at the give-up or as the test ends,
+// before the service's shutdown, so a row that fails before it opens the barrier leaves no
+// settlement held.
+type settlementBarrier struct {
+	service *Service
+	n       int
+	arrived atomic.Int32
+	gate    chan struct{}
+	ended   <-chan struct{}
+}
+
+func newSettlementBarrier(t *testing.T, service *Service, n int) *settlementBarrier {
 	t.Helper()
-	var mu sync.Mutex
-	arrived := 0
-	return func(string) {
-		mu.Lock()
-		arrived++
-		mu.Unlock()
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
-			if err != nil {
-				t.Errorf("count the settlements waiting on the copy lock: %v", err)
-				return
-			}
-			mu.Lock()
-			reached := arrived
-			mu.Unlock()
-			if reached+waiting >= n {
-				return
-			}
-			time.Sleep(2 * time.Millisecond)
-		}
-		t.Errorf("settlements never all reached the barrier or the copy lock")
+	return &settlementBarrier{service: service, n: n, gate: make(chan struct{}), ended: testwait.Context(t).Done()}
+}
+
+// hook is the settlement hook: it counts the settlement in and holds it until the barrier opens.
+func (b *settlementBarrier) hook(string) {
+	b.arrived.Add(1)
+	select {
+	case <-b.gate:
+	case <-b.ended:
 	}
 }
 
+// open waits until each of the n settlements has called the hook or waits on the project's copy
+// lock, then lets every settlement it holds go on.
+func (b *settlementBarrier) open(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d settlements to reach the barrier or wait on the copy lock", b.n), func() (string, bool) {
+		waiting, err := storetest.CountLockWaits(context.Background(), b.service.store, copyLockWait)
+		if err != nil {
+			t.Fatalf("count the settlements waiting on the copy lock: %v", err)
+		}
+		reached := int(b.arrived.Load())
+		return fmt.Sprintf("%d at the barrier, %d waiting on the copy lock", reached, waiting), reached+waiting >= b.n
+	})
+	close(b.gate)
+}
+
 // roomGeneration is document's room generation once its live updates are durable, the generation a
-// settlement of it runs at (settleCurrentGeneration).
+// settlement of it runs at (settleCurrentGeneration). Its two waits are on the room's idle signal
+// (waitForPendingUpdates, waitForDurableAppends) and go through the shared wait, whose one bound is
+// the test binary's deadline (testwait.Returns, testwait.Context).
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, document); err != nil {
-		t.Fatalf("wait for live updates to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, document); err != nil {
-		t.Fatalf("wait for live updates to become durable: %v", err)
+	ctx := testwait.Context(t)
+	for _, wait := range []struct {
+		what  string
+		until func(context.Context, string) error
+	}{
+		{"live updates to reach persistence", service.waitForPendingUpdates},
+		{"live updates to become durable", service.waitForDurableAppends},
+	} {
+		var err error
+		testwait.Returns(t, wait.what, func() { err = wait.until(ctx, document) })
+		if err != nil {
+			t.Fatalf("wait for %s: %v", wait.what, err)
+		}
 	}
 	state := service.room(document)
 	state.mu.Lock()
@@ -1140,13 +1159,17 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 	for index, copy := range copies {
 		generations[index] = roomGeneration(t, service, copy)
 	}
-	service.afterSettleLock = settlementBarrier(t, service, len(copies))
-	service.afterSettleReconcile = settlementBarrier(t, service, len(copies))
+	locked := newSettlementBarrier(t, service, len(copies))
+	reconciled := newSettlementBarrier(t, service, len(copies))
+	service.afterSettleLock = locked.hook
+	service.afterSettleReconcile = reconciled.hook
 	var settling sync.WaitGroup
 	for index, copy := range copies {
 		settling.Go(func() { service.settleRoom(copy, generations[index]) })
 	}
-	settling.Wait()
+	locked.open(t)
+	reconciled.open(t)
+	testwait.Returns(t, "the three copies' settlements to return once the barriers opened (a deadlock on the project's copy lock never does)", settling.Wait)
 	service.afterSettleLock, service.afterSettleReconcile = nil, nil
 
 	open := openAsksUnder(t, service, "shared")
@@ -1177,8 +1200,7 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	t.Parallel()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	original := createProjectDocument(t, service.store, "# Original")
 	seedServiceText(t, service, original, "Context\n\n"+shared)
@@ -1197,20 +1219,16 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	generation := roomGeneration(t, service, copied)
 
 	settled := make(chan error, 1)
-	if err := answerSource(ctx, service, original, source, func() {
+	if err := answerSource(ctx, service, original, source, func() error {
 		go func() {
 			service.settleRoom(copied, generation)
 			settled <- nil
 		}()
-		waitForLockWait(t, ctx, service.store, "%delete from doc_settlements_pending%", settled)
+		return queuedOnLock(service.store, "%delete from doc_settlements_pending%", settled)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-settled:
-	case <-ctx.Done():
-		t.Fatal("the copy's settlement never finished")
-	}
+	testwait.Receive(t, "the copy's settlement to finish", settled)
 	state := service.room(copied)
 	state.mu.Lock()
 	failures := state.settleFailures
@@ -1231,7 +1249,7 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 
 // answerSource answers source, the ask of the block shared on the project document original, as
 // closeSource does, with eu-west-1. between runs right after SettleCopiesOf.
-func answerSource(ctx context.Context, service *Service, original string, source model.Ask, between func()) error {
+func answerSource(ctx context.Context, service *Service, original string, source model.Ask, between func() error) error {
 	region := "eu-west-1"
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, Text: &region, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)}
 	return closeSource(ctx, service, original, "shared", source, &answer, between)
@@ -1246,16 +1264,33 @@ func answerSource(ctx context.Context, service *Service, original string, source
 // between, when set, runs while the write phase stands right after those rows, holding the copy
 // lock and the copies' pending rows: the batch waits there on a gate lock this helper holds
 // (closeSourceGate) until between has returned, so the statements after the rows run only then.
-// It returns its error rather than failing the test, so it can run off the test's goroutine.
-func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func()) error {
+// It returns its error rather than failing the test, so it can run off the test's goroutine. Once
+// the commit runs beside between, every path opens the gate and takes the commit's result before
+// this returns: between reports its failure as its error, which this returns, rather than ending
+// the test, and the waits here return theirs at the shared wait's give-up (testwait.InHelper,
+// testwait.ReceiveInHelper). From then on the transaction is the committing goroutine's, which
+// ends it once the commit returns, so not even a return at the give-up, with the commit still
+// running, rolls it back under the commit.
+func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func() error) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin closing the source: %w", err)
 	}
-	defer tx.Rollback(context.Background())
+	// The transaction is this function's to end until it hands it to the goroutine that commits it
+	// beside between (handedOver).
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			_ = tx.Rollback(context.Background())
+		}
+	}()
 	closing, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
+	defer func() {
+		if !handedOver {
+			ledger.Discard()
+		}
+	}()
 	owner, _, err := lockArtifactOwner(ctx, tx, original)
 	if err != nil {
 		return fmt.Errorf("lock the source's owner: %w", err)
@@ -1334,39 +1369,51 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 		return nil
 	}
 	committed := make(chan error, 1)
-	go func() { committed <- ledger.Commit(ctx) }()
+	handedOver = true
+	go func() {
+		err := ledger.Commit(ctx)
+		ledger.Discard()
+		_ = tx.Rollback(context.Background())
+		committed <- err
+	}()
 	reached := func() error {
-		for {
-			waiting, err := storetest.CountLockWaits(ctx, service.store, "%close_source_gate%")
-			if err != nil {
-				return err
-			}
-			if waiting > 0 {
-				return nil
-			}
+		var failure error
+		if err := testwait.InHelper("closeSource", "the close's write phase to reach the gate", func() bool {
 			select {
 			case err := <-committed:
 				committed <- err
-				return fmt.Errorf("the close committed (%v) before its write phase reached the gate", err)
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(2 * time.Millisecond):
+				failure = fmt.Errorf("the close committed (%v) before its write phase reached the gate", err)
+				return true
+			default:
 			}
+			waiting, err := storetest.CountLockWaits(ctx, service.store, "%close_source_gate%")
+			if err != nil {
+				failure = err
+				return true
+			}
+			return waiting > 0
+		}); err != nil {
+			return err
 		}
+		return failure
 	}
-	// Whatever happens here, the gate opens and the commit returns before this does, so nothing
-	// rolls the transaction back under the commit.
+	// Whatever happens here, the gate opens and the commit's result is taken before this returns.
 	reachErr := reached()
+	var betweenErr error
 	if reachErr == nil {
-		between()
+		betweenErr = between()
 	}
 	openErr := openGate()
-	commitErr := <-committed
+	commitErr, receiveErr := testwait.ReceiveInHelper("closeSource", "the close's commit to return once its gate opened", committed)
 	switch {
 	case reachErr != nil:
 		return reachErr
+	case betweenErr != nil:
+		return betweenErr
 	case openErr != nil:
 		return fmt.Errorf("open the gate: %w", openErr)
+	case receiveErr != nil:
+		return receiveErr
 	case commitErr != nil:
 		return fmt.Errorf("commit closing the source: %w", commitErr)
 	}
@@ -1375,6 +1422,34 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 
 // closeSourceGate is the advisory lock closeSource's write phase waits on while between runs.
 const closeSourceGate int64 = 0x434C4F5345474154
+
+// queuedOnLock waits until a statement matching like waits on a lock, as waitForLockWait does, for
+// closeSource's between, which may not end the test: the close's commit is running beside it, and
+// closeSource opens its gate and takes the commit's result only once between has returned, so
+// between hands its failure back for closeSource to return then. The failure is the waiting
+// operation's result, when returned yields it before any such statement waits; a failed read of
+// the lock waits; or the shared wait's give-up (testwait.InHelper, whose one bound is every shared
+// wait's).
+func queuedOnLock(database *store.Store, like string, returned <-chan error) error {
+	var failure error
+	if err := testwait.InHelper("closeSource's between", "a statement matching "+like+" to wait on a lock", func() bool {
+		select {
+		case err := <-returned:
+			failure = fmt.Errorf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
+			return true
+		default:
+		}
+		waiting, err := storetest.CountLockWaits(context.Background(), database, like)
+		if err != nil {
+			failure = fmt.Errorf("count the statements waiting on a lock matching %s: %w", like, err)
+			return true
+		}
+		return waiting > 0
+	}); err != nil {
+		return err
+	}
+	return failure
+}
 
 // A copy settling while its source is answered, with the copy's block still in it, so both take the
 // project's copy lock (the copy's settlement to read its source, the answer to mark the copy owed),
@@ -1387,10 +1462,10 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	t.Parallel()
 	for _, order := range []string{"answer first", "settlement first"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
 			service, _ := newTestService(t)
 			service.settle = time.Hour
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 			original := createProjectDocument(t, service.store, "# Original")
 			seedServiceText(t, service, original, "Context\n\n"+shared)
@@ -1414,35 +1489,36 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			case "answer first":
 				// The answer holds the copy lock and the copy's pending row while the copy's settlement
 				// waits on the lock, then appends its event and commits.
-				if err := answerSource(ctx, service, original, source, func() {
+				if err := answerSource(ctx, service, original, source, func() error {
 					go settle()
-					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+					return queuedOnLock(service.store, copyLockWait, settled)
 				}); err != nil {
 					t.Fatal(err)
 				}
-				awaitDone(t, ctx, "the copy's settlement", settled)
+				awaitDone(t, "the copy's settlement", settled)
 			case "settlement first":
 				// The copy's settlement holds the copy lock, reconciled, while the answer waits on it.
+				// The hook holds the first settlement of the copy to reach it; a row that fails while
+				// it is held lets it go in its cleanup, which runs before the service's shutdown.
 				reconciled, proceed := make(chan struct{}), make(chan struct{})
+				letSettlementGo := sync.OnceFunc(func() { close(proceed) })
+				testcleanup.Add(t, letSettlementGo)
+				var reconciles atomic.Int32
 				service.afterSettleReconcile = func(room string) {
-					if room == copied {
+					if room == copied && reconciles.Add(1) == 1 {
 						close(reconciled)
 						<-proceed
 					}
 				}
 				go settle()
-				select {
-				case <-reconciled:
-				case <-ctx.Done():
-					t.Fatal("the copy's settlement never reconciled")
-				}
+				testwait.Receive(t, "the copy's settlement to reconcile", reconciled)
 				answered := make(chan error, 1)
 				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
 				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
-				close(proceed)
-				awaitDone(t, ctx, "the copy's settlement", settled)
+				letSettlementGo()
+				awaitDone(t, "the copy's settlement", settled)
 				service.afterSettleReconcile = nil
-				awaitDone(t, ctx, "the answer", answered)
+				awaitDone(t, "the answer", answered)
 				// The settlement read the source before the answer, so the copy shows it open and owes
 				// the settlement the answer marked.
 				requireCopiedStates(t, service, copied, `state="open" `+copiedFrom(t, service, source.ID, original))
@@ -1474,17 +1550,12 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	}
 }
 
-// awaitDone waits for what, which sends its result on done, failing the test on an error or when
-// ctx ends first.
-func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error) {
+// awaitDone waits for what, which sends its result on done, failing the test on an error. Its one
+// bound is the shared wait's (testwait.Receive).
+func awaitDone(t *testing.T, what string, done <-chan error) {
 	t.Helper()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	case <-ctx.Done():
-		t.Fatalf("%s never finished", what)
+	if err := testwait.Receive(t, what+" to finish", done); err != nil {
+		t.Fatalf("%s: %v", what, err)
 	}
 }
 
