@@ -1198,10 +1198,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
 } as const);
 
 /**
- * A plain label for every attribute a typed block can draw in its header, keyed by the
- * attribute's own name in `blocks.json`. The server-owned ones are here too, because a block
- * whose type the schema no longer describes draws every attribute it carries
- * (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
+ * A plain label for every attribute that `blocks.json` declares, the server-owned ones too, keyed
+ * by the attribute's own name there. The page shows a label where it names an attribute in its
+ * own words: the facts of a check and of a result (`nodeFactLabel`) and the chip of a plan task's
+ * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header shows each attribute under
+ * its own name, not under this label (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
  *
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
@@ -1221,7 +1222,11 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   multiple: "more than one answer",
   needs: "needs",
   negative_control: "negative control",
-  /** The one block a plan task stands directly under (`parent`, read from this release). */
+  /** The role a plan task names as its sub-owner (`owner`, read from block schema version 8),
+   *  which writes and changes the task's parts. The issue has an owner of its own, so "owner" alone
+   *  would read as that one, and a label holds no hyphenated word. */
+  owner: "task owner",
+  /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
   program: "program",
   run: "run",

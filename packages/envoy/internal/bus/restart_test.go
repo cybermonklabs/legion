@@ -13,11 +13,17 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// reconnectAfterRestart is the wait nats.go makes between two rounds of a client's reconnect
+// attempts in this file's tests, in place of the bus's second (WithReconnectWait): each test waits
+// for the reconnect it needs and never reads how long it took.
+const reconnectAfterRestart = 20 * time.Millisecond
 
 // The listener opens its interest registry, session registry and CI store from client.Conn once,
 // at start. A NATS server restart must leave that state working: the connection reconnects in
@@ -26,7 +32,7 @@ import (
 func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReconnectWait(reconnectAfterRestart))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -42,8 +48,10 @@ func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 
 	srv.Stop(t)
 	srv.Start(t)
-	waitFor(t, "the client to reconnect", client.Connected)
-	testwait.UntilPolling(t, 250*time.Millisecond, "a KV handle taken before the restart to put once the client reconnected (the last read is the put's error)", func() (string, bool) {
+	// The reconnect, not a status read: a client that has yet to read the restart's disconnect still
+	// reports itself connected, and a put sent then waits out its whole request wait unanswered.
+	waitFor(t, "the client to reconnect", func() bool { return client.Conn.Stats().Reconnects > 0 && client.Connected() })
+	testwait.Until(t, "a KV handle taken before the restart to put once the client reconnected (the last read is the put's error)", func() (string, bool) {
 		_, err := kv.Put("key", []byte("value"))
 		return fmt.Sprint(err), err == nil
 	})
@@ -51,15 +59,26 @@ func TestAServerRestartKeepsJetStreamStateTakenFromTheConnection(t *testing.T) {
 
 // A publish while the server is away fails, and a publish that failed is never sent later: the
 // callers treat an error as not delivered (a role-lane forward as delivery_failed, a webhook as a
-// 500 for the sender to retry), so a copy held and sent after reconnecting would arrive twice.
+// 500 for the sender to retry), so a copy held and sent after reconnecting would arrive twice. The
+// publish waits for the reconnect until its bound, publishBound on the client's clock (WithClock),
+// which the row moves to the bound. A copy held for the reconnect would be sent on the reconnected
+// connection before anything the client publishes after it, so the observer's first message is
+// the client's next publish, a marker. The client reaches the server through a relay that refuses
+// its reconnects until the observer holds its subscription, so the reconnect cannot send a held
+// copy before the observer is there to see it.
 func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	proxy := startRelayProxy(t, uri)
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithClock(clock), bus.WithReconnectWait(reconnectAfterRestart))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 
+	proxy.refuse.Store(true)
 	srv.Stop(t)
 	waitFor(t, "the client to notice the server is gone", func() bool { return !client.Connected() })
 	item := contracts.Envelope{
@@ -70,37 +89,60 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 		DedupeKey:     "publish-while-reconnecting",
 		IssuedAt:      contracts.NowMillis(),
 	}
-	if err := client.Publish(item); err == nil {
+	published := make(chan error, 1)
+	go func() { published <- client.Publish(item) }()
+	// Publish arms its bound as it begins, and the core publish under it arms its own
+	// (PublishCoreContext), so two are due then.
+	deadline := start.Add(bus.PublishBound)
+	clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
+	clock.Set(deadline)
+	if err := testwait.Receive(t, "the publish while the server was away to end at its bound", published); err == nil {
 		t.Fatal("a core publish while the server was away reported success")
 	}
 
 	srv.Start(t)
 	observer := testnats.Connect(t, uri)
 	t.Cleanup(observer.Close)
-	received := make(chan *natsgo.Msg, 1)
+	received := make(chan *natsgo.Msg, 4)
 	if _, err := observer.ChanSubscribe(item.Topic, received); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	if err := observer.Flush(); err != nil {
 		t.Fatalf("flush subscription: %v", err)
 	}
+	proxy.refuse.Store(false)
 	waitFor(t, "the client to reconnect", client.Connected)
-	// A window, not a wait: the publish that failed must never be sent, and two seconds after the
-	// reconnect is how long the test watches for it.
-	select {
-	case message := <-received:
+	if err := client.Conn.Publish(item.Topic, []byte("marker")); err != nil {
+		t.Fatalf("publish the marker: %v", err)
+	}
+	if err := client.Conn.Flush(); err != nil {
+		t.Fatalf("flush the marker: %v", err)
+	}
+	if message := testwait.Receive(t, "the marker published after the reconnect", received); string(message.Data) != "marker" {
 		t.Fatalf("the publish that failed was sent after the reconnect: %s", message.Data)
-	case <-time.After(2 * time.Second):
 	}
 }
 
 // A publish while the connection is reconnecting waits for the reconnect, within its own deadline,
 // rather than failing at once: a webhook that gets an error answers 503, and the sender does not
-// redeliver, so a failure fast enough to beat a one-second NATS restart loses the event.
+// redeliver, so a failure fast enough to beat a one-second NATS restart loses the event. The
+// server starts again only once the publish is inside its wait for the reconnect, which reports
+// each pass (WithReconnectWaitTick), and the publish's bounds run on the client's clock (WithClock,
+// and WithPublishAcknowledgementClock for the stored publish's own), which stands still: the
+// publish succeeds while its deadline is still ahead.
 func TestAPublishWhileReconnectingWaitsForTheReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	clock := clocktest.New(time.Now())
+	waiting := make(chan struct{}, 1)
+	client, err := bus.ConnectOwningStream([]string{uri},
+		bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithReconnectWait(reconnectAfterRestart),
+		bus.WithReconnectWaitTick(func() {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -108,12 +150,6 @@ func TestAPublishWhileReconnectingWaitsForTheReconnect(t *testing.T) {
 
 	srv.Stop(t)
 	waitFor(t, "the client to start reconnecting", func() bool { return client.Conn.IsReconnecting() })
-	restarted := make(chan struct{})
-	go func() {
-		defer close(restarted)
-		time.Sleep(time.Second)
-		srv.Start(t)
-	}()
 	item := contracts.Envelope{
 		EventID:        "evt-publish-across-restart",
 		Source:         "github",
@@ -124,32 +160,38 @@ func TestAPublishWhileReconnectingWaitsForTheReconnect(t *testing.T) {
 		PayloadSummary: "publish across a NATS restart",
 		TraceID:        "trace-publish-across-restart",
 	}
-	publishErr := client.Publish(item)
-	// The restart has to be done before the publish's error is judged. When the server will not
-	// start again, srv.Start fails the test from the goroutine that made it and ends that
-	// goroutine there; the deferred close still releases this one, which then reports the
-	// publish's failure below the start's own, the consequence under the cause.
-	<-restarted
-	if publishErr != nil {
-		t.Fatalf("a JetStream publish during a one-second NATS restart failed: %v", publishErr)
+	published := make(chan error, 1)
+	go func() { published <- client.Publish(item) }()
+	testwait.Receive(t, "the publish to wait for the reconnect", waiting)
+	srv.Start(t)
+	if err := testwait.Receive(t, "the publish to end once the server is back", published); err != nil {
+		t.Fatalf("a JetStream publish during a NATS restart failed: %v", err)
 	}
 }
 
 // A connection that reconnects while Drain is still draining belongs to a process that is shutting
-// down: the reconnect closes it, quietly, instead of re-subscribing or logging a failure.
+// down: the reconnect closes it, quietly, instead of re-subscribing or logging a failure. The
+// delivery is held in its handler until the row ends, which keeps the drain draining, and the
+// drain's deadline and its deliveries' share of it run on the client's clock (WithClock), which
+// stands still, so only the reconnect can end the drain.
 func TestAReconnectDuringDrainClosesQuietly(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	clientLogs := captureBusLogs()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(clientLogs.logger))
+	clock := clocktest.New(time.Now())
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(reconnectAfterRestart))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	started := make(chan struct{}, 1)
-	if _, err := client.SubscribeCore("notifications.role.reconnect-during-drain", func(*natsgo.Msg) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	subscription, err := client.SubscribeCore("notifications.role.reconnect-during-drain", func(*natsgo.Msg) {
 		started <- struct{}{}
-		time.Sleep(20 * time.Second)
-	}, "reconnect-during-drain"); err != nil {
+		<-release
+	}, "reconnect-during-drain")
+	if err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
 	if err := client.Conn.Publish("notifications.role.reconnect-during-drain", nil); err != nil {
@@ -158,14 +200,17 @@ func TestAReconnectDuringDrainClosesQuietly(t *testing.T) {
 	testwait.Receive(t, "the delivery to reach its handler", started)
 
 	logs := clientLogs.fromHere()
+	// The drain drains the delivery's subscription once it is past its check of a reconnecting
+	// connection, so the subscription's draining status says the drain has got there.
+	draining := subscription.StatusChanged(natsgo.SubscriptionDraining)
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(15 * time.Second) }()
-	time.Sleep(200 * time.Millisecond)
+	testwait.Receive(t, "the drain to drain the delivery's subscription", draining)
 	srv.Stop(t)
 	srv.Start(t)
 	// Drain returns context.DeadlineExceeded once its deliveries' share of the 15 s runs out, at
 	// 12 s (the 3 s drainHookReserve kept for the hooks), or its own deadline passes, so its own
-	// answer says whether the reconnect ended it first.
+	// answer says whether the reconnect ended it first; neither passes on the client's clock.
 	if err := testwait.Receive(t, "the drain to end", drained); errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the reconnect during the drain did not end it before its deadline: %v", err)
 	}
@@ -276,12 +321,14 @@ func captureBusLogs() *busLogs {
 // returned still delivers, the durable's from the consumer the server kept on its file store;
 // tearing it down to bind the consumer again races the server's own release of the consumer's
 // push binding, which refuses the new bind with "consumer is already bound to a subscription" and
-// logs a resubscribe failure at ERROR (LEGION-278).
+// logs a resubscribe failure at ERROR (LEGION-278). Each message reaches its handler once: the
+// server holds one subscription on each subject the messages go to, and a subscription delivers a
+// message once, so the counts are final once both messages are in.
 func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	clientLogs := captureBusLogs()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(clientLogs.logger))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(reconnectAfterRestart))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -294,6 +341,7 @@ func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("durable subscribe: %v", err)
 	}
+	deliverSubject := deliverSubjectOf(t, client, "in-place-reconnect")
 	const roleSubject = "notifications.role.in-place-reconnect"
 	role, err := client.SubscribeCore(roleSubject, func(*natsgo.Msg) { roleDeliveries.Add(1) }, "in-place-reconnect")
 	if err != nil {
@@ -316,7 +364,7 @@ func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	// The restarted server answers core NATS before JetStream is ready, so the publish is retried
 	// until the stream acknowledges it. The message id makes a retry after a late acknowledgement
 	// a duplicate the stream drops, so the stream holds the message once either way.
-	testwait.UntilPolling(t, 250*time.Millisecond, "the stream to acknowledge the publish to the durable after the restart (the last read is the publish's error)", func() (string, bool) {
+	testwait.Until(t, "the stream to acknowledge the publish to the durable after the restart (the last read is the publish's error)", func() (string, bool) {
 		_, err := client.JS().Publish("notifications.github.test.in-place-reconnect", []byte(`{}`), natsgo.MsgId("in-place-reconnect"))
 		return fmt.Sprint(err), err == nil
 	})
@@ -326,7 +374,8 @@ func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	waitFor(t, "both deliveries after the restart", func() bool {
 		return durableDeliveries.Load() >= 1 && roleDeliveries.Load() >= 1
 	})
-	time.Sleep(time.Second)
+	awaitOneSubscriptionOn(t, srv, deliverSubject)
+	awaitOneSubscriptionOn(t, srv, roleSubject)
 	if durable, role := durableDeliveries.Load(), roleDeliveries.Load(); durable != 1 || role != 1 {
 		t.Fatalf("deliveries after the restart: durable %d, role %d, want one each", durable, role)
 	}
@@ -359,8 +408,11 @@ func TestAReconnectHookFailureIsReportedByItsStallUnlessTheClientStopped(t *test
 			// The stall is measured on this clock, so the test moves the grace itself rather than
 			// waiting out a minute of it.
 			clock := &reconnectErrClock{now: time.Now()}
+			// The recovery's back-off between its runs of the hooks runs on the client's clock
+			// (WithClock), which the row moves past that back-off rather than wait it out.
+			recoveryClock := clocktest.New(time.Now())
 			clientLogs := captureBusLogs()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReconnectErrClock(clock.Now), bus.WithLogger(clientLogs.logger))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReconnectErrClock(clock.Now), bus.WithClock(recoveryClock), bus.WithReconnectWait(reconnectAfterRestart), bus.WithLogger(clientLogs.logger))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -399,10 +451,11 @@ func TestAReconnectHookFailureIsReportedByItsStallUnlessTheClientStopped(t *test
 					t.Fatalf("a hook failing under bus.RepairGrace logged an error: %s", line)
 				}
 				// Past the grace the hooks have still not covered the reconnect. The recovery runs
-				// them again with backoff, up to 30 s between attempts, so the ERROR comes with the
-				// next run rather than at once.
+				// them again with backoff, so the ERROR comes with the next run rather than at once:
+				// the run of the attempt under way, or of the attempt after the recovery's back-off,
+				// on the client's clock, which the row then ends.
 				clock.Advance(bus.RepairGrace)
-				waitFor(t, "the uncovered hooks reported at ERROR past bus.RepairGrace", func() bool {
+				waitForRecovery(t, recoveryClock, "the uncovered hooks reported at ERROR past bus.RepairGrace", func() bool {
 					return logs.lineAt("ERROR", uncovered) != ""
 				})
 				if line := logs.lineAt("ERROR", uncovered); !strings.Contains(line, "connection closed") {
@@ -410,7 +463,7 @@ func TestAReconnectHookFailureIsReportedByItsStallUnlessTheClientStopped(t *test
 				}
 				return
 			}
-			testwait.UntilPolling(t, 50*time.Millisecond, "the stop to be reported, or an error logged (the last read is the log)", func() (string, bool) {
+			testwait.Until(t, "the stop to be reported, or an error logged (the last read is the log)", func() (string, bool) {
 				logged := logs.String()
 				return logged, strings.Contains(logged, "reconnect hooks cancelled") || logs.errorLine() != ""
 			})
