@@ -684,7 +684,7 @@ func TestTheIssueTreeHoldsTheParentAndRankOfEveryBlockOfTheVersion(t *testing.T)
 	if !node.MadeBy.SameAs(bob) || !node.MadeAt.Equal(late.versionAt) {
 		t.Errorf("the node of version %d was made at %s by %+v, want at its row's %s by its first author %+v", late.version, node.MadeAt, node.MadeBy, late.versionAt, bob)
 	}
-	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service, "raced")
+	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service)
 }
 
 // renderedVersion is the canonical markdown of markdown and its blocks, as the block index takes
@@ -756,17 +756,17 @@ func TestTheReconciliationDatesItsTuplesAtItsOwnTime(t *testing.T) {
 
 // requireAPassThatWaitedDatesItsTuplesAfter holds that a pass dates its tuples at a time it reads
 // once it holds the document's owner lock and the fence (D2, as the graph-model root spec's
-// architect ruled it), over a document of slug it creates owed in database: a request's transaction
+// architect ruled it), over the document raced it creates owed in database: a request's transaction
 // begins first, so its own now() is earlier than anything the reconciliation reads; the
 // reconciliation takes the owner row, writes, and is held at its commit (afterBlockIndexWrite) while
 // the request's pass, the one the request path runs (indexRenderedVersion), queues at that row on a
 // goroutine. Released, both commit. Read in seq order, the two passes' parents, ranks, texts and
 // placements never go back in time, each pass dates its own at one time, and every tuple either
 // pass wrote, of every kind, has its time ordered as its seq (requireEveryTupleDatedInSeqOrder).
-func requireAPassThatWaitedDatesItsTuplesAfter(t *testing.T, database *store.Store, service *Service, slug string) {
+func requireAPassThatWaitedDatesItsTuplesAfter(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	ctx := context.Background()
-	document := createOwedDocument(t, database, service, "CORE-1", "", slug, raceVersion1, "")
+	document := createOwedDocument(t, database, service, "CORE-1", "", "raced", raceVersion1, "")
 	settle(t, database, document)
 	before := highestTuple(t, database)
 
@@ -1072,7 +1072,7 @@ func censusKind(t *testing.T, report *graphcensus.StoreReport, name string) grap
 // runs too, as its last case).
 func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *testing.T) {
 	database, service := blockIndexService(t)
-	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service, "raced")
+	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service)
 }
 
 // requireEveryTupleDatedInSeqOrder holds every tuple the log gained after seq after, of every kind
@@ -1082,19 +1082,22 @@ func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *t
 // before the one before it, else the test prints `tuple <seq> (<kind> of <node>) is dated <at>,
 // before tuple <seq>'s <at> (<kind> of <node>): among the tuples one pass writes under one owner
 // lock and dates at its own time, a time is not ordered as its sequence`. The tuples a pass's node
-// write states - a node's visibility, state, project and in_document, a version node's attributes -
-// carry the time of the node write, the created_at of the version it indexes (refs' blockNode,
-// graphstore.Write: "Each tuple carries the time ... of the node write that states it"), which is
-// earlier than the pass's own and stands among its tuples out of seq order. The test tells them by
-// that time, the created_at of a version row (artifact_versions) - of document, or of another
-// document a tick indexed beside it - and counts them in the log. The passes must have dated a tuple
-// of some kind beside treeKinds at their own time, else the read holds nothing those do not.
+// write states carry the time of the node write, the created_at of the version it indexes (refs'
+// blockNode and membership, graphstore.Write: "Each tuple carries the time ... of the node write
+// that states it"), which is earlier than the pass's own and stands among its tuples out of seq
+// order. The test leaves out of the order those tuples alone: a tuple of a kind a node write states
+// (nodeWriteKinds) or out of a version node, dated at the created_at of a version of document
+// itself, and counts them in the log. Every other tuple is held to the order whatever its time, so
+// a pass that dates a text parent, a text rank or any other value at its version's created_at
+// fails here. The passes must have dated a tuple of some kind beside treeKinds at their own time,
+// else the read holds nothing those do not.
 func requireEveryTupleDatedInSeqOrder(t *testing.T, database *store.Store, document string, after int64) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select t.seq, t.from_kind || ' ' || t.from_id, t.kind, t.at,
-		       exists (select 1 from artifact_versions v where v.created_at = t.at)
-		from graph_tuples t where t.seq > $1 order by t.seq`, after)
+		       (t.from_kind = $3 or t.kind = any($4))
+		       and exists (select 1 from artifact_versions v where v.artifact_id = $2::uuid and v.created_at = t.at)
+		from graph_tuples t where t.seq > $1 order by t.seq`, after, document, graphstore.KindVersion, nodeWriteKinds)
 	if err != nil {
 		t.Fatalf("read every tuple after seq %d: %v", after, err)
 	}
@@ -1102,23 +1105,23 @@ func requireEveryTupleDatedInSeqOrder(t *testing.T, database *store.Store, docum
 		seq        int64
 		from, kind string
 		at         time.Time
-		atVersion  bool
+		nodeWrite  bool
 	}
 	stated, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dated, error) {
 		var tuple dated
-		err := row.Scan(&tuple.seq, &tuple.from, &tuple.kind, &tuple.at, &tuple.atVersion)
+		err := row.Scan(&tuple.seq, &tuple.from, &tuple.kind, &tuple.at, &tuple.nodeWrite)
 		return tuple, err
 	})
 	if err != nil {
 		t.Fatalf("read every tuple after seq %d: %v", after, err)
 	}
-	kinds, atVersion := map[string]int{}, map[string]int{}
+	kinds, nodeWrites := map[string]int{}, map[string]int{}
 	var previous *dated
 	back := 0
 	for index := range stated {
 		tuple := &stated[index]
-		if tuple.atVersion {
-			atVersion[tuple.kind]++
+		if tuple.nodeWrite {
+			nodeWrites[tuple.kind]++
 			continue
 		}
 		kinds[tuple.kind]++
@@ -1138,8 +1141,16 @@ func requireEveryTupleDatedInSeqOrder(t *testing.T, database *store.Store, docum
 	if beside == 0 {
 		t.Errorf("the passes over %s dated no tuple of a kind beside %v at their own time, so the order of every tuple they wrote reads nothing more: %v", document, treeKinds, kinds)
 	}
-	t.Logf("the passes over %s dated %d tuples after seq %d at their own time, of the kinds %v, %d of them dated before the one before it; their node writes dated %d at a version's created_at, of the kinds %v",
-		document, len(stated)-countOf(atVersion), after, kinds, back, countOf(atVersion), atVersion)
+	t.Logf("the passes over %s dated %d tuples after seq %d at their own time, of the kinds %v, %d of them dated before the one before it; their node writes dated %d at the created_at of a version of %s, of the kinds %v",
+		document, len(stated)-countOf(nodeWrites), after, kinds, back, countOf(nodeWrites), document, nodeWrites)
+}
+
+// nodeWriteKinds are the kinds of tuple a block-index pass's node write states of each node it
+// writes, dated at the node write's time (graphstore.Write's base attributes, and refs'
+// membership): its visibility, state, project and parties, and a block's in_document.
+var nodeWriteKinds = []string{
+	graphstore.AttributeVisibility, graphstore.AttributeState, graphstore.AttributeProject, graphstore.AttributeParties,
+	refs.TupleInDocument,
 }
 
 // countOf is the sum of counts.
