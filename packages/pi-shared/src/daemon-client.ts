@@ -162,8 +162,15 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionTurnOutcomeRequest>
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse>>;
   /** The session's report of what it is doing, after each of its turns and whenever the report's
-   * content changes. It is authenticated by the claim, as `ready` is, and answers 204. */
-  readonly activity: (input: ActivityInput) => Promise<void>;
+   * content changes. It is authenticated by the claim, as `ready` is, and answers 204. `signal`
+   * aborts the request, its answer's body included: both hosts send a turn-end report under
+   * `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin` in `src/session-activity.ts`) and a report
+   * between turns under `ACTIVITY_BETWEEN_TURNS_BOUND_MS` (`reportActivityBetweenTurns`), and
+   * abort it at its bound rather than leave it open. */
+  readonly activity: (
+    input: ActivityInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<void>;
   /** What this session's claim owes now, read from the daemon's record, and what that work is
    * called (`POST /legion/v1/claims/owed`). It is authenticated by the claim, as `activity` is,
    * and changes nothing. `signal` aborts the request, its answer's body included: the phase
@@ -209,11 +216,15 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The controller's `fresh_session`: the agent on `role` of `issue` leaves its recorded session
    * behind and starts again in a new one, the effect
-   * `legion claims retry --fresh-session` runs for an operator. The answer is empty wherever
-   * the agent came back and its start ran. `phaseNotRestarted` carries the workflow's refusal
-   * of the phase restart, where the agent came back owing no task, or the machine's refusal of
-   * a step that would have started the agent again, where this request stopped it. That
-   * sentence names the state its claim stands in: read it in `read_state`, and ask for a fresh
+   * `legion claims retry --fresh-session` runs for an operator. The answer comes once the start is
+   * under way or queued, never once it ended: the claim written `launching`, or its phase's start
+   * queued, which runs at once while the issue holds its admission slot; it is empty then, and
+   * `read_state` shows how the start ended. `phaseNotRestarted` carries one of four sentences: the
+   * workflow's refusal of the phase restart, where the agent came back owing no task; a start
+   * that waits for an admission slot its issue does not hold, naming the issues it waits on; a
+   * start refused after the recorded session was already left behind, with the state that leaves
+   * the claim in; or the machine's refusal of a step that would have started the agent again,
+   * where this request stopped it. Read the state it names in `read_state`, and ask for a fresh
    * session again only where the claim is suspended. */
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
@@ -244,7 +255,8 @@ export interface LegionDaemonClient {
    * whose claim is stored working (`CLAIM_IN_A_TURN`), for an agent the operator's own suspension
    * holds (`SUSPENDED_BY_OPERATOR`), and for every agent while the project is paused
    * (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The answer is
-   * the claim's state after the retry. */
+   * the claim's state after the retry, with `phaseNotRestarted` where a phase worker's start waits
+   * for an admission slot its issue does not hold, which names the wait. */
   readonly retryAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
@@ -262,7 +274,8 @@ export interface LegionDaemonClient {
    * (`SUSPENDED_BY_OPERATOR`); an agent whose claim is stored working is refused
    * (`CLAIM_IN_A_TURN`), and so is every agent while the project is paused (`PROJECT_PAUSED`): an
    * agent the pause stopped is the project's resume's to bring back. A stop and a suspension still
-   * run while the project is paused. The answer is the claim's state after the resume. */
+   * run while the project is paused. The answer comes once the start is under way, never once it
+   * ended: 202 with the claim `launching`, and `read_state` shows how the start ended. */
   readonly resumeAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
@@ -351,8 +364,10 @@ export interface LegionDaemonClient {
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
    * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took;
    * a plan whose content it does not take is refused `PLAN_REFUSED`, every reason it names in the
-   * sentence (the first reasons of each kind of cause and a count of the rest of that kind), and a plan
-   * of an issue whose experiment's group takes no plan from its owner `PLAN_NOT_TAKEN`. */
+   * sentence (the first reasons of each kind of cause and a count of the rest of that kind), and
+   * every other plan of an issue whose experiment's group runs the project's default steps
+   * `PLAN_NOT_TAKEN`: such an issue takes only a version that changes nothing but the text of its
+   * running task `default`. */
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
@@ -586,7 +601,9 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
  * same document and tells no one again), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
- * writes nothing), `stop_task` (a repeat finds the task stopped and changes nothing) and
+ * writes nothing; its answer names the same plan, and the act each running task stands at
+ * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
+ * repeat finds the task stopped and changes nothing) and
  * `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat writes the
  * cell its first attempt wrote). `call` is the whole
  * operation, grant mint included, since grants live in the daemon's memory and do not survive
@@ -658,6 +675,59 @@ export async function retryWhileDaemonRestarts<T>(
       delay = Math.min(delay * 2, DAEMON_RESTART_MAX_DELAY_MS);
     }
   }
+}
+
+/** `work`'s answer, or a rejection once `ms` have passed without one, when the signal `work` was
+ * handed is aborted so what it started does not outlive the bound. The rejection, and the abort's
+ * reason, is `no answer within <ms>ms`. The phase reminder's owed read (`readOwedWithin` in
+ * `src/phase-reminder.ts`) and the two activity reports (`reportActivityWithin` at a turn end and
+ * `reportActivityBetweenTurns` between turns, in `src/session-activity.ts`) are bounded through
+ * it, so a daemon that does not answer is named the same way in every log line. `withinBudget` in
+ * `packages/pi-legion/src/capability-report.ts` is the same shape, with a fallback answer in place
+ * of the throw. */
+export async function withBound<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  ms: number
+): Promise<T> {
+  const controller = new AbortController();
+  const deadline = Promise.withResolvers<T>();
+  const timer = setTimeout(() => {
+    const late = new Error(`no answer within ${ms}ms`);
+    deadline.reject(late);
+    controller.abort(late);
+  }, ms);
+  try {
+    return await Promise.race([work(controller.signal), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long a host writes no second warn line about the same failure of one claim, counted from
+ * the line it wrote (dispatch://INFRA-2746/spec#b-r7: one line at warn level per claim per hour,
+ * which names the cause). A failure can repeat at every turn end, and on Oh My Pi at every 5 s
+ * reading, so one line an hour names the cause without a line at each repeat. */
+export const FAILURE_LOG_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a warn line about `key` may be written now, read on `now`. When it may, the gate keeps
+ * the time, so the next line for that key waits `FAILURE_LOG_INTERVAL_MS` counted from the line
+ * written. A host keys it by the claim the failure is about.
+ *
+ * The owed check's failed reads (`logUnread` in `src/phase-reminder.ts`) and Oh My Pi's failed
+ * activity reports (`reportActivity` in `packages/pi-legion/extensions/legion.ts`) both log through
+ * a gate made here, so the two rules cannot become different. The times are the gate's own: a
+ * process the daemon starts again logs at its first failure.
+ */
+export function createFailureLogGate(now: () => number): (key: string) => boolean {
+  const logged = new Map<string, number>();
+  return (key) => {
+    const at = now();
+    const last = logged.get(key);
+    if (last !== undefined && at - last < FAILURE_LOG_INTERVAL_MS) return false;
+    logged.set(key, at);
+    return true;
+  };
 }
 
 /** `body` read through `schema`, or the reason it is not what the schema describes. The answer
@@ -866,7 +936,7 @@ export function createLegionDaemonClient(
         LegionTurnOutcomeResponse,
         input
       ),
-    activity: (input) => acknowledge("/legion/v1/claims/activity", input),
+    activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),

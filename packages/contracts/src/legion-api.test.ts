@@ -616,17 +616,20 @@ test("every answer and message schema the module exports is the schema of a gold
 
 /** The answer schema this module parses each answer of the daemon's table with, by the id the
  * table writes it under (`internal/api/answers.go`). An answer whose id no entry here names
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
  * fails the case below, so an enumerated field of a fifth answer is read rather than skipped. */
+||||||| base a3cce239
+ * fails the case below, so an enumerated field of a fourth answer is read rather than skipped. */
 =======
  * fails the case below, so an enumerated field of that answer is read rather than skipped. */
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
 const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   state: LegionStateResponse,
   "issue-record": LegionIssueRecordResponse,
   register: LegionRegisterResponse,
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
   owed: LegionOwedResponse,
+||||||| base a3cce239
 =======
   "intake-replay": LegionIntakeReplayResponse,
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
@@ -674,7 +677,7 @@ const UNNAMED_KEY_PATHS: Record<string, string> = {
   "refusal reasons.*": PLAN_REASONS_STRIPPED,
   "refusal reasons.*.reason": PLAN_REASONS_STRIPPED,
   "refusal reasons.*.task": PLAN_REASONS_STRIPPED,
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
 };
 
 /** One step of a path from a schema's root to a node below it: the field `key` of an object,
@@ -1883,17 +1886,45 @@ test("a failed step's completion names the step its task returns to", () => {
 // Contract 219: register_plan answers the plan it took, its version and each task with the steps
 // its block names as the plan writes them (`role` or `role:key`). A task whose block names none
 // runs the project's default steps and is answered with no step, an empty list and never null.
+// The contract entry 20261125174555 (running-step): a task that runs carries `running`, a list of one entry, the act it stands at once
+// the version is taken, with the role whose agent works it; a task that does not run carries none.
 // No plugin code reads a field of the answer, so the reader takes each as optional and refuses
-// only a value of the wrong type.
-test("register_plan answers each task of the plan it took with its steps", () => {
+// only a value of the wrong type; the `legion` tool hands the agent what this schema keeps, so
+// `running` must be kept whole.
+test("register_plan answers each task of the plan it took with its steps and the act it runs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
-    plan: { version: 4, tasks: [{ id: "a", steps: ["implementer", "reviewer"] }] },
+    plan: {
+      version: 4,
+      tasks: [
+        {
+          id: "a",
+          steps: ["implementer", "reviewer"],
+          running: [{ kind: "step", place: 1, role: "implementer" }],
+        },
+      ],
+    },
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
+  const atRetro = {
+    plan: {
+      version: 2,
+      tasks: [
+        {
+          id: "a",
+          steps: ["implementer", "reviewer"],
+          running: [{ kind: "retro", place: 0, role: "implementer" }],
+        },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(atRetro)).toEqual(atRetro);
   for (const task of [
     { id: "a", steps: null },
     { id: "", steps: [] },
+    { id: "a", steps: [], running: [{ kind: "step", place: -1, role: "implementer" }] },
+    { id: "a", steps: [], running: [{ kind: "", place: 1, role: "implementer" }] },
+    { id: "a", steps: [], running: { kind: "step", place: 1, role: "implementer" } },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
@@ -3386,7 +3417,7 @@ test("a reader at the previous contract parses the state body this daemon serves
   expect(droppedFromState(served)).toBe("strandedClaims[0].suspendedBy");
 });
 
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
 /** `body` with no claim view carrying `wait` or `hold`, the two keys contract 212 added, as the
  * daemon serves a caller below 212 (`api.withoutWaitAndHold`): every issue's architect and every
  * worker's claim. The body it is given is left as it was. */
@@ -3411,6 +3442,8 @@ function withoutWaitAndHold<T extends Record<string, unknown>>(body: T): T {
   return copy;
 }
 
+// A plugin below 202 reads the repositories block with contract 152's schema
+||||||| base a3cce239
 // A plugin below 202 reads the repositories block with contract 152's schema
 =======
 // The gate-basis contract entry: a root's gated step may stand open on an ancestor's approval (`open_on_basis`) or
@@ -3572,7 +3605,7 @@ test("a gate registration names a basis by its document, its version and a reaso
 });
 
 // A plugin from 152 to 189 reads the repositories block with contract 152's schema
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
 // (`repositoriesAt152`), which requires `owners`, `mapped`, `refused` and `withoutWebhookApp`: the
 // block this daemon writes refuses there, and with it the whole state. A plugin from 193 on reads
 // every key of the block as optional (#3659), and the route serves every caller below 202 the
@@ -3640,7 +3673,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   expect(block.data?.caches).toEqual(live.caches);
 
   // Every other key is the state golden's own, the `contract` mark, `lowestPluginContract` and
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
   // each claim view's `wait` and `hold` aside: the mark names the contract the caller is served at,
   // 199, the recorded contract below the 201 the caller states (`recordedContractAtOrBelow`),
   // INFRA-4605's, which moved no answer's shape, and the lowest plugin contract reports the claims
@@ -3651,6 +3684,20 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (dispatch://INFRA-2040), at 212, which serves each claim view without its `wait` and `hold`
   // (`api.withoutWaitAndHold`). So the golden's issues are compared with those keys taken off,
   // and nothing else beside the block moves.
+  const { daemonApiVersion } = z
+    .object({ daemonApiVersion: z.number() })
+    .parse(fixture("version.json"));
+  expect(served.contract).toEqual({ daemon: daemonApiVersion, caller: 199 });
+||||||| base a3cce239
+  // Every other key is the state golden's own, the `contract` mark and `lowestPluginContract`
+  // aside: the mark names the contract the caller is served at, 199, the recorded contract below
+  // the 201 the caller states (`recordedContractAtOrBelow`), INFRA-4605's, which moved no answer's
+  // shape, and the lowest plugin contract reports the claims of the snapshot the route projected
+  // the body from, a pod at 201, which `state.json`'s own fixture does not hold. Two bands stand
+  // above 199: the repositories block's, at 202, and the repository correction's
+  // (dispatch://INFRA-3136), at the daemon's own contract, which serves each issue without its
+  // `repoBefore`, `repoCorrectedAt`, `repoChangePending` and `repoChangeReason`. So the golden's
+  // issues are compared with those four keys taken off, and nothing else beside the block moves.
   const { daemonApiVersion } = z
     .object({ daemonApiVersion: z.number() })
     .parse(fixture("version.json"));
@@ -3668,14 +3715,15 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand four entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand five entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
   // serves each issue without its `resolvedPriority` and `priorityFrom` and the admission without
-  // its `p0Holders` and `p0Bound`; and the repository correction's (dispatch://INFRA-3136), entry
+  // its `p0Holders` and `p0Bound`; the repository correction's (dispatch://INFRA-3136), entry
   // 20261125181104's, which serves each issue without its `repoBefore`, `repoCorrectedAt`,
-  // `repoChangePending` and `repoChangeReason`.
+  // `repoChangePending` and `repoChangeReason`; and the claim-left entry's (dispatch://INFRA-3144),
+  // entry 20261127202231's, which serves each issue without its `claimLeft` (`withoutClaimLeft`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3687,7 +3735,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     .filter((contract) => contract < repositoriesLiveContract);
   expect(served.contract).toEqual({ caller: Math.max(...recordedBelow) });
   expect("intakeGiveUps" in served).toBeFalse();
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
   const {
     repositories: _narrowedBlock,
     contract: _narrowedMark,
@@ -3728,8 +3776,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
-      // added (the daemon's `withoutResolvedPriority`), and a caller below the repository
-      // correction's entry without the four it added.
+      // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
+      // entry without the four it added, and a caller below the claim-left entry without its
+      // `claimLeft` (the daemon's `withoutClaimLeft`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3739,6 +3788,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoCorrectedAt: _repoCorrectedAt,
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
+        claimLeft: _claimLeft,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -3768,8 +3818,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       return [key, narrowed];
     })
   );
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
   expect(narrowedRest).toEqual(withoutWaitAndHold({ ...rest, issues: withoutCorrection }));
+||||||| base a3cce239
+  expect(narrowedRest).toEqual({ ...rest, issues: withoutCorrection });
 =======
   const capabilities = z.array(z.record(z.string(), z.unknown())).parse(rest.capabilities);
   expect(capabilities.some((row) => row.source === "caches")).toBeTrue();
@@ -3794,7 +3846,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     capabilities: withoutCachesSource,
     admission,
   });
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
 
   // What serving the current block would do: the reader of 152 refuses it for the three keys it
   // requires beside the `withoutWebhookApp` and `caches` the block keeps, so a caller from 152 to
@@ -4870,4 +4922,43 @@ test("a claim's registration and the controller's name the session they replace,
     expect(schema.parse({ ...golden, replaces: "ses_replaced" }).replaces).toBe("ses_replaced");
     expect(schema.safeParse({ ...golden, replaces: "" }).success).toBeFalse();
   }
+});
+
+// Contract entry 20261127193422: the controller's registration names the project's watched
+// workflows, each with its owner, repository, workflow file and events, from which the
+// controller's plugin builds one default-branch topic per event. The golden carries one workflow
+// watching two events. A daemon before the entry, and a project that watches none, write no key,
+// which reads as none; an entry without one of its four fields, or with no event, is refused,
+// since the plugin builds each topic from all four. The secret's answer carries the same list and
+// always writes it.
+test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer without it as none", () => {
+  const golden = fixture("register-controller.json") as Record<string, unknown>;
+  const entry = {
+    owner: "acme",
+    repo: "widgets",
+    workflow: "nightly.yaml",
+    events: ["schedule", "workflow_dispatch"],
+  };
+  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toEqual([entry]);
+
+  const { watchedWorkflows: _watched, ...before } = golden;
+  expect(LegionControllerRegisterResponse.parse(before).watchedWorkflows).toBeUndefined();
+
+  for (const field of ["owner", "repo", "workflow", "events"] as const) {
+    const { [field]: _dropped, ...partial } = entry;
+    expect(
+      LegionControllerRegisterResponse.safeParse({ ...golden, watchedWorkflows: [partial] }).success
+    ).toBeFalse();
+  }
+  expect(
+    LegionControllerRegisterResponse.safeParse({
+      ...golden,
+      watchedWorkflows: [{ ...entry, events: [] }],
+    }).success
+  ).toBeFalse();
+
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
+  const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
+  expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
 });

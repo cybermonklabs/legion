@@ -1360,6 +1360,23 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); shaped != any(refused.Failure) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
+			case AnswerPlanRegister:
+				// A task that runs carries `running` from the running-step entry on, and a caller
+				// below it is served the task without it, on a copy: the body the route built
+				// keeps it.
+				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Tasks: []RegisteredTask{
+					{ID: "a", Steps: []string{"implementer"}, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
+				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract)-1, entryNumber(runningStepContract)-1)
+				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil {
+					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running`", below)
+				}
+				if taken.Plan.Tasks[0].Running == nil {
+					t.Error("the shaping wrote the task of the body the route built: the tasks are copied before one is written")
+				}
+				at, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract), entryNumber(runningStepContract))
+				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil {
+					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running`", at)
+				}
 			case AnswerRegister:
 				registration := claim.RegisterResponse{ClaimToken: "legion-legion-legion-208-architect", PromptAgents: []string{"oracle"}, Replaces: "ses_before"}
 				older := claim.RegisterResponse{ClaimToken: registration.ClaimToken, PromptAgents: registration.PromptAgents}
@@ -1371,12 +1388,13 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 			case AnswerRegisterController:
 				registration := ControllerRegisterResponse{ClaimToken: "legion-legion-controller", Replaces: "ses_before"}
-				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, ServingFloor, ServingFloor); shaped != any(ControllerRegisterResponse{ClaimToken: registration.ClaimToken}) {
+				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, ServingFloor, ServingFloor); !reflect.DeepEqual(shaped, any(ControllerRegisterResponse{ClaimToken: registration.ClaimToken})) {
 					t.Errorf("a controller's registration was shaped to %+v at the floor, want it without `replaces`, which replacesContract added", shaped)
 				}
-				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, entryNumber(replacesContract), entryNumber(replacesContract)); shaped != any(registration) {
+				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, entryNumber(replacesContract), entryNumber(replacesContract)); !reflect.DeepEqual(shaped, any(registration)) {
 					t.Errorf("a controller's registration was shaped to %+v at the replaces entry's number, want the body it was given", shaped)
 				}
+<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 			case AnswerOwed:
 				owed := owedWaitingAndHeld(record.DesignStepSpec)
 				below := entryNumber(waitContract) - 1
@@ -1390,6 +1408,17 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 				if at, _ := shapeAnswer(AnswerOwed, owed, entryNumber(waitContract), entryNumber(waitContract)); at != any(owed) {
 					t.Errorf("the owed answer was shaped to %+v at the wait entry's number, want the body it was given", at)
+||||||| 67bcd7c78
+=======
+			case AnswerAgentAction:
+				action := AgentActionResponse{State: "failed", PhaseNotRestarted: "LEGION-209's start waits for its slot"}
+				below := entryNumber(claimStartContract) - 1
+				if shaped, _ := shapeAnswer(AnswerAgentAction, action, below, below); shaped != any(AgentActionResponse{State: action.State}) {
+					t.Errorf("an agent action's answer was shaped to %+v below the claim start entry, want it without `phaseNotRestarted`, which claimStartContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
+					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
+>>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
@@ -1405,7 +1434,13 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
+<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerOwed} {
+||||||| 67bcd7c78
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController} {
+=======
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction} {
+>>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

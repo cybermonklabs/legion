@@ -104,7 +104,7 @@ const nextLook = rfc3339String(
   "handoff_complete's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
 );
 
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
 /** `declare_wait`'s `wake_at`: when the wait's time comes and the daemon wakes the worker if
  * nothing else has (`LegionWaitRequest`'s `wakeAt`, which is what goes on the wire). Its window,
  * from 1 minute to 24 hours after the declaration, is the daemon's to hold (`WAIT_TOO_SOON`,
@@ -113,13 +113,14 @@ const waitTime = rfc3339String(
   "declare_wait",
   "wake_at",
   "declare_wait's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
+||||||| base a3cce239
 =======
 /** The named production check, exactly the instant the look task supplies. */
 const checkOpening = rfc3339String(
   "handoff_complete",
   "check_opened_at",
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
 );
 
 /** The refusal of a `plan_rating` that is not one of the scale's whole numbers. */
@@ -349,7 +350,7 @@ export const PHASE_OP_SENTENCES = {
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue. " +
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
     "The architect that owns an issue in accepting moves it, named by `issue`, back to implementing or testing. That move counts a review round. ",
   declareWait:
     "declare_wait declares that you wait on something outside your own work: `waiting_on` says what you wait on, and `wake_at` is the RFC 3339 time, " +
@@ -359,10 +360,12 @@ export const PHASE_OP_SENTENCES = {
     "the wait the daemon recorded. The daemon refuses an empty `waiting_on` (WAIT_TEXT_REQUIRED), a time too soon or too far ahead (WAIT_TOO_SOON, " +
     "WAIT_TOO_FAR), a role that does not work its issue's open phase (WAIT_NOT_OPEN_PHASE) and a merger the closed design gate holds " +
     "(WAIT_HELD_BY_DESIGN_GATE), and records nothing. ",
+||||||| base a3cce239
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to implementing or testing. That move counts a review round. ",
 =======
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
     "That move counts no review round: only a review that requests changes counts one. ",
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+>>>>>>> main 4495a98e
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
@@ -419,7 +422,7 @@ export function legionToolDescription(host: {
     "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off; " +
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
-    "and the checking role's report naming its production check with `check_opened_at`) reports this phase complete: `summary` (two sentences for the " +
+    "and the checking role's report naming its production check with `check_opened_at`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
     "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
@@ -444,6 +447,8 @@ export function legionToolDescription(host: {
     `The completion that ends the retro carries \`plan_rating\` (${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, as ` +
     "skill://legion-retro says, and the daemon refuses a completion that breaks that skill's rating rule " +
     "(PLAN_RATING_REQUIRED, PLAN_RATING_UNEXPECTED or PLAN_RATING_INPUT). " +
+    "The report of a retro that Legion runs after the issue's close carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+    "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
     "write this phase's handoff), " +
@@ -618,12 +623,34 @@ export async function readBuild(runtime: {
  * names or of the claim's own when it names none, the window's records and their counts for
  * `read_release_records`, the daemon's answer for `handoff_complete`, `{}` for
  * `request_backward_move`, this process's build and the daemon's stated contract for
-<<<<<<< 7fa22de66d
+<<<<<<< INFRA-2040 7fa22de66d
  * `read_build`, `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
  * failed, and `{ wait }` for `declare_wait`, the wait the daemon recorded, whose id
  * `onWaitDeclared` hands the host. A refusal throws before any write, minting nothing and posting
  * nothing: each problem `PhaseOpArguments` finds, joined by `; `, a field the operation does not
  * take named first, then a root architect's completion,
+ * then each problem with the operation's own fields in the order it takes them, and a completion's
+ * `plan_rating` or `plan_reason` without the other; then what the record decides (a check
+ * report's verdict, its claim's role against the check's own, its `wake_at`, `pending` or
+ * `wake_at` on a phase completion, the issue a completion or a move names), then a refused
+ * handoff report (`findHandoffReport`). A daemon refusal throws its code and sentence.
+ *
+ * A completion is a phase's or a look's report on the closed issue's production check. The daemon
+ * tells them apart by the caller's own live assignment (`api.handoffComplete`,
+ * `supervise.Claim.ServingCheck`), which this tool cannot read: it shapes the call by the issue's
+ * phase instead, a call on a `done` issue carrying what a check report carries and every other
+ * call what its phase's completion carries, and the daemon's answer decides. A check report names
+ * its verdict (`pass`, `pending` or `fail`), and a `pending` whose look is not the check's last
+ * the `wake_at` of its next look; no handoff was written and nothing pushed, so no record or commit
+ * is looked up and none is sent. `pending` is a check's verdict alone, refused on a phase
+ * completion, and so is `wake_at`. A rating of the plan is sent as given on either: which
+ * completion ends the retro, and so takes one, is the daemon's to say (`PLAN_RATING_UNEXPECTED`,
+ * `PLAN_RATING_REQUIRED`).
+||||||| base a3cce239
+ * `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
+ * failed. A refusal throws before any write, minting nothing and posting nothing: each problem
+ * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
+ * then a root architect's completion,
  * then each problem with the operation's own fields in the order it takes them, and a completion's
  * `plan_rating` or `plan_reason` without the other; then what the record decides (a check
  * report's verdict, its claim's role against the check's own, its `wake_at`, `pending` or
@@ -650,10 +677,14 @@ export async function readBuild(runtime: {
  * verdict, a phase call's pending or wake_at without check_opened_at, a named
  * report's return_to, the issue a completion or move names, or a refused handoff report.
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
- * it goes straight to the daemon with no record or commit lookup. A step completion reads the
- * issue's phase to find its handoff, never to decide the call's meaning. The daemon decides
- * check state, role, served look and last-look wake rules; a plan rating is sent as given.
->>>>>>> 67bcd7c78393eb8d85c10bbae0ceb998d1b01253
+ * it goes straight to the daemon with no record or commit lookup. Without it, the tool reads the
+ * issue's phase: on a `done` issue, a completion carrying a plan rating and no verdict is posted
+ * as the report of the retro Legion runs after the close with no handoff or commit lookup (the
+ * daemon decides from the claim's own assignment whether it serves that retro); every other call
+ * without check_opened_at follows the step completion path and reads the issue's phase to find
+ * its handoff, never to decide the call's meaning. The daemon decides check state, role, served
+ * look and last-look wake rules; a plan rating is sent as given.
+>>>>>>> main 4495a98e
  */
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,
@@ -1011,9 +1042,21 @@ async function completeHandoff(
       "handoff_complete's wake_at reports a production check. Send check_opened_at with the time from the look task or check.openedAt from read_record. A step's completion carries no wake."
     );
   }
+  const record = await recordFrom(daemon, claim.issue);
+  // A completion on a done issue carrying a rating of the plan and no verdict is the report of the
+  // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
+  // so no record or commit is looked up, and the daemon decides from the claim's own assignment
+  // whether it serves that retro.
+  if (record.phase === "done" && rating !== undefined && args.verdict === undefined) {
+    return daemon.handoffComplete({
+      grantId: await mintClaimGrant(daemon, claim),
+      summary: args.summary,
+      verdict: "",
+      ...rating,
+    });
+  }
   // The record and the commit are found before the grant is minted. The phase is the issue
   // record's, the role the claim's.
-  const record = await recordFrom(daemon, claim.issue);
   const report = await runtime.handoffReport(record.phase, claim.role);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),

@@ -31,6 +31,7 @@ import {
   readDispatchPayload,
   type SessionAnswerRelation,
   SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema,
+  ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
   topicForms,
 } from "@legion/contracts";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
@@ -39,7 +40,7 @@ import { deletedMark, withEditedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { DispatchClient } from "./dispatch-http";
+import { type AsOfRead, DispatchClient } from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
@@ -540,7 +541,8 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
   return item === undefined ? what : `${what}; read it whole with ${wholeItemRoute(item)}`;
 }
 
-/** The whole body of a comment or message, read from the server. Undefined when the read fails
+/** The whole body of a comment or message, read from the server, at `read`'s cut where it names
+ *  one. Undefined when the read fails
  *  or its answer does not hold the item, so the caller keeps the part its event carried: a body
  *  the server will not answer is still better read in part than not at all. A direct message,
  *  which belongs to no issue, is read through the session it was delivered to. An item its
@@ -549,29 +551,33 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
  *  followed by the mark every line prints for one (` · edited <time>`, `editedMark`): the card a
  *  host renders with this body re-read the post, so it prints the words the post holds now, which
  *  an edit since the event may have changed. A card that prints only what its frame carried reads
- *  nothing here, and keeps the delivery Dispatch sent as it was sent. */
+ *  nothing here, and keeps the delivery Dispatch sent as it was sent. A read at a cut whose answer
+ *  leaves out the body (`Dispatch-As-Of-Absent`) answers undefined as well, so the caller keeps
+ *  the part its event carried. */
 export async function wholeCarriedBody(
   client: DispatchClient,
   item: CarriedItem,
-  session?: string
+  session?: string,
+  read: AsOfRead = {}
 ): Promise<string | undefined> {
   try {
     let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
     if (item.resource === "comment") {
-      const read = await client.getComment(item.id);
-      posts = [read.comment, ...(read.replies ?? [])];
+      const answer = await client.getComment(item.id, read);
+      posts = [answer.comment, ...(answer.replies ?? [])];
     } else {
       if (item.issueKey === null && session === undefined) return undefined;
-      const read =
+      const answer =
         item.issueKey === null
-          ? await client.getMessageThread(item.id, session)
-          : await client.getMessage(item.issueKey, item.id);
-      posts = [read.message, ...(read.replies ?? [])];
+          ? await client.getMessageThread(item.id, session, read)
+          : await client.getMessage(item.issueKey, item.id, read);
+      posts = [answer.message, ...(answer.replies ?? [])];
     }
     const post = posts.find((candidate) => candidate.id === item.id);
     if (post === undefined) return undefined;
     if (post.deleted_at != null) return deletedMark(post.deleted_at, post.deleted_by);
-    return withEditedMark(post.body, post.edited_at);
+    const body: string | undefined = post.body;
+    return body === undefined ? undefined : withEditedMark(body, post.edited_at);
   } catch {
     return undefined;
   }
@@ -1407,8 +1413,30 @@ export function renderInbound(
             skip: false,
             content:
               frame.event.type === "ask.follower_added"
-                ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_follow", { ask, action: "unfollow" })} to stop.`
+                ? `Now following ask ${ask} on ${owner} (added by ${who}): its answer and replies reach you directly; ${commandLine("dispatch_unfollow", { ask })} to stop following it.`
                 : `No longer following ask ${ask} on ${owner} (removed by ${who}).`,
+            envelope,
+          };
+        }
+        // A comment thread's follow or leave, by a person or by another session, reads the same
+        // way: only the session the payload names hears it, with the command that undoes it.
+        if (
+          frame.event.type === "thread.follower_added" ||
+          frame.event.type === "thread.follower_removed"
+        ) {
+          const follower = ThreadFollowerPayloadSchema.safeParse(frame.event.payload);
+          if (!follower.success || follower.data.session_id !== sessionID) {
+            return { skip: true, content: "", envelope };
+          }
+          const who = follower.data.by?.id ?? "someone";
+          const owner = dispatchOwner(frame.event, topic);
+          const comment = follower.data.comment_id ?? "?";
+          return {
+            skip: false,
+            content:
+              frame.event.type === "thread.follower_added"
+                ? `Now following the thread of comment ${comment} on ${owner} (added by ${who}): its replies reach you directly; ${commandLine("dispatch_unfollow", { comment })} to stop following it.`
+                : `No longer following the thread of comment ${comment} on ${owner} (removed by ${who}): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; ${commandLine("dispatch_follow", { comment })} to rejoin.`,
             envelope,
           };
         }
