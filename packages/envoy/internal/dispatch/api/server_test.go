@@ -154,7 +154,9 @@ type testServerOptions struct {
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
+	// settlement locks the same row and would otherwise queue behind the test. It
+	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
+	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
