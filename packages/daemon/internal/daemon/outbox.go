@@ -106,11 +106,7 @@ type outbox struct {
 	// the list of a deployment that gates no step: the single step spec, which no person approves
 	// (record.RequiredSteps).
 	gatedSteps []record.DesignStep
-	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
-	// catch-up and tells the owner its owed acceptance through it (workflow.Engine.HandOverKept,
-	// CatchUpTheTreesOwed), in the settlement's own transaction.
-	engine *workflow.Engine
-	log    *slog.Logger
+	log        *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.

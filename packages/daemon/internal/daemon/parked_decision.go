@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -247,11 +248,29 @@ func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload r
 
 // handOverKept hands the decisions outbox row claims to a fresh catch-up of the architect of each
 // tree they are owed to now, and leaves KEPT what is owed to a tree with no architect to tell
-// (workflow.HandOverKept). root names the row's own tree in the error the settlement reports.
+// (workflow.Engine.HandOverKept). root names the row's own tree in the error the settlement reports.
 func (r *outbox) handOverKept(ctx context.Context, root string, row int64) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
-		return r.engine.HandOverKept(ctx, tx, row, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 	})
+}
+
+// workflowEngine is the workflow engine among the outbox's fact handlers, which the runtime gives
+// it beside admission: a hand-over of what a tree keeps writes its catch-up through the engine,
+// which tells the owner its owed acceptance after it (workflow.Engine.CatchUpTheTreesOwed). An
+// outbox with no engine among its handlers refuses the hand-over, since the catch-up would go out
+// without the telling the ready's rule owes.
+func (r *outbox) workflowEngine() (*workflow.Engine, error) {
+	for _, handler := range r.handlers {
+		if engine, ok := handler.(*workflow.Engine); ok {
+			return engine, nil
+		}
+	}
+	return nil, errors.New("the outbox holds no workflow engine among its fact handlers, so it writes no hand-over's catch-up")
 }
 
 // writeSettlement runs one settlement of what outbox row named of what root keeps
@@ -357,7 +376,11 @@ func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key
 		if err != nil || told {
 			return err
 		}
-		return r.engine.HandOverKept(ctx, tx, row, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 	})
 }
 
@@ -375,8 +398,12 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		if err != nil || told {
 			return err
 		}
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
 		if claims != 0 {
-			return r.engine.HandOverKept(ctx, tx, claims, r.now().UTC())
+			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
 		}
 		tree, err := r.treeOfIssue(ctx, tx, root)
 		if err != nil {
@@ -386,6 +413,6 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
 			return err
 		}
-		return r.engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
+		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
 	})
 }
