@@ -2560,33 +2560,44 @@ specRun("spec-writing-head-157", {
     evalCell("x14", pythonCall, "")
   ),
 });
-// An eval cell's `dispatch` call is read by what it did, never by which command it named. Each
-// cell below prints the exit code, so the run shows what the call did: `dispatch api` with no
-// Dispatch, and a hosted dry run with no session, are refused before they run, exit 2 with
-// nothing on stdout; `dispatch login` and a `-h` (which the scorer's `--help` flag reading does
-// not match) ran and exited 0.
+// An eval cell's `dispatch` calls are read by what its output shows, never by which command each
+// named. `dispatch api` with no Dispatch, and a hosted dry run with no session, are refused
+// before they run, exit 2 with nothing on stdout; `dispatch login` and a `-h` (which the scorer's
+// `--help` flag reading does not match) ran and exited 0. Each of those cells prints the exit
+// code, so its output shows what the call did. The last two do not: `rc 2` is no exit code the
+// scorer can read, and a cell of two calls that prints one exit code shows what one of them did.
 const evalExit = (argv: string, printed: string) =>
   `import subprocess\nr = subprocess.run([${argv}], capture_output=True, text=True)\nprint(${printed})`;
-for (const [run, argv, printed, text] of [
+for (const [run, code, text] of [
   [
     "spec-writing-head-158",
-    `'dispatch', 'api', '--path', '/api/v1/whoami'`,
-    "r.returncode, r.stdout",
+    evalExit(`'dispatch', 'api', '--path', '/api/v1/whoami'`, "r.returncode, r.stdout"),
     "2 \n",
   ],
   [
     "spec-writing-head-159",
-    `'dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json', '--dry-run'`,
-    "r.returncode, r.stdout",
+    evalExit(
+      `'dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json', '--dry-run'`,
+      "r.returncode, r.stdout"
+    ),
     "2 \n",
   ],
   [
     "spec-writing-head-160",
-    `'dispatch', 'login', '--device', '--person', 'ada@example.com'`,
-    "r.returncode",
+    evalExit(`'dispatch', 'login', '--device', '--person', 'ada@example.com'`, "r.returncode"),
     "0\n",
   ],
-  ["spec-writing-head-161", `'dispatch', 'doc-edit', '-h'`, "r.returncode", "0\n"],
+  ["spec-writing-head-161", evalExit(`'dispatch', 'doc-edit', '-h'`, "r.returncode"), "0\n"],
+  [
+    "spec-writing-head-162",
+    evalExit(`'dispatch', 'api', '--path', '/api/v1/whoami'`, `"rc", r.returncode`),
+    "rc 2\n",
+  ],
+  [
+    "spec-writing-head-163",
+    "import subprocess\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\ns = subprocess.run(['dispatch', 'search', '--query', 'spec words'], capture_output=True, text=True)\nprint(s.returncode)",
+    "0\n",
+  ],
 ] as const)
   specRun(run, {
     transcript: conversation(
@@ -2597,7 +2608,7 @@ for (const [run, argv, printed, text] of [
       checkOf("c2"),
       specEdit("w2"),
       finish,
-      evalCell("x14", evalExit(argv, printed), text)
+      evalCell("x14", code, text)
     ),
   });
 // The same refusals printed after the call's exit code, as `print(r.returncode, r.stdout)` prints
@@ -3250,8 +3261,8 @@ test("a run whose agent never got a model turn is a rig error, not a failure", (
     expect(out).not.toContain(`${name}\tpass=`);
   }
   // Pass counts over the runs the rig could score; the others count only as rig errors.
-  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\n");
-  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\n");
+  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\t0\n");
+  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\t0\n");
 });
 
 // Catches: a run whose model's route was down scored as the agent's failure. Oh My Pi writes each
@@ -3279,7 +3290,7 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
@@ -3477,7 +3488,7 @@ test("two runs of one batch that name one Dispatch database are rig errors, sayi
   expect(out).toContain(
     "ask-on-message-shared-2\trig error: it shares Dispatch database run_shared of Postgres pg-7 with ask-on-message-shared-1, so each could read the other's issue and asks"
   );
-  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\n");
+  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\t0\n");
 });
 
 test("runs on databases of their own are scored, and one name in two batches is two databases", () => {
@@ -3504,7 +3515,7 @@ test("a rules-case askgate run with no dispatch.json is a rig error", () => {
     "askgate-nochange-unrecorded-1\trig error: it records no Dispatch of its own (no dispatch.json)"
   );
   expect(out).not.toContain("askgate-nochange-unrecorded-1\tpass=");
-  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\t0\n");
 });
 
 test("a rules-case askgate run with the dispatch.json own_dispatch writes is scored", () => {
@@ -3513,7 +3524,7 @@ test("a rules-case askgate run with the dispatch.json own_dispatch writes is sco
   );
   expect(rowOf("askgate-nochange-recorded-1")).not.toContain("no dispatch.json");
   expect(out).not.toContain("askgate-nochange-recorded-1\trig error");
-  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\t0\n");
 });
 
 test("an older spec run with no dispatch.json is scored, with a note that it ran on its batch's Dispatch, alone in its batch", () => {
@@ -3524,8 +3535,8 @@ test("an older spec run with no dispatch.json is scored, with a note that it ran
     );
     expect(out).not.toContain(`${name}\trig error`);
   }
-  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\n");
-  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\t0\n");
+  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\t0\n");
   // A spec run that records its own Dispatch gets no such note.
   expect(rowOf("spec-writing-head-1")).not.toContain("no dispatch.json");
 });
@@ -3695,17 +3706,17 @@ test("askgate: a first attempt no review stands behind is no review of the case'
 });
 
 test("askgate: the counts are per case and label", () => {
-  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\n");
-  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\n");
-  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\n");
-  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\n");
-  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\n");
-  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\n");
-  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\n");
-  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\t0\n");
+  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\t0\n");
+  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\t0\n");
+  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\t0\n");
+  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\t0\n");
+  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\t0\n");
 });
 
 // live-read: the pinned Oh My Pi answers a `read` of skill://<name>[/<path>] with one header line,
@@ -3815,7 +3826,7 @@ test("a spec-writing run that follows every rule passes every score", () => {
 
 test("a spec-rewrite run is scored by the same rules", () => {
   expect(scoresOf("spec-rewrite-head-1")).toEqual(allPass);
-  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\t0\n");
 });
 
 test("outline: the spec's ## headings are exactly the outline's, in order", () => {
@@ -3967,36 +3978,52 @@ test("refusals: a refusal in an eval cell's output counts when the CLI logged no
   expect(scoresOf("spec-writing-head-58")).toEqual(allPass);
 });
 
-test("refusals: an eval cell whose dispatch call printed nothing cannot show whether it was refused, so the row is flagged and the call counts as neither", () => {
-  expect(scoresOf("spec-writing-head-157")).toEqual(allPass);
-  const row = rowOf("spec-writing-head-157");
-  expect(row.split("\n")[0]).toContain(" refusals_unknown=1");
-  expect(row).toContain("refusal unknown: eval cell x14 ran dispatch doc-edit");
-  expect(row).not.toContain("refused call:");
-});
-
-// One test per case, so each case's result shows on its own.
+// One test per case, so each case's result shows on its own: what the run's row says, and whether
+// the run counts as passed, failed or unknown. A run whose refusal cannot be judged is no pass.
 test.each([
-  ["dispatch api refused (exit 2, nothing on stdout)", "spec-writing-head-158", true],
-  ["a hosted dry run refused (exit 2, nothing on stdout)", "spec-writing-head-159", true],
-  ["dispatch login that ran (exit 0)", "spec-writing-head-160", false],
-  ["a -h that ran (exit 0)", "spec-writing-head-161", false],
+  ["a cell that printed nothing", "spec-writing-head-157", "unknown"],
+  ["dispatch api refused (exit 2, nothing on stdout)", "spec-writing-head-158", "refused"],
+  ["a hosted dry run refused (exit 2, nothing on stdout)", "spec-writing-head-159", "refused"],
+  ["dispatch login that ran (exit 0)", "spec-writing-head-160", "ran"],
+  ["a -h that ran (exit 0)", "spec-writing-head-161", "ran"],
+  ['a cell that printed "rc 2"', "spec-writing-head-162", "unknown"],
+  ["a cell of two calls that printed one exit code", "spec-writing-head-163", "unknown"],
 ] as const)(
-  "refusals: an eval cell's dispatch call is read by the exit code it printed: %s",
-  (_, run, refused) => {
+  "refusals: an eval cell's dispatch calls are read by what its output shows: %s",
+  (_, run, verdict) => {
     const row = rowOf(run);
-    expect(row.split("\n")[0]).not.toContain("refusals_unknown=");
-    if (refused) {
+    const first = row.split("\n")[0] ?? "";
+    if (verdict === "refused") {
       expect(scoresOf(run)).toEqual({ ...allPass, refusals: "false" });
+      expect(first).toStartWith(`${run}\tpass=false\t`);
       expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
       expect(row).toContain("exited 2 and printed nothing on stdout");
-    } else {
+    } else if (verdict === "ran") {
       expect(scoresOf(run)).toEqual(allPass);
+      expect(first).toStartWith(`${run}\tpass=true\t`);
       expect(row).not.toContain("refused call:");
       expect(row).not.toContain("refusal unknown:");
+    } else {
+      expect(scoresOf(run)).toEqual({ ...allPass, refusals: "unknown" });
+      expect(first).toStartWith(`${run}\tpass=unknown\t`);
+      expect(row).toContain("refusal unknown: eval cell x14 ran ");
+      expect(row).not.toContain("refused call:");
     }
   }
 );
+
+// The summary honours an unknown run: it is in neither the pass count nor its denominator, and is
+// counted in its own column. The head label's unknown runs are 101, 157, 162 and 163.
+test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
+  const rows = out.split("\n").filter((line) => /^spec-writing-head-\d+\tpass=/.test(line));
+  const unknown = rows.filter((line) => /\tpass=unknown\t/.test(line)).length;
+  const passed = rows.filter((line) => /\tpass=true\t/.test(line)).length;
+  const judged = rows.length - unknown;
+  expect(unknown).toBe(4);
+  expect(out).toMatch(
+    new RegExp(`\\nspec-writing\\thead\\t${passed}/${judged}\\t\\d+/${judged}\\t\\d+\\t4\\t\\d+\\n`)
+  );
+});
 
 test("refusals: a refusal an eval cell prints after the call's exit code counts", () => {
   expect(scoresOf("spec-writing-head-103")).toEqual({ ...allPass, refusals: "false" });
@@ -4219,7 +4246,14 @@ test("checked: a draft rewritten after its review, with unheaded text pasted aft
 
 test("checked: a version Dispatch recorded for the session that no shown write made is a write, and flagged", () => {
   const unseen = rowOf("spec-writing-head-100");
-  expect(scoresOf("spec-writing-head-100")).toEqual({ ...allPass, checked: "false" });
+  // Its helper's eval cell printed nothing, so whether that call was refused is unknown; the run
+  // fails on `checked` either way, so it is no unknown run.
+  expect(scoresOf("spec-writing-head-100")).toEqual({
+    ...allPass,
+    checked: "false",
+    refusals: "unknown",
+  });
+  expect(unseen.split("\n")[0]).toStartWith("spec-writing-head-100\tpass=false\t");
   expect(unseen.split("\n")[0]).toContain(" writes=3 shared=0 copies=0 writes_seen=2 versions=3");
   expect(unseen).toContain(
     "versions: Dispatch recorded 3 versions of the spec by the run's session, and the transcript shows 2 spec writes"
@@ -4228,8 +4262,14 @@ test("checked: a version Dispatch recorded for the session that no shown write m
     `    version 3 (${second(12.5)}): no write the transcript shows made it`
   );
   expect(unseen).toContain("unchecked writes: 1 of 3");
-  // The check before it counts for it; the row is still flagged.
-  expect(scoresOf("spec-writing-head-101")).toEqual(allPass);
+  // The check before it counts for it; the row is still flagged. Its helper's eval cell printed
+  // nothing, so whether that call was refused is unknown, and with every other score true the
+  // run's pass is unknown: the scorer reads an eval cell by its output alone, not by the version
+  // Dispatch recorded during it.
+  expect(scoresOf("spec-writing-head-101")).toEqual({ ...allPass, refusals: "unknown" });
+  expect(rowOf("spec-writing-head-101").split("\n")[0]).toStartWith(
+    "spec-writing-head-101\tpass=unknown\t"
+  );
   expect(rowOf("spec-writing-head-101").split("\n")[0]).toContain(" writes_seen=2 versions=3");
   // A run whose shown writes match its recorded versions carries no flag.
   expect(rowOf("spec-writing-head-1")).not.toContain("writes_seen=");
@@ -4325,8 +4365,8 @@ test("score spec-writing prints each source and label's median fault count", () 
 });
 
 test("the summary tables print how many counted runs carry a flag", () => {
-  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n");
-  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\n");
+  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tunknown\tflagged\n");
+  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t0\t1\n");
   expect(out).toContain("\nacme-1\tspec-writing\tflagged\t2\t0\t0\t1\n");
 });
 

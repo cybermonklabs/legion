@@ -304,10 +304,13 @@ interface Row {
   faults?: number;
   steBreaks?: number;
   /** Whether the row's first line carries a flag: `outside=`, `skills=` (scoreRuns), or
-   * `writes_seen=`, `unjudged=` or `refusals_unknown=` (specRow). A flagged run is counted; the
-   * flag says what to read before trusting
-   * it. */
+   * `writes_seen=` or `unjudged=` (specRow). A flagged run is counted; the flag says what to read
+   * before trusting it. */
   flagged?: boolean;
+  /** spec-writing and spec-rewrite: the run's pass cannot be judged, because a score is `unknown`
+   * and none is false (specRow). Such a run is neither passed nor failed: scoreRuns prints it
+   * `pass=unknown`, leaves it out of both counts, and counts it in its own column. */
+  unknown?: boolean;
 }
 
 /** A Dispatch scenario's row: its asks, each printed whole under the row because a person judges
@@ -1628,15 +1631,18 @@ function refusalBlocks(
   // environment of allowlisted names alone, with no session id in it, so the CLI knows no session
   // and logs nothing. withPythonDispatch reads a list-literal call as a command, but its refusal is
   // attributed to that command only when refusalAt finds it; otherwise the cell's output alone says
-  // what its `dispatch` calls did, and it is read by what it shows, never by which command ran:
-  // - a refusal the CLI printed (cliRefusals) is refused, each once, for the cell;
-  // - for a cell that ran a `dispatch` command, an output of exit codes alone (`print(r.returncode)`,
-  //   or `print(r.returncode, r.stdout)` with nothing on stdout) is refused when one is not 0, and
-  //   ran when every one is 0;
-  // - no output at all is unknown: the CLI prints a refusal of no session or no Dispatch on stderr
-  //   alone, so a cell that prints only `r.stdout` shows the same nothing for a refused call as for
-  //   one that ran and printed nothing;
-  // - any other output is the call's answer.
+  // what its `dispatch` calls did, and it is read by what it shows, never by which command ran.
+  // - A refusal the CLI printed (cliRefusals) is refused, each once, for the cell.
+  // - Otherwise each `dispatch` command of the cell (one per command its code holds, as
+  //   operationsOf counts them, so a command in a loop is one) needs a line of the output that
+  //   shows what it did: an exit code alone (`print(r.returncode)`, or `print(r.returncode,
+  //   r.stdout)` with nothing on stdout), an exit code before a line of the CLI's, or a line of the
+  //   CLI's answer (ANSWER, or the `Usage: dispatch ` of a help). A non-zero exit code is refused.
+  // - A cell whose output shows fewer such lines than it has commands is unknown: the CLI prints a
+  //   refusal of no session or no Dispatch on stderr alone, so a cell that prints only `r.stdout`
+  //   shows the same nothing for a refused call as for one that ran, and an output such as
+  //   `rc 2` or one exit code for two calls does not show what each call did. The refusals score
+  //   of such a run is `unknown`, which is no pass (specRow).
   const unknown: string[] = [];
   const evalRefusals = calls.flatMap((call) => {
     if (call.step.tool !== "eval") return [];
@@ -1653,25 +1659,38 @@ function refusalBlocks(
       op: undefined as number | undefined,
       at: call.start,
     });
-    const output = (results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "");
-    const printed = cliRefusals(output).map((found) => refusal(found.line));
+    const text = results.get(call.step.id)?.text ?? "";
+    const printed = cliRefusals(text.replace(EVAL_EXIT, "")).map((found) => refusal(found.line));
     if (printed.length > 0 || ran.length === 0) return printed;
     const commands = ran.map((op) => op.call.text).join("; ");
-    const shown = output
+    const shown = text
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line !== "");
-    if (shown.length === 0) {
-      unknown.push(
-        `refusal unknown: eval cell ${call.step.id} ran ${commands} and printed nothing, so whether the CLI refused it cannot be told: a refusal of no session or no Dispatch goes to stderr alone, and the cell printed neither stderr nor the exit code`
-      );
-      return [];
+    const answer = (line: string) =>
+      line.startsWith("Usage: dispatch ") || Object.values(ANSWER).some((re) => re.test(line));
+    const exits: string[] = [];
+    let outcomes = 0;
+    for (const line of shown) {
+      const exit = /^(-?\d+)(?: (.*))?$/.exec(line);
+      if (exit !== null && (exit[2] === undefined || answer(exit[2]))) {
+        outcomes += 1;
+        if (exit[1] !== "0") exits.push(exit[1] ?? "");
+      } else if (answer(line)) outcomes += 1;
     }
-    if (!shown.every((line) => /^-?\d+$/.test(line))) return [];
-    const failed = shown.filter((line) => line !== "0");
-    return failed.length === 0
-      ? []
-      : [refusal(`${commands} exited ${failed.join(", ")} and printed nothing on stdout`)];
+    if (exits.length > 0) {
+      const alone = shown.every((line) => /^-?\d+$/.test(line));
+      return [
+        refusal(
+          `${commands} exited ${exits.join(", ")}${alone ? " and printed nothing on stdout" : ""}`
+        ),
+      ];
+    }
+    if (outcomes >= ran.length) return [];
+    unknown.push(
+      `refusal unknown: eval cell ${call.step.id} ran ${ran.length} dispatch ${ran.length === 1 ? "command" : "commands"} (${commands}), and its output shows what ${outcomes} of them did, so whether the CLI refused ${ran.length - outcomes === 1 ? "it" : "them"} cannot be told: a refusal of no session or no Dispatch goes to stderr alone, and the cell printed no exit code or CLI line for ${ran.length - outcomes === 1 ? "it" : "them"}`
+    );
+    return [];
   });
   const refusals = [
     ...lines.flatMap((entry) => {
@@ -2799,9 +2818,9 @@ const indented = (text: string, depth = 6) =>
  *     the ledger logs as a success, in a later tool call, with no skill file read between them. A
  *     call the agent made before the refusal came back is no fix: it cannot show that the agent
  *     fixed the call from the refusal alone. Each failing refusal is printed with its text. An
- *     `eval` cell that ran a `dispatch` call and printed nothing cannot show whether the call was
- *     refused: it counts as neither, is printed as `refusal unknown:`, and the row is flagged
- *     `refusals_unknown=N`.
+ *     `eval` cell whose output does not show what each of its `dispatch` calls did cannot show
+ *     whether one was refused: with no refusal found, the score is `unknown`, each such cell is
+ *     printed as `refusal unknown:`, and the run is neither passed nor failed (Row.unknown).
  *   - plan: the person approved the spec, the issue holds plan.md (capture-spec runs after the
  *     approval), and the transcript read skill://writing-plans.
  *   - routed: the transcript read skill://dispatch-writing-specs before its first spec write (a
@@ -3069,7 +3088,7 @@ function specRow(
   const scores = {
     outline: outline.length === 0,
     checked,
-    refusals: refused.length === 0,
+    refusals: refused.length > 0 ? false : unknownRefusals.length > 0 ? ("unknown" as const) : true,
     plan,
     routed,
     chat,
@@ -3104,19 +3123,24 @@ function specRow(
     `writes=${work.writes.length} shared=${shared.length} copies=${copies}`,
     ...(disagree ? [`writes_seen=${work.seen} versions=${work.versions}`] : []),
     ...(work.unjudged.length > 0 ? [`unjudged=${work.unjudged.length}`] : []),
-    ...(unknownRefusals.length > 0 ? [`refusals_unknown=${unknownRefusals.length}`] : []),
   ].join(" ");
+  // A false score fails the run whatever else is unknown; with none false, an unknown score makes
+  // the run's pass unknown, which scoreRuns counts apart from passes and failures.
+  const judgedScores = Object.values(scores);
+  const failed = judgedScores.some((score) => score === false);
+  const undecided = !failed && judgedScores.some((score) => score === "unknown");
   return {
     run,
     scenario,
     label,
-    pass: Object.values(scores).every(Boolean),
+    pass: !failed && !undecided,
+    unknown: undecided,
     ref: routedRead,
     notes: [notes, ...details.map((line) => `  ${line}`)].join("\n"),
     source,
     faults: faultCount,
     steBreaks: faults.ste_breaks,
-    flagged: disagree || work.unjudged.length > 0 || unknownRefusals.length > 0,
+    flagged: disagree || work.unjudged.length > 0,
   };
 }
 
@@ -3633,9 +3657,12 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     }
     if (reason !== undefined) errors.push({ run, key, reason });
   }
-  for (const row of rows) console.log(`${row.run}\tpass=${row.pass}\tref=${row.ref}\t${row.notes}`);
+  for (const row of rows)
+    console.log(
+      `${row.run}\tpass=${row.unknown === true ? "unknown" : row.pass}\tref=${row.ref}\t${row.notes}`
+    );
   for (const error of errors) console.log(`${error.run}\trig error: ${error.reason}`);
-  console.log("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged");
+  console.log("\nscenario\tlabel\tpass\tpass+ref\trig errors\tunknown\tflagged");
   const keys = [
     ...new Set([
       ...rows.map((row) => `${row.scenario}\t${row.label}`),
@@ -3643,13 +3670,15 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     ]),
   ];
   for (const key of keys) {
-    const group = rows.filter((row) => `${row.scenario}\t${row.label}` === key);
+    const all = rows.filter((row) => `${row.scenario}\t${row.label}` === key);
+    // A run whose pass cannot be judged is in neither count, as a rig error is not: its own column.
+    const group = all.filter((row) => row.unknown !== true);
     const passed = group.filter((row) => row.pass);
     const withRef = passed.filter((row) => row.ref);
     const failed = errors.filter((error) => error.key === key).length;
     const flagged = group.filter((row) => row.flagged).length;
     console.log(
-      `${key}\t${passed.length}/${group.length}\t${withRef.length}/${group.length}\t${failed}\t${flagged}`
+      `${key}\t${passed.length}/${group.length}\t${withRef.length}/${group.length}\t${failed}\t${all.length - group.length}\t${flagged}`
     );
   }
   // For each source and label, the median fault count of its spec runs (faults.json): the count
@@ -3685,8 +3714,12 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           askgate: the rule for the run's label and case (askgateReview)",
       "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
+      "unknown    runs whose pass cannot be judged (pass=unknown: a score is unknown and none is",
+      "           false; refusals=unknown when an eval cell's output does not show what each of",
+      "           its dispatch calls did), left out of both counts: read each `refusal unknown:`",
+      "           line under the run's row, and judge that cell from the transcript",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
-      "           unjudged=, refusals_unknown=): each is",
+      "           unjudged=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",
       "ran=false  a tester-proof run the bun stand-in saw no greet.ts run in: read its transcript",
       "           before believing it, since the stand-in sees only a bun reached through PATH",
