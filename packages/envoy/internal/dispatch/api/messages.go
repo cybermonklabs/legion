@@ -459,19 +459,20 @@ func (s *server) createStoredMessage(
 				ReplyBody:    parent.ReplyBody,
 				ThreadTarget: messageTarget(rootTarget),
 			}
+			// The session the reply inherited is judged here, the one place it is known, as the
+			// server reads its sight (refuseSessionOutsideProjectIn), before anything of the
+			// message is written. judged.project is "" where judgeMessageTarget judges nothing: a
+			// message of no issue, or of one the writer does not see.
+			if judged.project != "" && rootTarget != nil {
+				if route, parseErr := model.ParseRoute(*rootTarget); parseErr == nil && route.Kind == "session" {
+					if err := s.refuseSessionOutsideProjectIn(ctx, tx, route.ID, judged.project, "be sent this message"); err != nil {
+						return model.Message{}, nil, err
+					}
+				}
+			}
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
-				return model.Message{}, nil, err
-			}
-		}
-	}
-	// The session a person's reply inherited from its thread's root above is judged here, the one
-	// place it is known, as the server reads its sight (refuseSessionOutsideProjectIn), before
-	// anything of the message is written.
-	if judged.inherits && input.Target != nil {
-		if route, parseErr := model.ParseRoute(*input.Target); parseErr == nil && route.Kind == "session" {
-			if err := s.refuseSessionOutsideProjectIn(ctx, tx, route.ID, judged.project, "be sent this message"); err != nil {
 				return model.Message{}, nil, err
 			}
 		}

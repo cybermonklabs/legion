@@ -1393,25 +1393,17 @@ func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// resolveViewer is what actor, a caller optionalActor resolved, sees now (access.Resolve, on the
-// system store, never at a cut: the resolution reads the present tables), carrying the caller
-// itself (model.Viewer.Credential, its kind, id, owner and workload), which the request pool sends
-// as dispatch.viewer_credential, so the going rule of row security reads a question about every
-// project back to the credential that asked it alone, as goingRunIsTheCallers does (plan D2, D4);
-// no other writer of a viewer sets it. A caller with no credential, or a server with no system
-// store, sees no project (model.Viewer{}) and reads nothing. withViewer resolves a request's caller
-// with it, and a live socket its caller again for as long as it is open (refreshSight).
+// resolveViewer is what actor, a caller optionalActor resolved, sees now, carrying the caller
+// itself (access.ResolveCaller, on the system store, never at a cut). A caller with no credential,
+// or a server with no system store, sees no project (model.Viewer{}) and reads nothing. withViewer
+// resolves a request's caller with it, and a live socket its caller again for as long as it is
+// open (refreshSight).
 func (s *server) resolveViewer(ctx context.Context, actor model.Actor) (model.Viewer, error) {
 	system := s.deps.System
 	if system == nil || system.Pool == nil || actor.Credential == nil {
 		return model.Viewer{}, nil
 	}
-	viewer, err := access.Resolve(asof.WithoutCut(ctx), system.Pool, actor)
-	if err != nil {
-		return model.Viewer{}, err
-	}
-	viewer.Credential = model.CallerCredentialOf(actor)
-	return viewer, nil
+	return access.ResolveCaller(ctx, system.Pool, actor)
 }
 
 // GitHubCaller is the caller kind of every call to GitHub an API request makes
@@ -2840,7 +2832,7 @@ func needsSessionNodeOwner(ctx context.Context, stated graphstore.Uncaused) bool
 		}
 	}
 	viewer, ok := store.ViewerFrom(ctx)
-	return ok && !viewer.All && !(viewer.Open && !viewer.AnyPrivate)
+	return ok && !viewer.SeesEveryProject()
 }
 
 // publish hands each event to the broker and then stores the display trees of the stored texts

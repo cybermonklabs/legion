@@ -404,7 +404,8 @@ var (
 	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionOutsideProject refuses a write that gives a session work of a project, or sends it
 	// one of that project's items, when the session does not see that project: a person it acts
-	// for does not see it, or its token's list does not name it while it is private.
+	// for does not see it, its token's list does not name it while it is private, or it acts for
+	// no person and its listener lists no projects for it while the project is private.
 	SessionOutsideProject = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.

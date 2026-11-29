@@ -1391,7 +1391,7 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 // answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
 // it from the log (plan D5).
 func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
-	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.SeesEveryProject() {
 		return s.queueEvent(ledger, event)
 	}
 	var seen bool

@@ -81,10 +81,12 @@ func sessionSightDescription(subject, owner string) string {
 // what the write asked of the session, and the project twice more: what proves a session's sight
 // of a project, by access.SessionSeesProjectClause - every person the session is tied to sees it,
 // and, while it is private, the project list its token carries, where the listener has one,
-// names it.
+// names it; a session tied to no person whose listener lists no projects for it sees only the
+// public projects.
 const sessionOutsideProjectText = "session %s cannot see project %s, so it cannot %s: " +
 	"every person the session acts for must see %s, and where the session's token lists projects, " +
-	"its list must name %s while that project is private"
+	"its list must name %s while that project is private; a session that acts for no person and " +
+	"whose listener lists no projects for it sees only the public projects"
 
 // sessionSightListExpiredText is the message of sightRefusal's 503 ENVOY_UNAVAILABLE, with the
 // session and the project: the listener did not answer, so nothing was written.
@@ -193,7 +195,8 @@ func (s *server) refreshSightRecord(ctx context.Context) {
 // transaction in which it judges a session's sight (refuseSessionOutsideProjectIn): no refresh runs
 // inside a transaction, and the session the write judges is known only in it, as a reply's
 // inherited target is. It refreshes only where a verdict of the rule can depend on a listener list
-// anywhere (access.SightMayDependOnAListSQL), so a deployment with no private project, and a server
+// anywhere, which is where any project is private (access.AnyProjectPrivate): a list decides only
+// which private projects a session is shown. So a deployment with no private project, and a server
 // with no listener, ask the listener nothing. A read of that which fails refreshes nothing, and the
 // judgement in the transaction answers for the database.
 func (s *server) refreshBeforeSightInTransaction(ctx context.Context) {
@@ -204,8 +207,7 @@ func (s *server) refreshBeforeSightInTransaction(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	var depends bool
-	if err := pool.QueryRow(ctx, access.SightMayDependOnAListSQL).Scan(&depends); err == nil && depends {
+	if private, err := access.AnyProjectPrivate(ctx, pool); err == nil && private {
 		s.refreshSightRecord(ctx)
 	}
 }
@@ -309,12 +311,11 @@ func resolvedRoleHolders(mentions []ResolvedMention) []string {
 
 // messageTargetJudgement is what createStoredMessage's check of its target before the
 // transaction (judgeMessageTarget) leaves for the rest of the write: the issue's project as the
-// writer reads it, which the transaction judges an inherited session target by, whether the
-// target is inherited there, and the resolution of a role target, which the message's first send
-// takes as its own (deliverMessageWith).
+// writer reads it, which the transaction judges an inherited session target by, "" where nothing
+// is judged, and the resolution of a role target, which the message's first send takes as its own
+// (deliverMessageWith).
 type messageTargetJudgement struct {
 	project  string
-	inherits bool
 	resolved *ResolvedMention
 }
 
@@ -339,7 +340,7 @@ func (s *server) judgeMessageTarget(
 	if err != nil || project == "" {
 		return messageTargetJudgement{}, err
 	}
-	judged := messageTargetJudgement{project: project, inherits: inherits}
+	judged := messageTargetJudgement{project: project}
 	if inherits {
 		s.refreshBeforeSightInTransaction(ctx)
 		return judged, nil

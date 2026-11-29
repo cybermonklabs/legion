@@ -457,8 +457,10 @@ func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []s
 	return channel, other, nil
 }
 
-// AnyProjectPrivate answers whether any project is private, read live through q: the GitHub
-// client's question before it follows a redirect (githubapp.WithPrivateProjects).
+// AnyProjectPrivate answers whether any project is private, read live through q: whether a verdict
+// of SessionSeesProjectClause can depend on a listener list anywhere, since a list decides only
+// which private projects a session is shown, which the API asks before a write whose session it
+// judges in its transaction (api's refreshBeforeSightInTransaction).
 func AnyProjectPrivate(ctx context.Context, q Querier) (bool, error) {
 	var private bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')`).Scan(&private); err != nil {

@@ -249,10 +249,12 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 // attempt to answered states nothing new, the node being there from the settle on.
 //
 // It writes the node alone (QueueSessionRecorded), with its cause in hand: event is the receipt
-// that records the settle, which the settle appends earlier in the same batch and so passes as
-// LatestEvent, and the node and its two base attributes are stated under it in one statement. A
-// resend of one attempt, and a second attempt reaching the same session, finds the node there and
-// states nothing, so the settle moves nothing another write made.
+// that records the settle. The settle appends that receipt earlier in the same batch and so passes
+// LatestEvent; where the settle's viewer may not see every project, it appends the receipt first
+// and passes its id, and queues the node on a batch of its own run as the owner (api's
+// appendSettleReceipt). Either way the node and its two base attributes are stated under it in one
+// statement. A resend of one attempt, and a second attempt reaching the same session, finds the
+// node there and states nothing, so the settle moves nothing another write made.
 func QueueReached(b *store.WriteBatch, state, session string, who model.Actor, at time.Time, event int64) error {
 	if !model.DeliveryTaken(state) {
 		return nil

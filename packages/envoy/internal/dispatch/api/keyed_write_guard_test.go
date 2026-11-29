@@ -88,6 +88,13 @@ var keyedWriteGuardAllowed = map[string]string{
 	// and an admission deletes the rows of every process that is no member, so a count a crash
 	// left behind is cleared rather than replayed.
 	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
+	// The listener's answer, stored for every process (route_roster), which a write that judges a
+	// session's sight refreshes before its transaction opens (refreshSightRecord, which runs
+	// refreshListenerRecord on a context taken from the server's lifetime, never the request's).
+	// It is the server's own listener record, never the request's write: a stored answer replaces
+	// one only when it was sent later (storeRouteRosterQuery), so a repeat after a crash stores the
+	// newer answer or nothing, and no Idempotency-Key is involved.
+	"api.server.storeRouteRoster": "stores the server's own listener record on the server's lifetime context, newest sent_at winning, which no key marks",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

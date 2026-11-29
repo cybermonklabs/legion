@@ -229,7 +229,6 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"SessionSeesProjectClause":   SessionSeesProjectClause("s.id", "p"),
 		"SightListSQL":               SightListSQL("s.id", "p"),
 		"SightMayWithholdSQL":        SightMayWithholdSQL("p"),
-		"SightMayDependOnAListSQL":   SightMayDependOnAListSQL,
 		"SessionSightSQL":            SessionSightSQL,
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {

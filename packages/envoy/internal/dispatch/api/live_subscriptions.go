@@ -176,7 +176,6 @@ func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.s
 // (behind), and its page subscribes again under the sight the socket holds by then. A subscription
 // whose stream is no socket's reads under the viewer its context carries, and nothing moves it.
 type liveSight struct {
-	socket *liveSocket
 	stream *liveSubscriptionStream
 	moved  <-chan struct{}
 }
@@ -188,7 +187,7 @@ func sightOf(stream liveStreamer) liveSight {
 		return liveSight{}
 	}
 	_, moved := socketStream.socket.currentSight()
-	return liveSight{socket: socketStream.socket, stream: socketStream, moved: moved}
+	return liveSight{stream: socketStream, moved: moved}
 }
 
 // pageCaughtUp returns once the page has been written every frame the subscription queued
@@ -204,18 +203,23 @@ func (sight liveSight) pageCaughtUp(ctx context.Context) error {
 // viewing is ctx under the viewer the subscription reads as now: its socket's, or the one ctx
 // carries.
 func (sight liveSight) viewing(ctx context.Context) context.Context {
-	if sight.socket == nil {
+	if sight.stream == nil {
 		return ctx
 	}
-	viewer, _ := sight.socket.currentSight()
+	viewer, _ := sight.stream.socket.currentSight()
 	return store.WithViewer(ctx, viewer)
 }
 
-// seesEveryProject reports whether the viewer the subscription reads as now sees every project
-// (seesEveryProject), so nothing it is sent needs a read of what it may see.
+// seesEveryProject reports whether the viewer the subscription reads as now - its socket's, or the
+// one ctx carries - sees every project (model.Viewer.SeesEveryProject), so nothing it is sent
+// needs a read of what it may see.
 func (sight liveSight) seesEveryProject(ctx context.Context) bool {
-	viewer, ok := store.ViewerFrom(sight.viewing(ctx))
-	return ok && seesEveryProject(viewer)
+	if sight.stream == nil {
+		viewer, ok := store.ViewerFrom(ctx)
+		return ok && viewer.SeesEveryProject()
+	}
+	viewer, _ := sight.stream.socket.currentSight()
+	return viewer.SeesEveryProject()
 }
 
 // hasMoved reports whether the socket's sight has moved past the one the subscription started on.
@@ -233,10 +237,10 @@ func (sight liveSight) hasMoved() bool {
 // false once its sight has moved, or the read failed, which closed the socket. A subscription with
 // no socket goes on.
 func (s *server) refreshAt(ctx context.Context, sight liveSight, event *model.Event) bool {
-	if sight.socket == nil {
+	if sight.stream == nil {
 		return true
 	}
-	return s.refreshSight(ctx, sight.socket, event) == nil && !sight.hasMoved()
+	return s.refreshSight(ctx, sight.stream.socket, event) == nil && !sight.hasMoved()
 }
 
 // countedSince is since where the gap a resume stands behind is counted beside the log's shape, on
@@ -330,9 +334,6 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 	if s.refreshSight(socket.ctx, socket, nil) != nil {
 		return
-	}
-	if held != nil {
-		s.endLive(socket, sub, held)
 	}
 	// The socket's context carries the viewer the upgrade resolved (withViewer), and a
 	// subscription reads under the one the socket holds now (liveSight.viewing); a socket that

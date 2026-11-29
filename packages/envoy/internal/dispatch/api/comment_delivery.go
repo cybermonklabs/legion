@@ -553,26 +553,22 @@ func (s *server) completeCommentDelivery(
 			return commentDeliveryReceipt(comment, actor, answered)
 		},
 		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing. A row
-		// whose resolution named no session carries a null, which records nothing either. The node
-		// write runs as the owner (store.AsOwner) so a session the caller may not see while a
-		// project is private still records its bookkeeping node under the receipt.
-		// The rest of what the delivery states - its delivered_to tuple, the session's page
+		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached): an
+		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
+		// session is a node from this moment, a pending or failed one reached nobody and writes
+		// nothing. A row whose resolution named no session carries a null, which records nothing
+		// either. The rest of what the delivery states - its delivered_to tuple, the session's page
 		// and that page's part_of - is the publisher's, recorded under the receipt this
 		// settle appends (outbox.deliveredGraph), so it is stated whether the attempt
 		// settles before its comment's event is published or after.
-		func(ctx context.Context, tx pgx.Tx, settled model.CommentDelivery, receiptID int64) error {
-			if !model.DeliveryTaken(settled.State) || settled.SessionID == nil || strings.TrimSpace(*settled.SessionID) == "" {
-				return nil
+		func(settled model.CommentDelivery) reachedSession {
+			session := ""
+			if settled.SessionID != nil {
+				session = *settled.SessionID
 			}
-			session := *settled.SessionID
-			return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-					return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, receiptID)
-				})
-			})
+			return reachedSession{state: settled.State, session: session, queue: func(b *store.WriteBatch, cause int64) error {
+				return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, cause)
+			}}
 		},
 	)
 }

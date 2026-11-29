@@ -691,29 +691,31 @@ const repositoryVisibleQuery = `select dispatch_repo_visible($1)`
 
 // repositoryGate is the GitHub proxy's gate for the person login and repository, owner/name as
 // the proxy's path spells it (githubapi.Gate). It resolves the person's viewer on the system store
-// as the API's viewer middleware resolves a browser's (access.Resolve of model.BrowserActor, with
-// the caller's Credential), and Hidden is whether the repository rule, asked on the request store
-// under that viewer (store.WithViewer), refuses the repository: the rule passes one that an issue
-// of a project the person sees resolves to (its own repository, an ancestor's in the same project,
-// or the project's default), and, to a full member, one no issue of any project resolves to. The
-// rule is asked of the name in lower case, the case every issue's repository and every project's
-// default is stored in, since GitHub reads a name in any case: a hidden repository spelled in
-// another case is still that repository. Held is whether the deployment holds a private project or
-// the person is a limited member: the proxy then follows no redirect off the repository, and with
-// neither it follows GitHub's redirects as it always did. The gate asks GitHub nothing. A router
-// with no store, a test's, has no viewer to resolve, so it reads the person as seeing no
-// repository: every repository is hidden there.
+// as the API's viewer middleware resolves a browser's (access.ResolveCaller of model.BrowserActor),
+// and Hidden is whether the repository rule, asked on the request store under that viewer
+// (store.WithViewer), refuses the repository: the rule passes one that an issue of a project the
+// person sees resolves to (its own repository, an ancestor's in the same project, or the project's
+// default), and, to a full member, one no issue of any project resolves to. The rule is asked of
+// the name in lower case, the case every issue's repository and every project's default is stored
+// in, since GitHub reads a name in any case: a hidden repository spelled in another case is still
+// that repository. A viewer that sees every project (model.Viewer.SeesEveryProject), whom the
+// rule passes every repository, is not asked it. Held is whether the deployment holds a private
+// project or the person is a limited member: the proxy then follows no redirect off the
+// repository, and with neither it follows GitHub's redirects as it always did. The gate asks
+// GitHub nothing. A router with no store, a test's, has no viewer to resolve, so it reads the
+// person as seeing no repository: every repository is hidden there.
 func (r *router) repositoryGate(ctx context.Context, login, repository string) (githubapi.Gate, error) {
 	system, request := r.ctx.Store, r.ctx.apiDeps.Store
 	if system == nil || request == nil {
 		return githubapi.Gate{Hidden: true, Held: true}, nil
 	}
-	caller := model.BrowserActor(login)
-	viewer, err := access.Resolve(ctx, system.Pool, caller)
+	viewer, err := access.ResolveCaller(ctx, system.Pool, model.BrowserActor(login))
 	if err != nil {
 		return githubapi.Gate{}, fmt.Errorf("resolve the viewer of %s: %w", login, err)
 	}
-	viewer.Credential = model.CallerCredentialOf(caller)
+	if viewer.SeesEveryProject() {
+		return githubapi.Gate{}, nil
+	}
 	var visible bool
 	if err := request.Pool.QueryRow(store.WithViewer(ctx, viewer), repositoryVisibleQuery, strings.ToLower(repository)).Scan(&visible); err != nil {
 		return githubapi.Gate{}, fmt.Errorf("read whether %s sees %s: %w", login, repository, err)

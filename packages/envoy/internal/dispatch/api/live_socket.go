@@ -273,24 +273,16 @@ func (s *server) accessChanged() {
 	}
 }
 
-// seesEveryProject reports whether viewer sees every project: the server's own (All), or an open
-// viewer of a deployment that holds no private project, which every policy passes by its first
-// arms. Such a viewer's views are sent what every reader was sent before a project could be
-// private, with no read of what it may see (R3).
-func seesEveryProject(viewer model.Viewer) bool {
-	return viewer.All || (viewer.Open && !viewer.AnyPrivate)
-}
-
 // sightMoved reports whether next sees otherwise than held, past what event explains. Two viewers
-// that each see every project (seesEveryProject) see alike, however many projects were made between
-// them: each new project's events reach a feed from its project.created on, as they did before a
-// project could be private. Otherwise a viewer that is open where the other is not, of another
-// person, or of a deployment that holds a private project where the other's held none sees
-// otherwise, and so does one that sees another set of projects, but for a project.created of the
-// one project the new set adds: a full member comes to see a public project as it is made, and that
-// event tells the page the project is there.
+// that each see every project (model.Viewer.SeesEveryProject) see alike, however many projects
+// were made between them: each new project's events reach a feed from its project.created on, as
+// they did before a project could be private. Otherwise a viewer that is open where the other is
+// not, of another person, or of a deployment that holds a private project where the other's held
+// none sees otherwise, and so does one that sees another set of projects, but for a
+// project.created of the one project the new set adds: a full member comes to see a public
+// project as it is made, and that event tells the page the project is there.
 func sightMoved(held, next model.Viewer, event *model.Event) bool {
-	if seesEveryProject(held) && seesEveryProject(next) {
+	if held.SeesEveryProject() && next.SeesEveryProject() {
 		return false
 	}
 	if held.Open != next.Open || held.Person != next.Person || held.AnyPrivate != next.AnyPrivate {

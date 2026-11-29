@@ -342,15 +342,22 @@ func withholdUnseenHolders(ctx context.Context, deps Deps, events []*batchEvent)
 	for index, dest := range judged {
 		forward, event := dest.forward, owners[index]
 		sees, err := sightOf(sight, read, forward.holder, event.event.Project)
-		switch {
-		case err != nil:
-			forward.heldState = heldStateUnresolved
-			forward.err = fmt.Errorf("read whether the role's holder %s sees project %s: %w", forward.holder, event.event.Project, err)
-		case !sees:
-			forward.skip = heldUnseen
-			slog.Info("dispatch outbox: a destination is withheld: its session does not see the event's project",
-				"event", event.event.ID, "project", event.event.Project, "role", dest.role, "session", forward.holder)
-		}
+		forward.judgeHolderSight(sees, err, "project ", event.event.Project, slog.Int64("event", event.event.ID), event.event.Project, dest.role)
+	}
+}
+
+// judgeHolderSight records the verdict on forward's holder over project, the project of event
+// that a copy for role would carry: a sight that could not be read (err) leaves the forward pending
+// with nothing sent (heldStateUnresolved), its roleForward.err naming what the read was of (of and
+// name), and a holder that does not see project skips it (heldUnseen), logged at Info.
+func (forward *roleForward) judgeHolderSight(sees bool, err error, of, name string, event slog.Attr, project, role string) {
+	switch {
+	case err != nil:
+		forward.heldState = heldStateUnresolved
+		forward.err = fmt.Errorf("read whether the role's holder %s sees %s%s: %w", forward.holder, of, name, err)
+	case !sees:
+		forward.skip = heldUnseen
+		slog.Info(withheldLog, event, "project", project, "role", role, "session", forward.holder)
 	}
 }
 
@@ -382,15 +389,7 @@ func withholdFromUnseenHolder(ctx context.Context, deps Deps, role string, item 
 		sight, read := readSight(ctx, deps, []string{forward.holder}, []string{project})
 		sees, err = sightOf(sight, read, forward.holder, project)
 	}
-	switch {
-	case err != nil:
-		forward.heldState = heldStateUnresolved
-		forward.err = fmt.Errorf("read whether the role's holder %s sees the project of %s: %w", forward.holder, item.EventID, err)
-	case !sees:
-		forward.skip = heldUnseen
-		slog.Info("dispatch outbox: a destination is withheld: its session does not see the event's project",
-			"event", item.EventID, "project", project, "role", role, "session", forward.holder)
-	}
+	forward.judgeHolderSight(sees, err, "the project of ", item.EventID, slog.String("event", item.EventID), project, role)
 }
 
 // carriedProject is the project the event item carries names in its payload (model.Event.Project),

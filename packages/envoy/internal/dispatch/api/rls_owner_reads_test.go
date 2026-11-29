@@ -52,8 +52,7 @@ var ownerReadRules = []ownerReadRule{
 	{"the graph node of a session the caller's own write names (a follower, a message's or a mention's recipient), which the caller may not see while a project is private: bookkeeping of the caller's write, answered and published nowhere", []string{
 		"internal/dispatch/asks Follow",
 		"internal/dispatch/api server.appendCausingEvent",
-		"internal/dispatch/api server.completeMessageDelivery",
-		"internal/dispatch/api server.completeCommentDelivery",
+		"internal/dispatch/api server.appendSettleReceipt",
 	}},
 }
 

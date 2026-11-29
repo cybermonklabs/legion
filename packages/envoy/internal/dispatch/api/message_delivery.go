@@ -780,20 +780,14 @@ func (s *server) completeMessageDelivery(
 			return messageDeliveryReceipt(message, actor, answered, pending.resolved.title)
 		},
 		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing. The node
-		// write runs as the owner (store.AsOwner) so a session the caller may not see while a
-		// project is private still records its bookkeeping node under the receipt.
-		func(ctx context.Context, tx pgx.Tx, settled model.MessageDelivery, receiptID int64) error {
-			if !model.DeliveryTaken(settled.State) {
-				return nil
-			}
-			return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-					return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, receiptID)
-				})
-			})
+		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached): an
+		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
+		// session is a node from this moment, a pending or failed one reached nobody and writes
+		// nothing.
+		func(settled model.MessageDelivery) reachedSession {
+			return reachedSession{state: settled.State, session: settled.SessionID, queue: func(b *store.WriteBatch, cause int64) error {
+				return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, cause)
+			}}
 		},
 	)
 }

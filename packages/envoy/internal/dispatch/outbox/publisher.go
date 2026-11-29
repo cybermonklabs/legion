@@ -1322,10 +1322,15 @@ func (d *destinations) withheld(sessionID, label string) bool {
 		d.failed = append(d.failed, err)
 		return true
 	}
-	slog.Info("dispatch outbox: a destination is withheld: its session does not see the event's project",
+	slog.Info(withheldLog,
 		"event", d.eventID, "project", d.project, "session", sessionID, "route", label)
 	return true
 }
+
+// withheldLog is the Info line of a destination withheld from a session that does not see the
+// event's project: a session's own copy (destinations.withheld), a role's holder
+// (roleForward.judgeHolderSight) and a fallback copy's session (fallbackSight).
+const withheldLog = "dispatch outbox: a destination is withheld: its session does not see the event's project"
 
 // err joins cause, the lookup or the route failure that ended the list, with the settles and the
 // holds of held-back copies that failed and the sights the batch could not judge

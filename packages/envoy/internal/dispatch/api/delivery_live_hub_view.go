@@ -42,7 +42,7 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError)
 }
 
 // sighted is spec as its subscriber's viewer sees it: a viewer that does not see every project
-// (seesEveryProject) reads the view under itself, and the view's key holds its sight
+// (model.Viewer.SeesEveryProject) reads the view under itself, and the view's key holds its sight
 // (deliverySightKey), so a view is shared only by subscribers who see alike and each is sent only
 // what its viewer's sight passes. A viewer that sees every project, and a nil one, leave spec as
 // every such reader shares it, read as the server's own work: every policy passes every row to such
@@ -63,7 +63,7 @@ func (spec deliveryLiveSpec) sighted(viewer *model.Viewer) deliveryLiveSpec {
 // person of one that is not, its session, whether any project is private, and every project it
 // sees. It is empty for a viewer that sees every project, which every such viewer shares.
 func deliverySightKey(viewer model.Viewer) string {
-	if seesEveryProject(viewer) {
+	if viewer.SeesEveryProject() {
 		return ""
 	}
 	person := ""

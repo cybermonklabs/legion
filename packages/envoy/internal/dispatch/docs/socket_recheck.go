@@ -85,7 +85,7 @@ func (s *Service) StillReads(ctx context.Context, person, room string) error {
 	if err != nil {
 		return err
 	}
-	if viewer.All || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer.SeesEveryProject() {
 		return nil
 	}
 	if _, err := s.issueOpen(store.WithViewer(ctx, viewer), s.request.Pool, room); err != nil {

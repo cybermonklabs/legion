@@ -1775,7 +1775,7 @@ func decideFallbackCopy(
 			return 0, fallbackSend{}, err
 		}
 		if !sees {
-			slog.Info("dispatch outbox: a destination is withheld: its session does not see the event's project",
+			slog.Info(withheldLog,
 				"event", held.eventID, "project", event.event.Project, "session", session, "comment_id", held.commentID)
 			return fallbackSettles, fallbackSend{}, nil
 		}

@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -316,7 +317,6 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // sent none, by the people its writes tied it to, and a session tied to nobody passes no viewer but
 // its own.
 func sessionContentFunctionBody() string {
-	held := `(select listener.projects from public.route_roster_session_projects listener join public.route_roster roster on roster.id = listener.id where listener.id = true and roster.expires_at > now())`
 	open := ViewerFlag("$2", "open")
 	// ownOnly is a restricted viewer's arm: the viewer's own person is tied to the session, and
 	// nobody else is.
@@ -363,7 +363,7 @@ func sessionContentFunctionBody() string {
 						offset 0))
 				or (not %[1]s and %[4]s and %[5]s)
 			end, false)`,
-		open, held, store.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
+		open, listedProjectsSQL, store.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
 // roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
@@ -520,6 +520,22 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 		viewer.Lists = listed
 	}
 	viewer.Open = !viewer.Restricted
+	return viewer, nil
+}
+
+// ResolveCaller is what actor, a request's own caller, sees now: Resolve, never at a cut
+// (asof.WithoutCut: the resolution reads the present tables), with the viewer carrying the caller
+// itself (model.Viewer.Credential, its kind, id, owner and workload), which the request pool sends
+// as dispatch.viewer_credential, so the going rule of row security reads a question about every
+// project back to the credential that asked it alone (plan D2, D4). The API's viewer middleware
+// (its resolveViewer) and the GitHub proxy's gate (routes' repositoryGate) resolve their callers
+// here, and no other writer of a viewer sets its Credential.
+func ResolveCaller(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
+	viewer, err := Resolve(asof.WithoutCut(ctx), q, actor)
+	if err != nil {
+		return model.Viewer{}, err
+	}
+	viewer.Credential = model.CallerCredentialOf(actor)
 	return viewer, nil
 }
 

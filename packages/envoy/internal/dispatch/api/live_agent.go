@@ -169,10 +169,14 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	}
 	// stillReads asks the rule again under the viewer the socket holds now, and reports whether the
 	// view goes on: a sight that moved, a session the caller may no longer read and a failed read
-	// each end it.
+	// each end it. A viewer that sees every project reads the session (agentSessionHidden), so its
+	// view goes on with no context built for the ask.
 	stillReads := func() bool {
 		if sight.hasMoved() {
 			return endView()
+		}
+		if sight.seesEveryProject(ctx) {
+			return true
 		}
 		hidden, err := s.agentSessionHidden(sight.viewing(ctx), sessionID)
 		if err != nil {
@@ -281,15 +285,16 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 // viewer, since the view relays the session's transcript, which holds whatever the session read: no
 // viewer reads a session that acted in or reached a project it does not see, and one that names no
 // list is bounded by the sight of the people tied to it (session_owners). A viewer that sees every
-// project (seesEveryProject), or the session's own, reads it whatever the database holds, so nothing
-// is asked (R3); any other is asked on the request store under its viewer. A context that carries
-// no viewer is refused (store.ErrNoViewer) rather than read as the server's own work.
+// project (model.Viewer.SeesEveryProject), or the session's own, reads it whatever the database
+// holds, so nothing is asked (R3); any other is asked on the request store under its viewer. A
+// context that carries no viewer is refused (store.ErrNoViewer) rather than read as the server's
+// own work.
 func (s *server) agentSessionHidden(ctx context.Context, session string) (bool, error) {
 	if err := store.RequireViewer(ctx); err != nil {
 		return false, err
 	}
 	viewer, _ := store.ViewerFrom(ctx)
-	if seesEveryProject(viewer) || (viewer.Session != "" && viewer.Session == session) {
+	if viewer.SeesEveryProject() || (viewer.Session != "" && viewer.Session == session) {
 		return false, nil
 	}
 	var visible bool

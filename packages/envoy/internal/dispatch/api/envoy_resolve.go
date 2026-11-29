@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
@@ -478,14 +480,12 @@ func receiptError(failure *string) string {
 // receipt from the row, stating what the reply recorded rather than what this send reported -
 // so every attempt carries exactly one receipt and that receipt agrees with its row.
 //
-// stated writes what the attempt states in the node and tuple store right after the receipt
-// appends, caused by that receipt's id: the node of the session a sent attempt reached
-// (graphstore.QueueReached). Running it after the receipt lets the callback write the session's
-// node as the owner (store.AsOwner) while the attempt update and the receipt itself still run
-// under the caller's viewer, so a delivery to a session the caller cannot see while a project is
-// private does not fail graph_nodes' policy. It runs only where settle itself wrote the row; an
-// owed receipt the answered branch appends states nothing, the reply that answered the attempt
-// having written its own facts. A settle that states nothing passes nil.
+// reached is what the attempt states in the node and tuple store (reachedSession, appended with
+// the receipt by appendSettleReceipt): the node of the session a sent attempt reached
+// (graphstore.QueueReached), as a comment's node is caused by the event that stored it. It is
+// read only where settle itself wrote the row; an owed receipt the answered branch appends states
+// nothing, the reply that answered the attempt having written its own facts. A settle that states
+// nothing passes nil.
 func settleDeliveryAttempt[T any](
 	ctx context.Context,
 	s *server,
@@ -493,7 +493,7 @@ func settleDeliveryAttempt[T any](
 	settle func(context.Context, pgx.Tx) (T, error),
 	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
 	answeredReceipt func(T) model.Event,
-	stated func(ctx context.Context, tx pgx.Tx, attempt T, receiptID int64) error,
+	reached func(attempt T) reachedSession,
 ) (T, error) {
 	var zero T
 	tx, err := s.begin(ctx)
@@ -524,18 +524,69 @@ func settleDeliveryAttempt[T any](
 	case err != nil:
 		return zero, err
 	}
-	event, err := s.deps.Events.Append(ctx, tx, receipt)
+	var stated *reachedSession
+	if reached != nil && wrote {
+		session := reached(attempt)
+		stated = &session
+	}
+	event, err := s.appendSettleReceipt(ctx, tx, receipt, stated)
 	if err != nil {
 		return zero, err
-	}
-	if stated != nil && wrote {
-		if err := stated(ctx, tx, attempt, event.ID); err != nil {
-			return zero, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return zero, err
 	}
 	s.publish(ctx, event)
 	return attempt, nil
+}
+
+// reachedSession is the session a settled delivery attempt reached, as its settle records it under
+// its receipt: state is the attempt's, session the one its resolution named (blank where it named
+// none), and queue queues that session's node on a batch under cause (graphstore.QueueReached).
+type reachedSession struct {
+	state, session string
+	queue          func(b *store.WriteBatch, cause int64) error
+}
+
+// appendSettleReceipt appends a delivery settle's receipt and, under it, the node of the session
+// reached names: an attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery
+// and its session is a node from this moment; a pending or failed one, and one whose resolution
+// named no session, reached nobody and writes nothing, and nor does a nil reached. Where the
+// request's viewer may not see every project (model.Viewer.SeesEveryProject), graph_nodes' policy
+// may hide or refuse that session, so the receipt appends under the caller's viewer and the node is
+// written as the owner (store.AsOwner), caused by the receipt's id: the bookkeeping of the caller's
+// own send. Otherwise - no viewer, or one that sees every project - the receipt and the node are
+// one statement batch, the node caused by the receipt as the id sequence left it
+// (graphstore.LatestEvent), so the store costs the settle no statement of its own.
+func (s *server) appendSettleReceipt(ctx context.Context, tx pgx.Tx, receipt model.Event, reached *reachedSession) (model.Event, error) {
+	if reached != nil && (!model.DeliveryTaken(reached.state) || strings.TrimSpace(reached.session) == "") {
+		reached = nil
+	}
+	if viewer, ok := store.ViewerFrom(ctx); reached != nil && ok && !viewer.SeesEveryProject() {
+		appended, err := s.deps.Events.Append(ctx, tx, receipt)
+		if err != nil {
+			return model.Event{}, err
+		}
+		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				return reached.queue(b, appended.ID)
+			})
+		}); err != nil {
+			return model.Event{}, err
+		}
+		return appended, nil
+	}
+	var appended model.Event
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if err := s.deps.Events.QueueAppend(b, receipt, func(written model.Event) { appended = written }); err != nil {
+			return err
+		}
+		if reached == nil {
+			return nil
+		}
+		return reached.queue(b, graphstore.LatestEvent)
+	}); err != nil {
+		return model.Event{}, err
+	}
+	return appended, nil
 }

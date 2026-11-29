@@ -41,17 +41,17 @@ import (
 //
 // A subscriber is sent only the events its caller may read. The relay reads each event once for
 // every subscriber, on the system store. A subscriber whose viewer sees every project
-// (seesEveryProject) is sent the relay's frames as they come, reading nothing more, as every
-// subscriber was before a project could be private; any other is sent those of each batch that row
-// security passes for the viewer its socket holds, in one read of the request store per batch
-// (sendReadable). A replay reads the log under that viewer too. The reads of the log's shape - its
-// newest id, the row at the relay's cursor, and the ids unbroken from 1 - are the server's own, on
-// the system store: they are positions in the whole log, and an event the caller may not read,
-// read under its viewer, would read as a reset of the log (events.EventLogWasReset) and stall the
-// feed. An event that can move what a caller sees (movesSight) makes the socket resolve its caller
-// again before any event from it on is sent, and a caller that came to see otherwise ends the
-// subscription (behind), as an access change no event tells of does at the socket's next
-// heartbeat or notification (refreshSight).
+// (model.Viewer.SeesEveryProject) is sent the relay's frames as they come, reading nothing more, as
+// every subscriber was before a project could be private; any other is sent those of each batch
+// that row security passes for the viewer its socket holds, in one read of the request store per
+// batch (sendReadable). A replay reads the log under that viewer too. The reads of the log's
+// shape - its newest id, the row at the relay's cursor, and the ids unbroken from 1 - are the
+// server's own, on the system store: they are positions in the whole log, and an event the caller
+// may not read, read under its viewer, would read as a reset of the log (events.EventLogWasReset)
+// and stall the feed. An event that can move what a caller sees (movesSight) makes the socket
+// resolve its caller again before any event from it on is sent, and a caller that came to see
+// otherwise ends the subscription (behind), as an access change no event tells of does at the
+// socket's next heartbeat or notification (refreshSight).
 //
 // The event log can be reset under a reader (the browser suite's e2e/seed.ts deletes its rows and
 // restarts its ids; `truncate events restart identity` does the same): the ids restart at 1 and

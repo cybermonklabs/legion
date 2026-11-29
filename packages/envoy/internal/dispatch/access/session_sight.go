@@ -13,16 +13,16 @@ import (
 // be shown. The outbox asks it of every session an event reaches on its own subject, of a role's
 // holder before a forward, of the holder a kept copy is handed to and of the session a held
 // fallback copy is bound for (outbox: destinations.withheld, withholdUnseenHolders,
-// holderSeesTheCopy, fallbackSight).
+// withholdFromUnseenHolder, fallbackSight).
 
 // listedProjectsSQL is the listener record's projection (route_roster_session_projects: each
 // session whose listener lists its credential's projects, by id, to that list) while the stored
 // answer it projects has not passed its expires_at, and null once it has: a record past it is a
 // listener answer nobody has asked again, whose lists may be older than a session's credential is,
-// so it is no list at all, as SessionContentClause reads it.
-const listedProjectsSQL = `(select listener.projects from route_roster_session_projects listener
-			join route_roster roster on roster.id = listener.id
-			where listener.id = true and roster.expires_at > now())`
+// so it is no list at all, as SessionContentClause reads it. Its tables are named by their schema,
+// so session_content_visible, whose body reads it (sessionContentFunctionBody), reads them
+// whatever its caller's search_path, and SessionSeesProjectClause reads the same text.
+const listedProjectsSQL = `(select listener.projects from public.route_roster_session_projects listener join public.route_roster roster on roster.id = listener.id where listener.id = true and roster.expires_at > now())`
 
 // SessionSeesProjectClause passes the project row projectAlias names to the session sessionExpr
 // names when that session may be shown it:
@@ -85,15 +85,6 @@ func SightListSQL(sessionExpr, projectAlias string) string {
 		coalesce((select answered and expires_at > now() from route_roster), false)`,
 		projectAlias, everyTiedPersonSees(sessionExpr, projectAlias)))
 }
-
-// SightMayDependOnAListSQL is a select of one boolean: whether a verdict of
-// SessionSeesProjectClause can depend on a listener list anywhere in the deployment, which is
-// whether any project is private, SightListSQL's first column over every pair at once before the
-// person limit is read. A reader that cannot name the pairs it will judge before it reads them asks
-// it first, and refreshes the stored listener record before it judges only where it holds. With no
-// private project, no verdict depends on a list.
-var SightMayDependOnAListSQL = fragment("SightMayDependOnAListSQL",
-	`select exists (select 1 from projects where visibility = 'private')`)
 
 // SightMayWithholdSQL is whether SessionSeesProjectClause can answer false for any session over
 // the project row projectAlias names, a left-joined row that is all null included: the project is
@@ -168,15 +159,4 @@ func markPair(pairs map[string]map[string]bool, project, session string) {
 		pairs[project] = map[string]bool{}
 	}
 	pairs[project][session] = true
-}
-
-// SessionSeesProject reports, in one statement (ReadSessionSight), whether session sees project
-// (SessionSeesProjectClause), and whether that verdict depended on a list of a listener record
-// that had expired (SessionSight.ListExpired). A read that fails answers false to both.
-func SessionSeesProject(ctx context.Context, q Querier, session, project string) (sees, listExpired bool, err error) {
-	sight, err := ReadSessionSight(ctx, q, []string{session}, []string{project})
-	if err != nil {
-		return false, false, err
-	}
-	return sight.Sees[project][session], sight.ListExpired[project][session], nil
 }
