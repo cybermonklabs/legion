@@ -263,6 +263,7 @@ packages/envoy:
       - internal/holdrecord/holdrecordtest
     # Dispatch's commands and the lighter half of its packages.
     3:
+      - internal/dispatch/evals                 # 625 s
       - internal/dispatch/legion                # 617 s (run 46059758378, its read-rule seeds beside each other)
       - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
@@ -336,6 +337,7 @@ packages/envoy:
       - internal/dispatch/files/filestest
       - internal/dispatch/graphcensus/censustest
       - internal/dispatch/graphstore/graphstoretest
+      - internal/dispatch/legion/legionseed
       - internal/dispatch/pmdoc/pmdoctest
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest

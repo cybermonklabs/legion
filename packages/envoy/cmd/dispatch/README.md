@@ -3076,9 +3076,63 @@ Migration `20261117100000_issue_facts` creates `issue_facts`, one row of each is
 Migration `20261117100003_issue_facts_computed` creates `issue_facts_computed`, the build that last read each project whole (`main.buildCommit`, or the process's own build name where the image build stamped none).
 Migration `20261117100007_issue_filings` creates `issue_filings`, each issue a Legion session filed, with its filer's role, issue and phase, its class and its current tree root, and `issue_filings_day`, `issue_filings_filer` and `issue_filings_written_build`.
 Migration `20261117100001_delivery_changes_pending` creates the change log's outbox, `delivery_changes_pending`, with the function `delivery_changes_drain` that moves its rows into `delivery_changes` under the change log's lock, a batch at a time, and the plain function `delivery_change_log_pending` that the tables' trigger functions call to record a change there: it inserts one pending row, notifies `delivery_changes` and answers the row's id as a `bigint`, taking no lock.
-It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers a later release adds, in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
+It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers migrations `20261117100012` to `20261117100014` add (below), in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
 Migrations `20261117100002_issue_facts_changes` and `20261117100019_issue_filings_changes` add the triggers `issue_facts_changed` and `issue_filings_changed`, which record each changed row as one pending change (`issue_facts`: the project, the issue and its close time before and after; `issue_filings`: the project, the filed issue and its filing time before and after), and record none for an update that moves only `updated_at`.
 New tables and triggers on them, and a check constraint dropped and added again `not valid` on `delivery_changes`, which scans no row, so the migration holds `ACCESS EXCLUSIVE` on the table for the catalogue change alone: the previous release neither reads nor writes the new tables, writes only the kinds the old constraint admitted, and each census answers `0`.
+
+Migration `20261117100005_eval_registry` creates the eval registry's three tables, where an eval's id is `<project_key>/<slug>`:
+`eval_versions`, one row per version of an eval's definition, keyed by `(eval_id, version)`, with `eval_versions_project` on `(project_key, eval_id, version desc)`, a foreign key to `projects` that deletes a project's versions with the project, and the view `evals_current`, the newest version of each eval;
+`eval_series`, one row per version of one series of an eval, keyed by `(eval_id, series, version)`, with the view `eval_series_current`, the newest version of each series;
+and `eval_readings`, one row per value logged under an eval, keyed by `id`, with `eval_readings_row` on `(eval_id, row_kind, row_key, measured_at desc)` over the readings no correction replaced, and the unique `eval_readings_replaces` on `replaces`, so a correction names a stored reading and a reading is corrected once.
+No write updates a version: a change of a definition or of a series writes the next version.
+The one update of a reading is the `superseded_at` that its correction sets, and a check refuses a reading with neither a value nor the reason it has none (`eval_readings_value_or_reason`).
+The package `internal/dispatch/evals` writes these tables (`Store.Register`, `Store.WriteReadings` and the catalogue seed, `Store.Ensure`) and reads them, and no route, boot step or background loop calls the package yet, so in this build the tables stay empty.
+The foreign key takes `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
+Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
+
+Migration `20261117100006_eval_days` creates the stored per-day aggregates of every eval, which a window read of an eval folds:
+`eval_days`, one row per owner, eval, writer, deploy repository, series, repository and day, keyed by `(project_key, eval_id, writer, deploy_repo, series, repo, day)`, with `eval_days_window` on `(project_key, repo, day)` and `eval_days_stamps` on `(project_key, eval_id, writer, day)`, both over the listed rows, and a check that each `eval_id` starts with its `project_key` and `/`;
+`eval_day_members`, the day and the repository each item a family of day rows counted was last counted in, keyed by `(project_key, family, deploy_repo, row_key)`, with `eval_day_members_day` on `(project_key, family, day)` and the partial `eval_day_members_shipped` on `(project_key, shipped_by)`;
+`eval_days_owed`, each project's day of a family whose rows count an item that a write of another day took from them, keyed by `(project_key, family, day)`;
+`eval_day_owners`, one row per owner key the day rows have held (the key, its repository, its sharers and its lists, with `eval_day_owners_repo` on `lower(repo)`), which the `eval_days` change trigger (`20261117100014`) records the first time a statement writes a row of the key;
+and `eval_days_defaults`, each project's published default repository, with a foreign key to `projects` that deletes the row with its project.
+It also creates the function `eval_owner_readers`, the readers of a key that carries lists under the published defaults, each with whether it reads the key through the repository, and the two views every read of a project's day rows takes its keys from: `eval_project_repos` (today the project's published default) and `eval_project_owners` (the project's own key, the plain owner key of each sharers set of the repository it publishes less those that hold the project, and each key that carries lists whose readers hold it, each with `via`).
+`eval_days`, `eval_day_members` and `eval_days_owed` hold an owner key as well as project keys, so none of the three references `projects`: the trigger `eval_days_project_deleted` deletes a project's own rows of them when the project goes, and leaves a repository's, which belong to no project.
+No project key starts with `:` (`projects_key_check`, `^[A-Z][A-Z0-9]{1,9}$`, `0001`), so an owner key never names a project.
+`eval_days` is stored with `fillfactor = 80`, and autovacuum vacuums it after every 1,000 inserts with its index cleanup on.
+The migration's header gives the measurements behind both settings.
+The day builders of `internal/dispatch/evals` (`delivery_days.go`, `legion_days.go`, `Store.WriteUnownedP0Day`) and its readings write store rows in the first four tables, and its window reads read them (`DayWindowIn`, `EvalDaysIn`, `CountedIn`), but no route, boot step or background loop calls the package yet, so in this build the tables stay empty.
+No code of this build writes `eval_days_defaults`, so no project publishes a default repository, and a read of a project folds its own rows and the owner keys whose lists name it as a terminal.
+The foreign key and the trigger take `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
+Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
+
+Migrations `20261117100012_eval_readings_changes`, `20261117100013_eval_versions_changes` and `20261117100014_eval_days_changes` add the triggers that record each write of an eval's readings, versions and day rows as a pending change in the change log's outbox, `delivery_changes_pending`, through `delivery_change_log_pending` (`20261117100001`), which takes no lock.
+The kinds are `eval_readings`, `eval_versions` and `eval_days`, with the project key in `repo` and the eval id in `ref`.
+`eval_readings_changed`, a statement trigger after insert on `eval_readings`, records one change of each eval a transaction writes readings of, spanning their `measured_at`: every later statement of the transaction widens the same pending row, whose id the transaction-local setting `dispatch.eval_readings_pending` keeps.
+`eval_versions_changed` and `eval_series_changed`, row triggers after insert on `eval_versions` and `eval_series`, record one `eval_versions` change of each version, with no span.
+On `eval_days`, three statement triggers, after insert, update and delete, record through `eval_days_change_log` one change of each eval a transaction writes or deletes day rows of, spanning midnight UTC of the first and the last day those rows hold.
+They ignore `updated_at` and `built_by` when they compare an updated row with the row before it, and they record the cause the transaction names in `dispatch.eval_days_cause` as `run_kind`.
+The change of an owner key's row is recorded once for each project whose read folds that row, under the project's key, and the first write of a key records the key in `eval_day_owners`.
+Only `20261117100001` defines `delivery_changes_kind_check`, and it admits the three kinds already, so these migrations change no constraint.
+Only `internal/dispatch/evals` inserts rows into these tables, and no route, boot step or background loop calls it yet, so in this build the tables stay empty and the triggers record no change.
+Each `create trigger` takes `SHARE ROW EXCLUSIVE` on its table for the migration's short transaction, which holds the table's writes and no read.
+The three migrations read and rewrite no stored row, the previous release writes none of these tables, and each census answers `0`.
+
+Migration `20261117100021_eval_days_refresher` creates twelve tables that hold the state of a day-row refresher of the eval registry and of its rebuilds:
+`eval_days_cursor`, keyed by `name`, a position in a log (`position`, with `at` and `updated_at`);
+`eval_days_walks`, keyed by `(family, project_key)`, the first day a walk over a family's days has not built (`next_day`) and the build that last moved the walk;
+`eval_days_serving`, keyed by `(family, project_key)`, the build whose rules built a family's stored day rows and the first day those rows are not whole through;
+`eval_days_settings`, at most one row (`singleton`), the delivery settings the stored delivery and CI day rows stand built under, the deploy repository, and the repositories whose rows are kept, each with its start day;
+`eval_rebuilds`, keyed by a generated `id`, each rebuild's reason, build and state, with the unique partial index `eval_rebuilds_building`, so at most one rebuild is `building`;
+`eval_rebuild_walks`, `eval_rebuild_firsts` and `eval_rebuild_reverify`, each keyed by the rebuild's id first: how far each walk of a rebuild has built, each series' first input day a walk found, and each day the rebuild must build again;
+and `eval_rebuild_days`, `eval_rebuild_members`, `eval_rebuild_range_figures` and `eval_rebuild_day_figures`, each keyed by the rebuild's id and the key of the row it stands for, with `op` `u` for a row to write and `d` for one to delete.
+It also creates two functions and seven statement triggers, three on `eval_days` and four on `eval_day_members`, that record in `eval_rebuild_reverify` each day of computed rows or members that a statement wrote, deleted or moved, where a walk of the `building` rebuild has built that day already.
+While no rebuild is `building`, a trigger costs its statement one probe of `eval_rebuilds_building` and writes nothing.
+No code of this build writes these tables or begins a rebuild, so the tables stay empty and the triggers write nothing.
+The window reads of `internal/dispatch/evals` read two of them, `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`), and no route, boot step or background loop calls the package yet.
+None of the tables holds a foreign key.
+The triggers take `SHARE ROW EXCLUSIVE` on `eval_days` and `eval_day_members` for the migration's short transaction, which holds the two tables' writes and no read.
+Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
 
 Migration `20261127133240_delivery_changes_drain_at` replaces `delivery_changes_drain` so each moved row takes its `at` from the database clock under the change log's lock.
 This keeps a delayed outbox row from aging out before a change with an earlier sequence.
