@@ -500,26 +500,28 @@ test("the matched part of a document-backed ask links to the part, not the docum
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/ask/ask-1#b-answer"));
 });
 
-test("an overloaded whole search reports the refusal without hiding keyword results", async () => {
-  const user = userEvent.setup();
-  renderHost({
-    searchAnswer: async (_query, request) => {
-      if (!request?.keywords_only) {
-        throw new ApiError(503, {
-          code: "SEARCH_BUSY",
-          error: "Search is busy. Try again in 1 second.",
-        });
-      }
-      return searchResponse(hitRows);
-    },
+for (const [code, message] of [
+  ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
+  ["SEARCH_TIMEOUT", "Search took too long. Try a narrower query."],
+] as const) {
+  test(`a whole search that returns ${code} reports the failure without hiding keyword results`, async () => {
+    const user = userEvent.setup();
+    renderHost({
+      searchAnswer: async (_query, request) => {
+        if (!request?.keywords_only) {
+          throw new ApiError(503, { code, error: message });
+        }
+        return searchResponse(hitRows);
+      },
+    });
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("#relay");
+    const list = await screen.findByRole("listbox", { name: "References" });
+    await within(list).findByText(message);
+    expect(within(list).getByRole("option", { name: /Relay drops a reply/ })).toBeInTheDocument();
   });
-  const comment = await field();
-  await user.click(comment);
-  await user.keyboard("#relay");
-  const list = await screen.findByRole("listbox", { name: "References" });
-  await within(list).findByText("Search is busy. Try again in 1 second.");
-  expect(within(list).getByRole("option", { name: /Relay drops a reply/ })).toBeInTheDocument();
-});
+}
 
 test("the graph trigger mixes indexed and local matches in one list", async () => {
   const user = userEvent.setup();

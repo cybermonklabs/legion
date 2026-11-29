@@ -3,7 +3,7 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { ApiError, api, isSourceNotFound } from "../../api/client";
+import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
@@ -612,9 +612,9 @@ export function useRefPicker({
   ];
   const waiting =
     typing || (readsParties && live.isPending) || reads.some((read) => read.asked && read.pending);
-  const busyError =
-    wholeError instanceof ApiError && wholeError.code === "SEARCH_BUSY" ? wholeError : undefined;
-  const failed = busyError !== undefined || reads.some((read) => read.asked && read.failed);
+  const searchFailure =
+    wholeError === null ? undefined : apiErrorMessage(wholeError, words.states.unreachable);
+  const failed = searchFailure !== undefined || reads.some((read) => read.asked && read.failed);
   const state: RefPickerState =
     ordered.length > 0 ? "rows" : waiting ? "loading" : failed ? "unreachable" : "empty";
   const parties = readsParties ? partiesState(live) : "listed";
@@ -668,7 +668,7 @@ export function useRefPicker({
         ? words.instruction
         : undefined,
     open: visible,
-    searchFailure: busyError?.message,
+    searchFailure,
     openParts: (id: string) => {
       const row = ordered.find((candidate) => candidate.id === id);
       if (row?.parts !== undefined) setOpenedId(row.id);
