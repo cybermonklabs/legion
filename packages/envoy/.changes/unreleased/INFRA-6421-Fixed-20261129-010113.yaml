@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An open Delivery or Pipeline page now gets the freshness verdict of a reconcile pass or error
+  recorded while the live hub's listener was not yet listening, or was down, and of one the hub
+  heard while it read the page's first answer. Before, the page kept the older verdict, naming
+  sources stale after a pass or missing the error a pass recorded, until the next freshness write.
+time: 2026-11-29T01:01:13Z
+custom:
+    Issue: INFRA-6421
