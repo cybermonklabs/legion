@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -85,29 +86,26 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
-	// and acme/legion are one call — and records a mint that failed as well as one that worked,
-	// so a repository is asked at most once a tick whatever the answer. A lease names the one
-	// repository its pod clones, so two repositories of one owner are two mints. The walk is one
-	// goroutine, so the map needs no lock.
-	type mint struct {
-		token string
-		ok    bool
-	}
+	// and acme/legion are one call — and records a mint that failed as "" beside one that worked,
+	// so a repository is asked, and a failure logged, at most once a tick whatever the answer. A
+	// lease names the one repository its pod clones, so two repositories of one owner are two
+	// mints. The walk is one goroutine, so this map and cacheReads need no lock.
 	bundles := appauth.NewBundles(r.gitHubCredential)
-	mints := map[string]mint{}
-	provisioning := func(repo ghrepo.Repository) (string, bool) {
+	mints := map[string]string{}
+	provisioning := func(repo ghrepo.Repository) string {
 		key := strings.ToLower(repo.String())
-		if m, asked := mints[key]; asked {
-			return m.token, m.ok
+		if token, asked := mints[key]; asked {
+			return token
 		}
 		minting, cancel := call(ctx)
 		token, err := r.tokens.Token(minting, repo)
 		cancel()
 		if err != nil {
 			r.log.Warn("sandbox runtime: provisioning token mint failed", "repo", repo.String(), "err", err)
+			token = ""
 		}
-		mints[key] = mint{token: token, ok: err == nil}
-		return token, err == nil
+		mints[key] = token
+		return token
 	}
 	type cacheRead struct {
 		token  string
@@ -129,7 +127,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			if token := secret.Data[cacheTokenKey]; cacheBearerShape.Match(token) {
 				last.token = string(token)
 			} else {
-				err = fmt.Errorf("the token is not 64 lowercase hex characters")
+				err = errors.New("the token is not 64 lowercase hex characters")
 			}
 		case apierrors.IsNotFound(err):
 			err = nil
@@ -163,10 +161,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if _, issue := kind.(issuePod); !issue || !named {
 			continue
 		}
-		lease, ok := provisioning(repo)
-		if !ok {
-			lease = ""
-		}
+		lease := provisioning(repo)
 		cache := CacheSandboxName(r.project, repo)
 		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(fresh bool) string {
 			return readCacheToken(repo, cache, fresh)

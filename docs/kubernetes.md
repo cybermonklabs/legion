@@ -7624,7 +7624,9 @@ kept while it stands.
 The issue pods of that repository receive the bearer token in their provisioning Secret at their launch, and the gh refresher's minute brings each live one's to the token this Secret holds then (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), logging `sandbox runtime: repository cache token refreshed`;
 no other pod has it.
 So an issue pod that Kubernetes makes again with no launch, after the cache was made again or its Secret was lost and made with a new token, presents the cache's current token, which the cache would otherwise refuse with 401 (`it is not the cache whose token this pod holds`).
-The refresher reads this Secret, the one the cache checks each request against, never the daemon's copy in memory, once per cache a tick; a cache with no Secret is passed over in silence, and a token it cannot read, or one that is not 64 lowercase hex characters, is logged once per repository a tick (`sandbox runtime: repository cache token read failed`) and left to the next tick.
+The walk reads this Secret, the one the cache checks each request against, never the daemon's copy in memory.
+It reads once per cache a tick, and once more after a write that conflicts.
+A cache with no Secret is passed over in silence, and a token it cannot read, or one that is not 64 lowercase hex characters, is logged once per repository a tick (`sandbox runtime: repository cache token read failed`) and left to the next tick.
 Its pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` beside `karpenter.sh/do-not-disrupt: "true"`, so the cluster autoscaler can move the pod and remove its node ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
 a Sandbox is no controller the autoscaler knows, so without the annotation the autoscaler keeps every node a cache pod runs on;
 a move makes the pod again on the same volume, in the same zone, and each `/tar` stream the move cuts fails its provision, whose issue pod the daemon makes again.

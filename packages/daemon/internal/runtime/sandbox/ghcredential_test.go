@@ -800,7 +800,7 @@ func cacheSecretToken(g *rig, cache string) string {
 }
 
 // wantBootTokens checks both keys without printing any of their values.
-func wantBootTokens(g *rig, pod, cacheToken, lease, wantCache string) {
+func wantBootTokens(g *rig, pod, cacheToken, lease, cacheTokenDescription string) {
 	g.t.Helper()
 	s := g.secret(secretName(pod))
 	if s == nil {
@@ -812,7 +812,7 @@ func wantBootTokens(g *rig, pod, cacheToken, lease, wantCache string) {
 		if got == "" {
 			held = "no cache token"
 		}
-		g.t.Errorf("%s's boot Secret holds %s, want %s", pod, held, wantCache)
+		g.t.Errorf("%s's boot Secret holds %s, want %s", pod, held, cacheTokenDescription)
 	}
 	if string(s.Data[provisionTokenKey]) != lease {
 		g.t.Errorf("%s's boot Secret holds a different provisioning lease, want the expected lease", pod)

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Prove that a restarted daemon refreshes the boot Secrets after a repository cache is remade.
 # The base and head run in separate throwaway kind clusters, one after the other. Both use the
-# head's worker image, by digest (LEGION_E2E_IMAGE overrides it). The base driver keeps the head's
-# tests but restores the Sandbox runtime files changed since the merge base with main.
+# head's worker image, by digest (LEGION_E2E_IMAGE overrides it). The base driver builds from the
+# checkout with go test -overlay, using merge-base versions of changed non-test Sandbox runtime files.
 #
 # Run on amd64 Linux from a checkout whose HEAD is pushed to cybermonklabs/legion. The runner
 # needs docker, go, git, kubectl, curl, jq, zstd and tar with --zstd. This script installs kind
 # unless LEGION_E2E_KIND names a binary. GitHub's anonymous compare provides the merge base.
+# The script fetches the merge base from origin only when it is missing from the checkout.
 # A 403 or 429 from that call voids the run (exit 2).
 #
 # Both arms launch two issue pods, remake their common cache and observe the stale-token 401
@@ -120,7 +121,13 @@ esac
 base=$(jq -r '.merge_base_commit.sha // empty' <<<"$answer") || fail "GitHub's compare of main...$head did not return JSON"
 [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's compare of main...$head did not name a merge base SHA"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main; there is no negative control"
-git -C "$root" fetch --depth=1 origin "$base" || fail "could not fetch merge base $base from origin"
+git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || {
+  if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+    git -C "$root" fetch --depth=1 origin "$base"
+  else
+    git -C "$root" fetch origin "$base"
+  fi
+} || fail "could not fetch merge base $base from origin"
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
   image=$(kind_sandbox_worker_image "$head") ||
@@ -135,21 +142,23 @@ changes=$work/runtime-changes
 # Disable rename detection so both paths of a move are restored. Use NUL separators for paths.
 git -C "$root" diff --name-only --no-renames -z "$base" "$head" -- packages/daemon/internal/runtime/sandbox/ ':!*_test.go' >"$changes"
 [ -s "$changes" ] || fail "no non-test files in packages/daemon/internal/runtime/sandbox differ between $base and $head; there is no negative control"
-reverted=$work/reverted
-mkdir "$reverted"
-tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$reverted" -xf -
+overlay_entries=$work/base-overlay-entries.jsonl
+overlay=$work/base-overlay.json
 while IFS= read -r -d '' path; do
   if git -C "$root" cat-file -e "$base:$path" 2>/dev/null; then
-    mkdir -p -- "$reverted/$(dirname "$path")"
-    git -C "$root" show "$base:$path" >"$reverted/$path" || fail "could not restore $path from $base"
+    replacement=$work/base-overlay/$path
+    mkdir -p -- "$(dirname "$replacement")"
+    git -C "$root" show "$base:$path" >"$replacement" || fail "could not restore $path from $base"
     note "reverted $path to $base"
   else
-    rm -f -- "$reverted/$path"
+    replacement=
     note "reverted $path by removing it (absent at $base)"
   fi
+  jq -cn --arg path "$root/$path" --arg replacement "$replacement" '{($path): $replacement}' >>"$overlay_entries"
 done <"$changes"
+jq -s '{Replace: add}' "$overlay_entries" >"$overlay"
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$reverted/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
 pass
 
 run_arm base "$work/base.test"

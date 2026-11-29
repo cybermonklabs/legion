@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -66,6 +67,10 @@ func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), cacheRemakeBound)
 	defer cancel()
 	r := &cacheRemakeLive{base: arm == "base"}
+	want401, wantRefreshes := 0, 1
+	if r.base {
+		want401, wantRefreshes = 1, 0
+	}
 	var cfg config.Config
 	var a, b *corev1.Pod
 	var c1, c2 string
@@ -150,10 +155,6 @@ func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 	})
 
 	r.check(t, "recover-a", func() {
-		want401 := 0
-		if r.base {
-			want401 = 1
-		}
 		r.watchInit("recover-a", a, false, restarted.Add(cacheRemakeRecoverWait), want401, r.base, observe)
 	})
 
@@ -174,10 +175,6 @@ func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 	r.check(t, "pod-b", func() {
 		deadline := time.Now().Add(cacheRemakePodWait)
 		r.deletePod(b)
-		want401 := 0
-		if r.base {
-			want401 = 1
-		}
 		_, status := r.watchInit("pod-b", b, true, deadline, want401, r.base, nil)
 		if !r.base && status.RestartCount != 0 {
 			t.Fatalf("replacement for pod %s: workspace-init exited 0 with restartCount=%d, want 0", b.Name, status.RestartCount)
@@ -198,12 +195,8 @@ func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 			}
 			count[name]++
 		}
-		want := 1
-		if r.base {
-			want = 0
-		}
-		if count[a.Name] != want || count[b.Name] != want {
-			t.Fatalf("cache %s refresh records after restart: A=%d B=%d, want %d each", r.cache, count[a.Name], count[b.Name], want)
+		if count[a.Name] != wantRefreshes || count[b.Name] != wantRefreshes {
+			t.Fatalf("cache %s refresh records after restart: A=%d B=%d, want %d each", r.cache, count[a.Name], count[b.Name], wantRefreshes)
 		}
 		fmt.Printf("   cache %s refresh records after restart: A=%d B=%d\n", r.cache, count[a.Name], count[b.Name])
 	})
@@ -452,7 +445,7 @@ func (r *cacheRemakeLive) init401(pod *corev1.Pod, status corev1.ContainerStatus
 		!sameTermination(held.LastTerminationState.Terminated, status.LastTerminationState.Terminated) {
 		return "", "termination changed during log read"
 	}
-	prefix := "GET http://" + r.cache + "." + r.namespace + ".svc:8418/"
+	prefix := fmt.Sprintf("GET http://%s.%s.svc:%d/", r.cache, r.namespace, repocache.Port)
 	for text := range strings.SplitSeq(string(raw), "\n") {
 		start := strings.Index(text, prefix)
 		if start >= 0 {

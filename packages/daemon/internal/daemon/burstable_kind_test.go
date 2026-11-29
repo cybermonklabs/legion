@@ -123,6 +123,7 @@ runtime:
 	return path
 }
 
+// burstableLiveRuntimeOption adjusts the sandbox options before the proof starts the runtime.
 type burstableLiveRuntimeOption func(*sandbox.Options)
 
 // burstableLiveRuntime builds the Sandbox runtime from cfg as boot does for a first launch:
@@ -336,6 +337,7 @@ func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository
 	return kindProofOptionsWith(t, project, slug, repo, defaultBranch, resources, nil, issues...)
 }
 
+// kindProofOptionsWith checks the configured runtime with the supplied option overrides.
 func kindProofOptionsWith(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, options []burstableLiveRuntimeOption, issues ...string) sandbox.Options {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

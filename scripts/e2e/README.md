@@ -4282,15 +4282,16 @@ gh workflow run e2e.yaml --ref <branch> -f script=cache-remake-kind
 ```
 
 Run it on amd64 Linux with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
-The checkout's `HEAD` must be on `cybermonklabs/legion`, and `origin` must provide its merge base.
+The checkout's `HEAD` must be on `cybermonklabs/legion`.
 The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
 The `base` and `head` arms run in that order, each in a separate kind cluster.
 Both run the head's worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
 The hosted proof is `dispatch_only` because the image is built for the branch's head.
 
 The head driver builds from the checkout.
-The base driver builds from a scratch copy with only changed non-test files in `internal/runtime/sandbox` restored to the merge base with `main`.
-The script reads the SHA from GitHub's anonymous compare, fetches it from `origin` for a shallow checkout, and refuses an empty change list.
+The base driver builds from the checkout with `go test -overlay`, using merge-base versions of changed non-test files in `internal/runtime/sandbox`.
+The script reads the merge-base SHA from GitHub's anonymous compare and fetches it from `origin` only if the checkout lacks it.
+The script refuses an empty change list.
 A 403 or 429 from the compare ends the run void with exit 2.
 Both drivers launch two issues on `octocat/Hello-World` (`master`) once, under `runtimeClassName: gvisor`.
 The runtime before the restart uses a one-hour refresh interval, so it never ticks.
@@ -4309,7 +4310,7 @@ The runtime after the restart uses the default one-minute interval and keeps the
 | | `verdict` | Print both arms' commits and shared image, and the base's two 401 observations. | `ARM head ... pass` | `ARM base ... 401` |
 
 The proof prints token comparisons, not token values.
-The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and both runtime options without a cluster.
+The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
 `CACHE_REMAKE_EVIDENCE_DIR` defaults to a fresh `/tmp` directory.
 It keeps the transcript, each arm's `legion.yaml` and driver log, and cluster diagnostics on failure.
 

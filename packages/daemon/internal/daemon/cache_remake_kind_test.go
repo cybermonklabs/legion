@@ -25,20 +25,9 @@ func cacheRemakeSlowRefresh(opts *sandbox.Options) {
 
 func TestTheCacheRemakeKindProofBuildsItsRuntimesFromItsConfiguration(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []struct {
-		name     string
-		options  []burstableLiveRuntimeOption
-		interval time.Duration
-	}{
-		{"before-restart", []burstableLiveRuntimeOption{cacheRemakeSlowRefresh}, cacheRemakeSlowInterval},
-		{"after-restart", nil, 0},
-	} {
-		t.Run(phase.name, func(t *testing.T) {
-			opts := kindProofOptionsWith(t, cacheRemakeProject, cacheRemakeConfig, burstableLiveRepository, cacheRemakeBranch,
-				cacheRemakeResources, phase.options, cacheRemakeIssueA, cacheRemakeIssueB)
-			if got := opts.GitHubRefreshInterval; got != phase.interval {
-				t.Fatalf("runtime refresh interval option is %s, want %s (zero uses the runtime default)", got, phase.interval)
-			}
-		})
+	opts := kindProofOptionsWith(t, cacheRemakeProject, cacheRemakeConfig, burstableLiveRepository, cacheRemakeBranch,
+		cacheRemakeResources, []burstableLiveRuntimeOption{cacheRemakeSlowRefresh}, cacheRemakeIssueA, cacheRemakeIssueB)
+	if got := opts.GitHubRefreshInterval; got != cacheRemakeSlowInterval {
+		t.Fatalf("runtime refresh interval option is %s, want %s (zero uses the runtime default)", got, cacheRemakeSlowInterval)
 	}
 }
