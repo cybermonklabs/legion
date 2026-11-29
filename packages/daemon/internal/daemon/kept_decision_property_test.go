@@ -105,10 +105,13 @@ type keptTelling struct {
 	retold bool
 	// afterFailedWrite is whether this telling repeats, to the same architect, a catch-up whose own
 	// telling write failed (keptForgetStore.tellingFailed): the publish reached the architect and
-	// the forget did not commit, so the decision stood kept and a later catch-up named it again.
-	// The architect ruled that second telling acceptable
-	// (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410): a failed write may tell
-	// a decision twice, never lose it. tell sets it, and held counts it as it counts a retold task.
+	// its told mark did not commit (toldKept), its retry cleared its claim, and a drop of the
+	// root's catch-ups deleted the untold row before it ran again, so the decision stood kept and
+	// a fresh catch-up named it again (seed 41's state). A failed forget no longer leads here: the
+	// told mark commits before it, and the drop keeps a told row. The architect ruled that second
+	// telling acceptable (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410):
+	// a failed write may tell a decision twice, never lose it. tell sets it, and held counts it as
+	// it counts a retold task.
 	afterFailedWrite bool
 	// named is the generation the telling itself names, and root the generation its root stood at
 	// when the daemon decided to send it — read where the catch-up's publish began, not once it
@@ -3580,8 +3583,10 @@ func (r *keptRun) report() {
 // telling that stands, so a decision the machine lost between the two is a fault all the same.
 //
 // A catch-up after one whose own telling write failed is counted the same way (afterFailedWrite):
-// the first publish reached the architect and its forget did not commit, so the decision stood
-// kept and a later catch-up named it again, which the architect ruled acceptable
+// the first publish reached the architect and its told mark did not commit (toldKept), its retry
+// cleared its claim, and a drop of the root's catch-ups deleted the untold row before it ran
+// again, so the decision stood kept and a fresh catch-up named it again, which the architect
+// ruled acceptable
 // (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410).
 func (r *keptRun) held() {
 	for _, tracked := range r.tracked {
@@ -3805,8 +3810,9 @@ func (r *keptRun) architectToHear(key string) bool {
 // One second telling to one architect is accepted per cause, and only these: the task it was
 // already told is one the machine took back — a confirmation a refusal took back, or a turn its
 // process died in — and sent again under a new id (retold, keptRun.resent); or the catch-up that
-// told it failed its own telling write (afterFailedWrite: its forget did not commit, so the
-// decision stood kept and a later catch-up named it again), which the architect ruled acceptable
+// told it failed its own telling write (afterFailedWrite: its told mark did not commit after the
+// publish, and a drop deleted the untold row before its retry ran, so the decision stood kept and
+// a fresh catch-up named it again), which the architect ruled acceptable
 // (https://github.com/sjawhar/legion/pull/2163#issuecomment-6542200410). The daemon cannot know
 // whether the agent read the first, or the write that would have recorded the telling did not
 // commit, so telling it again is the lesser fault. Every other repeat is a fault: a telling
