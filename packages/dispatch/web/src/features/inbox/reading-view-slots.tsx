@@ -16,8 +16,10 @@ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(nu
 
 /**
  * One of the open item's marks, drawn in the phone reading view's strip, beside its title: a
- * question's urgency (`AskCard`), an approval's state (`PaneHead`'s `mark`). The strip keeps
- * them in the order they are drawn. Nothing anywhere else, nor before the strip is drawn.
+ * question's urgency (`AskCard`), a word short enough for the strip's one line. An approval's
+ * state names its documents and versions, wider than the strip holds, so it reads at the top of
+ * the item instead (`ApprovalBody`). The strip keeps the marks in the order they are drawn.
+ * Nothing anywhere else, nor before the strip is drawn.
  */
 export function StripMark({ children }: { children: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);
@@ -27,25 +29,18 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
 
 /**
  * The open item's head (`ReadingPaneHead`, `ThreadPaneHead`): its controls, on one line that
- * wraps. Inside a phone's reading view the controls go into the view's More panel, and `mark` (an
- * approval's state) into its strip (`StripMark`), so the item's own words start under the strip.
- * Everywhere else the head stands where the pane draws it, and `mark` is not drawn: the
- * controls carry the same state.
+ * wraps. Inside a phone's reading view the controls go into the view's More panel, so the item's
+ * own words start under the strip. Everywhere else the head stands where the pane draws it.
  */
-export function PaneHead({ children, mark }: { children: ReactNode; mark?: ReactNode }): ReactNode {
+export function PaneHead({ children }: { children: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);
   if (slots === null) {
     return <header className="flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>;
   }
-  return (
-    <>
-      {slots.menu === null
-        ? null
-        : createPortal(
-            <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>,
-            slots.menu
-          )}
-      <StripMark>{mark}</StripMark>
-    </>
-  );
+  return slots.menu === null
+    ? null
+    : createPortal(
+        <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>,
+        slots.menu
+      );
 }

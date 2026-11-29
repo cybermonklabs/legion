@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -8,6 +16,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -26,6 +35,7 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 
 /** What the selected question is, which is what the column shows. */
@@ -175,6 +185,12 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
+  // A phone's reading view puts the head's controls under More; the request's state, which names
+  // every document it covers and their versions, is wider than its strip holds at 360 px
+  // (production's "Awaiting approval of spec.md v54 and verification.md v17" pushed Previous,
+  // Next and More past the screen, dispatch://INFRA-5200), so the item draws it whole above its
+  // question, where it wraps.
+  const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
@@ -324,6 +340,11 @@ function ApprovalBody({
      *  reads as it was written, and a rule tells it from the document's first paragraph. */
     const question = (
       <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
+        {onPhone && artifact !== undefined ? (
+          <div className="mb-2 flex flex-wrap">
+            <ApprovalChip artifact={artifact} size="compact" />
+          </div>
+        ) : null}
         <MarkdownBody
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
