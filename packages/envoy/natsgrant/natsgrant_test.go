@@ -142,20 +142,23 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
-// Measure is the measurement user's grant as the deployment renders it once its stream calls and
-// envoy-measure.> are removed and its cutover inbox is added, which is not yet deployed: eight
-// JetStream reads and its own cutover inbox, under the job's inbox before the move. To it this test
-// adds the transitional entries of the job's inbox under the reply root, the subscribe and the
-// cutover inbox there, which the deployment repository's copy adds in its own change while the
-// job's inbox moves (TestMeasureSubscribesItsInboxUnderBothRoots). The copy there goes when the job
-// moves to the auth service, and this test with it.
+// The fixture is the measurement user's grant as the deployment repository's clustered hub renders
+// it for its static user envoy-measure, at the commit its source names: nine JetStream reads, the
+// session consumers' selection-record read among them, and the cutover inbox under the job's inbox
+// before the move, with a subscribe of both its inboxes. Measure() is that list with one publish
+// entry more: _INBOX_envoy._measure.cutover.>, the cutover inbox under the reply root, on which the
+// job's probe publishes once its inbox moves there (TestMeasureSubscribesItsInboxUnderBothRoots).
+// The static user's probe publishes under the legacy inbox alone (the hub's hubMeasureProbeSubject).
+// This test adds that entry to the fixture's publish list once it has required that the fixture
+// does not hold it, so when the deployment adds it the test fails, and the difference is dropped
+// here. The static user goes when the job moves to the auth service, and this test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
+	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set
 	readJSON(t, "testdata/deployment-measure-grant.json", &deployed)
-	require.Equal(t, []string{"_INBOX_envoy_measure.>"}, deployed.Subscribe,
-		"the fixture is the list before the move, to which this test adds the moved inbox")
-	deployed.Subscribe = append(deployed.Subscribe, "_INBOX_envoy._measure.>")
-	deployed.Publish = append(deployed.Publish, "_INBOX_envoy._measure.cutover.>")
+	require.NotContains(t, deployed.Publish, movedCutover,
+		"the deployed list publishes %s now: drop the difference this test adds", movedCutover)
+	deployed.Publish = append(deployed.Publish, movedCutover)
 	requireSet(t, deployed, natsgrant.Measure(), "Measure()")
 }
 

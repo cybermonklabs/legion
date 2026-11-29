@@ -804,16 +804,22 @@ func Host(machineID string) Permissions {
 
 // Measure is the grant of Envoy's measurement job, which the deployment repository deploys as a
 // static user of both hubs (envoy-cluster/hub.go, hubMeasurePublish and hubMeasureSubscribe). It
-// reads the account's JetStream state and the listener's lease keys in KV_envoy_listener, and
-// publishes on its own cutover inbox, <inbox prefix>.cutover.>, under which a probe sends a
-// numbered sequence and reads it back to count what a restart of the hub's servers loses. It makes,
-// changes and removes no stream. Its direct get of the lease keys needs nats-server 2.15.3 or
-// newer: on 2.15.1 a direct get of a missing key whose reply subject is
-// $JS.API.STREAM.DELETE.<stream> deletes that stream, and 2.15.3 refuses that request. The grant
-// before this change held stream creates and updates, and a create or an update carries a
-// configuration of the caller's choosing: a source or a republish in it would read every stream of
-// the account, and the same grant wrote any KV bucket of the account, since a RePublish whose
-// destination is a KV subject (Source envoy-measure.>, Destination
+// reads the account's JetStream state, the listener's lease keys in KV_envoy_listener and the
+// session consumers' selection records in KV_envoy_session_consumers, and publishes on its own
+// cutover inbox, <inbox prefix>.cutover.>, under which a probe sends a numbered sequence and reads
+// it back to count what a restart of the hub's servers loses. It makes, changes and removes no
+// stream. Its direct get of the lease keys needs nats-server 2.15.3 or newer: on 2.15.1 a direct
+// get of a missing key whose reply subject is $JS.API.STREAM.DELETE.<stream> deletes that stream,
+// and 2.15.3 refuses that request. Each selection record names one session's current consumer,
+// which the job reads before it reads that consumer's filter (the deployment repository's
+// envoy-measure/src/reads/streams.ts, selectionReads). The job reads a record with a stream message
+// get, which the stream's leader answers, as bus.KeyValue.GetFromLeader reads a key, and not with
+// a direct get, which a copy behind the leader may answer without a record the listener has just
+// written. A stream message get names the stream and not a key, so the grant reads every record of
+// that bucket. The grant before #4679 held stream creates and updates, and a create or an update
+// carries a configuration of the caller's choosing: a source or a republish in it would read every
+// stream of the account, and the same grant wrote any KV bucket of the account, since a RePublish
+// whose destination is a KV subject (Source envoy-measure.>, Destination
 // $KV.envoy_session_consumers.>) is accepted: nats-server checks only that the destination does not
 // loop into the stream itself (v2.15.1 stream.go:2479-2514, checkStreamCfgLocked; measured on
 // 2.15.1 and 2.10.29), so its publishes became chosen self-keyed records and the bucket's sentinel.
@@ -821,10 +827,12 @@ func Host(machineID string) Permissions {
 // operator's, and narrows every static user on a callout hub, so after the cutover the held
 // operator is their only holder; ENVOY_MEASURE is the operator's to make (envoy-infra streams
 // update). It subscribes only its own inbox prefixes, never _INBOX.>, where the listener's and
-// Dispatch's push consumer deliveries and request replies arrive, so it reads no message of another
-// client. Its inbox prefixes are two while the job moves under ReplyRoot: legacyMeasureInbox, which
-// the deployed job sets today, and MeasureInbox, which it sets once it moves; the cutover inbox is
-// under each. The legacy one goes when no measurement job sets it.
+// Dispatch's push consumer deliveries and request replies arrive, so no subscription of its own
+// receives another client's replies or deliveries; of the messages other clients store, it reads
+// only the lease keys and the records of KV_envoy_session_consumers. Its inbox prefixes are two
+// while the job moves under ReplyRoot: legacyMeasureInbox, which the deployed job sets today, and
+// MeasureInbox, which it sets once it moves; the cutover inbox is under each. The legacy one goes
+// when no measurement job sets it.
 func Measure() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -836,6 +844,7 @@ func Measure() Permissions {
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
 			jsAPI + "DIRECT.GET." + kvStream + bus.ListenerStateBucket + "." + kvSubjects + bus.ListenerStateBucket + ".lease.>",
+			jsAPI + "STREAM.MSG.GET." + kvStream + sessionConsumerRecordsBucket,
 			legacyMeasureInbox + ".cutover.>",
 			MeasureInbox + ".cutover.>",
 		},
