@@ -192,7 +192,8 @@ const SCROLL_SLACK = 4;
  * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
  *   shortens, the item's marks (a question's urgency, an approval's state), the previous and the
  *   next item, and **More**. Each control is a glyph and no word. It slides away as the reader
- *   scrolls the item down and comes back as they scroll up, and each row opens with it in place.
+ *   scrolls the item down and comes back as they scroll up or as the focus enters it, and each
+ *   row opens with it in place.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, the strip sliding away, a step to another row, and the head's own moves in
  *   the item (Skip to the answer, Next change) close it. A control's refusal or dialog stays in
@@ -282,7 +283,7 @@ function PhoneReadingView({
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
       </div>
       <div
-        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full" : ""}`}
+        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
         data-inbox-reading-bar=""
         data-inbox-strip-hidden={stripHidden ? "" : undefined}
       >

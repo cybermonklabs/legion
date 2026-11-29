@@ -573,8 +573,9 @@ function ShellProviders({
  * `Margin`'s (`features/margin/Margin.tsx`). A page that
  * scrolls inside itself - the Inbox from its reading column's width, or below it with a row
  * open (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the
- * height left under Navigation. On a phone the Inbox page draws no top bar of the shell's, and
- * only a thin inset round Main: the Inbox's own one bar names the page and opens the navigation
+ * height left under Navigation. On a phone the Inbox page draws no top bar of the shell's, no
+ * inset above Main, and 20 px at its sides, the room a row's checkbox square reaches into
+ * (`MarkCheckbox`): the Inbox's own one bar names the page and opens the navigation
  * (`ShellNavigationContext`), and an item the reader opened takes the screen under one strip
  * (`ReadingView`). The status corner, the search bar, the Inbox drawer and the dialogs float
  * over the frame and are in none of its groups.
@@ -1133,7 +1134,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           className={
             issueFrame
               ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
-              : `min-w-0 flex-1 outline-none xl:order-2 ${inboxOnPhone ? "px-3 pt-0 pb-3" : "p-6"} ${fillsViewport ? "flex min-h-0 flex-col" : "pb-32 xl:pb-6"} ${mainLayoutClass}`
+              : `min-w-0 flex-1 outline-none xl:order-2 ${inboxOnPhone ? "px-5 pt-0 pb-3" : "p-6"} ${fillsViewport ? "flex min-h-0 flex-col" : "pb-32 xl:pb-6"} ${mainLayoutClass}`
           }
           data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
           {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}

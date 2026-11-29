@@ -104,11 +104,19 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
 /** The open row's head: the box holding its controls - a question's priority, "Assign to me",
  *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
  *  the pane at either width; on a phone under the reading view's More, which this presses open
- *  when it is closed. */
+ *  when it is closed. The strip that holds More slides away while the item is scrolled down, so
+ *  this scrolls the item up a little first, as a reader does to bring it back. */
 export async function headControls(page: Page): Promise<Locator> {
   if (!isPhone(page)) return inboxPane(page).locator("header").first();
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-  if ((await expandedState("the reading view's More", more)) === "shut") await more.click();
+  if ((await expandedState("the reading view's More", more)) === "shut") {
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    if ((await strip.getAttribute("data-inbox-strip-hidden")) !== null) {
+      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
+      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    }
+    await more.click();
+  }
   await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");
 }

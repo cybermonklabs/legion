@@ -46,7 +46,7 @@ import { expectInboxCount, replyRowId, seedCommentThread } from "./inbox-threads
 import { keyboardFollowsFocus } from "./phone-keyboard";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1990,10 +1990,14 @@ test("on a phone a question is asked back, another snoozed and a third declined 
 const PHONE_SCREEN = { height: 844, width: 390 };
 /** What a phone's keyboard, with its row of suggestions, takes of that screen. */
 const PHONE_KEYBOARD = 336;
-/** How far down a phone's screen the first row, or an opened item's own words, may start. */
+/** How far down a phone's screen the first row's content, or an opened item's own words, may
+ *  start. */
 const CONTENT_STARTS_BY = 56;
-/** The most of a phone's screen the Inbox may hold still: one strip of one control's height. */
+/** The most of a phone's screen the Inbox may hold still, top and foot together: one strip of one
+ *  control's height. */
 const FROZEN_AT_MOST = 44;
+/** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
+const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
@@ -2009,7 +2013,88 @@ async function covered(locator: Locator, visible: number): Promise<number> {
   return Math.max(0, Math.min(bottom, visible) - Math.max(top, 0));
 }
 
-/** Writes a row's measured numbers into its results and its log, for the pull request. */
+/** Where the first thing an element draws starts on the screen: the top of its highest line of
+ *  words or its highest picture, not its box's edge, so a row's padding is not its content. Words
+ *  a reader cannot see (transparent, hidden, or a screen reader's clipped text) do not count. */
+function inkTop(locator: Locator): Promise<number> {
+  return locator.evaluate((root) => {
+    const unseen = (element: Element | null): boolean => {
+      for (let at = element; at !== null && at !== root.parentElement; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.visibility !== "visible" || style.opacity === "0") return true;
+        if (style.clip === "rect(0px, 0px, 0px, 0px)") return true;
+      }
+      return false;
+    };
+    let top = Number.POSITIVE_INFINITY;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      let box: DOMRect;
+      if (node instanceof Text) {
+        if (node.data.trim() === "" || unseen(node.parentElement)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        box = range.getBoundingClientRect();
+      } else if (
+        node instanceof SVGSVGElement ||
+        node instanceof HTMLImageElement ||
+        node instanceof HTMLInputElement
+      ) {
+        if (unseen(node)) continue;
+        box = node.getBoundingClientRect();
+      } else {
+        continue;
+      }
+      if (box.width > 0 && box.height > 0) top = Math.min(top, box.top);
+    }
+    return top;
+  });
+}
+
+/** How much of the screen, from its top to `visible`, holds still while the reader scrolls: each
+ *  drawn element that is fixed or sticky, and each one that is neither in `scroller`, the box that
+ *  moves the content, nor round it, as a bar over that box is. With no `scroller` the page itself
+ *  scrolls, and only fixed and sticky elements hold still. Elements a reader cannot see do not
+ *  count. */
+function heldStill(page: Page, scroller: string | null, visible: number): Promise<number> {
+  return page.evaluate(
+    ({ scrollerSelector, visible: height }) => {
+      const moving = scrollerSelector === null ? null : document.querySelector(scrollerSelector);
+      const unseen = (element: Element): boolean => {
+        for (let at: Element | null = element; at !== null; at = at.parentElement) {
+          const style = getComputedStyle(at);
+          if (style.visibility !== "visible" || style.opacity === "0") return true;
+          if (style.clip === "rect(0px, 0px, 0px, 0px)") return true;
+        }
+        return false;
+      };
+      const spans: [number, number][] = [];
+      for (const element of document.body.querySelectorAll("*")) {
+        const box = element.getBoundingClientRect();
+        const top = Math.max(0, box.top);
+        const bottom = Math.min(height, box.bottom);
+        if (bottom <= top || box.width === 0) continue;
+        const { position } = getComputedStyle(element);
+        const stuck = position === "fixed" || position === "sticky";
+        const outside = moving !== null && !element.contains(moving) && !moving.contains(element);
+        if ((stuck || outside) && !unseen(element)) spans.push([top, bottom]);
+      }
+      spans.sort((one, other) => one[0] - other[0]);
+      let total = 0;
+      let end = 0;
+      for (const [top, bottom] of spans) {
+        if (bottom <= end) continue;
+        total += bottom - Math.max(top, end);
+        end = bottom;
+      }
+      return total;
+    },
+    { scrollerSelector: scroller, visible }
+  );
+}
+
+/** Writes a row's measured numbers into its results and its log, for the pull request: also
+ *  for a design that misses one, which shows by how much. */
 async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>): Promise<void> {
   const body = JSON.stringify(numbers);
   console.log(`phone numbers: ${testInfo.title}: ${body}`);
@@ -2051,38 +2136,40 @@ async function seedPhoneInbox(): Promise<{
   return { longFirstLine, longId: long.id, shortId: short.id, shortQuestion, thread };
 }
 
-// The phone's list: one bar of 44 px holds the page's name, Search and Options, and the first row
-// starts within 56 px of the screen's top. Search opens its box in that bar, and Options opens
-// Filter, Mark all read and View under it; neither shows until it is pressed. A question's row
-// names who asked and shows the question; a thread's row names who replied.
+// The phone's list: its first row's content starts within 56 px of the screen's top, nothing
+// holds still, and one bar of 44 px holds the page's name, Search and Options. Search opens its
+// box in that bar, and Options opens Filter, Mark all read and View under it; neither shows
+// until it is pressed. A question's row names who asked and shows the question; a thread's row
+// names who replied. The numbers are read first, the same way on any design.
 // SLOW(>=2s): two questions and a thread seeded, then the bar's two controls opened and closed.
 test("on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
+  const numbers: Record<string, number> = {};
   try {
     const page = await alice.newPage();
     await page.setViewportSize(PHONE_SCREEN);
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(3);
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-list.png") });
+    numbers.firstRowContentTop = await inkTop(rows.first());
+    numbers.heldStill = await heldStill(page, null, PHONE_SCREEN.height);
+    expect.soft(numbers.firstRowContentTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
+
     const bar = page.locator("[data-inbox-phone-bar]");
     await expect(bar).toBeVisible();
     await expect(page.locator("header:visible")).toHaveCount(1);
+    const barEdges = await edges(bar);
+    numbers.barHeight = barEdges.bottom - barEdges.top;
+    expect(numbers.barHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
     await expect(inboxSearchBox(page)).toHaveCount(0);
     for (const name of ["Filter", "Mark all read", "View"]) {
       await expect(page.getByRole("button", { exact: true, name })).toBeHidden();
     }
-    const barEdges = await edges(bar);
-    const firstRow = await edges(rows.first());
-    const numbers = {
-      barHeight: barEdges.bottom - barEdges.top,
-      firstRowTop: firstRow.top,
-    };
-    await recordNumbers(testInfo, numbers);
-    expect(numbers.barHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
-    expect(numbers.firstRowTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
 
     const askRow = inboxRow(page, seed.shortId);
     await expect(askRow).toContainText("e2e-session-title");
@@ -2091,10 +2178,9 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
       "replied"
     );
     await assertPageFits(page);
-    await page.screenshot({ path: testInfo.outputPath("phone-inbox-list.png") });
 
-    // Search opens its box in the bar, which stays one line, and closes it again.
-    await bar.getByRole("button", { exact: true, name: "Search" }).click();
+    // Inbox search opens its box in the bar, which stays one line, and closes it again.
+    await bar.getByRole("button", { exact: true, name: "Inbox search" }).click();
     await expect(inboxSearchBox(page)).toBeFocused();
     const searching = await edges(bar);
     expect(searching.bottom - searching.top).toBeLessThanOrEqual(FROZEN_AT_MOST);
@@ -2111,14 +2197,17 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     await options.click();
     await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
   } finally {
+    await recordNumbers(testInfo, numbers);
     await alice.close();
   }
 });
 
 // The phone's opened item: its own words start within 56 px of the screen's top, an urgent
-// question's too, under one strip of 44 px that slides away as the item scrolls down and comes
-// back as it scrolls up. The arrows step through the rows in the list's order, and More holds the
-// item's controls. The screenshots it takes are the design's record on the pull request.
+// question's too, and at most one strip of 44 px holds still, top and foot together. The strip
+// slides away as the item scrolls down, so nothing holds still then, and comes back as it scrolls
+// up. The arrows step through the rows in the list's order, and More holds the item's controls.
+// The numbers are read first, the same way on any design. The screenshots it takes are the
+// design's record on the pull request.
 // SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
 // arrows through all three.
 test("on a phone an opened item's words start within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
@@ -2126,6 +2215,7 @@ test("on a phone an opened item's words start within 56 px of the top, under one
 }, testInfo) => {
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
+  const numbers: Record<string, number> = {};
   try {
     const page = await alice.newPage();
     await page.setViewportSize(PHONE_SCREEN);
@@ -2133,20 +2223,21 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(3);
     const view = readingView(page);
-    const strip = view.locator("[data-inbox-reading-bar]");
 
     await inboxRow(page, seed.shortId).locator("time").first().click();
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.shortId);
     const shortWords = view.getByTestId(`ask-${seed.shortId}`).getByText(seed.shortQuestion);
     await expect(shortWords).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("phone-inbox-question.png") });
+    numbers.questionTop = await inkTop(shortWords);
+    numbers.heldStill = await heldStill(page, ITEM_SCROLLER, PHONE_SCREEN.height);
+    expect.soft(numbers.questionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
     await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toHaveCount(
       0
     );
     await expect(view.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
     await assertPageFits(page);
-    await page.screenshot({ path: testInfo.outputPath("phone-inbox-question.png") });
-    const shortTop = (await edges(shortWords)).top;
-    const shortFrozen = await covered(strip, PHONE_SCREEN.height);
 
     // An urgent question's words start as high, its urgency a mark in the strip.
     await backToList(page);
@@ -2154,29 +2245,25 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.longId);
     const longWords = view.getByTestId(`ask-${seed.longId}`).getByText(seed.longFirstLine);
     await expect(longWords).toBeVisible();
-    await expect(strip).toContainText("HIGH");
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-urgent-question.png") });
-    const urgentTop = (await edges(longWords)).top;
+    numbers.urgentQuestionTop = await inkTop(longWords);
+    expect.soft(numbers.urgentQuestionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    const strip = view.locator("[data-inbox-reading-bar]");
+    await expect(strip).toContainText("HIGH");
+    const stripEdges = await edges(strip);
+    numbers.stripHeight = stripEdges.bottom - stripEdges.top;
+    expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
 
-    // Down, the strip slides away and nothing of the screen is held still; up, it comes back.
+    // Down, the strip slides away and nothing of the screen holds still; up, it comes back.
     await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(() => covered(strip, PHONE_SCREEN.height)).toBe(0);
+    numbers.heldStillScrolledDown = await heldStill(page, ITEM_SCROLLER, PHONE_SCREEN.height);
+    expect(numbers.heldStillScrolledDown).toBe(0);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-scrolled-down.png") });
     await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -120));
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
-
-    const numbers = {
-      frozenWhenScrolledDown: 0,
-      shortQuestionTop: shortTop,
-      stripHeight: shortFrozen,
-      urgentQuestionTop: urgentTop,
-    };
-    await recordNumbers(testInfo, numbers);
-    expect(numbers.shortQuestionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
-    expect(numbers.urgentQuestionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
-    expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
 
     // The arrows step through the rows in the order the list draws them, each in place.
     const order = await rows.evaluateAll((drawn) =>
@@ -2206,19 +2293,21 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     ).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread-more.png") });
   } finally {
+    await recordNumbers(testInfo, numbers);
     await alice.close();
   }
 });
 
-// The phone's opened item with the keyboard up: at most one strip of 44 px is held still, the
+// The phone's opened item with the keyboard up: at most one strip of 44 px holds still, the
 // question starts within 56 px of the top and stays above the keyboard, and so does the box,
-// which takes what is typed.
+// which takes what is typed. The numbers are read the same way on any design.
 // SLOW(>=2s): two questions and a thread seeded, then one item opened and typed in.
 test("on a phone with the keyboard up an opened item holds at most 44 px still and keeps its question and box above the keyboard @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
+  const numbers: Record<string, number> = {};
   try {
     const page = await alice.newPage();
     await page.setViewportSize(PHONE_SCREEN);
@@ -2236,28 +2325,23 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
     await box.pressSequentially("Hold it for the audit.");
     await expect(box).toHaveValue("Hold it for the audit.");
     await expect.poll(async () => (await edges(box)).bottom).toBeLessThanOrEqual(above);
-    const words = card.getByText(seed.shortQuestion);
-    const frozen = await covered(view.locator("[data-inbox-reading-bar]"), above);
-    const wordsEdges = await edges(words);
-    const boxEdges = await edges(box);
-    const numbers = {
-      boxBottom: boxEdges.bottom,
-      frozen,
-      questionBottom: wordsEdges.bottom,
-      questionTop: wordsEdges.top,
-      visibleHeight: above,
-    };
-    await recordNumbers(testInfo, numbers);
     await page.screenshot({
       clip: { height: above, width: PHONE_SCREEN.width, x: 0, y: 0 },
       path: testInfo.outputPath("phone-inbox-keyboard.png"),
     });
-    expect(numbers.frozen).toBeLessThanOrEqual(FROZEN_AT_MOST);
-    expect(numbers.questionTop).toBeGreaterThanOrEqual(numbers.frozen);
-    expect(numbers.questionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
-    expect(numbers.questionBottom).toBeLessThanOrEqual(above);
-    expect(numbers.boxBottom).toBeLessThanOrEqual(above);
+    const words = card.getByText(seed.shortQuestion);
+    numbers.visibleHeight = above;
+    numbers.heldStill = await heldStill(page, ITEM_SCROLLER, above);
+    numbers.questionTop = await inkTop(words);
+    numbers.questionBottom = (await edges(words)).bottom;
+    numbers.boxBottom = (await edges(box)).bottom;
+    expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
+    expect.soft(numbers.questionTop).toBeGreaterThanOrEqual(numbers.heldStill);
+    expect.soft(numbers.questionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    expect.soft(numbers.questionBottom).toBeLessThanOrEqual(above);
+    expect.soft(numbers.boxBottom).toBeLessThanOrEqual(above);
   } finally {
+    await recordNumbers(testInfo, numbers);
     await alice.close();
   }
 });

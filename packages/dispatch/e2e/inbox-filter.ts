@@ -96,12 +96,12 @@ export function inboxSearchBox(page: Page): Locator {
 }
 
 /** Types `text` into that box, as a reader does: the whole field, replacing whatever it held. On
- *  a phone the bar's Search opens the box first, unless it is open. */
+ *  a phone the bar's Inbox search opens the box first, unless it is open. */
 export async function searchInbox(page: Page, text: string): Promise<void> {
   if (isPhone(page)) {
     const search = page
       .locator("[data-inbox-phone-bar]")
-      .getByRole("button", { exact: true, name: "Search" });
+      .getByRole("button", { exact: true, name: "Inbox search" });
     const state = await settledState("the Inbox's search", [
       ["open", inboxSearchBox(page)],
       ["shut", search],

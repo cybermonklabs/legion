@@ -1,6 +1,12 @@
 import { type ReactNode, type RefObject, useEffect, useId, useState } from "react";
 
-import { focusVisibleRing, linkHoverText, linkText, textMutedOnCanvas } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  railNeedsYouBadgeBg,
+  railNeedsYouBadgeText,
+} from "../../theme/classes";
 import { useShellNavigation } from "../issue-page/shell-navigation";
 
 /** A square control of the bar: 44 px, a shape and no word. */
@@ -31,10 +37,10 @@ const CLOSE_STROKES = "M4 4l8 8M12 4l-8 8";
 /**
  * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
  * this order: the shell's navigation (`☰`, where the shell draws no bar of its own), the page's
- * name with its count, Search, and Options. Search opens the search box in the name's place, and
- * its close control empties the box and puts the name back; a search the address already holds
- * opens with the box. Options opens `options` under the bar: Answered by you, Filter, Mark all
- * read and View.
+ * name with its count in the badge the navigation draws it in, Inbox search, and Options. Inbox
+ * search opens the search box in the name's place, and its close control empties the box and
+ * puts the name back; a search the address already holds opens with the box. Options opens
+ * `options` under the bar: Answered by you, Filter, Mark all read and View.
  */
 export function PhoneInboxBar({
   count,
@@ -99,12 +105,16 @@ export function PhoneInboxBar({
               {count === 0 ? null : (
                 <>
                   {" "}
-                  <span className={`text-sm font-normal ${textMutedOnCanvas}`}>{count}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+                  >
+                    {count}
+                  </span>
                 </>
               )}
             </h1>
             <button
-              aria-label="Search"
+              aria-label="Inbox search"
               className={iconControl}
               onClick={() => setSearching(true)}
               type="button"

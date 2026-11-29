@@ -83,8 +83,8 @@ import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
-import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneInboxBar } from "./PhoneInboxBar";
+import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import {
@@ -2025,7 +2025,7 @@ export function Inbox({
               mode === "columns" || readingView
                 ? "flex min-h-0 flex-1 flex-col gap-4"
                 : phonePage
-                  ? "space-y-1"
+                  ? undefined
                   : "space-y-4"
             }
           >
