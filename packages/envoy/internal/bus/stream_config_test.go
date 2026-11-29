@@ -510,6 +510,43 @@ func TestAnExceptionKeepsTheFormOfTheMessageItReportsOn(t *testing.T) {
 	}
 }
 
+// A reader of a list in both forms weighs a topic against the forms it can meet (formsInReach): a
+// topic in the public form against the public subjects alone, which is what keeps a session's
+// consumer filter from comparing every topic with twice the subjects it did before the private
+// form. Each list it cuts is laid out as InEitherForm lays it out, the public subjects then the
+// private form of each, and over every subject of those lists, as a pattern and as a literal topic
+// under it, in both forms, and over wildcards in every leading token, RoleLane and
+// OverlapsPrivateStreamSubject answer what weighing the whole list answers.
+func TestWeighingATopicAgainstTheFormsItCanMeetAnswersAsTheWholeList(t *testing.T) {
+	t.Parallel()
+	lists := map[string][]string{"roleLaneSubjects": roleLaneSubjects, "privateStreamSubjects": privateStreamSubjects}
+	topics := []string{"", ">", "*", "*.>", "*.*.>", "*.*.notifications.agent.ses_a", "notifications", "notifications.>", "notifications.*.ses_a", "notifications.role.*", "private.>", "private.*.>", "private.PRIV.notifications.>", "_INBOX.x", "foo.bar"}
+	for name, both := range lists {
+		public := both[:len(both)/2]
+		if len(public) == 0 {
+			t.Fatalf("%s is empty: a census over no subject covers nothing", name)
+		}
+		if want := slices.Concat(public, prefixed(privateStreamFormPrefix, public)); !slices.Equal(both, want) {
+			t.Errorf("%s = %q, want each public subject then the private form of each, %q, the layout formsInReach cuts", name, both, want)
+		}
+		if got := formsInReach(both, public[0]); !slices.Equal(got, public) {
+			t.Errorf("formsInReach(%s, %q) = %q, want the public subjects alone, %q", name, public[0], got, public)
+		}
+		for _, subject := range both {
+			prefix := strings.TrimSuffix(subject, ">")
+			topics = append(topics, subject, prefix+"x", prefix+"*", prefix+"x.y", prefix+"*.>", contracts.PrivateSubject("PRIV", prefix+"x"), contracts.PrivateSubject("*", prefix+"x"), "*.PRIV."+prefix+"x", "*.*."+prefix+"*")
+		}
+	}
+	for _, topic := range topics {
+		if got, want := RoleLane(topic), subjectsCapture(roleLaneSubjects, topic); got != want {
+			t.Errorf("RoleLane(%q) = %t, want %t, what the whole list roleLaneSubjects answers", topic, got, want)
+		}
+		if got, want := OverlapsPrivateStreamSubject(topic), slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) }); got != want {
+			t.Errorf("OverlapsPrivateStreamSubject(%q) = %t, want %t, what the whole list privateStreamSubjects answers", topic, got, want)
+		}
+	}
+}
+
 // streamGenerations pins the settings of every stream generation a build has shipped. A row is
 // never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects ships
 // a new generation (streamConfigGeneration) and a new row, so a running older build, which leaves a

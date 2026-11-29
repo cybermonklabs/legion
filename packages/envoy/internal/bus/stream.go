@@ -240,6 +240,25 @@ func InEitherForm(subjects ...string) []string {
 	return both
 }
 
+// formsInReach is the part of both, a list InEitherForm built (each public subject, then the
+// private form of each under any project, private.*.<subject>), that topic can meet, whether read
+// as a pattern (subjectsOverlap) or literally (subjectsCapture): a topic whose first token is the
+// literal `notifications` (NotificationTopicPrefix) meets no subject in the private form, whose
+// first token is the literal `private`, so it is weighed against the public subjects alone; a topic
+// in the private form, or any other, such as one whose first token is `*` or `>`, against both
+// forms. Weighing the part answers what weighing the whole list answers. It is the one place the
+// readers of such a list on a session's consumer filter (RoleLane, OverlapsPrivateStreamSubject
+// and, through it, ReachesPrivateStreamSubject), which weigh every topic of the filter and every
+// filter its reduction makes, cut the list, so a topic in the public form, as nearly every one of
+// them is, is weighed against as many subjects as before the lists carried both forms
+// (dispatch://INFRA-6179), and its comparisons split no more subjects.
+func formsInReach(both []string, topic string) []string {
+	if strings.HasPrefix(topic, NotificationTopicPrefix) {
+		return both[:len(both)/2]
+	}
+	return both
+}
+
 // publicForm is the notification subject name wraps when name is in a private project's form
 // (contracts.SplitPrivate), and name itself otherwise: what a judge of a name's family reads.
 func publicForm(name string) string {
@@ -723,9 +742,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 // OverlapsPrivateStreamSubject reports whether topic overlaps a private stream subject
 // (privateStreamSubjects) under NATS wildcard rules, whoever's that subject is: the first question
 // ReachesPrivateStreamSubject asks, so a topic it answers false for reaches no session's private
-// subject, whatever session or roles a caller would weigh it for.
+// subject, whatever session or roles a caller would weigh it for. It weighs topic against the forms
+// it can meet (formsInReach).
 func OverlapsPrivateStreamSubject(topic string) bool {
-	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
+	return slices.ContainsFunc(formsInReach(privateStreamSubjects, topic), func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
 // StreamSubjects reports the notification subjects the stream carries, in both forms
@@ -996,9 +1016,10 @@ var roleLaneSubjects = InEitherForm(
 // private.<P>.notifications.role.>. The publish path sends such a topic over core NATS
 // (publishPathOf), and a session's consumer filter leaves it out (cmd/listener's
 // sessionConsumerFilter), since the stream never stores it and a role message reaches its holder
-// as a forward on the holder's agent subject.
+// as a forward on the holder's agent subject. It weighs topic against the forms it can meet
+// (formsInReach).
 func RoleLane(topic string) bool {
-	return subjectsCapture(roleLaneSubjects, topic)
+	return subjectsCapture(formsInReach(roleLaneSubjects, topic), topic)
 }
 
 // subjectCapturesRoleLanes reports whether some role-lane subject would land in a stream carrying
