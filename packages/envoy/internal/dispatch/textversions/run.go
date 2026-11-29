@@ -83,8 +83,10 @@ type Config struct {
 	// clock is what the fill's timers run on and its times are read from: the standby's ticker of
 	// standbyRetry, the bounds of its take and release of the hold, the hold's renewals and its loss
 	// deadline (duty.HoldOptions.Clock), the passes' waits (await), the check of the hold's loss
-	// deadline (lost), the caught-up line's pace, and the filler's re-reads of the horizon and its
-	// rest after a batch. Nil, as every serving process leaves it, is the wall clock (clock.Real); a
+	// deadline (lost), the caught-up line's pace, the filler's re-reads of the horizon and its rest
+	// after a batch, and the pause before each batch: the times it asks whether the answers reads
+	// are slow at and its waits between asks (newPauser), so any read Latency records must be timed
+	// on this clock too. Nil, as every serving process leaves it, is the wall clock (clock.Real); a
 	// test of this package sets a clocktest.Fake, so the waits it asserts come at the moments it
 	// moves the fake to.
 	clock clock.Clock
@@ -94,12 +96,6 @@ type Config struct {
 	// of this package reads the fill's state through them.
 	waiting         func(due time.Duration)
 	awaitingServing func()
-	// reachMargin is the margin the reach each batch stores is computed with
-	// (store.ComputeTextVersionsReach), which newFiller gives the filler. Zero, as every serving
-	// process leaves it, is the store's 1 s. No test sets it: the reach tests build their filler
-	// with testFiller, which passes the store's margin (store.Store.TextVersionsReachMargin) to
-	// newFiller.
-	reachMargin time.Duration
 }
 
 // Run fills the keyword table in a serving process until ctx ends, under the fill's hold
@@ -159,10 +155,13 @@ func newRunner(cfg Config) (*runner, error) {
 	if c == nil {
 		c = clock.Real()
 	}
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, cfg.reachMargin)
+	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
+	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
+	// testFiller passes the store's TextVersionsReachMargin to newFiller.
+	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	fill.pause = newPauser(cfg.Latency, logger).waitUntilFast
+	fill.pause = newPauser(cfg.Latency, logger, c).waitUntilFast
 	return &runner{cfg: cfg, fill: fill}, nil
 }
 

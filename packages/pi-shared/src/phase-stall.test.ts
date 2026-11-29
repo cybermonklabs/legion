@@ -4,8 +4,10 @@ import {
   assistantText,
   isInbound,
   LAST_MESSAGE_LIMIT,
+  owedReminder,
   phaseStallEntryFrom,
   recordedPhaseStall,
+  reminderText,
   stepPhaseStall,
   turnEndOf,
 } from "./phase-stall";
@@ -234,4 +236,89 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
   expect(stepPhaseStall({ state: "waiting", count: 2 }, { kind: "reminded" })).toEqual({
     state: { state: "active", count: 3 },
   });
+});
+
+// dispatch://INFRA-2746 R4: the reminder goes only to a role the daemon answers owes work, the
+// work of a phase or of a production check, so every sentence of it holds for both. What each
+// refusal's answer means is owedReminder's doc comment; this test finds each sentence by the code
+// it names. The opening and the last sentence are the live proofs' needles:
+// scripts/e2e/lib/claude-transcript.sh reads the last, and the real Oh My Pi's case
+// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The WAITING
+// sentence is dispatch://INFRA-2040's to change.
+test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
+  const waiting =
+    "If you are waiting on something (CI, a review, a person), reply with a line starting " +
+    "WAITING that names what you are waiting on: that buys a quiet wait, and then this " +
+    "reminder comes again.";
+  for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
+    const reminder = owedReminder(work);
+    const sentences = reminder.split(/(?<=\.) /);
+    expect(reminder.startsWith(`Your turn ended with ${work} still owed`)).toBe(true);
+    expect(reminder).toContain(waiting);
+    expect(reminder).toContain("This reminder repeats at the end of every turn");
+
+    const nothingMore = sentences.filter((sentence) =>
+      sentence.includes("`HANDOFF_NOT_CURRENT_PHASE`")
+    );
+    expect(nothingMore).toHaveLength(1);
+    expect(nothingMore[0]).toContain(
+      "do nothing more for that work: the daemon sends you any next task itself"
+    );
+    for (const other of ["CHECK_", "HANDOFF_ALREADY_RECORDED"]) {
+      expect(nothingMore[0]).not.toContain(other);
+    }
+
+    const checkNotOpen = sentences.filter((sentence) => sentence.includes("`CHECK_NOT_OPEN`"));
+    expect(checkNotOpen).toHaveLength(1);
+    expect(checkNotOpen[0]).toContain(
+      "when the answer says that the issue has no open production check, do nothing more for that report"
+    );
+    expect(checkNotOpen[0]).toEndWith(
+      "when the answer names an open check that opened at another time than the " +
+        "`check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
+        "newest task of that check's current look, which the answer names, or, if you hold no " +
+        "task of that look, do nothing more for that report, since the daemon sends you any next " +
+        "task of the check itself."
+    );
+    for (const other of ["`CHECK_LOOK_NOT_OPEN`", "HANDOFF_", "for that work"]) {
+      expect(checkNotOpen[0]).not.toContain(other);
+    }
+
+    const lookNotOpen = sentences.filter((sentence) => sentence.includes("`CHECK_LOOK_NOT_OPEN`"));
+    expect(lookNotOpen).toHaveLength(1);
+    for (const step of [
+      "the `look_id` you gave is not the id of the current look",
+      "if your newest task of that check's current look, which the answer names, gives a `look_id` other than the one you gave",
+      "report again with `check_opened_at` and `look_id` from that task",
+      "otherwise do nothing more for that report, since the daemon sends you any next task of the check itself",
+    ]) {
+      expect(lookNotOpen[0]).toContain(step);
+    }
+    for (const other of ["`CHECK_NOT_OPEN`", "HANDOFF_", "for that work"]) {
+      expect(lookNotOpen[0]).not.toContain(other);
+    }
+
+    const alreadyRecorded = sentences.filter((sentence) =>
+      sentence.includes("`HANDOFF_ALREADY_RECORDED`")
+    );
+    expect(alreadyRecorded).toHaveLength(1);
+    for (const step of [
+      "read your record with the `legion` tool's `read_record`",
+      "the refusal your first completion got",
+      "write a new version of your handoff and complete naming it",
+      "if your phase writes no handoff, tell your architect",
+    ]) {
+      expect(alreadyRecorded[0]).toContain(step);
+    }
+
+    // A settling message that holds a tool call written as text leads with the sentence that
+    // says so, and then carries the same reminder.
+    const textCall =
+      'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n</invoke>';
+    expect(reminderText(textCall, work)).toBe(
+      "Your last message holds a tool call written as text, so it did not run: make it a real " +
+        `tool call. ${reminder}`
+    );
+    expect(reminderText("Pushed the change.", work)).toBe(reminder);
+  }
 });
