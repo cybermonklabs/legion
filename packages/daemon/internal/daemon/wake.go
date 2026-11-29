@@ -577,9 +577,9 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 // moment a claim that stands ready holds its role by, zero for none. Two claims wait:
 //
 //   - one that still reads stopped by the release (supervise.Claim.ProjectReleased), while its
-//     issue stands in the workflow under a tree that does not linger (liveIssue): a claim
-//     of an issue that has left the workflow, or of a tree that lingers, may never be started
-//     again, and no delivery waits on that;
+//     issue stands in the workflow under a tree that does not linger (liveIssue), or has left it
+//     and the boot starts that claim (bootStartsOutOfWorkflow): any other such claim may never be
+//     started again, and no delivery waits on that;
 //   - one a boot found stopped by the release, from its start until its session holds its role
 //     (releaseStoppedClaims.comingBack): while the wake pacing holds that start, when the row
 //     runs again at the start's turn or parkedWakeBound on, whichever comes first, as every
@@ -593,8 +593,11 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if !held.ProjectReleased() {
 		return time.Time{}, false, nil
 	}
-	_, _, live, err := r.liveIssue(ctx, held.Issue)
-	return time.Time{}, live, err
+	issue, _, waits, err := r.liveIssue(ctx, held.Issue)
+	if err == nil && !waits && !record.InWorkflow(issue) {
+		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
+	}
+	return time.Time{}, waits, err
 }
 
 // bootStartWait is the wait of a delivery, which detail names, for held's claim to hold its role
@@ -642,10 +645,11 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 }
 
 // liveIssue is the record of issue key, its tree root's (nil where the daemon keeps none), and
-// whether the issue is in the workflow and its tree does not linger
-// (pods.InWorkflowNotLingering); an issue whose root the daemon keeps no record of is not. These
-// are also the issues whose claim a project release stopped a delivery waits for the boot's start
-// of (bootStartComing). An issue the daemon keeps no record of is an error, as outbox.issue says.
+// whether the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering);
+// an issue whose root the daemon keeps no record of is not. A delivery for a claim the project
+// release stopped waits for the boot's start on such an issue, and on one out of the workflow
+// whose claim the boot starts (bootStartComing). An issue the daemon keeps no record of is an
+// error, as outbox.issue says.
 func (r *outbox) liveIssue(ctx context.Context, key string) (record.Issue, *record.Issue, bool, error) {
 	issue, err := r.issue(ctx, key)
 	if err != nil {

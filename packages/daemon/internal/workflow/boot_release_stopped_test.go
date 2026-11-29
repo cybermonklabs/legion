@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -228,5 +229,173 @@ func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t 
 	if start := starts[0]; start.Task != "" || start.Entry != 0 || start.Phase != "" || !start.RuleResume || start.NeedsSlot {
 		t.Fatalf("the boot's start of the architect stopped at admitted = %+v, want one with no task, no entry and no phase, marked ruleResume and waiting for no slot",
 			start)
+	}
+}
+
+// deliverRetroAfterClose stands for the outbox having run the start of key's retro after its
+// close, which the close queued: the start's row is gone, as the outbox deletes a row it ran, and
+// the agent's claim holds the retro's task.
+func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1
+		and payload->>'op' = 'start' and payload ? 'retroRun'`, key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("deliver the start of %s's retro after its close: %d rows, %v; want its one queued start", key, tag.RowsAffected(), err)
+	}
+}
+
+// startsSince is every start of key's outbox rows newer than mark, oldest first.
+func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
+	t.Helper()
+	var starts []record.SuperviseRequest
+	for _, request := range supervisesSince(t, pool, key, mark) {
+		if request.Op == "start" {
+			starts = append(starts, request)
+		}
+	}
+	return starts
+}
+
+// The project release stops the agent of a retro after a close as it stops every live claim,
+// though the issue that retro serves has left the workflow (dispatch://INFRA-5602). The next boot
+// starts that agent again all the same, since the retro is what the closed issue still runs
+// (OutOfWorkflowStartOf): one start naming the retro's run and no phase, with no task, no entry
+// and no look, marked ruleResume, so the outbox resumes the claim and its resume sends the
+// retro's task the claim kept. A start of that retro the release held in the outbox is the claim's
+// one start. The boot starts no other claim of the closed issue: not the agent once the retro has
+// ended, not a claim of another role, and not the implementer of an issue whose close owed no
+// retro.
+func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// started runs the child into implementing before its close, so the close opens its
+		// retro; a child closed before its first phase owes none.
+		started bool
+		// delivered stands for the outbox having run the retro's start before the release, and
+		// ended for the retro's report before the boot.
+		delivered, ended bool
+		// stopped is the role of the child's claim the release stopped.
+		stopped claim.Role
+		// starts is whether the boot writes that claim a start of its own.
+		starts bool
+	}{
+		{name: "the agent of the open retro", started: true, delivered: true, stopped: claim.RoleImplementer, starts: true},
+		{name: "a start of the retro the release held", started: true, stopped: claim.RoleImplementer},
+		{name: "the retro ended", started: true, delivered: true, ended: true, stopped: claim.RoleImplementer},
+		{name: "a claim of another role than the retro's agent", started: true, delivered: true, stopped: claim.RoleTester},
+		{name: "no retro of the issue", stopped: claim.RoleImplementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+			if tc.started {
+				r.runTo(t, "LEGION-209", phase.Implementing)
+			}
+			r.person(t, "LEGION-209", "done")
+			if tc.delivered {
+				deliverRetroAfterClose(t, r.pool, "LEGION-209")
+			}
+			if tc.ended {
+				if result := r.report(t, "LEGION-209", 3); result.Refusal != nil {
+					t.Fatalf("the report of the retro was refused: %+v", result.Refusal)
+				}
+			}
+			seedRunClaim(t, r.pool, "LEGION-209", tc.stopped, 3, "suspended", "project_release", "ses-"+string(tc.stopped))
+
+			mark := r.mark(t)
+			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
+			starts := startsSince(t, r.pool, "LEGION-209", mark)
+			if !tc.starts {
+				if len(starts) != 0 {
+					t.Fatalf("the boot's starts of the closed issue's %s = %+v, want none", tc.stopped, starts)
+				}
+				if tc.started && !tc.delivered {
+					if held := retroStartsOf(supervisesSince(t, r.pool, "LEGION-209", 0)); len(held) != 1 || held[0].Task == "" || held[0].RuleResume {
+						t.Fatalf("the retro's starts after the boot = %+v, want the close's own start, with its task, and no other", held)
+					}
+				}
+				return
+			}
+			if len(starts) != 1 {
+				t.Fatalf("the boot's starts of the retro's agent = %+v, want exactly one", starts)
+			}
+			if start := starts[0]; start.Role != claim.RoleImplementer || start.RetroRun != 3 || !start.RuleResume || start.Task != "" ||
+				start.Phase != "" || start.Entry != 0 || start.CheckLook != 0 || start.RetroWake || start.WakeKind != "" || start.NeedsSlot ||
+				start.Generation != 3 || start.Tree != "LEGION-208" {
+				t.Fatalf("the boot's start of the retro's agent = %+v, want the implementer's of run 3 at generation 3 of LEGION-208, marked ruleResume, with no task, phase, entry, look, wake or slot",
+					start)
+			}
+		})
+	}
+}
+
+// The project release stops the architect of a closed tree's root while a retro after a close in
+// that tree is open, a finding of which woke it (retroWake). The next boot starts it again while
+// its tree still takes a retro's wake (OutOfWorkflowStartOf, RetroWakeOf): one start of the
+// architect of the wake's kind, marked RetroWake and ruleResume, with no task, since the
+// architect kept the task of the wake it was serving. It starts none once the tree's last retro
+// ended over an hour ago, nor in a tree that ran no retro after a close.
+func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// started runs the child into implementing before its close, so the close opens its
+		// retro, and the root's close opens the root's own, whose run started with the child's.
+		started bool
+		// ended, when not zero, reports both retros and moves the clock that far past them.
+		ended  time.Duration
+		starts bool
+	}{
+		{name: "a retro after a close of the tree is open", started: true, starts: true},
+		{name: "the tree's last retro ended over an hour ago", started: true, ended: time.Hour + time.Minute},
+		{name: "no retro after a close in the tree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+			if tc.started {
+				r.runTo(t, "LEGION-209", phase.Implementing)
+			}
+			r.person(t, "LEGION-209", "done")
+			r.person(t, "LEGION-208", "done")
+			lingering(t, r.pool, "LEGION-208")
+			if tc.ended != 0 {
+				for _, retro := range []struct {
+					key string
+					run uint64
+				}{{"LEGION-209", 3}, {"LEGION-208", 1}} {
+					if result := r.report(t, retro.key, retro.run); result.Refusal != nil {
+						t.Fatalf("the report of %s's retro was refused: %+v", retro.key, result.Refusal)
+					}
+				}
+				r.at(tc.ended)
+			}
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "project_release", "session-architect")
+
+			mark := r.mark(t)
+			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
+			starts := startsSince(t, r.pool, "LEGION-208", mark)
+			if !tc.starts {
+				if len(starts) != 0 {
+					t.Fatalf("the boot's starts of the closed root = %+v, want none", starts)
+				}
+				return
+			}
+			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
+			if len(starts) != 1 {
+				t.Fatalf("the boot's starts of the closed root = %+v, want the one start of its architect for the retro's wake", starts)
+			}
+			if start := starts[0]; start.Role != claim.RoleArchitect || !start.RetroWake || start.WakeKind != pods.WakeRoleMessage ||
+				start.WakeDetail != token || start.Task != "" || !start.RuleResume || start.Phase != "" || start.RetroRun != 0 ||
+				start.Entry != 0 || start.Generation != 1 || start.Tree != "LEGION-208" {
+				t.Fatalf("the boot's start of the root architect = %+v, want its start at generation 1 marked RetroWake and ruleResume, of kind %s naming %s, with no task, phase, run or entry",
+					start, pods.WakeRoleMessage, token)
+			}
+		})
 	}
 }

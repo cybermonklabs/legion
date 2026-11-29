@@ -211,8 +211,11 @@ type projectReleaser struct {
 	// daemon runs. Nil in a deployment with no outbox, where no role is asked.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// armBackstops arms the backstop an idle release this release took over would have armed at
-	// its teardown (outbox.armBackstops); nil with no workflow, which arms none.
+	// its teardown (outbox.armBackstops), and bootLeaves reads which claims of the stop set the
+	// next boot leaves stopped (outbox.bootLeaves); both nil with no workflow, which arms none and
+	// reads each claim's line from the claim alone.
 	armBackstops func(ctx context.Context, issue string) error
+	bootLeaves   func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
 	// defaultBound is pod_update_grace_minutes, the bound of a release that names none, and
 	// stopTimeout is worker_stop_timeout_seconds, which bounds the wait for a stop to be stored
 	// after the later of the stop and the bound (stopDeadline).
@@ -250,6 +253,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	}
 	if w != nil && w.outbox != nil {
 		runner := w.outbox
+		r.bootLeaves = runner.bootLeaves
 		r.armBackstops = func(ctx context.Context, key string) error {
 			issue, err := runner.issue(ctx, key)
 			if err != nil {

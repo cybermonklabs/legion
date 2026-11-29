@@ -8,17 +8,22 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // stopClaims asks each of tokens the project release's suspension, bounded by the release's bound,
@@ -237,9 +242,10 @@ func pendingWords(pending map[claim.Token]string) string {
 
 // writeClaims writes each stop-set claim's line from the claim's own record as the store holds it
 // now: how it ended is its suspension's source when it is suspended, and its state otherwise, and
-// only a claim held `project_release` is one the next boot starts. A claim the store holds no
-// record of is api.ReleasedClaimUnrecorded. pending, and the run's detail, are why a claim was not
-// stored suspended in time. A read of the store that fails is made again, retry later, up to
+// only a claim held `project_release` that the boot does not leave stopped (bootLeaves) is one the
+// next boot starts. A claim the store holds no record of is api.ReleasedClaimUnrecorded. pending,
+// and the run's detail, are why a claim was not stored suspended in time. A read of the store that
+// fails, of the claims or of the boot's rule, is made again, retry later, up to
 // projectReleaseTries reads in all (tryBounded), since one that failed would leave every line's
 // end unwritten for the whole release; a store that cannot be read at any of them leaves each
 // line's end unwritten, saying so, rather than naming one the release did not read. A line's
@@ -248,9 +254,13 @@ func pendingWords(pending map[claim.Token]string) string {
 // claims that failed here, whose text is cut once for every line.
 func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
 	var claims []supervise.Claim
+	var leaves map[claim.Token]bool
 	err := r.tryBounded(ctx, r.retry, "project release: read the claims it stopped; reading them again", func() error {
 		var err error
-		claims, err = r.store.Claims(ctx)
+		if claims, err = r.store.Claims(ctx); err != nil || r.bootLeaves == nil {
+			return err
+		}
+		leaves, err = r.bootLeaves(ctx, run.stop)
 		return err
 	}, "release", run.id)
 	var unread string
@@ -283,8 +293,61 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 			continue
 		}
 		line.Ended = api.ReleasedClaimEndOf(c)
-		line.BootStarts = c.ProjectReleased()
+		line.BootStarts = c.ProjectReleased() && !leaves[line.Token]
 	}
+}
+
+// bootLeaves is each claim of stop that the daemon's next boot leaves as the project release
+// stopped it (the releaser's bootLeaves, which writeClaims and dryRun read for each claim's line):
+// a claim of an issue the workflow has taken out that the boot's rule does not start
+// (workflow.OutOfWorkflowStartOf), and one of an issue the daemon keeps no record of, whose claims
+// the boot reads nothing of. A claim of no issue (the controller's) and one of an issue in the
+// workflow are not in it: the release reads whether the boot starts those from the claim alone.
+// It reads every claim in one read-only transaction at the outbox's clock.
+func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
+	leaves := map[claim.Token]bool{}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, c := range stop {
+			if c.Issue == "" {
+				continue
+			}
+			issue, err := r.records.Issue(ctx, tx, c.Issue)
+			if err != nil {
+				return err
+			}
+			if issue != nil && record.InWorkflow(*issue) {
+				continue
+			}
+			var start workflow.OutOfWorkflowStart
+			if issue != nil {
+				if start, err = workflow.OutOfWorkflowStartOf(ctx, r.records, tx, *issue, c.Token, c.Role, r.now()); err != nil {
+					return err
+				}
+			}
+			leaves[c.Token] = !start.Starts()
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
+	}
+	return leaves, nil
+}
+
+// bootStartsOutOfWorkflow is whether the daemon's next boot starts token's claim of role on issue,
+// an issue the workflow has taken out, once the project release stopped it: the workflow's one rule
+// of that (workflow.OutOfWorkflowStartOf, which the boot's start and bootLeaves read too), read in
+// a transaction of its own at the outbox's clock, for the wait of a delivery for such a claim
+// (bootStartComing).
+func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
+	var starts bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
+		starts = start.Starts()
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", role, issue.Key, err)
+	}
+	return starts, nil
 }
 
 // podlessStops is every claim of stop on an issue that has no pod among pods, the controller's

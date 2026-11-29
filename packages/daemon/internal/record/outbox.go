@@ -217,9 +217,11 @@ func OutboxLanes() []OutboxLane {
 // row is one that would start or prompt a role, which a released daemon does for nobody:
 //
 //   - a supervise row that starts a role (op `start`: a start, a resume, a retry, a phase's task,
-//     a start queued for news of the approved design alone (SuperviseRequest.News), and the launch
-//     a project pause owed a role it stopped, WakeKind pods.WakePause) or stops one for an idle
-//     release (op `release`, whose release the project release took over);
+//     a start queued for news of the approved design alone (SuperviseRequest.News), the launch
+//     a project pause owed a role it stopped, WakeKind pods.WakePause, and the two starts of a
+//     retro after a close, its agent's (SuperviseRequest.RetroRun) and the wake of its tree root's
+//     architect for its finding (SuperviseRequest.RetroWake)) or stops one for an idle release
+//     (op `release`, whose release the project release took over);
 //   - the rows that publish to a role or its architect, each of which prompts a turn or waits for
 //     a released pod to come back: notice (the architect's notices of a root's design-gate basis
 //     and of a parent's wait on its children, resting-root, basis-ended, basis-changes-requested,
@@ -266,14 +268,15 @@ func OutboxLanes() []OutboxLane {
 // workflow stopped (op `retire_task`), which writes the claim's record alone while the release
 // holds, since the machine hands no claim anything then (supervise.Deps.ProjectReleaseHolds), an
 // issue's pod deleted after its close (issue_suspend), a linger's close and its workspace's
-// removal (linger_close, workspace_remove), a gate's seed (gate_seed), the two reads of Dispatch
-// for a root's design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed),
-// each of which applies what it read as a fact, and an issue's branch (issue_branch). None of them
-// makes a pod or prompts a role, and a start or a notice one of them queues is a row this holds. A
-// `pause_stop` that runs while the release holds suspends a role the release has not stopped yet
-// with the idle release's source, which the release's own suspension then takes over (supervise's
-// suspensionRank), and leaves a role the release stopped as it stands, ending its stop as taken
-// over (internal/daemon's pauseStopAnswered).
+// removal (linger_close, workspace_remove), the bound of a retro after a close (retro_bound),
+// which ends a retro nobody reported and starts no turn, a gate's seed (gate_seed), the two reads
+// of Dispatch for a root's design-gate basis and for a re-parented root (pending_basis_seed,
+// reparent_seed), each of which applies what it read as a fact, and an issue's branch
+// (issue_branch). None of them makes a pod or prompts a role, and a start or a notice one of them
+// queues is a row this holds. A `pause_stop` that runs while the release holds suspends a role
+// the release has not stopped yet with the idle release's source, which the release's own
+// suspension then takes over (supervise's suspensionRank), and leaves a role the release stopped
+// as it stands, ending its stop as taken over (internal/daemon's pauseStopAnswered).
 func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
@@ -1685,17 +1688,19 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // ReleaseStoppedStart is the start of a claim the project release stopped (stored suspended by
 // `project_release`): resumed by rule (RuleResume), with no phase, task, entry or slot mark, so
 // no phase or entry fence holds it and it waits for no slot. The boot starts with it each such
-// claim but a phase owner behind its entry and the role of an open production check look, and
-// adds a phase owner's phase and resume task to it where that owner stands level with its entry
-// (workflow's startStoppedClaim). The boot writes no start for a phase owner a queued start
-// already covers (workflow's startReleaseStopped), so a queued start may be that claim's one
-// start, and ended unrun it would leave the claim suspended with every delivery for it waiting
-// (the daemon's bootStartComing). So each place that would end a start of such a claim unrun puts
-// this start in its place: the outbox's phase and entry fences, for a start they would finish
-// other than one queued for news alone (SuperviseRequest.News), which is never the claim's start
-// (the daemon's releaseStoppedStart, workflow.StartsWork); Store.EnqueueStart, for a start of
-// another role that it takes out; and admission's repair, for a held start whose phase alone the
-// issue has left (admit's finishFencedStarts).
+// claim of an issue in the workflow but a phase owner behind its entry, and adds a phase owner's
+// phase and resume task to it where that owner stands level with its entry (workflow's
+// startStoppedClaim); a claim of an issue out of the workflow that the boot starts gets the start
+// of the look, the retro or the retro's wake it was in (workflow.OutOfWorkflowStartOf) instead.
+// The boot writes no start for a phase owner a queued start already covers (workflow's
+// startReleaseStopped), so a queued start may be that claim's one start, and ended unrun it would
+// leave the claim suspended with every delivery for it waiting (the daemon's bootStartComing). So
+// each place that would end a start of such a claim unrun puts this start in its place: the
+// outbox's phase and entry fences, for a start they would finish other than one queued for news
+// alone (SuperviseRequest.News), which is never the claim's start (the daemon's
+// releaseStoppedStart, workflow.StartsWork); Store.EnqueueStart, for a start of another role that
+// it takes out; and admission's repair, for a held start whose phase alone the issue has left
+// (admit's finishFencedStarts).
 func ReleaseStoppedStart(tree string, role claim.Role, generation uint64) SuperviseRequest {
 	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation, RuleResume: true}
 }

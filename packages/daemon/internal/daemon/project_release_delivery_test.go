@@ -758,6 +758,56 @@ func TestADeliveryStopsWaitingForAStoppedClaimThatWillNotComeBack(t *testing.T) 
 	}
 }
 
+// The next boot starts a claim the project release stopped of an issue that has left the workflow
+// where that issue still runs the claim (workflow.OutOfWorkflowStartOf): the agent of its open
+// retro after its close, and the role of its production check's open look. A role message for such
+// a claim waits for that start as one for a claim of an issue in the workflow does
+// (bootStartComing). Once the retro has ended, or the look closed, no boot starts the claim, and
+// the row meets the rule for a role nobody holds: published once, refused, and finished
+// undelivered.
+func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		role claim.Role
+		// runs records what the closed issue still runs of token's claim, and answers its end.
+		runs func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, token claim.Token) (end func())
+	}{
+		{name: "the agent of an open retro after the close", role: claim.RoleImplementer,
+			runs: func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, token claim.Token) func() {
+				retros := retroRecordsOf(t, rig.pool, rig.records)
+				run := retros.openRetroAfterClose(closed, token)
+				return func() { retros.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport) }
+			}},
+		{name: "the role of an open production check look", role: claim.RoleTester,
+			runs: func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, _ claim.Token) func() {
+				check := openCheck(closed, "a1b2c3d4")
+				check.Role = claim.RoleTester
+				putProductionCheck(t, rig.pool, rig.records, check)
+				return func() {
+					check.LookOpen = false
+					putProductionCheck(t, rig.pool, rig.records, check)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := stoppedByRelease(t, tc.role)
+			rig := newReleaseDeliveryRig(t, stored)
+			closed := checkRoot()
+			putOutboxIssue(t, rig.pool, rig.records, closed)
+			end := tc.runs(t, rig, closed, stored.Token)
+			rig.supervise(t, stored)
+			rig.publisher.setAbsent(notify.RoleTopicPrefix + string(stored.Token))
+			rig.enqueue(t, record.RoleMessage{Role: string(stored.Token), Body: "a finding of the retro"})
+
+			rig.waits(t, "while the boot starts the claim of the closed issue")
+
+			end()
+			rig.endsUndelivered(t, "once the closed issue runs the claim no more", 0, 0)
+		})
+	}
+}
+
 // heldRow is the one outbox row of issue as the store holds it.
 type heldRow struct {
 	attempts  int

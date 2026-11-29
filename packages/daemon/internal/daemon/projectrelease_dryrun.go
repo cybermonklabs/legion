@@ -22,7 +22,9 @@ import (
 // included, and each claim a release would stop. A pod in which no role process runs is read
 // through its launcher, as the release reads it before its delete, and asks no one (readAll). The
 // stop set is read from the store as the release's own transaction reads it
-// (store.ProjectReleaseStopSet).
+// (store.ProjectReleaseStopSet). A claim of a pod a release would leave is held for an operator,
+// which no boot starts, and any other the next boot would start unless it leaves it stopped as the
+// release's own line reads that (bootLeaves).
 func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.ProjectReleaseResponse, error) {
 	startedAt := r.now().UTC()
 	sandboxes, err := r.pods.ProjectSandboxes(ctx)
@@ -32,6 +34,12 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	stop, err := r.store.ProjectReleaseStopSet(ctx, r.project)
 	if err != nil {
 		return api.ProjectReleaseResponse{}, err
+	}
+	var bootLeaves map[claim.Token]bool
+	if r.bootLeaves != nil {
+		if bootLeaves, err = r.bootLeaves(ctx, stop); err != nil {
+			return api.ProjectReleaseResponse{}, err
+		}
 	}
 	run := &releaseRun{bound: startedAt.Add(bound), stop: stop, asked: map[claim.Token]releaseAsk{}}
 	pods, others := r.inventory(run, sandboxes)
@@ -63,7 +71,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	}
 	for i := range run.result.Claims {
 		line := &run.result.Claims[i]
-		line.Ended, line.BootStarts = api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease), true
+		line.Ended, line.BootStarts = api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease), !bootLeaves[line.Token]
 		if left[line.Issue] {
 			line.Ended, line.BootStarts = api.ReleasedClaimEnd(supervise.SuspendedByOperator), false
 		}

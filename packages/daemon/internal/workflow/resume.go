@@ -2,12 +2,14 @@ package workflow
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -69,9 +71,13 @@ import (
 // and after the two other boot steps that can start such a claim, which write their starts
 // before this fact: admission's first pass, the listing's reconcile, which sends a claim behind
 // its entry that entry's work (admit's owedEntryRoles), and the cutover's repair. A claim one of
-// them started is covered by that queued start (StartFor) and gets none here. A phase owner
-// level with its entry starts with its phase's resume task, so its ready writes no second start
-// (readyWorkerTask); a claim behind its entry gets that entry's work, and any other claim no task.
+// them started is covered by that queued start (StartFor) and gets none here. Of an issue the
+// workflow has taken out it starts only the claims that issue still runs, by the one rule of them
+// (OutOfWorkflowStartOf): the role of an open production-check look, the agent of the issue's open
+// retro after its close, and a closed tree root's own architect while its tree takes a retro's
+// wake. A phase owner level with its entry starts with its phase's resume task, so its ready
+// writes no second start (readyWorkerTask); a claim behind its entry gets that entry's work, the
+// role of an open look that look, and any other claim no task.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
@@ -118,13 +124,15 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 
 // releaseStopped is one claim the project release stopped that the boot weighs a start of
 // (startReleaseStopped): the claim as the store names it, its issue, and either the issue's tree
-// root, for an issue in the workflow whose tree runs, or the open production check whose look
-// the claim works, for an issue the workflow has taken out.
+// root, for an issue in the workflow whose tree runs, or the start the boot gives the claim of an
+// issue the workflow has taken out (OutOfWorkflowStartOf): the open production check look it
+// works, the open retro after its close whose agent it is, or the retro's wake its tree root's
+// architect takes.
 type releaseStopped struct {
 	held  record.SuspendedClaim
 	issue record.Issue
 	root  record.Issue
-	look  *record.ProductionCheck
+	out   OutOfWorkflowStart
 }
 
 // startReleaseStopped is booted's fourth step: it starts again each claim of the project the
@@ -134,19 +142,27 @@ type releaseStopped struct {
 // It reads them by their source, with a read of its own (record.Store.SuspendedClaims): the claims
 // of an issue in the workflow whose tree runs (record.RunningRoots, the rule the resume by rule
 // reads), whose run it reads at the generation the issue holds, which is the run the start it
-// writes serves; and the role that works an open look of a closed issue's production check
-// (record.ProductionCheck.Role), which the release stopped mid-look. Every other such claim is left
-// as it stands — one of an issue taken out of the workflow is a close's, and one of a tree that
-// lingers or waits in the line is its first run's after its re-admission or its promotion, which
-// starts every role of a mid-phase member (admit's returnOwedMembers, through
-// startMidPhaseMembers) — as the resume by rule leaves those.
+// writes serves; and, of an issue the workflow has taken out, the claims that issue still runs
+// (OutOfWorkflowStartOf): the role that works an open look of its production check
+// (record.ProductionCheck.Role), which the release stopped mid-look, the agent of its open retro
+// after its close, and the architect of its tree's root while that tree takes a retro's wake.
+// Every other such claim is left as it stands — any other claim of an issue taken out of the
+// workflow is its close's to stop, and one of a tree that lingers or waits in the line is its
+// first run's after its re-admission or its promotion, which starts every role of a mid-phase
+// member (admit's returnOwedMembers, through startMidPhaseMembers) — as the resume by rule leaves
+// those.
 //
-// Each claim gets one start, and none when a queued start already covers it (StartFor): the
-// start of a phase owner behind the entry its phases row names that admission's first pass
-// wrote, the cutover's repair of a merger, a start the release held in the outbox. Whichever
-// start a claim has, the claim is still started once the issue has left the phase or the entry
-// that start names, by the start put in that start's place (record.ReleaseStoppedStart).
-// What a start carries is the work the record owes the role, and nothing else:
+// Each claim gets one start, and none when a queued start already covers it: for a claim of an
+// issue in the workflow a start StartFor reads as covering it, the start of a phase owner behind
+// the entry its phases row names that admission's first pass wrote, the cutover's repair of a
+// merger, a start the release held in the outbox; and for one of an issue taken out a start of the
+// same look, of the same retro, or of a retro's wake of the architect (retroWakeQueued), which the
+// release held. Whichever start a claim of an issue in the workflow has, the claim is still
+// started once the issue has left the phase or the entry that start names, by the start put in
+// that start's place (record.ReleaseStoppedStart). A claim that is both a look's role and a
+// retro's agent (`production_check: implementer`) gets the look's start alone, and its resume
+// sends the task it kept, whichever that is. What a start carries is the work the record owes the
+// role, and nothing else:
 //
 //   - A phase owner behind that entry is sent the work of that entry at that entry
 //     (sendOwedEntry, with the ruleResume mark), as the resume by rule sends it.
@@ -172,11 +188,21 @@ type releaseStopped struct {
 //     promotion's start of such a role names the member's phase.
 //   - The production check's role gets the open look's start again: a start carrying that look
 //     (CheckLook) and the check it belongs to, the shape startLook writes, without startLook's
-//     Looks++, which opens the next look rather than this one. It is the one start an issue out
-//     of the workflow runs (the outbox's checkLookHolds). It carries no task: the look's own task
+//     Looks++, which opens the next look rather than this one. It is one start an issue out of
+//     the workflow runs (the outbox's checkLookHolds). It carries no task: the look's own task
 //     is the one the claim kept and is sent on the resume, and a task on this row would be
 //     delivered a second time, since the outbox holds back no task of a start that names no
 //     phase.
+//   - The agent of the open retro after the issue's close gets that retro's start again: a start
+//     naming the retro's run (RetroRun) and no phase, the shape openRetroAfterClose writes, which
+//     the outbox fences on that retro (its retroHolds) where it fences a phase's start on the
+//     issue's standing. It carries no task, as the look's start carries none: the retro's own
+//     task, which names its run, is the one the claim kept, and is sent on the resume.
+//   - The architect of a closed tree's root, while the tree takes a retro's wake (RetroWakeOf),
+//     gets that wake's start again: the shape retroWake writes, of the wake's kind and marked
+//     RetroWake, which the outbox fences on the tree's retros (its retroWakeHolds). It carries no
+//     task: the architect kept the task of the wake it was serving, which the send drops once the
+//     tree takes the wake no more (supervise.Deps.RetroWakeHolds).
 func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
@@ -190,7 +216,6 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 	for _, issue := range owners.issues {
 		byKey[issue.Key] = issue
 	}
-	var checks map[string]record.ProductionCheck
 	candidates := make([]releaseStopped, 0, len(stopped))
 	keys := make([]record.RoleRunKey, 0, len(stopped))
 	for _, held := range stopped {
@@ -209,16 +234,14 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 			}
 			candidate.root = root
 		} else {
-			if checks == nil {
-				if checks, err = e.openChecks(ctx, tx); err != nil {
-					return err
-				}
+			out, err := OutOfWorkflowStartOf(ctx, e.store, tx, issue, held.Token, held.Role, e.now())
+			if err != nil {
+				return err
 			}
-			check, ok := checks[issue.Key]
-			if !ok || !check.LookOpen || check.Role != held.Role {
+			if !out.Starts() {
 				continue
 			}
-			candidate.look = &check
+			candidate.out = out
 		}
 		candidates = append(candidates, candidate)
 		keys = append(keys, record.RoleRunKey{Token: held.Token, Issue: issue.Key, Role: held.Role, Generation: issue.Generation})
@@ -237,38 +260,69 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		if !run.Claim.ProjectReleased() {
 			continue
 		}
-		if stopped.look != nil {
-			if err := e.startStoppedLook(ctx, tx, stopped, run); err != nil {
-				return err
-			}
-			continue
+		start := e.startStoppedClaim
+		switch out := stopped.out; {
+		case out.Look != nil:
+			start = e.startStoppedLook
+		case out.RetroRun != 0:
+			start = e.startStoppedRetro
+		case out.RetroWake:
+			start = e.startStoppedRetroWake
 		}
-		if err := e.startStoppedClaim(ctx, tx, stopped, run); err != nil {
+		if err := start(ctx, tx, stopped, run); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// openChecks is every open production check of the project, by issue.
-func (e *Engine) openChecks(ctx context.Context, tx pgx.Tx) (map[string]record.ProductionCheck, error) {
-	open, err := e.store.OpenProductionChecks(ctx, tx)
+// OutOfWorkflowStart is the start the daemon's boot gives a claim the project release stopped of
+// an issue the workflow has taken out (startReleaseStopped), as OutOfWorkflowStartOf answers it:
+// one of its three at most, and none for a claim the boot leaves as the release stopped it.
+type OutOfWorkflowStart struct {
+	// Look is the issue's open production check whose open look the claim's role works
+	// (record.ProductionCheck.Role), nil for none.
+	Look *record.ProductionCheck
+	// RetroRun is the run of the issue's open retro after its close whose agent the claim is, 0
+	// for none.
+	RetroRun uint64
+	// RetroWake is whether the claim is the architect of its tree's root while the tree takes a
+	// retro's wake.
+	RetroWake bool
+}
+
+// Starts is whether the boot starts the claim at all.
+func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun != 0 || s.RetroWake }
+
+// OutOfWorkflowStartOf is the one rule of which claims of issue, an issue the workflow has taken
+// out (not record.InWorkflow), the daemon's boot starts again after the project release stopped
+// them, and with what start: token's claim of role is started, at now, where that issue still runs
+// it. That is the role of the issue's open production check while its look is open, which the
+// release stopped mid-look (record.ProductionCheck.Role); else the agent of the issue's open retro
+// after its close, or the architect of a tree root while the tree takes a retro's wake, the claims
+// a retro after a close holds a pod for, read by that one rule (RetroWakeOf). A claim that is both
+// the look's role and the retro's agent (`production_check: implementer`) is answered the look.
+// Every other claim of such an issue is its close's to stop, and the boot leaves it stopped. The
+// boot's start (startReleaseStopped), the wait of a delivery for such a claim (internal/daemon's
+// bootStartComing) and the release's line of each claim it stops (internal/daemon's bootLeaves)
+// each read it in a transaction of their own, so all three name the same claims.
+func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
+	now time.Time) (OutOfWorkflowStart, error) {
+	check, err := records.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
-		return nil, err
+		return OutOfWorkflowStart{}, err
 	}
-	checks := make(map[string]record.ProductionCheck, len(open))
-	for _, check := range open {
-		if check.Project == e.cfg.Project {
-			checks[check.Issue] = check
-		}
+	if check != nil && check.Open() && check.LookOpen && check.Role == role {
+		return OutOfWorkflowStart{Look: check}, nil
 	}
-	return checks, nil
+	run, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
+	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, err
 }
 
 // startStoppedLook gives the production check's role the release stopped mid-look the open
 // look's start again, unless a start of that look is already queued (startReleaseStopped).
 func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
-	issue, check := stopped.issue, *stopped.look
+	issue, check := stopped.issue, *stopped.out.Look
 	for _, queued := range run.Queued {
 		if queued.Request.Op == "start" && queued.Request.CheckLook == check.Looks && check.NamedBy(queued.Request.CheckOpenedAt) {
 			return nil
@@ -280,6 +334,46 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, stopped releas
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the production check look it was in",
 		"issue", issue.Key, "role", check.Role, "look", check.Looks)
+	return nil
+}
+
+// startStoppedRetro gives the agent of the open retro after the issue's close, which the project
+// release stopped, that retro's start again, unless a start of that retro is already queued
+// (startReleaseStopped): the start openRetroAfterClose writes, naming the retro's run and no
+// phase, with no task, since the claim kept the retro's task, and the ruleResume mark.
+func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
+	issue, role, retro := stopped.issue, stopped.held.Role, stopped.out.RetroRun
+	for _, queued := range run.Queued {
+		if queued.Request.Op == "start" && queued.Request.RetroRun == retro {
+			return nil
+		}
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
+		Generation: issue.Generation, RetroRun: retro, RuleResume: true}); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the retro after a close it was the agent of",
+		"issue", issue.Key, "role", role, "run", retro)
+	return nil
+}
+
+// startStoppedRetroWake gives the architect of a closed tree's root, which the project release
+// stopped while the tree takes a retro's wake, that wake's start again, unless one is already
+// queued (retroWakeQueued): the start retroWake writes, of the wake's kind and marked RetroWake,
+// with no task, since the architect kept the task of the wake it was serving, and the ruleResume
+// mark (startReleaseStopped).
+func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
+	if retroWakeQueued(run) {
+		return nil
+	}
+	root, token := stopped.issue, string(stopped.held.Token)
+	wake := wakeRow(root, claim.RoleArchitect, pods.WakeRoleMessage, token, 0, "")
+	wake.RetroWake, wake.RuleResume = true, true
+	if err := e.enqueue(ctx, tx, root.Key, wake); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: the boot starts a closed tree's root architect the project release stopped while its tree takes a retro's wake",
+		"tree", root.Key, "architect", token)
 	return nil
 }
 

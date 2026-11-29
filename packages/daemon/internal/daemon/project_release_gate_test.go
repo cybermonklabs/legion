@@ -333,24 +333,26 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // project pause's `pause_stop` and a stopped task's `step_stop` (stops, which run), the retirement
 // of a stopped phase's task (`retire_task`, which runs: it writes the claim's record alone, since
 // the machine hands no claim anything while the release holds), the launch the pause owes a role
-// it stopped and a start queued for news of the approved design alone (two starts, which wait)
-// among them, and the pause's two notices to the controller, which wait as every controller notice
-// does. The end of a parent's worker's phase (phase_ended) waits, as a hook's prompt does: it
-// tells a role and wakes a released one. So do the merger's message that the project's merge
-// holds changed (merge_holds_changed, #4065), which wakes a released merger as the merge-queue
-// message does, the architect's notices of that change and of a run of provider errors, and the
-// ask of the update round the controller's pod update opens (`pod:<pod uid>`), as every round's
-// ask but the release's own does. The reconcile of a tree's news (design_changes) and the two
-// reads of Dispatch for a root's design-gate basis and for a re-parented root
-// (pending_basis_seed, reparent_seed) run: each tells a role only through a start or a notice,
-// which waits. The project's three state events run too (state_change, state_admission and
-// state_boot, dispatch://INFRA-3931): they publish to Dispatch what it observes of the daemon and
-// start or prompt no role, and the release's own stops write state_change rows, each claim it
-// stops a change of that claim's state, which a held row would keep from Dispatch, holding every
-// later state event of the project behind it on the project's one state lane. Both shapes of a
-// Dispatch claim's release run (claim_release, dispatch://INFRA-3144), the one a claim write queues
-// for a session it left behind among them: it starts no role, and a claim the release stops keeps
-// its session, so its stop leaves none behind.
+// it stopped, a start queued for news of the approved design alone and the two starts of a retro
+// after a close, its agent's and its tree root's architect's wake for its finding (starts, which
+// wait) among them, and the pause's two notices to the controller, which wait as every controller
+// notice does. The bound of a retro after a close (retro_bound) runs, as a pause lets it run: it
+// ends a retro nobody reported and starts no turn. The end of a parent's worker's phase
+// (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one. So do
+// the merger's message that the project's merge holds changed (merge_holds_changed, #4065), which
+// wakes a released merger as the merge-queue message does, the architect's notices of that change
+// and of a run of provider errors, and the ask of the update round the controller's pod update
+// opens (`pod:<pod uid>`), as every round's ask but the release's own does. The reconcile of a
+// tree's news (design_changes) and the two reads of Dispatch for a root's design-gate basis and
+// for a re-parented root (pending_basis_seed, reparent_seed) run: each tells a role only through a
+// start or a notice, which waits. The project's three state events run too (state_change,
+// state_admission and state_boot, dispatch://INFRA-3931): they publish to Dispatch what it
+// observes of the daemon and start or prompt no role, and the release's own stops write
+// state_change rows, each claim it stops a change of that claim's state, which a held row would
+// keep from Dispatch, holding every later state event of the project behind it on the project's
+// one state lane. Both shapes of a Dispatch claim's release run (claim_release,
+// dispatch://INFRA-3144), the one a claim write queues for a session it left behind among them: it
+// starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -364,6 +366,8 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a start", record.SuperviseRequest{Op: "start"}, true},
 			{"a start queued for news of the approved design alone", record.SuperviseRequest{Op: "start", Phase: phase.Reviewing, News: true}, true},
 			{"the launch a project pause owed a role it stopped", record.SuperviseRequest{Op: "start", Pause: 3, WakeKind: pods.WakePause}, true},
+			{"the start of a retro's agent after a close", record.SuperviseRequest{Op: "start", RetroRun: 3}, true},
+			{"the wake of a root architect for a retro's finding", record.SuperviseRequest{Op: "start", WakeKind: pods.WakeRoleMessage, RetroWake: true}, true},
 			{"an idle release's role stop", record.SuperviseRequest{Op: "release"}, true},
 			{"a suspend", record.SuperviseRequest{Op: "suspend"}, false},
 			{"an issue's close", record.SuperviseRequest{Op: "issue_close"}, false},
@@ -422,6 +426,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStateChange:        {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:     {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:          {{"a boot's event", record.StateBoot{}, false}},
+		record.OutboxKindRetroBound:         {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
