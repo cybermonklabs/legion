@@ -225,7 +225,7 @@ func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fa
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return back, e.tellAbove(ctx, tx, chains, back.Key, "child-status", told)
+	return back, e.tellAbove(ctx, tx, chains, back.Key, false, told)
 }
 
 // resumeStoppedTask sets running again, at the place it stood, the task its leave stopped
@@ -451,17 +451,23 @@ func (e *Engine) reviveClaims(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// tellAbove tells the architect above key reason as a notice of kind (child-status, or
-// child-closed at a close): the owner walk starts at the parent (record.NoticeStartsAtParent).
-// chains is the caller's reading of key's own chain. An issue whose chain the copy of Dispatch
-// reads to its top with nothing above it in Legion's work (record.Chains.IsRoot) has no architect
-// above to tell. One on a chain the copy cannot read to its top is told all the same, whatever the
-// copy shows above it: the delivery holds the notice until R16's re-read makes the chain known (the
-// daemon's noticeArchitect, record.ErrChainUnknown), so the daemon decides the recipient when it
-// delivers the notice, not when it queues it, by the owner walk over the chain known then.
-func (e *Engine) tellAbove(ctx context.Context, tx pgx.Tx, chains *record.Chains, key string, kind record.NoticeKind, reason string) error {
+// tellAbove tells the architect above key reason as a notice of kind child-status, or
+// child-closed where closed says the issue closed: the owner walk starts at the parent
+// (record.NoticeStartsAtParent). The kind is one of two constants, so a reading of the code can
+// tell that the notice carries no person's decision. chains is the caller's reading of key's own
+// chain. An issue whose chain the copy of Dispatch reads to its top with nothing above it in
+// Legion's work (record.Chains.IsRoot) has no architect above to tell. One on a chain the copy
+// cannot read to its top is told all the same, whatever the copy shows above it: the delivery
+// holds the notice until R16's re-read makes the chain known (the daemon's noticeArchitect,
+// record.ErrChainUnknown), so the daemon decides the recipient when it delivers the notice, not
+// when it queues it, by the owner walk over the chain known then.
+func (e *Engine) tellAbove(ctx context.Context, tx pgx.Tx, chains *record.Chains, key string, closed bool, reason string) error {
 	if chains.IsRoot(key) {
 		return nil
+	}
+	kind := record.NoticeKind("child-status")
+	if closed {
+		kind = "child-closed"
 	}
 	return e.notice(ctx, tx, key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: reason})
 }
@@ -543,7 +549,7 @@ func (e *Engine) NewRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact
 	if err != nil {
 		return err
 	}
-	return e.tellAbove(ctx, tx, chains, run.Key, "child-status",
+	return e.tellAbove(ctx, tx, chains, run.Key, false,
 		fmt.Sprintf("%s is %s; it opens a new run, generation %d, from its first phase", run.Key, fact.Status, run.Generation))
 }
 

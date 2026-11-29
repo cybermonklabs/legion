@@ -133,11 +133,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	kind := record.NoticeKind("child-status")
-	if status == "done" {
-		kind = "child-closed"
-	}
-	if err := e.tellAbove(ctx, tx, chains, issue.Key, kind, leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
+	if err := e.tellAbove(ctx, tx, chains, issue.Key, status == "done", leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
 		return err
 	}
 	for _, key := range chains.Above(issue.Key) {
