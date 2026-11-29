@@ -796,7 +796,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ReleasedForWaitAt = &utc
 	}
 	if generation < 0 {
-		return nil, fmt.Errorf("issue %s has negative generation %d", issue.Key, generation)
+		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
 	}
 	issue.Phase = phase.Phase(phaseValue)
 	if heldFrom != nil {
@@ -835,6 +835,12 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.Generation = uint64(generation)
 	return &issue, nil
 }
+
+// ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
+// a generation below zero, which issues' own CHECK keeps any write from storing. A write that
+// reads the record on its way, a project pause's stop among them (internal/daemon's stopTx), meets
+// it again for as long as the row holds it, so that write reads it as refused.
+var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
@@ -1838,6 +1844,16 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 	return trees, nil
 }
 
+func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	approval KeptApproval) error {
+	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
+		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5`,
+		tree, approval.Approved, approval.Latest, string(token), delivery); err != nil {
+		return fmt.Errorf("release the approval of %s the task %s held for %s names: %w", tree, delivery, token, err)
+	}
+	return nil
+}
+
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
 		string(token), delivery)
@@ -2014,9 +2030,13 @@ const (
 // decision is asked of the gates of the issue it was made on, and a queued changes request of its
 // row's issue's, which for the root's copy of a basis-changes-requested notice is the root and not
 // the ancestor whose document the person reviewed, so that copy stands (workflow.RefSuperseded).
-// Every other issue keeps its gates. The set carries no kept approval: the forget deletes none
-// (workflow.ForgetSuperseded). A nil forget is refused before anything is read or written, so a
-// clear handed no forget clears nothing.
+// Every other issue keeps its gates. The set carries decisions alone: it is read from the
+// decisions kept (ParkedDecisions), and the approval a re-admission keeps for its root
+// (KeepReadmittedApproval) is a row of another table, which this read leaves out, so this forget
+// deletes no kept approval. That approval is owed to the root's next architect start, which asks
+// it of the gates as they stand then, and with no gate row it stands (workflow.KeptDecisionsTask).
+// A nil forget is refused before anything is read or written, so a clear handed no forget clears
+// nothing.
 func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string, forget KeptForget, describe string) error {
 	if forget == nil {
 		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
@@ -2299,8 +2319,11 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 	return &pr, nil
 }
 
+// productionCheckColumns reads the look id's three columns and opened_generation, which an older
+// binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
-	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks`
+	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
+	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0)`
 
 func (s *Postgres) ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error) {
 	check, err := scanProductionCheck(tx.QueryRow(ctx, "select "+productionCheckColumns+" from production_checks where issue = $1", issue))
@@ -2313,20 +2336,30 @@ func (s *Postgres) ProductionCheck(ctx context.Context, tx pgx.Tx, issue string)
 	return check, nil
 }
 
+// PutProductionCheck writes the whole check. The look id's columns and opened_generation are
+// written null for their zero values, as an older binary, which names none of them, leaves them on
+// a check it inserts.
 func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
+	var lookIDOpenedAt any
+	if !check.LookIDOpenedAt.IsZero() {
+		lookIDOpenedAt = check.LookIDOpenedAt
+	}
 	_, err := tx.Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at,
-		last, closed_at, outcome, failed_looks)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20)
+		last, closed_at, outcome, failed_looks, look_id, look_id_look, look_id_opened_at, opened_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20,
+		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0))
 		on conflict (issue) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
 		pr_number = excluded.pr_number, merge_sha = excluded.merge_sha, opened_at = excluded.opened_at, bound_at = excluded.bound_at,
 		role = excluded.role, looks = excluded.looks, look_open = excluded.look_open, look_wake_at = excluded.look_wake_at,
 		last_wake_kind = excluded.last_wake_kind, last_wake_detail = excluded.last_wake_detail, last_wake_at = excluded.last_wake_at,
 		wake_at = excluded.wake_at, last = excluded.last, closed_at = excluded.closed_at, outcome = excluded.outcome,
-		failed_looks = excluded.failed_looks`,
+		failed_looks = excluded.failed_looks, look_id = excluded.look_id, look_id_look = excluded.look_id_look,
+		look_id_opened_at = excluded.look_id_opened_at, opened_generation = excluded.opened_generation`,
 		check.Issue, check.Project, check.Tree, check.Repo, check.Number, check.MergeSHA, check.OpenedAt, check.BoundAt,
 		string(check.Role), check.Looks, check.LookOpen, check.LookWakeAt, check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt,
 		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks,
+		check.LookID, check.LookIDLook, lookIDOpenedAt, int64(check.OpenedGeneration),
 	)
 	if err != nil {
 		return fmt.Errorf("put production check of %s: %w", check.Issue, err)
@@ -2368,15 +2401,22 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 	var check ProductionCheck
 	var outcome *string
 	var role string
+	var lookIDOpenedAt *time.Time
+	var openedGeneration int64
 	if err := row.Scan(&check.Issue, &check.Project, &check.Tree, &check.Repo, &check.Number, &check.MergeSHA, &check.OpenedAt, &check.BoundAt,
 		&role, &check.Looks, &check.LookOpen, &check.LookWakeAt, &check.LastWakeKind, &check.LastWakeDetail, &check.LastWakeAt,
-		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks); err != nil {
+		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks,
+		&check.LookID, &check.LookIDLook, &lookIDOpenedAt, &openedGeneration); err != nil {
 		return nil, err
 	}
 	check.Role = claim.Role(role)
 	if outcome != nil {
 		check.Outcome = CheckOutcome(*outcome)
 	}
+	if lookIDOpenedAt != nil {
+		check.LookIDOpenedAt = *lookIDOpenedAt
+	}
+	check.OpenedGeneration = uint64(openedGeneration)
 	return &check, nil
 }
 
@@ -2404,36 +2444,52 @@ func scannedMark(seq *int64, at *time.Time) EventMark {
 }
 
 // gateColumns reads the basis's text columns as "" where no basis stands, its served references
-// as nil where it names none, and rests_on as nil for a step that rests on nothing.
+// as nil where it names none, and rests_on as nil for a step that rests on nothing; the verdict's
+// digests as "" where no fact named one, and a basis's root version as 0 where a basis written
+// before the hash gate recorded none. digest_owed is not read: DigestOwed derives it from the two
+// versions as the database does.
 const gateColumns = `issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at, told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 	coalesce(basis_issue, ''), coalesce(basis_artifact_id, ''), coalesce(basis_version, 0), basis_approved_seq, basis_approved_at, coalesce(basis_approver, ''),
 	nullif(basis_serves, '{}'), coalesce(basis_reason, ''), coalesce(basis_session, ''), basis_registered_at, coalesce(basis_pending_ask, ''),
-	kept_person_version, kept_person_seq, kept_person_at, nullif(rests_on, '{}'), basis_moves`
+	kept_person_version, kept_person_seq, kept_person_at, nullif(rests_on, '{}'), basis_moves,
+	latest_digest_version, approval_current, coalesce(latest_digest, ''), latest_digest_seq, latest_digest_at, coalesce(approved_digest, ''),
+	told_open, coalesce(basis_root_version, 0), carried`
 
-// scanGate reads a gate row in the shape PutGate writes: an approval's mark only with the approval,
-// a told changes request's reason and mark only with its version, a basis only with its document,
-// its approval only while it is not pending, and a kept person's approval only while a basis
-// stands. An older daemon, which knows none of these columns, may clear a version and leave the
-// rest, so the shape is the reader's and the writer's to keep rather than a constraint that would
-// refuse that daemon's write: a basis such a daemon's write moved is read as ended
-// (basisAsWritten).
+// scanGate reads a gate row in the shape PutGate writes: an approval's mark and digest only with
+// the approval, a told changes request's reason and mark only with its version, a basis only with
+// its document, its approval only while it is not pending, a kept person's approval only while a
+// basis stands, and a verdict, and the told standing, only in hash mode. A release before the
+// basis, which knows none of the basis columns, may clear a version and leave the rest, so the
+// shape is the reader's and the writer's to keep rather than a constraint that would refuse that
+// release's write: a basis such a release's write moved is read as ended (basisAsWritten).
+//
+// A release before the hash gate names none of the columns the hash gate added, so its writes
+// leave them as this release last wrote them. No rule here reads past that: a rollback runs the
+// migration's way back for the project first, which puts its rows in version mode, and the boot
+// after such a release's boot puts every row of the project in version mode again before any fact
+// applies (ResetGatesAfterEarlierRelease) (dispatch://INFRA-6065, R2).
 func scanGate(row scanner) (DesignGate, error) {
 	var gate DesignGate
-	var approvedSeq, toldSeq, basisSeq, keptSeq *int64
-	var approvedAt, toldAt, basisAt, registeredAt, keptAt *time.Time
-	var keptVersion *int
-	var step, pendingAsk string
+	var approvedSeq, toldSeq, basisSeq, keptSeq, digestSeq *int64
+	var approvedAt, toldAt, basisAt, registeredAt, keptAt, digestAt *time.Time
+	var keptVersion, digestVersion *int
+	var current, toldOpen *bool
+	var step, pendingAsk, digest string
 	var basis GateBasis
 	if err := row.Scan(&gate.Issue, &step, &gate.ArtifactID, &gate.LatestVersion, &gate.ApprovedVersion, &approvedSeq, &approvedAt,
 		&gate.ToldChangesVersion, &gate.ToldChangesReason, &toldSeq, &toldAt, &gate.EverOpened,
 		&basis.Issue, &basis.ArtifactID, &basis.Version, &basisSeq, &basisAt, &basis.Approver,
 		&basis.Serves, &basis.Reason, &basis.Session, &registeredAt, &pendingAsk,
-		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves); err != nil {
+		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves,
+		&digestVersion, &current, &digest, &digestSeq, &digestAt, &gate.ApprovedDigest,
+		&toldOpen, &basis.RootVersion, &gate.Carried); err != nil {
 		return DesignGate{}, err
 	}
 	gate.Step = DesignStep(step)
 	if gate.ApprovedVersion != nil {
 		gate.ApprovedMark = scannedMark(approvedSeq, approvedAt)
+	} else {
+		gate.ApprovedDigest = ""
 	}
 	if gate.ToldChangesVersion != nil {
 		gate.ToldChangesMark = scannedMark(toldSeq, toldAt)
@@ -2453,6 +2509,10 @@ func scanGate(row scanner) (DesignGate, error) {
 	}
 	if gate.OnBasis() && keptVersion != nil {
 		gate.KeptPerson = &PersonApproval{Version: *keptVersion, Mark: scannedMark(keptSeq, keptAt)}
+	}
+	if digestVersion != nil && current != nil {
+		gate.Verdict = &GateVerdict{Version: *digestVersion, Current: *current, Digest: digest, Mark: scannedMark(digestSeq, digestAt)}
+		gate.ToldOpen = toldOpen
 	}
 	return basisAsWritten(gate), nil
 }
@@ -2594,11 +2654,13 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 }
 
 // PutGate writes the gate of one step of one issue, which is the record's key, keeping the row's
-// shape itself: an approval's mark is written only with the approval, a told changes request's
-// reason and mark only with its version, a basis's approval only while it is not pending, and a
-// kept person's approval only while a basis stands (scanGate). A gate with no basis writes every
-// basis column null, which is how a basis that ended leaves the row. It is the single writer of
-// every gate change, so it is also the only place ever_opened can rise.
+// shape itself: an approval's mark and digest are written only with the approval, a told changes
+// request's reason and mark only with its version, a basis's approval only while it is not
+// pending, a kept person's approval only while a basis stands, and a verdict and the told standing
+// only in hash mode (scanGate). A gate with no basis writes every basis column null, its root
+// version among them, which is how a basis that ended leaves the row, and a gate in version mode
+// writes every verdict column null. digest_owed is the database's to derive, and no write names it.
+// It is the single writer of every gate change, so it is also the only place ever_opened can rise.
 //
 // A gate built with no step is written as DesignStepSpec (DesignStep.OrSpec, the one place that
 // rule is written). Go names no missing field at build time, so a caller that forgets the step
@@ -2606,7 +2668,8 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // reached that path first. A basis that names no ancestor, document, version or registration time,
 // or a pending one that names no request, is refused for the same reason: the readers that find a
 // step by its basis (GatesForBasisArtifact, GatesByPendingAsk, GatesRestingOn) and the waiting
-// line's moment (TreeGate.OpenedAt) read each.
+// line's moment (TreeGate.OpenedAt) read each. A verdict that names no version is refused too:
+// the version is the one GateOpen holds against the latest.
 func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) error {
 	step := gate.Step.OrSpec()
 	approvedSeq, approvedAt := markValues(gate.ApprovedMark)
@@ -2618,7 +2681,7 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 	if gate.ToldChangesVersion == nil {
 		toldSeq, toldAt, toldReason = nil, nil, ""
 	}
-	var basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisReason, basisSession, registeredAt, pendingAsk any
+	var basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisReason, basisSession, registeredAt, pendingAsk, rootVersion any
 	var basisServes []string
 	if basis := gate.Basis; basis != nil {
 		switch {
@@ -2631,6 +2694,9 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		}
 		basisIssue, basisArtifact, basisVersion = basis.Issue, basis.ArtifactID, basis.Version
 		basisServes, basisReason, basisSession, registeredAt = basis.Serves, basis.Reason, basis.Session, basis.RegisteredAt
+		if basis.RootVersion > 0 {
+			rootVersion = basis.RootVersion
+		}
 		if basis.Pending != nil {
 			pendingAsk = basis.Pending.Ask
 		} else {
@@ -2642,6 +2708,21 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 	if kept := gate.KeptPerson; kept != nil && gate.OnBasis() {
 		keptVersion = kept.Version
 		keptSeq, keptAt = markValues(kept.Mark)
+	}
+	var approvedDigest any
+	if gate.ApprovedVersion != nil {
+		approvedDigest = nullableText(gate.ApprovedDigest)
+	}
+	var digestVersion, current, digest, digestSeq, digestAt, toldOpen any
+	if verdict := gate.Verdict; verdict != nil {
+		if verdict.Version <= 0 {
+			return fmt.Errorf("put design gate for %s: a verdict names the version of the document it is for", gate.Issue)
+		}
+		digestVersion, current, digest = verdict.Version, verdict.Current, nullableText(verdict.Digest)
+		digestSeq, digestAt = markValues(verdict.Mark)
+		if gate.ToldOpen != nil {
+			toldOpen = *gate.ToldOpen
+		}
 	}
 	// ever_opened only ever rises: the write ORs what the row holds with what this gate opens with,
 	// because a changes request's write carries a gate whose approval it has just cleared and would
@@ -2662,10 +2743,11 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
 		basis_reason, basis_session, basis_registered_at, basis_pending_ask, kept_person_version, kept_person_seq, kept_person_at, rests_on,
-		basis_moves)
+		basis_moves, latest_digest_version, approval_current, latest_digest, latest_digest_seq, latest_digest_at, approved_digest, told_open,
+		basis_root_version, carried)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
 		$13, $14, $15, $16, $17, $18, $19::text[], $20, $21, $22, $23, $24, $25, $26, nullif($27::text[], '{}'),
-		case when $13::text is null then 0 else 1 end)
+		case when $13::text is null then 0 else 1 end, $28, $29, $30, $31, $32, $33, $34, $35, $36)
 		on conflict (issue, step) do update set artifact_id = excluded.artifact_id,
 		latest_version = excluded.latest_version, approved_version = excluded.approved_version,
 		approved_seq = excluded.approved_seq, approved_at = excluded.approved_at,
@@ -2678,6 +2760,10 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		basis_session = excluded.basis_session, basis_registered_at = excluded.basis_registered_at,
 		basis_pending_ask = excluded.basis_pending_ask, kept_person_version = excluded.kept_person_version,
 		kept_person_seq = excluded.kept_person_seq, kept_person_at = excluded.kept_person_at,
+		latest_digest_version = excluded.latest_digest_version, approval_current = excluded.approval_current,
+		latest_digest = excluded.latest_digest, latest_digest_seq = excluded.latest_digest_seq, latest_digest_at = excluded.latest_digest_at,
+		approved_digest = excluded.approved_digest, told_open = excluded.told_open, basis_root_version = excluded.basis_root_version,
+		carried = excluded.carried,
 		rests_on = (select array_agg(ancestor order by first) from (
 			select ancestor, min(place) as first
 			from unnest(coalesce(design_gates.rests_on, '{}') || coalesce(excluded.rests_on, '{}')) with ordinality as named (ancestor, place)
@@ -2690,7 +2776,8 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		gate.ToldChangesVersion, toldReason, toldSeq, toldAt,
 		gate.EverOpened || GateOpen(gate),
 		basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisServes,
-		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn)
+		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
+		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried)
 	if err != nil {
 		return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
 	}
@@ -4065,12 +4152,12 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
 	// A catch-up's claim takes an advisory lock of its own, keyed by its issue, which DropCatchUps
-	// takes too: that drop reads the leases of the issue's catch-ups in a subquery over other rows,
-	// which the same recheck does not cover, so a claim committing beside it would be unseen and its
-	// row deleted under it. Under the lock a claim either commits before the drop takes it, and the
-	// drop's delete, a statement of its own, sees the lease, or it waits for the drop and finds the
-	// row gone when the drop deleted it. A row of another kind, a notice that is no catch-up, and a
-	// row finished and gone each select nothing and lock nothing.
+	// takes too: that drop reads the claims (lease tokens) of the issue's catch-ups in a subquery
+	// over other rows, which the same recheck does not cover, so a claim committing beside it would
+	// be unseen and its row deleted under it. Under the lock a claim either commits before the drop
+	// takes it, and the drop's delete, a statement of its own, sees the claim, or it waits for the
+	// drop and finds the row gone when the drop deleted it. A row of another kind, a notice that is
+	// no catch-up, and a row finished and gone each select nothing and lock nothing.
 	if _, err := tx.Exec(ctx, claimCatchUpLockSQL, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
@@ -4385,14 +4472,14 @@ func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
-func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]int64, error) {
+func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
 	// The claims of the issue's catch-ups are serialized with this drop by an advisory lock keyed
-	// by the issue, which a catch-up's claim takes too (ClaimRow). The lease check below is a
+	// by the issue, which a catch-up's claim takes too (ClaimRow). The claim check below is a
 	// subquery over the outbox, and Postgres rechecks a concurrently updated row's new version
 	// against the where clause, never a subquery over other rows: a delete whose statement began
 	// before a lane's claim committed would wait on the claim's row lock and then delete the row it
-	// had read unleased. Under the lock a claim either commits before the lock is taken, and the
-	// delete, a statement of its own, reads the lease it wrote, or it waits for this transaction
+	// had read unclaimed. Under the lock a claim either commits before the lock is taken, and the
+	// delete, a statement of its own, reads the token it wrote, or it waits for this transaction
 	// and claims nothing when the delete took its row. A copy a re-hold queues while this runs
 	// (reholdNotice, which carries the row's claims onto it) is covered the same way: its own claim
 	// waits here too.
@@ -4405,16 +4492,17 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string, no
 		return nil, err
 	}
 	// A catch-up that carries kept decisions and one of whose telling's rows (itself, the row it
-	// copies, or a copy of either) is under a live lease is kept: that row may be publishing now,
-	// and the decisions this one claims are that telling's to settle.
+	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
+	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
+	// this one claims are that telling's to settle.
 	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
-			and live.lease_token <> '' and live.lease_until > $5))
-		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix, now)
+			and live.lease_token <> ''))
+		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
 	}
@@ -4734,11 +4822,12 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // statement alone, for a caller that judges a role run by its claim and never reads the queued
 // starts beside it (admit's finishFencedStarts, through stopOutlivedStart; the outbox's
 // check_look row after a project's pause, internal/daemon's lookBoundAfterPause; the workflow's
-// move into merging, which reads the merger's launch, workflow's askMergerAtEntry; and the owner
-// walk's read of the architect claims of a tree's issues, ArchitectRuns). A token the store holds
-// no claim for is absent from the answer, which is the nil claim RoleRuns reports for it. It saves
-// admit's caller RoleRuns' first statement, which selects and strictly decodes every supervise row
-// of every issue that owes a start, once per admission pass.
+// move into merging, which reads the merger's launch, workflow's askMergerAtEntry; the owner
+// walk's read of the architect claims of a tree's issues, ArchitectRuns; and the boot's pass over
+// the open production checks, workflow's RepairOpenChecks). A token the store holds no claim for
+// is absent from the answer, which is the nil claim RoleRuns reports for it. It saves admit's
+// caller RoleRuns' first statement, which selects and strictly decodes every supervise row of
+// every issue that owes a start, once per admission pass.
 //
 // Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
 // claims must be read after the owed rows they are judged against, so that a stop made between
@@ -4763,6 +4852,37 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 	return held, nil
 }
 
+// QueuedLookStarts is Store.QueuedLookStarts. A phase start carries no checkLook key
+// (SuperviseRequest.CheckLook is omitted at 0), so the key alone tells a look's start, and each row
+// found is decoded as strictly as the outbox decodes it (DecodeOutboxPayload).
+func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3 and payload ? 'checkLook'
+		order by id`, string(OutboxKindSupervise), issue, string(role))
+	if err != nil {
+		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
+		return scanOutbox(row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+	}
+	starts := make([]SuperviseRequest, 0, len(queued))
+	for _, row := range queued {
+		decoded, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return nil, err
+		}
+		start, ok := decoded.(SuperviseRequest)
+		if !ok {
+			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+		}
+		starts = append(starts, start)
+	}
+	return starts, nil
+}
+
 // readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and
 // RoleClaims share, with the task pending on each claim read beside it (the two tables are
 // written apart and read together, as claimSelect reads them). The task's id is read with it,
@@ -4771,7 +4891,13 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 // readyWorkerTask). So is whether the task is one of news alone (supervise.Delivery.NewsOnly),
 // read from the delivery's own column (pending_task_deliveries.news_only), which is no task of its
 // phase to any reader of a role run (supervise.Delivery.StillWorked, supervise.HoldsWork) and no
-// task of an entry, so it holds no sweep's start back (workflow.ArchitectStartPending).
+// task of an entry, so it holds no sweep's start back (workflow.ArchitectStartPending). So is the
+// production check look the task was queued for and that look's id (check_look, check_opened_at,
+// look_id; zero and "" for a task of no look, and "" for a look task an older daemon queued): a
+// look's task whose look no longer holds (LookHolds) is no work to the ready of a phase worker
+// (workflow's readyWorkerTask), and the boot reads it to judge whether an open look gets a new
+// look id and a new task (workflow.Engine.RepairOpenChecks). The id is read for those two tests
+// alone, and nothing logs it.
 //
 // The task is read as the entry it is of, the two moments of its handshake — queued when the
 // delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go
@@ -4794,7 +4920,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
-		coalesce(d.interrupted, false), coalesce(d.news_only, false)
+		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, '')
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -4805,7 +4931,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var held RoleClaim
 		var pending bool
 		var task supervise.Delivery
-		var queued, confirmed *time.Time
+		var queued, confirmed, lookOpened *time.Time
 		// last_ready is nullable (migration 20261029121000_claim_death_and_start_causes): a claim
 		// whose agent has never said it was ready has none, and the zero time is what says so.
 		var ready *time.Time
@@ -4825,7 +4951,8 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		if err := rows.Scan(&token, &held.State, &held.Launch, &cause, &heldFor, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
-			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly); err != nil {
+			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
+			&task.CheckLook.Look, &lookOpened, &task.LookID); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		held.FailureCause = supervise.DecodeCause(cause, heldFor)
@@ -4856,6 +4983,9 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			}
 			if confirmed != nil {
 				task.ConfirmedAt = *confirmed
+			}
+			if lookOpened != nil {
+				task.CheckLook.OpenedAt = *lookOpened
 			}
 			held.Pending = &task
 		}

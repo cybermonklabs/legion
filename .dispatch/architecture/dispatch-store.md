@@ -25,6 +25,8 @@ A run's write appends no event, so this signal is how the live hub learns of a r
 No write updates or deletes a tuple, so the count rises with each commit of a write that appends one, stays where it is for a write sent again, and never falls.
 It is a count and not the newest `seq`, because two writes of one issue's runs do not wait for each other, and the write that drew the earlier `seq` can commit after the other.
 
+From the first `legion-envoy` release that carries pull request #4274, which first serves `/api/v2`, an issue's steps are also read and written at `GET /api/v2/issues/{key}/step-tasks` (tasks with their needs, planned steps and runs), `GET /api/v2/issues/{key}/steps` (flattened runs) and `PUT /api/v2/issues/{key}/steps/{id}`, `/steps/{id}/rating` and `/steps/{id}/experiment`: there a write that names no identity to a step no record holds is `404 STEP_NOT_FOUND` (`workflowstore.ErrStepUnmade`, which the refusal answers beside `ErrStepInput`), and the deprecated `/api/v1` routes answer it `400 STEP_INPUT` as before.
+
 It holds each session's newest stamped title in `session_titles`, one row a session keyed by `session_id` (`20261117100008_session_titles`).
 `delivery.ResolveSessionTitles` reads that table by its primary key, one `session_id = any($1)` read for every id it is given, and reads no row of `events`.
 The constraint trigger `events_session_title` on `events` (`20261117100015_events_session_titles`), deferred to the commit, writes the row in the transaction that inserts an event of a session actor whose origin stamps a non-empty `session_title`.
@@ -40,6 +42,10 @@ Their seeds repeat each index's predicate, so each read takes its seeds through 
 
 The index `delivery_run_jobs_named` on `delivery_run_jobs (repo, name, run_id)` includes the job's other columns so `delivery.ListRunJobsForRuns` can read a deploy run's named jobs in an index-only scan (`20261117100023_delivery_run_jobs_named`, built `concurrently`).
 
+The block schema a server installs is built from the store's type nodes, not from the file the binary embeds, so each change of `pmdoc/schema/blocks.json` reaches the store as a migration of its own (`dispatch-pmdoc`). Migration `20261128205540_graph_supertags_plan_task_owner` adds the attribute node `plan_task/owner`, a string read from block schema version 8 and created from version 9, with its tuples, and moves the supertag node of each of the five block types to version 8 with a `version` tuple each. It writes literal rows and updates each node by its primary key to a literal, with no `on conflict`, the bounded writes the migration census admits over a backfilled store, and its census counts 0 (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`). It sorts above `20261125125703_btree_gin` and needs it applied, as `20261127114415_graph_supertags_plan_task_parent` does. Its way back is the image alone: a build of the release before installs the stored schema at its own version 7, without `owner`, and answers a document that holds `owner` `409 DOC_NEWER_CONTENT`.
+
+Migration `20261129030553_graph_supertags_plan_task_merges` requires `20261128205540_graph_supertags_plan_task_owner` first. It adds the attribute node `plan_task/merges`, an enum of `"true"` and `"false"` read from version 11 and created from 12, with its tuples. It uses the same bounded writes to move every block type to version 11 with a `version` tuple each. It does not update the `owner` node.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.
@@ -52,7 +58,7 @@ It refuses a later cut with `store.TextVersionsNotReachedError`, which names the
 It refuses each cut while the fill's cursor row records rules older than `store.TextVersionsRules`, until the fill has read again the events those rules passed.
 The relation's `deleted_at` is the post's present `deleted_at`, read from `public.comments` and `public.messages`.
 The reach is the latest time at or before which every event has its rows, an event that a transaction still open will commit included.
-`store.ComputeTextVersionsReach` takes the earliest of the oldest open transaction that can write an event, the oldest event above the cursor, and the time less 1 s.
+`store.ComputeTextVersionsReach` takes the earliest of the oldest open transaction that can write an event, the oldest event above the cursor, and the time less a margin of 1 s, which only a test shortens (`store.Store.TextVersionsReachMargin`).
 
 `internal/dispatch/asof` is the reader of Dispatch at a past time, the cut, and it imports no part of the store or of the API: the store imports it.
 It holds a shadow for each table that a read at a cut reads: a SQL definition of the table's columns as they stood at the cut, from `events`, the append-only tables, `post_body_history` and the present rows of the shadowed tables, each kept only where it existed at the cut, with the cut as a `timestamptz` literal and each base table named with the schema `public`.
