@@ -2875,8 +2875,9 @@ rig_files=$here
 # tree. Beside the tree it writes `label-tree`, the record (`commit <commit>`, `manifest <sha256 of
 # the manifest>`, and `manifest-file <file> <sha256>` for each file a line names), whose manifest
 # lines `rig.sh profile` copies into built-from; `manifest`, a copy; and diff.numstat, the numstat
-# of the tree against COMMIT. A COMMIT this checkout lacks prints `UNKNOWN: <commit> not in this
-# checkout` and exits 3: no tree, and never a pass.
+# of the tree against COMMIT, each changed path on a line of its own (no rename pairs, so a file a
+# `tree` line removes and one it adds are two paths). A COMMIT this checkout lacks prints
+# `UNKNOWN: <commit> not in this checkout` and exits 3: no tree, and never a pass.
 cmd_label_tree() {
   [ $# = 3 ] || fail "usage: rig.sh label-tree <name> <commit> <manifest>"
   local name=$1 ref=$2 manifest commit lines line dir tree files file
@@ -2912,7 +2913,7 @@ cmd_label_tree() {
     }
   done <<<"$lines"
   git -C "$tree" add -A
-  git -C "$tree" diff --cached --numstat "$commit" >"$dir/diff.numstat"
+  git -C "$tree" diff --cached --numstat --no-renames "$commit" >"$dir/diff.numstat"
   cp "$manifest" "$dir/manifest"
   files=$(jq -r '.patchFile, .textFile, .oldFile, .newFile | values' <<<"$lines")
   {
@@ -2925,9 +2926,14 @@ cmd_label_tree() {
   cat "$dir/label-tree"
 }
 
-# label_tree_apply TREE LINE applies one manifest line (a ManifestLine as JSON) to TREE.
+# label_tree_apply TREE LINE applies one manifest line (a ManifestLine as JSON) to TREE, each verb
+# as the contracts' parseManifest describes it. `tree <commit> <dir>` makes TREE's <dir> exactly
+# <commit>'s: it removes the directory, then checks out <commit>'s copy of it in no-overlay mode,
+# which writes each file <commit>'s directory holds and drops from the index each file it lacks. A
+# <commit> this checkout lacks, or a <dir> that <commit> holds as no directory, fails the line,
+# naming it, before anything is removed.
 label_tree_apply() {
-  local tree=$1 kind path commit patch
+  local tree=$1 kind path commit patch dir id
   kind=$(jq -r .kind <<<"$2")
   path=$(jq -r '.path // empty' <<<"$2")
   commit=$(jq -r '.commit // empty' <<<"$2")
@@ -2949,6 +2955,19 @@ label_tree_apply() {
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   drop) label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" "" ;;
   replace) label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")" ;;
+  tree)
+    dir=$(jq -r .dir <<<"$2")
+    id=$(git -C "$root" rev-parse --verify -q "$commit^{commit}") || {
+      echo "$commit is no commit of this checkout" >&2
+      return 1
+    }
+    [ "$(git -C "$root" cat-file -t "$id:$dir" 2>/dev/null)" = tree ] || {
+      echo "$commit holds no directory $dir" >&2
+      return 1
+    }
+    rm -rf -- "${tree:?}/$dir"
+    git -C "$tree" checkout -q --no-overlay "$id" -- ":(literal)$dir"
+    ;;
   *)
     echo "no verb $kind" >&2
     return 1

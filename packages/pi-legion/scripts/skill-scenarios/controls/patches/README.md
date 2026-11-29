@@ -1,9 +1,10 @@
 # Committed patches and drop texts of the label manifests
 
-`rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`patch`,
-`unpatch`, `drop`; see `scored-runs-contracts.ts`, `parseManifest`). This file names the commits
-each committed patch and each drop text was read from. A path in a manifest is relative to the
-label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
+`rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`file`,
+`reverse`, `patch`, `unpatch`, `drop`, `replace` and `tree`; see `scored-runs-contracts.ts`,
+`parseManifest`). This file names the commits each committed patch and each drop text was read
+from. A path in a manifest is relative to the label's tree; a patch or a text file is relative to
+`packages/pi-legion/scripts/skill-scenarios/`.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`, `controls/owner-walk-D-strict.txt`)
 
@@ -108,11 +109,11 @@ and `skills/legion-architect/references/plan.md` at #4902's head
 `f77cd71515fd18717867424b23ab9994cd725504` and `15df444d14aa31cdfc192f83a047fc93164550d7`, and
 their sha256 are `f3326fd35d71d2653b68c7c8ebb84dc06e4d0854506578db7989874b4a615c92` and
 `d8b2e5e0ef4eb9930dd263f8512ab9297b3145c37ae760e08ec3417d16d4c93a`. They are the only files the
-three control manifests change, and no manifest names a commit (no `file` or `reverse` line), so
-rig.test.ts's rows of the manifests ("the owner-walk manifests apply to #4902's head's two files,
-committed as fixtures", and the D row after it) build a repository of one commit from them and
-hold each to its blob: the rows read no network and no ref that moves. The command, in a checkout
-that holds the commit:
+three owner-walk control manifests change, and none of the three names a commit (no `file`,
+`reverse` or `tree` line), so rig.test.ts's rows of the manifests ("the owner-walk manifests apply
+to #4902's head's two files, committed as fixtures", and the D row after it) build a repository of
+one commit from them and hold each to its blob: the rows read no network and no ref that moves.
+The command, in a checkout that holds the commit:
 
 ```bash
 git archive --format=tar 6b0ece5c101b1d63bec807f90417a6c75bb0870f \

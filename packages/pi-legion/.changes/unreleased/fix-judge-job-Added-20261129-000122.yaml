@@ -28,16 +28,20 @@ body: |-
   moves a pull request onto each push to its branch.
 
   The rig's scored Job, `scored-job.sh`, runs the new scenario beside `owner-walk`:
-  `scored-job.sh fix-judge <head|control> --case <unrelated-test|touched-test> [--count <n>]` runs
-  the batch of that one world, one run at a time, 5 runs by default. It runs at the label `head`, or
-  at `ctl-red`: the head with the rule that a fix writes a red down before it runs the failed job
-  once more taken out of its role texts (`controls/fix-judge-red.txt`, which `rig.sh unpatch-holds`
-  holds to its patch). The Job runs on the gateway only. Before it builds anything, it refuses the
-  model stand-in, because only owner-walk's runs start it. It also refuses any key command other
-  than `cat <absolute file>`, because launch's view cannot run any other. After the batch, it prints
-  the rows and counts of `rig.sh score fix-judge`, the last lines of each log of a run that the rig
-  failed, and one line with the passing runs out of the runs scored. If the batch exits other than
-  0, the Job ends with that status after that line.
+  `scored-job.sh fix-judge <head|control|main> --case <unrelated-test|touched-test> [--count <n>]`
+  runs the batch of that one world, one run at a time, 5 runs by default. It runs at the label
+  `head`, or at `ctl-red`: the head with the rule that a fix writes a red down before it runs the
+  failed job once more taken out of its role texts (`controls/fix-judge-red.txt`, which `rig.sh
+  unpatch-holds` holds to its patch). The group `main` runs it at `ctl-main`, the head with main's
+  role texts: `controls/fix-judge-main.txt` makes the role prompts and `skills/` exactly as main's
+  commit `5e2a1c5622fa` has them, with the new manifest verb `tree <commit> <dir>`, and the Job
+  stops before any run when that tree changes a path outside those three directories. The Job runs
+  on the gateway only. Before it builds anything, it refuses the model stand-in, because only
+  owner-walk's runs start it. It also refuses any key command other than `cat <absolute file>`,
+  because launch's view cannot run any other. After the batch, it prints the rows and counts of
+  `rig.sh score fix-judge`, the last lines of each log of a run that the rig failed, and one line
+  with the passing runs out of the runs scored. If the batch exits other than 0, the Job ends with
+  that status after that line.
 
   On a host where `systemd-run --user` reaches no user manager, as in a build pod, or where no
   systemd-run is on PATH, `rig.sh batch` refuses to start unless `SKILL_SCENARIOS_PARALLEL` is 1.

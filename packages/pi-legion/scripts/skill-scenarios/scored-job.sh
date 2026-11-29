@@ -12,7 +12,7 @@
 # checkout (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree
 # is a worktree of THIS checkout at that commit (rig.sh label-tree), so a label checkout must be
 # this checkout or a worktree of it: one whose objects this checkout does not hold runs the `head`
-# group and stops `controls`, `strict` and `control` with "<commit> not in this checkout".
+# group and stops `controls`, `strict`, `control` and `main` with "<commit> not in this checkout".
 # owner-walk's groups:
 #   head      the label `head`, the checkout itself: forms A, B and C
 #   controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt
@@ -40,6 +40,11 @@
 #             of its role texts (controls/patches/README.md). Its tree must differ from its commit
 #             in the lines of controls/patches/fix-judge-red.patch alone (rig.sh unpatch-holds), or
 #             the Job stops before any run.
+#   main      ctl-main, the tree of controls/fix-judge-main.txt (rig.sh label-tree): the head with
+#             main's role texts, each directory of the manifest's `tree` lines (the role prompts and
+#             the skills) exactly as main's commit has it. It is held to no patch: the Job prints
+#             how many paths of the tree's diff.numstat are under each of those directories, and
+#             stops before any run when a path is under none of them (dirs_hold).
 # The Job runs that world's batch at the group's label (rig.sh batch, with the world's case as
 # SKILL_SCENARIOS_HEADS_CASE): each of its runs, whatever it ends as, one at a time
 # (SKILL_SCENARIOS_PARALLEL=1, which a host with no systemd user manager, a build pod among them,
@@ -110,7 +115,8 @@ refuse() {
 
 # label_of FORM is the group's label of an owner-walk FORM; manifest_of LABEL the manifest of a
 # control label; patch_of LABEL the patch a control label's tree must differ from its commit in
-# alone (rig.sh unpatch-holds), or nothing for a label held to none.
+# alone (rig.sh unpatch-holds), or nothing for a label held to none. ctl-main, held to no patch,
+# is held to its manifest's directories instead (dirs_hold).
 label_of() {
   case $group:$1 in
   head:*) echo head ;;
@@ -125,6 +131,7 @@ manifest_of() {
   ctl-e) echo "$here/controls/owner-walk-E.txt" ;;
   ctl-d-strict) echo "$here/controls/owner-walk-D-strict.txt" ;;
   ctl-red) echo "$here/controls/fix-judge-red.txt" ;;
+  ctl-main) echo "$here/controls/fix-judge-main.txt" ;;
   esac
 }
 patch_of() {
@@ -132,6 +139,25 @@ patch_of() {
   ctl-d) echo "$here/controls/patches/owner-walk-D.patch" ;;
   ctl-red) echo "$here/controls/patches/fix-judge-red.patch" ;;
   esac
+}
+
+# dirs_hold LABEL holds the label tree LABEL to the directories of its manifest's `tree` lines:
+# it prints how many paths of the tree's diff.numstat (rig.sh label-tree) are under each, and
+# stops the Job when a path is under none of them, naming each such path. A path is under a
+# directory when it starts with the directory and a slash.
+dirs_hold() {
+  local manifest numstat dirs outside dir
+  manifest=$(manifest_of "$1")
+  numstat=$SKILL_SCENARIOS_WORK/label-trees/$1/diff.numstat
+  dirs=$(awk '$1 == "tree" { print $3 }' "$manifest")
+  [ -n "$dirs" ] || refuse "the manifest $manifest of the label $1 has no tree line to hold its tree to"
+  [ -f "$numstat" ] || refuse "the label tree $1 has no diff.numstat at $numstat"
+  outside=$(awk -F'\t' 'NR == FNR { dirs[$0 "/"]; next } { for (dir in dirs) if (index($3, dir) == 1) next; print $3 }' - "$numstat" <<<"$dirs")
+  [ -z "$outside" ] ||
+    refuse "the label tree $1 changes paths under none of its manifest's directories ($(paste -sd' ' <<<"$dirs")): $(paste -sd' ' <<<"$outside")"
+  while IFS= read -r dir; do
+    say "the label tree $1, changed paths under $dir: $(awk -F'\t' -v dir="$dir/" 'index($3, dir) == 1 { n++ } END { print n + 0 }' "$numstat")"
+  done <<<"$dirs"
 }
 
 # rig_error_logs DIR prints the last lines of each log of DIR, the map's link to a run the rig
@@ -173,7 +199,8 @@ if [ "$scenario" = fix-judge ]; then
   case $group in
   head) labels=(head) ;;
   control) labels=(ctl-red) ;;
-  *) refuse "the label group '$group' is neither head nor control" ;;
+  main) labels=(ctl-main) ;;
+  *) refuse "the label group '$group' is none of head, control and main" ;;
   esac
   case $one_case in
   unrelated-test | touched-test) ;;
@@ -290,6 +317,7 @@ for label in "${used[@]}"; do
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     patch=$(patch_of "$label")
     [ -z "$patch" ] || bash "$rig" unpatch-holds "$label" "$patch"
+    [ "$label" != ctl-main ] || dirs_hold "$label"
     (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
       refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
   fi
