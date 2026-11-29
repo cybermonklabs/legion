@@ -3,10 +3,7 @@ import type { SearchResponse } from "./dispatch-api.generated";
 /**
  * Search and the related-item check. Every body `GET /api/v1/search` and the related-check
  * routes answer is generated from the Go route table; what stays here is the closed list the
- * table widens to a plain string and the paging fields a caller reads a page by. The rule that
- * picks a search's path (`everyBuildReadsSearch`), which the table cannot carry because it is
- * about what a Dispatch released before `GET /api/v1/search/results` does with a request, is in
- * `dispatch-constants.ts`, which the dashboard's API client reads without loading zod.
+ * table widens to a plain string and the paging fields a caller reads a page by.
  */
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`

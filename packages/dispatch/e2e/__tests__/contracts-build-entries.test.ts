@@ -12,8 +12,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // import of `@legion/contracts/http-status` once did. This reads every import of the package in
 // both trees, runs `build:dispatch` into a directory of its own, and requires each import's file.
 // The other way, `build:dispatch` bundles no entry that neither tree imports: such an entry is a
-// published subpath nothing loads, which the package must then keep (dispatch://INFRA-6247/spec,
-// Decisions), and a file every browser shard builds for nothing.
+// file every browser shard builds for nothing.
 
 const contracts = fileURLToPath(new URL("../../../contracts/", import.meta.url));
 const importers = ["../../", "../../../proof-editor/"].map((tree) =>

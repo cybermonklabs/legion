@@ -23,7 +23,7 @@ const SUBPATH_MODULES = [
 ] as const;
 
 /** The dashboard and proof-editor files that read those modules' names by subpath, never from
- *  the package index (dispatch://INFRA-6247/spec, R3). Paths are from the repository's root. */
+ *  the package index. Paths are from the repository's root. */
 const LISTED_FILES = [
   "packages/dispatch/web/src/__tests__/settings.test.tsx",
   "packages/dispatch/web/src/api/client.ts",

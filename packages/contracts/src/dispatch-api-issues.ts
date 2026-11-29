@@ -55,10 +55,6 @@ export const IssueClaimSchema = z
   })
   .readonly();
 
-/** The grace a stalled claim holder keeps its issue for lives in `dispatch-constants.ts`, the
- *  module `claim-holds.ts` reads without loading zod
- *  (`ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS`). */
-
 /**
  * The state of the session holding an issue's claim, as an issue read reports it beside the
  * claim: `live`, `unresponsive` (past the live window, inside the gone horizon - stalled, not

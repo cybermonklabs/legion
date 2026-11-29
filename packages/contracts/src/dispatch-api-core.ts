@@ -182,9 +182,6 @@ export const InboundBySchema = z
   .object({ kind: z.string(), id: z.string().optional() })
   .passthrough();
 
-/** The service subject's label lives in `dispatch-constants.ts`, the module the dashboard reads
- *  without loading zod (`serviceSubjectLabel`). */
-
 /** What a credential request's kind is, as the secrets broker names it: a secret an agent asked
  *  its person for, or a machine login a launcher asked to enrol. */
 export type CredentialRequestKind = "agent_secret" | "launcher_credential";

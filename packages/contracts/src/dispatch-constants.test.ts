@@ -5,12 +5,11 @@ import ts from "typescript";
 
 /**
  * `dispatch-constants.ts` is the module the Dispatch dashboard imports its plain values from
- * without loading zod (dispatch://INFRA-6247, R7). One value import of a module that builds a
- * schema, or of a module that imports one, brings zod back into the browser's first download, and
- * nothing else would say so: every import still compiles and every value still reads the same. So
- * this test follows the module's value imports, module by module, and fails naming each chain that
- * ends at `zod`. A type-only import or re-export is erased by the build and loads nothing, so it is
- * not followed.
+ * without loading zod. One value import of a module that builds a schema, or of a module that
+ * imports one, brings zod back into the browser's first download, and nothing else would say so:
+ * every import still compiles and every value still reads the same. So this test follows the
+ * module's value imports, module by module, and fails naming each chain that ends at `zod`. A
+ * type-only import or re-export is erased by the build and loads nothing, so it is not followed.
  */
 
 const ZOD = /^zod(\/|$)/u;
@@ -60,9 +59,15 @@ function resolveModule(from: string, specifier: string): string {
   return file;
 }
 
-/** Each chain of value imports from `entry` that ends at `zod`, as `a.ts -> b.ts -> zod`, through
- *  the first path the walk reaches each module by. Only relative imports are followed. */
-function zodChains(entry: string): string[] {
+/** Each chain of value imports from `entry` that the walk cannot clear, through the first path
+ *  it reaches each module by: one that ends at `zod`, as `a.ts -> b.ts -> zod`, or at any other
+ *  package, as `a.ts -> pkg (not followed)`. Only relative imports are followed, and a package
+ *  the walk does not read may load zod, as `@legion/contracts` does. `read` gives a module's
+ *  text, so a row can walk text of its own. */
+function zodChains(
+  entry: string,
+  read: (file: string) => string = (file) => readFileSync(file, "utf8")
+): string[] {
   const seen = new Set<string>();
   const chains: string[] = [];
   const visit = (file: string, ancestors: readonly string[]): void => {
@@ -70,11 +75,13 @@ function zodChains(entry: string): string[] {
     seen.add(file);
     if (!/\.tsx?$/u.test(file)) return;
     const chain = [...ancestors, relative(import.meta.dir, file)];
-    for (const specifier of valueSpecifiers(file, readFileSync(file, "utf8"))) {
+    for (const specifier of valueSpecifiers(file, read(file))) {
       if (ZOD.test(specifier)) {
         chains.push([...chain, specifier].join(" -> "));
       } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
         visit(resolveModule(file, specifier), chain);
+      } else {
+        chains.push(`${[...chain, specifier].join(" -> ")} (not followed)`);
       }
     }
   };
@@ -90,6 +97,16 @@ test("the walk names the chain to zod of a module that builds a schema", () => {
   expect(zodChains(join(import.meta.dir, "dispatch-api-core.ts"))).toContain(
     "dispatch-api-core.ts -> zod"
   );
+});
+
+test("the walk names a value import of a package, which it does not follow", () => {
+  const text = [
+    'import type { DispatchEventType } from "@legion/contracts";',
+    'import { DISPATCH_EVENT_TYPES } from "@legion/contracts";',
+  ].join("\n");
+  expect(zodChains(join(import.meta.dir, "probe.ts"), () => text)).toEqual([
+    "probe.ts -> @legion/contracts (not followed)",
+  ]);
 });
 
 test("a type-only import or re-export loads nothing, and every other one loads its module", () => {

@@ -4,8 +4,7 @@ import path from "node:path";
 
 // Where the Dispatch API contract lives: `dispatch-api.ts`, the entry whose star exports every
 // caller imports, and one module per area beside it. This file holds the bound on all of them.
-// `dispatch-constants.ts`, the plain values, is one of those modules under a name of its own, so
-// the dashboard can import it alone (dispatch://INFRA-6247).
+// `dispatch-constants.ts`, the plain values, is one of those modules under a name of its own.
 const SOURCE = import.meta.dir;
 const ENTRY = path.join(SOURCE, "dispatch-api.ts");
 const MODULE_PREFIX = "dispatch-api-";
