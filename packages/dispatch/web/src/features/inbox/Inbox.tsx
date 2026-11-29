@@ -12,6 +12,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
+import { Link } from "react-router-dom";
 
 import { inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
@@ -63,6 +65,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import {
+  ANSWERS_PATH,
   INBOX_FILTER_FIELDS,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
@@ -78,7 +81,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { type KeymapScope, takesText, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
-import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
@@ -134,6 +137,8 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
+import { PhoneInboxBar } from "./PhoneInboxBar";
+import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -168,6 +173,7 @@ import { answerFailure, clarificationRefusal } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -386,6 +392,9 @@ interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
   onSelect: (id: string) => void;
+  /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
+   *  text (`ShortRowFrame`). */
+  phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
 }
@@ -404,7 +413,15 @@ interface ShortRowProps {
  * Every mark and every control is `shrink-0`, so the title and the owner are what shorten and
  * neither the marks, the key nor a control is ever cut. A second line too narrow for Marks at
  * their smallest and the Actions beside them gives way a whole group at a time: the Actions move
- * to a line of their own. `children` is drawn under those lines.
+ * to a line of their own.
+ *
+ * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
+ * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
+ * text for a thread) and what it is about (the owner), the row says what it holds unopened. There
+ * line one keeps its words' height (`[data-inbox-row-head]` in styles.css): the row is its
+ * title link's target, so the first row's words start right under the page's one bar.
+ *
+ * `children` is drawn under those lines.
  */
 function ShortRowFrame({
   actions,
@@ -418,8 +435,9 @@ function ShortRowFrame({
   row,
   section,
   selected,
+  text,
   title,
-}: ShortRowProps & {
+}: Omit<ShortRowProps, "phone"> & {
   /** The row's own controls, drawn at the right of line two; undefined for a row with none. */
   actions?: ReactNode;
   /** When the row was last written in, as its own kind reads a time. */
@@ -433,6 +451,9 @@ function ShortRowFrame({
   owner: ReactNode;
   row: InboxListRow;
   section: InboxSection;
+  /** On a phone, what the row's writer wrote, under line two; undefined at every other width. */
+  text?: ReactNode;
+  /** What line one names: the row's subject, or on a phone who wrote it. */
   title: ReactNode;
 }): ReactNode {
   return (
@@ -444,8 +465,8 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-0.5 py-1.5">
-        <div className="flex items-center gap-2">
+      <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
+        <div className="flex items-center gap-2" data-inbox-row-head="">
           {check}
           <RowKindIcon type={rowType(row)} />
           {title}
@@ -471,6 +492,11 @@ function ShortRowFrame({
             </div>
           )}
         </div>
+        {text === undefined ? null : (
+          <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
+            {text}
+          </div>
+        )}
         {children}
       </div>
     </InboxRowShell>
@@ -498,7 +524,8 @@ function RowWriteNote({
 }
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
- *  document it belongs to. */
+ *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
+ *  follow the issue or document. */
 function AskShortRow({
   ask,
   group: groupKey,
@@ -507,6 +534,7 @@ function AskShortRow({
   onRelease,
   onSelect,
   ordinal,
+  phone,
   row,
   section,
   selected,
@@ -524,6 +552,22 @@ function AskShortRow({
   const answer = useInboxWrites(AskAnswerWritesContext).of(ask.id);
   const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
   const clarification = useInboxWrites(AskClarificationWritesContext).of(ask.id);
+  // The question's words, one preview at both widths: on a phone its first two lines under the
+  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
+  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
+  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
+  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
+  const question = (
+    <MarkdownPreview
+      className={phone ? "" : "inline"}
+      fullTitle
+      lines={phone ? 2 : 1}
+      markdown={ask.question}
+      source={textSourceOf("ask", ask.id, ask.issue_key)}
+      surface="inbox-ask-row"
+      tree={ask.question_tree}
+    />
+  );
   return (
     <ShortRowFrame
       age={formatAskAge(rowLastActivityAt(row))}
@@ -540,23 +584,18 @@ function AskShortRow({
       row={row}
       section={section}
       selected={selected}
+      text={phone ? question : undefined}
       title={
-        // Main's title span, as main drew the question's words: its size, its place in the row
-        // and the line it cuts (`truncate`). The preview is that span's inline text (`inline`),
-        // so the ellipsis falls where main's did, and its type is the span's, since
-        // `.dispatch-markdown` takes its size and its line from the element around it
-        // (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-        <span className="min-w-0 grow truncate text-sm">
-          <MarkdownPreview
-            className="inline"
-            fullTitle
-            lines={1}
-            markdown={ask.question}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
-            surface="inbox-ask-row"
-            tree={ask.question_tree}
+        phone ? (
+          <AgentName
+            actor={ask.author}
+            className="min-w-0 grow truncate text-sm font-semibold"
+            kind="static"
           />
-        </span>
+        ) : (
+          // The title's span: the row's one element that shortens, in one line it cuts.
+          <span className="min-w-0 grow truncate text-sm">{question}</span>
+        )
       }
     >
       {/* The column's head draws the Snooze and the Assign to me of the question the column
@@ -617,13 +656,16 @@ function AskShortRow({
 /** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
  *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
  *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
- *  hand is on the row, always on the selected one, and always where no pointer hovers. */
+ *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
+ *  phone a Reply row names who replied under them: the thread's words are its subject, line
+ *  one. An Agent row's owner already names the session that answered. */
 function ThreadShortRow({
   group: groupKey,
   marked,
   onMark,
   onRelease,
   onSelect,
+  phone,
   row,
   section,
   selected,
@@ -663,6 +705,14 @@ function ThreadShortRow({
       row={row}
       section={section}
       selected={selected}
+      text={
+        phone && thread.kind !== "agent" ? (
+          <p className="truncate">
+            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
+            replied
+          </p>
+        ) : undefined
+      }
       title={
         <ThreadTitle
           className="min-w-0 grow truncate text-sm"
@@ -1062,6 +1112,23 @@ function InboxBody({
   // place of the list; the drawer is the list of cards at every width.
   const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
   const columns = pane && wideEnoughForPane;
+  // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
+  // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
+  const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
+  // On a phone the search box stands in the bar while it is open, and only Close search shuts
+  // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
+  // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
+  // the address changes rather than on every render, so the empty search Close search writes
+  // does not open it again.
+  const [phoneSearching, setPhoneSearching] = useState((filter.q ?? "") !== "");
+  const [addressSearch, setAddressSearch] = useState(filter.q);
+  if (filter.q !== addressSearch) {
+    setAddressSearch(filter.q);
+    if ((filter.q ?? "") !== "") setPhoneSearching(true);
+  }
+  // The phone reading view's More, which a key that reaches one of the head's controls shows.
+  const phoneMore = useRef<PhoneMore | null>(null);
+  const inboxCount = useInboxCount();
   // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
@@ -1149,6 +1216,19 @@ function InboxBody({
     // rather than pushing - a reader typing a word would otherwise have to walk Back through
     // every letter of it.
     changeFilter({ ...filter, q: next === "" ? undefined : next });
+  };
+  /** Opens the phone bar's search box with the focus in it: the box is drawn in this commit, so
+   *  the reader types at once. */
+  const openPhoneSearch = () => {
+    flushSync(() => setPhoneSearching(true));
+    searchRef.current?.focus();
+  };
+  /** Acts on `element` once the reader can see it: on a phone the head's controls are under the
+   *  reading view's More, which shows them first (`PhoneMore.reach`). */
+  const reach = (element: HTMLElement, act: (element: HTMLElement) => void) => {
+    const more = phoneMore.current;
+    if (more === null) act(element);
+    else more.reach(element, act);
   };
   const agentText = useAgentText();
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
@@ -1509,6 +1589,7 @@ function InboxBody({
       paneSelection.open(id);
     },
     openId: paneSelection.id,
+    reach,
     viewRef: paneRef,
   });
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
@@ -1931,7 +2012,8 @@ function InboxBody({
           openFocused({ kind: "copy-ref" });
           return;
         }
-        inHand(COPY_REF_SELECTOR)?.click();
+        const copy = inHand(COPY_REF_SELECTOR);
+        if (copy !== null) reach(copy, (control) => control.click());
       },
       when: () =>
         inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
@@ -2077,7 +2159,8 @@ function InboxBody({
         }
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
-        inHand(ROW_SNOOZE_SELECTOR)?.focus();
+        const snooze = inHand(ROW_SNOOZE_SELECTOR);
+        if (snooze !== null) reach(snooze, (control) => control.focus());
       },
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
@@ -2133,12 +2216,19 @@ function InboxBody({
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
       // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
-      // what they are already in. A reading view below 1280 px hides the box with the list.
+      // what they are already in. A reading view below 1280 px hides the box with the list. On a
+      // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has
+      // loaded and drawn the bar.
       id: "search",
       keys: "f",
       label: "Search asks",
-      run: () => searchRef.current?.focus(),
-      when: () => searchRef.current !== null && mode !== "reading",
+      run: () => {
+        if (searchRef.current === null) openPhoneSearch();
+        else searchRef.current.focus();
+      },
+      when: () =>
+        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+        mode !== "reading",
     },
     {
       // Escape is one level out, and out of the box is the list: the row the column is showing
@@ -2199,13 +2289,14 @@ function InboxBody({
   // page's body. So there the hand-off reads the open row alone, as the pane selection names it
   // rather than as the page draws it: the commit that takes the open row off the list draws the
   // list for that one commit, before the selection is handed on to the next row, whose view hides
-  // the list again in the commit after it. The open row is the one row; its mark is the view's
-  // own checkbox while the view is drawn for it; the view itself is that row for where the focus
-  // stands (`MarkedList`'s `row`), since it carries no row marker; and the view's scroller is the
-  // list's own stop. The open row is named as leaving only where a press of the reader's names it,
-  // as every row is (`leavingNow`), and that name stands until the selection is handed on from it
+  // the list again in the commit after it. The open row is the one row; the view draws no mark of
+  // its own (`ReadingView`, `PhoneReadingView`: `x` marks the row there), so that row has no mark
+  // to land on; the view itself is that row for where the focus stands (`MarkedList`'s `row`),
+  // since it carries no row marker; and the view's scroller is the list's own stop. The open row
+  // is named as leaving only where a press of the reader's names it, as every row is
+  // (`leavingNow`), and that name stands until the selection is handed on from it
   // (`openRowTaken`), so a landing the bar's press owes waits for the next row's view and lands on
-  // its mark, or on its scroller where no mark is in sight.
+  // its scroller.
   /** The row open in the reading view, by id, while the view stands in the list's place (`mode`
    *  is `reading`), else undefined. */
   const barOpenRow = mode === "reading" ? paneSelection.id : undefined;
@@ -2294,12 +2385,13 @@ function InboxBody({
   const barStop = (): HTMLElement | null =>
     barOpenRow === undefined ? listScroller.current : paneScroller();
   const landAtPlace = useLastMarkedPlace({
-    control: (id) => {
-      // The view's own mark is the first checkbox in it: its first line, Back and Mark, comes
-      // before the row's body (`ReadingView`).
-      const row = barOpenRow === undefined ? originRow(id) : barReadingView(id);
-      return row?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null;
-    },
+    // A listed row's mark is its own checkbox. The reading view draws none, so the open row there
+    // has no mark, and the landing is the view's scroller (`barStop`): the first checkbox in the
+    // view would be one of the question's own options.
+    control: (id) =>
+      barOpenRow === undefined
+        ? (originRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
+        : null,
     lastMarked,
     leaving: (id) => leavingNow(id) || id === openRowTaken.current,
     list: barStop,
@@ -2820,6 +2912,16 @@ function InboxBody({
       barRef={bulkBarRef}
       count={bulkBarShown ? selectedCount : 0}
       label="Selected rows"
+      // The rows the reader's selection holds, as the page draws them: each marked row of the
+      // list, and the reading view while the row it shows is marked (`row` above), which draws no
+      // mark of its own. A control the bar's running action holds in one of them is its press's.
+      marked={() =>
+        [...marked].flatMap((id) =>
+          [originRow(id), barReadingView(id)].filter(
+            (element): element is HTMLElement => element !== null
+          )
+        )
+      }
       notice={snoozeRefusal}
       // The bar gone with the focus, or the control in it that held the focus: the hand-off above
       // (`landAtPlace`) puts the focus itself. The list's own stop (`barStop`) is the last place
@@ -2881,38 +2983,81 @@ function InboxBody({
     </SelectionBar>
   );
 
+  // The page's one search box: at the head of the control row from 768 px up, and on a phone in
+  // the page's one bar while its Inbox search has it open (`PhoneInboxBar`). Either way it is the
+  // box `f` lands in (`searchRef`).
+  const searchBox = (
+    <SearchBox
+      className="w-full"
+      label="Search asks"
+      // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes whole
+      // is still cut to what the address and the list agree on (`typeQuery`).
+      onChange={typeQuery}
+      placeholder="Issue, title, question or author"
+      ref={searchRef}
+      value={filter.q ?? ""}
+    />
+  );
+  // The one **Filter** trigger, whose panel holds the five fields (`renderFilterControls`).
+  const filterTrigger = (
+    <PanelTrigger label="Filter" onOpenChange={setFilterOpen} open={filterOpen} stacked>
+      {renderFilterControls}
+    </PanelTrigger>
+  );
   // Everything above the list, the same whether or not any band has a row, and a sibling of the
   // scrolling list rather than an item in it: the controls stay put while the rows move.
   //
-  // One row holds the page's search, sorting and filtering, and nothing else between the title
-  // and the first row draws a search box, a panel trigger or a chip. Nothing the reader can press
-  // here makes the header taller: the filter panel and the display menu are portalled over the
-  // page (`AnchoredPanel`), the selection bar is drawn over the list, and the chips are the one
-  // part of the row that may take a second line.
-  const header = (
+  // From 768 px up one row holds the page's search, sorting and filtering, and nothing else
+  // between the title and the first row draws a search box, a panel trigger or a chip. Nothing
+  // the reader can press here makes the header taller: the filter panel and the display menu are
+  // portalled over the page (`AnchoredPanel`), the selection bar is drawn over the list, and the
+  // chips are the one part of the row that may take a second line.
+  //
+  // On a phone the header is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
+  // page's name with its count, Inbox search, which opens the same search box in the bar, and
+  // Inbox options, which opens Answered by you and a control row of the same Filter trigger, the
+  // page's own controls and the display menu under the bar. The options stand in the page's
+  // flow, so opening them moves the list down by their height. The chips of a narrowed list and
+  // Clear filters stand under the bar in a control row of their own, outside the options: a
+  // narrowed list says so whether or not the options are open.
+  const header = phonePage ? (
+    <div>
+      <PhoneInboxBar
+        // No number while a read it adds up has not answered (`useInboxCount`), as the
+        // navigation's badge draws none then.
+        count={inboxCount ?? 0}
+        onCloseSearch={() => {
+          typeQuery("");
+          setPhoneSearching(false);
+        }}
+        onOpenSearch={openPhoneSearch}
+        options={
+          <>
+            <Link className={`inline-flex text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
+              Answered by you
+            </Link>
+            <ControlRow display={displayMenu} trigger={filterTrigger}>
+              {pageControls}
+            </ControlRow>
+          </>
+        }
+        searchBox={searchBox}
+        searching={phoneSearching}
+      />
+      {chips === undefined ? null : (
+        <ControlRow chips={chips} className="pb-2" onClear={clearFilters} />
+      )}
+      <CredentialRequestsSection credentials={credentials} />
+    </div>
+  ) : (
     <div className="space-y-4">
       <CredentialRequestsSection credentials={credentials} />
       <ControlRow
         chips={chips}
         display={displayMenu}
         onClear={clearFilters}
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search asks"
-            // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box
-            // takes whole is still cut to what the address and the list agree on (`typeQuery`).
-            onChange={typeQuery}
-            placeholder="Issue, title, question or author"
-            ref={searchRef}
-            value={filter.q ?? ""}
-          />
-        }
-        trigger={
-          <PanelTrigger label="Filter" onOpenChange={setFilterOpen} open={filterOpen} stacked>
-            {renderFilterControls}
-          </PanelTrigger>
-        }
+        search={searchBox}
+        trigger={filterTrigger}
       >
         {pageControls}
       </ControlRow>
@@ -2985,7 +3130,11 @@ function InboxBody({
           {selectionBar}
           <div
             className={
-              mode === "columns" || readingView ? "flex min-h-0 flex-1 flex-col gap-4" : "space-y-4"
+              mode === "columns" || readingView
+                ? "flex min-h-0 flex-1 flex-col gap-4"
+                : phonePage
+                  ? undefined
+                  : "space-y-4"
             }
           >
             <div hidden={readingView}>{header}</div>
@@ -3030,15 +3179,32 @@ function InboxBody({
               <>
                 <div hidden={readingView}>{listColumn}</div>
                 {readingView ? (
-                  <ReadingView
-                    marked={marked.has(rowId(subject))}
-                    onBack={paneSelection.close}
-                    onMark={onMark}
-                    row={subject}
-                    viewRef={holdPane}
-                  >
-                    {readingPane}
-                  </ReadingView>
+                  phonePage ? (
+                    <PhoneReadingView
+                      more={phoneMore}
+                      onBack={paneSelection.close}
+                      row={subject}
+                      steps={{
+                        // The rows the selection's own step goes to, so an arrow is enabled
+                        // exactly where it moves (`PaneSelection.neighbour`).
+                        next:
+                          paneSelection.neighbour(1) === undefined
+                            ? undefined
+                            : () => paneSelection.step(1),
+                        previous:
+                          paneSelection.neighbour(-1) === undefined
+                            ? undefined
+                            : () => paneSelection.step(-1),
+                      }}
+                      viewRef={holdPane}
+                    >
+                      {readingPane}
+                    </PhoneReadingView>
+                  ) : (
+                    <ReadingView onBack={paneSelection.close} row={subject} viewRef={holdPane}>
+                      {readingPane}
+                    </ReadingView>
+                  )
                 ) : null}
               </>
             )}
@@ -3132,6 +3298,7 @@ function InboxBody({
           ask={row.ask}
           key={id}
           onSelect={openRow}
+          phone={phonePage}
           selected={id === paneSelection.id}
           viewer={viewer}
         />
@@ -3140,6 +3307,7 @@ function InboxBody({
           {...shared}
           key={id}
           onSelect={openRow}
+          phone={phonePage}
           selected={id === paneSelection.id}
           thread={row.thread}
           titleOpensRow={mode !== "columns"}
@@ -3236,10 +3404,15 @@ function InboxBody({
         scroller={mode === "columns" ? listScroller : scroller}
       >
         <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }) =>
+          {drawn.flatMap(({ band, rows: visible }, index) =>
             groupItems({
               folded: folded.has(band.key),
-              group: band,
+              // On a phone the first band draws no heading over the first row, which shows its
+              // own band's marks; a folded first band keeps its heading, the way to open it.
+              group:
+                phonePage && index === 0 && !folded.has(band.key)
+                  ? { ...band, label: undefined }
+                  : band,
               held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
               onShowMore: showMore,
               // Folding a band shut takes the rows it draws off the list, and opening it brings

@@ -312,7 +312,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.setModel} />
               </TableCell>
-              <TableCell mono tone="secondary" top wrap="text">
+              <TableCell mono tone="secondary" top>
                 <Answered text={row.answered} />
               </TableCell>
             </TableRow>

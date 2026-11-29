@@ -813,6 +813,16 @@ export function IssuesTable({
 
           <IssueTableSelection
             barRef={barRef}
+            // The selected issues' rows the table draws now, by TanStack's own row selection: a
+            // row its window has not drawn is in no page, so nothing in it can be pressed.
+            marked={() =>
+              table.getSelectedRowModel().flatRows.flatMap((row) => {
+                const drawn = model.layout.scrollRef.current?.querySelector(
+                  `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
+                );
+                return drawn === null || drawn === undefined ? [] : [drawn];
+              })
+            }
             returnFocus={returnFocus}
             table={table}
             epics={epics}

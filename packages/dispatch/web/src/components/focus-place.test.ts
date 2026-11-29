@@ -8,6 +8,7 @@ import {
   Fragment,
   type ReactNode,
   type SyntheticEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -33,6 +34,7 @@ import {
   pressArmed,
   pressIsArmedOwn,
   pressOfWrite,
+  registerBarSelection,
   repeatTookFocusFrom,
   useFocusPlace,
 } from "./focus-place";
@@ -2152,20 +2154,41 @@ test("a pointer press on empty space inside a held selection bar keeps the press
   }
 });
 
+/** What the view in `BarOverView` draws as its first checkbox: the row's own mark, ticked where the
+ *  page's selection holds the row (`mark`); one of a question's own options, ticked (`option`); or
+ *  no checkbox at all, as the Inbox's reading view draws none (`none`). */
+type ViewBox = "mark" | "none" | "option";
+
 /** A selection bar's root, which arms the hand-off at a press inside it as the bar does, handing
  *  the press the rows its list names where `names` says so (`armOnPress`'s `rows`), with its own
- *  Snooze selected asks, and beside it a view of one row as the Inbox draws its reading view below
- *  1280 px: a `<div>` with no row marker, whose first checkbox is its own mark, ticked where
- *  `marked` says so, and which draws its own Snooze, held while `held`, its Pinned, held all along,
- *  and its Open, which nothing holds. */
+ *  Snooze selected asks, and which registers the page's own selection for its element as the bar
+ *  does (`registerBarSelection`): the view while `marked` says the page holds its row, else
+ *  nothing. Beside it a view of one row as the Inbox draws its reading view below 1280 px: a
+ *  `<div>` with no row marker, whose first checkbox is as `box` says (its own mark by default),
+ *  and which draws its own Snooze, held while `held`, its Pinned, held all along, and its Open,
+ *  which nothing holds. */
 function BarOverView(props: {
+  readonly box?: ViewBox;
   readonly held: boolean;
   readonly marked: boolean;
   readonly names: boolean;
 }): ReactNode {
   const view = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const marked = useRef(props.marked);
+  useLayoutEffect(() => {
+    marked.current = props.marked;
+  });
+  useLayoutEffect(() => {
+    const element = bar.current;
+    if (element === null) return;
+    return registerBarSelection(element, () =>
+      marked.current && view.current !== null ? [view.current] : []
+    );
+  }, []);
   const rows = () => (view.current === null ? [] : [view.current]);
   const arm = (event: SyntheticEvent) => armOnPress(event, props.names ? rows : undefined);
+  const box = props.box ?? "mark";
   return createElement(
     Fragment,
     null,
@@ -2175,6 +2198,7 @@ function BarOverView(props: {
         "data-control": CONTROL.selectionBar,
         onChangeCapture: arm,
         onClickCapture: arm,
+        ref: bar,
         role: "toolbar",
       },
       createElement("button", { type: "button" }, "Snooze selected asks")
@@ -2182,12 +2206,14 @@ function BarOverView(props: {
     createElement(
       "div",
       { ref: view },
-      createElement("input", {
-        "aria-label": "Select CORE-1",
-        checked: props.marked,
-        readOnly: true,
-        type: "checkbox",
-      }),
+      box === "none"
+        ? null
+        : createElement("input", {
+            "aria-label": box === "mark" ? "Select CORE-1" : "Ledger first",
+            checked: box === "mark" ? props.marked : true,
+            readOnly: true,
+            type: "checkbox",
+          }),
       createElement(
         "button",
         { "aria-disabled": props.held || undefined, type: "button" },
@@ -2200,13 +2226,15 @@ function BarOverView(props: {
 }
 
 // A control the selection bar's running action holds in a row its list names, where no row marker
-// makes that element a row, is the bar's press's own while that row's own mark, its first
-// checkbox, is ticked, as a control held in a marked row is: the bar's root hands the press it
-// arms those rows (`armOnPress`'s `rows`), as the Inbox's bar hands it its reading view, whose
-// head's Snooze the bar's Snooze holds. A pointer press on that held Snooze leaves the press armed.
-// A control of the view held before the arm, one nothing holds, the same Snooze with the view's
-// mark unticked, and the same Snooze where the bar hands the press no rows are the reader's next
-// act.
+// makes that element a row, is the bar's press's own while the page's selection holds that row, as
+// a control held in a marked row is: the bar's root hands the press it arms those rows
+// (`armOnPress`'s `rows`), as the Inbox's bar hands it its reading view, whose head's Snooze the
+// bar's Snooze holds. A pointer press on that held Snooze leaves the press armed. A control of the
+// view held before the arm, one nothing holds, the same Snooze with the row out of the page's
+// selection, and the same Snooze where the bar hands the press no rows are the reader's next act.
+// The selection is the page's alone (`registerBarSelection`), never a checkbox drawn in the view:
+// a ticked option of a question drawn there first marks nothing, and a view that draws no checkbox
+// at all is marked while the page holds its row.
 test("a control the bar's action holds in a marked row the bar's root names, with no row marker, is the bar's press's own, and no other control there is", () => {
   const read: Record<string, boolean> = {};
   const view = render(createElement(BarOverView, { held: false, marked: true, names: true }));
@@ -2214,7 +2242,11 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
   const named = (label: string) => view.getByRole("button", { name: label });
   /** The bar's Snooze selected asks pressed over the view drawn as `drawn` says, and the snooze it
    *  sends held: its write holds the view's Snooze, and a hold keeps the press live. */
-  const snoozeFromBar = (drawn: { readonly marked: boolean; readonly names: boolean }) => {
+  const snoozeFromBar = (drawn: {
+    readonly box?: ViewBox;
+    readonly marked: boolean;
+    readonly names: boolean;
+  }) => {
     release();
     disarm();
     view.rerender(createElement(BarOverView, { ...drawn, held: false }));
@@ -2233,6 +2265,13 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
     read["the view's held Snooze, its mark unticked"] = pressIsArmedOwn(named("Snooze"));
     snoozeFromBar({ marked: true, names: false });
     read["the view's held Snooze, the bar naming no rows"] = pressIsArmedOwn(named("Snooze"));
+    snoozeFromBar({ box: "option", marked: false, names: true });
+    read["the view's held Snooze, a ticked option its first checkbox, its row not selected"] =
+      pressIsArmedOwn(named("Snooze"));
+    snoozeFromBar({ box: "none", marked: true, names: true });
+    read["the view's held Snooze, its row selected, no checkbox drawn in it"] = pressIsArmedOwn(
+      named("Snooze")
+    );
   } finally {
     release();
     disarm();
@@ -2245,5 +2284,7 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
     "armed after a pointer press on the view's held Snooze": true,
     "the view's held Snooze, its mark unticked": false,
     "the view's held Snooze, the bar naming no rows": false,
+    "the view's held Snooze, a ticked option its first checkbox, its row not selected": false,
+    "the view's held Snooze, its row selected, no checkbox drawn in it": true,
   });
 });

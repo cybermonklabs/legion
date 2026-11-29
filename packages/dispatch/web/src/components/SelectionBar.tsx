@@ -30,6 +30,7 @@ import {
   pressIsArmedOwn,
   pressMadeIn,
   pressOnRowMark,
+  registerBarSelection,
   repeatTookFocusFrom,
   SELECTION_BAR,
   scrollToNearest,
@@ -53,6 +54,14 @@ export interface SelectionBarProps {
   readonly countAction?: ReactNode;
   /** The toolbar's accessible name. */
   readonly label: string;
+  /** The rows the page's own selection holds, as the page draws them now: the element of each
+   *  marked row of the list the bar stands over (`row-marker.ts`'s `ROW_SELECTOR`), and each
+   *  element the list names as its row (`rows`) while that row is marked. The bar's hand-off reads
+   *  a row as marked by this alone, never by a checkbox drawn in it (`focus-place.ts`'s
+   *  `registerBarSelection`): a control the bar's running action holds in such a row is the
+   *  bar's press's own (`holds`). Read whenever a press needs it, so it answers the selection as
+   *  it stands then. */
+  readonly marked: () => readonly Element[];
   /** A refusal, or anything else the reader must read before pressing again: its own line inside
    *  the bar, so it never squeezes the actions off the end of theirs. */
   readonly notice?: ReactNode;
@@ -71,8 +80,8 @@ export interface SelectionBarProps {
   /** The elements the list the bar stands over names as its rows where their markup makes them
    *  none (`MarkedPlace`'s `rows`, from `MarkedList`'s `row`): the Inbox's reading view for the
    *  row it shows. The bar hands them to the press it arms at its root (`armOnPress`), so a
-   *  control its running action holds in one of them that is marked is that press's own, as a
-   *  control it holds in a marked row is (`focus-place.ts`'s `holds`). */
+   *  control its running action holds in one of them that `marked` names is that press's own, as
+   *  a control it holds in a marked row is (`focus-place.ts`'s `holds`). */
   readonly rows?: () => readonly Element[];
   /** The page's size (`ControlSize`): the bar's own padding and how its line of actions lays out
    *  (`BAR_BOX`, `BAR_LINE`), and at the compact size the band it publishes for the room the
@@ -104,8 +113,8 @@ export interface MarkedList {
    *  their mark (`ROW_SELECTOR`) leaves this out, and that row is read. The Inbox gives its reading
    *  view for the row it shows: the view is no row by its markup, and a row marker on it would make
    *  it one for `components/focus-place.ts`'s row hand-offs inside it too. The page hands these
-   *  elements to its bar as well (`MarkedPlace`'s `rows`), where the first checkbox in each is its
-   *  mark, as a row's own mark is. */
+   *  elements to its bar as well (`MarkedPlace`'s `rows`), and names the ones whose row is marked
+   *  among the bar's `marked`. */
   readonly row?: (id: string) => Element | null;
   /** Draws row `id`, which the list holds (`order`) and its window has not drawn (`control` is
    *  null), and lands on its mark once drawn, calling `onLand` with that mark in the task that
@@ -1063,6 +1072,7 @@ function DrawnBar({
   count,
   countAction,
   label,
+  marked,
   notice,
   rows,
   size = "comfortable",
@@ -1112,6 +1122,19 @@ function DrawnBar({
       }
     };
   }, [ref, wentHolding]);
+  // The page's selection, which the bar's hand-off reads a row as marked by
+  // (`registerBarSelection`), registered for the bar's element while it is drawn. Through a ref
+  // that each commit sets, so a press armed at an earlier commit reads the selection as it stands
+  // when the press asks.
+  const markedNow = useRef(marked);
+  useLayoutEffect(() => {
+    markedNow.current = marked;
+  });
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node === null) return;
+    return registerBarSelection(node, () => markedNow.current());
+  }, [ref]);
   // What the bar's root arms the hand-off with at a press inside it, as every component's root
   // does (`ARM_ON_PRESS`), with the rows the page names besides (`rows`).
   const armAtRoot = (event: SyntheticEvent) => armOnPress(event, rows);

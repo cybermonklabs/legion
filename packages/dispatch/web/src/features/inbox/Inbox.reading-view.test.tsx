@@ -11,6 +11,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -22,7 +23,8 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { focusVisibleRing } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -316,15 +318,18 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
       await user.click(shortRow("ask-b"));
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
-      const mark = within(view).getByRole("checkbox", { name: /^Select / });
-      expect((mark as HTMLInputElement).checked).toBe(marked === "ask-b");
+      const mark = within(view).getByTestId("inbox-pane-scroller");
+      expect(
+        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
+          .checked
+      ).toBe(marked === "ask-b");
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
       );
       await waitFor(() => expect(mark).toHaveFocus());
-      expect(mark).not.toBeChecked();
+      expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
       // The view the reader opened still stands: the press took nothing but the marks.
       expect(view.isConnected).toBe(true);
 
@@ -371,11 +376,10 @@ function viewRow(): string | undefined {
   return screen.getByTestId("inbox-reading-view").dataset.inboxReadingRow;
 }
 
-/** The reading view's own mark: the checkbox on its first line, Back and Mark. */
+/** The reading view's own stop: its scroller, where the bar's hand-off lands, since the view draws
+ *  no mark of its own. */
 function viewMark(): HTMLElement {
-  return within(screen.getByTestId("inbox-reading-view")).getByRole("checkbox", {
-    name: /^Select /,
-  });
+  return within(screen.getByTestId("inbox-reading-view")).getByTestId("inbox-pane-scroller");
 }
 
 /** Serves `rows` to the Inbox with every snooze write of theirs held until `land`, after which
@@ -423,6 +427,7 @@ async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   await screen.findByTestId("inbox-reading-view");
   const mark = viewMark();
   await user.click(mark);
+  await user.keyboard("x");
   await screen.findByText("1 selected");
   await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
   await screen.findByText("Snoozing 1…");
@@ -430,9 +435,33 @@ async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   return mark;
 }
 
+/** The root comment of the thread `id` on the issue `issueKey`, as the issue's comments read it. */
+function rootComment(id: string, issueKey: string): Comment {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body: "The retry budget is too small.",
+    created_at: "2026-10-12T00:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: issueKey,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
 /** Serves three threads, the ones the bar's Dismiss cases list, with every Dismiss write held
- *  until `restore`, so no read the landed press asks for draws the dismissed thread again. */
-function serveThreads(): { restore: () => Promise<void> } {
+ *  until `restore`, so no read the landed press asks for draws the dismissed thread again. Where
+ *  `roots` says so, the issue's comments hold each thread's root, so an opened thread draws its
+ *  reply box in the view's scroller, the next stop after the scroller itself; else they hold none,
+ *  and the view draws no control after its scroller. */
+function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
@@ -443,7 +472,9 @@ function serveThreads(): { restore: () => Promise<void> } {
     total: threads.length,
   });
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listComments").mockImplementation(async (issueKey) =>
+    roots ? threads.map((thread) => rootComment(thread.thread_id, issueKey)) : []
+  );
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   return {
@@ -468,6 +499,7 @@ async function markOpenThread(user: UserEvent): Promise<HTMLElement> {
   expect(viewRow()).toBe("reply:c2");
   const mark = viewMark();
   await user.click(mark);
+  await user.keyboard("x");
   await screen.findByText("1 selected");
   return mark;
 }
@@ -598,7 +630,8 @@ test("at 390 px, with the bar's Snooze of the open row out, an untick of the row
   try {
     const mark = await snoozeOpenRow(user);
     await user.click(mark);
-    expect(mark).not.toBeChecked();
+    await user.keyboard("x");
+    expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
@@ -674,6 +707,7 @@ async function markTwoThreads(user: UserEvent): Promise<HTMLElement> {
   expect(viewRow()).toBe("reply:c2");
   const mark = viewMark();
   await user.click(mark);
+  await user.keyboard("x");
   await screen.findByText("2 selected");
   return mark;
 }
@@ -786,7 +820,9 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
     expect(shortRow("reply:c3")).toHaveFocus();
     expect(rowIds()).toEqual(["reply:c1", "reply:c3"]);
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(focus.landed.slice(from).filter((place) => place.includes(": Select "))).toEqual([]);
+    expect(focus.landed.slice(from).filter((place) => place.includes(": Question body"))).toEqual(
+      []
+    );
   } finally {
     focus.stop();
     unmount();
@@ -1110,6 +1146,76 @@ test("below 1280 px Enter that opens a row leaves the focus where the next Enter
   }
 });
 
+// The reading view draws no mark of its own: its scroller is where a pick and the bar's hand-off
+// leave the focus, so every key the view's mark answered answers from there. `x` marks the open
+// row and `x` again unmarks it, `j` and `k` step to the next and the previous row, and Enter puts
+// the caret in the answer box. The scroller shows the ring of a focused control while it holds
+// the focus: happy-dom reads `:focus-visible` as `:focus`, so that no ring follows a pointer's
+// press is the browser rows' to read.
+test("below 1280 px the reading view's scroller answers x, j, k and Enter, and draws the focus ring", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+    inboxIssue("ask-c", "CORE-3", "Which name?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  /** The scroller of the view drawn now, with the focus put on it. */
+  const fromScroller = (): HTMLElement => {
+    const scroller = within(screen.getByTestId("inbox-reading-view")).getByTestId(
+      "inbox-pane-scroller"
+    );
+    act(() => scroller.focus());
+    return scroller;
+  };
+  /** The open row's own checkbox, in the list the view hides. */
+  const rowMark = (id: string) => within(shortRow(id)).getByRole("checkbox", { hidden: true });
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    shortRow("ask-b").focus();
+    await user.keyboard("{Enter}");
+    const scroller = await screen.findByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller).toHaveFocus());
+    expect(scroller.matches(":focus-visible")).toBe(true);
+    expect([...scroller.classList]).toEqual(
+      expect.arrayContaining(["focus-visible:ring-2", ...focusVisibleRing.split(" ")])
+    );
+
+    fromScroller();
+    await user.keyboard("x");
+    expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
+    expect(rowMark("ask-b")).toBeChecked();
+    fromScroller();
+    await user.keyboard("x");
+    await waitFor(() =>
+      expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
+    );
+    expect(rowMark("ask-b")).not.toBeChecked();
+
+    fromScroller();
+    await user.keyboard("j");
+    await waitFor(() => expect(viewRow()).toBe("ask-c"));
+    fromScroller();
+    await user.keyboard("k");
+    await waitFor(() => expect(viewRow()).toBe("ask-b"));
+
+    fromScroller();
+    await user.keyboard("{Enter}");
+    expect(
+      screen.getByTestId("inbox-reading-view").querySelector("[data-ask-answer]")
+    ).toHaveFocus();
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze, and with rows marked reaches the bar the view shows", async () => {
   const user = userEvent.setup();
   const rows = [
@@ -1130,10 +1236,10 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
     expect(view.contains(document.activeElement)).toBe(true);
 
-    // `x` marks the row the view shows, and the view says so: its own checkbox and the bar.
+    // `x` marks the row the view shows, and the bar says so; the view itself draws no checkbox.
     screen.getByTestId("inbox-pane-scroller").focus();
     await user.keyboard("x");
-    expect(within(view).getByRole("checkbox", { name: /^Select / })).toBeChecked();
+    expect(within(view).queryByRole("checkbox", { name: /^Select / })).toBeNull();
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
     await user.keyboard("h");
     expect(screen.getByLabelText("Snooze selected asks")).toHaveFocus();
@@ -1903,10 +2009,12 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
    *  the bar's Dismiss pressed over it with the press's own apply held on the reads it cancels
    *  (`useInboxDismiss`): the bar goes, the row stays drawn in its view, named leaving, and the
    *  bar's hand-off parks the focus on the row's own mark there and owes its landing until
-   *  `letGo` lets the apply take the row away. */
-  async function owedOpenRow(user: UserEvent): Promise<OwedOpenRow> {
+   *  `letGo` lets the apply take the row away. Where `roots` says so, each thread's root is read,
+   *  so the view draws the thread's reply box after its scroller in the Tab order
+   *  (`serveThreads`). */
+  async function owedOpenRow(user: UserEvent, roots = false): Promise<OwedOpenRow> {
     restores.push(movableReadingPaneWidth(390).restore);
-    restores.push(serveThreads().restore);
+    restores.push(serveThreads(roots).restore);
     const moves = watchMoves();
     restores.push(moves.restore);
     const { queryClient, unmount } = renderInbox("/?group=none");
@@ -2048,18 +2156,18 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   });
 
   // The open row is a row: a focus anywhere in the view is a focus in the open row. The reader's
-  // Shift+Tab takes the focus from the parked mark onto the view's Back, a control of the view
-  // that is no mark: read once the key has been answered, it stands in the open row, which is
+  // Shift+Tab takes the focus from the parked mark onto the view head's Dismiss, a control of the
+  // view that is no mark: read once the key has been answered, it stands in the open row, which is
   // leaving, so the landing is owed again, and is made on the next row's own mark in its view.
-  test("the open row is a row: Shift+Tab from the parked mark onto the view's Back leaves the focus in the open row, and the landing is made in the next row's view", async () => {
+  test("the open row is a row: Shift+Tab from the parked mark onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    const back = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
-      name: "Back to the Inbox list",
+    const dismiss = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
+      name: /^Dismiss/,
     });
     await user.keyboard("{Shift>}{Tab}{/Shift}");
     await act(afterTask);
-    expect(back).toHaveFocus();
+    expect(dismiss).toHaveFocus();
     const focus = recordFocus();
     restores.push(focus.stop);
     await held.letGo();
@@ -2070,8 +2178,10 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // Cancelled: the reader's own act ends what is owed, and is read once the page has answered it.
   // Where it leaves the focus in the open row - on the parked mark, or on another control of the
   // view a key moved it to - or on the body because the control it was on went with the view,
-  // the landing stays owed, and is made on the next row's own mark in its view.
-  const stillOwed: readonly (readonly [string, ViewReader])[] = [
+  // the landing stays owed, and is made on the next row's own mark in its view. The Tab forward is
+  // read on a thread whose view draws its reply box after the scroller in the Tab order
+  // (`roots`), so the next control of the view is that box.
+  const stillOwed: readonly (readonly [string, ViewReader, boolean?])[] = [
     [
       "Tab from the parked mark onto the next control of the view, a key with its own keyup",
       async (user) => {
@@ -2079,6 +2189,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
         await act(afterTask);
         expect(placeOf(document.activeElement).startsWith("the view of reply:c2")).toBe(true);
       },
+      true,
     ],
     [
       "⌘C on the parked mark, whose keyup never comes",
@@ -2123,15 +2234,32 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       },
     ],
   ];
-  for (const [what, reader] of stillOwed) {
+  for (const [what, reader, roots = false] of stillOwed) {
     test(`Cancelled: ${what} leaves the focus in the open row, or on the body its control left, so the landing stays owed and is made in the next row's view`, async () => {
       const user = userEvent.setup();
-      const held = await owedOpenRow(user);
+      const held = await owedOpenRow(user, roots);
       await reader(user, held);
       await held.letGo();
       await landsInView(held.next);
     });
   }
+
+  // The same Tab forward where the view draws no control after its scroller: a comment thread whose
+  // root the issue's comments do not hold draws no reply box. The Tab takes the focus out of the
+  // view - the scroller is its last stop - which is the reader's own doing and no place in the
+  // leaving row: it ends what is owed, and the open row's going pulls no focus back.
+  test("Cancelled: Tab from the parked mark of a view with no control after it takes the focus out of the view, ends what is owed, and nothing pulls the focus back once the open row goes", async () => {
+    const user = userEvent.setup();
+    const held = await owedOpenRow(user);
+    await user.keyboard("{Tab}");
+    await act(afterTask);
+    const moved = document.activeElement;
+    expect(placeOf(moved).startsWith("the view of reply:c2")).toBe(false);
+    await held.letGo();
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(moved);
+  });
 
   // The same rule's other side: an act that leaves the focus on the body by the reader's own doing
   // - a press on a blank part of the page - ends what is owed, and so does an act whose wait a
@@ -2331,8 +2459,8 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       "Space on the row's own mark in its view, a key with its own keyup, which unticks it",
       async (user, held) => {
         act(() => held.mark.focus());
-        await user.keyboard(" ");
-        expect(held.mark).not.toBeChecked();
+        await user.keyboard("x");
+        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
       },
     ],
     [
@@ -2345,9 +2473,10 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     ],
     [
       "a press held 100 ms on the row's own mark in its view, whose click unticks it",
-      async (_user, held) => {
-        await pressFor100ms(held.mark, held.mark, "pointerup");
-        expect(held.mark).not.toBeChecked();
+      async (user, held) => {
+        act(() => held.mark.focus());
+        await user.keyboard("x");
+        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
       },
     ],
     [
@@ -2398,6 +2527,80 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       await held.letGo();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
       await landsInView(held.next);
+    });
+  }
+
+  /** `snoozedOpenRow` at 1440 px, where the column beside the list shows the open row: the middle
+   *  of three asks picked in the list, marked by its own checkbox there, and the bar's Snooze
+   *  picked over it with its write held. `letGo` lets the write land, and the commit that draws
+   *  its answer takes the row and the bar away together. */
+  async function snoozedSelectedRow(user: UserEvent): Promise<HeldOpenRow> {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
+    restores.push(snoozes.restore);
+    const { unmount } = renderInbox();
+    restores.push(unmount);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    const mark = within(shortRow("ask-b")).getByRole("checkbox");
+    await user.click(mark);
+    await screen.findByText("1 selected");
+    await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
+    await screen.findByText("Snoozing 1…");
+    expect(selectedIds()).toEqual(["ask-b"]);
+    let released = false;
+    const letGo = async () => {
+      if (released) return;
+      released = true;
+      await snoozes.land();
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    };
+    return { letGo, mark, next: "ask-c" };
+  }
+
+  /** Waits until the column shows the row `next` and the focus has landed on that row's own mark
+   *  in the list, and reads it still there a frame and two tasks on: `landsInView` beside the
+   *  column. */
+  async function landsOnRow(next: string): Promise<void> {
+    await waitFor(() => expect(selectedIds()).toEqual([next]));
+    await waitFor(() => expect(within(shortRow(next)).getByRole("checkbox")).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(within(shortRow(next)).getByRole("checkbox")).toHaveFocus();
+  }
+
+  // The two acts above that untick the open row's mark, in the form they take on a mark: the
+  // reading view draws none, so there `x` on its scroller unticks the row, and here, at 1440 px,
+  // Space and a press held 100 ms untick the row's own checkbox in the list beside the column.
+  // The rule is the same: the bar's Snooze lands, its answer takes the row and the bar away in one
+  // commit, the remembered control has left the page, and the going owes the landing, made on the
+  // next row's own mark.
+  const rememberedOnTheRow: readonly (readonly [string, ViewReader])[] = [
+    [
+      "Space on the row's own mark in the list beside the column, a key with its own keyup, which unticks it",
+      async (user, held) => {
+        act(() => held.mark.focus());
+        await user.keyboard(" ");
+        expect(held.mark).not.toBeChecked();
+      },
+    ],
+    [
+      "a press held 100 ms on the row's own mark in the list beside the column, whose click unticks it",
+      async (_user, held) => {
+        await pressFor100ms(held.mark, held.mark, "pointerup");
+        expect(held.mark).not.toBeChecked();
+      },
+    ],
+  ];
+  for (const [what, reader] of rememberedOnTheRow) {
+    test(`Remembered at 1440 px: ${what} while the bar is up is remembered, and the bar's going with the row owes the landing on the next row's own mark`, async () => {
+      const user = userEvent.setup();
+      const held = await snoozedSelectedRow(user);
+      await reader(user, held);
+      expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
+      await held.letGo();
+      expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
+      await landsOnRow(held.next);
     });
   }
 });

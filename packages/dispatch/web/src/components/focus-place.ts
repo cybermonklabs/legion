@@ -420,27 +420,31 @@ export function isRowMark(element: Element): boolean {
   return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
 }
 
-/** Whether `row` is marked: its own mark - the first checkbox it draws (`MARK`), in no row
- *  inside it - is ticked. `row` is a row by `row-marker.ts`'s one rule (`ROW_SELECTOR`), or an
- *  element a selection bar's list names as a row with no row marker on it (`armHandOff`'s
- *  `rows`), where a mark in no row at all, or in a row around it, is its own. */
-function isMarked(row: Element): boolean {
-  const mark = row.querySelector(MARK);
-  if (!(mark instanceof HTMLInputElement) || !mark.checked) return false;
-  const own = mark.closest(ROW_SELECTOR);
-  return own === row || own === null || !row.contains(own);
+/** The rows each drawn selection bar's host holds in its selection, by the bar's element: the
+ *  elements of the marked rows the page draws now - a row of the list by `row-marker.ts`'s one rule
+ *  (`ROW_SELECTOR`), and an element the list names as its row with no row marker on it
+ *  (`armHandOff`'s `rows`) while its row is marked. Read from the host's own selection, never from
+ *  a checkbox drawn in a row: an element can draw a checkbox that is no mark (a question's own
+ *  options, in the Inbox's reading view), and a row can be marked with no checkbox drawn in it
+ *  (that reading view). Each bar registers its host's reading for its element while it is drawn
+ *  (`registerBarSelection`, `SelectionBar`), and a press armed at that element reads it there. */
+const barSelections = new WeakMap<Element, () => readonly Element[]>();
+
+/** Registers `marked`, the rows the host of the selection bar `bar` holds in its selection
+ *  (`barSelections`), for `bar`'s element. Answers what takes it away again; that does nothing
+ *  once another reading has been registered for the same element. */
+export function registerBarSelection(bar: Element, marked: () => readonly Element[]): () => void {
+  barSelections.set(bar, marked);
+  return () => {
+    if (barSelections.get(bar) === marked) barSelections.delete(bar);
+  };
 }
 
-/** The list the selection bar `bar` stands over: the nearest element around the bar that holds a
- *  marked row (`isMarked`), else null. A page draws its bar beside the list whose rows it marks:
- *  the Inbox in the element that holds its list column, the project List inside its section. */
-function markedListAround(bar: Element): Element | null {
-  const marked: Element[] = [];
-  // A marked row's own mark is ticked, so only a ticked mark can name one.
-  for (const mark of document.querySelectorAll(`${MARK}:checked`)) {
-    const row = mark.closest(ROW_SELECTOR);
-    if (row !== null && isMarked(row)) marked.push(row);
-  }
+/** The list the selection bar `bar` stands over: the nearest element around the bar that holds
+ *  one of `marked`, the rows its host holds in its selection (`barSelections`), else null. A page
+ *  draws its bar beside the list whose rows it marks: the Inbox in the element that holds its list
+ *  column, the project List inside its section. */
+function markedListAround(bar: Element, marked: readonly Element[]): Element | null {
   for (let around = bar.parentElement; around !== null; around = around.parentElement) {
     for (const row of marked) {
       if (around.contains(row)) return around;
@@ -1003,8 +1007,9 @@ interface ArmedPress {
    *  open list sent is out - or, for a press armed at a selection bar, a control in a marked row
    *  of the list the bar stands over that was not held as the bar's root was read
    *  (`markedListAround`): a marked Inbox card's own Snooze, which the bar's Snooze holds while
-   *  its write is out. A row the bar's list names that is no row by its markup counts as such a
-   *  row, marked by its own mark (`isMarked`): the Snooze in the head of the Inbox's reading view,
+   *  its write is out. A row is marked where the bar's host holds it in its selection
+   *  (`barSelections`). A row the bar's list names that is no row by its markup counts as such a
+   *  row while its host holds it: the Snooze in the head of the Inbox's reading view,
    *  which the bar's Snooze holds over the row the view shows. A press there takes nothing but the
    *  hold, and leaves this press the cause (`armHandOff`). It needs neither the press's control
    *  nor the list it was made in still in the page: the pick takes both away. */
@@ -1289,7 +1294,9 @@ function armPress(
    *  null, the rows that bar's list names that are no rows by their markup (`namedRows`, from
    *  `armHandOff`'s `rows`), and the controls held in either as the bar's root was added
    *  (`heldInList`): a control in a marked row of that list, or in a marked named row, that a hold
-   *  begun after that holds is the press's own (`holds`), as a control of a root is. The Inbox's
+   *  begun after that holds is the press's own (`holds`), as a control of a root is. A row is
+   *  marked where the bar's host holds it in its selection (`barSelections`, read as the bar's root
+   *  is added and again at each read of `holds`); a bar no host registered marks none. The Inbox's
    *  cards draw each ask's own Snooze in the list beside the bar, not in it, and the bar's Snooze
    *  holds the marked cards' Snoozes while its write is out, as it holds the Snooze in the head of
    *  the reading view, which carries no row marker, over the row the view shows. The list and the
@@ -1297,6 +1304,7 @@ function armPress(
    *  reader's next act, and no place in them holds the press (`pressMadeIn`). */
   let markedList: Element | null = null;
   let namedRows: readonly Element[] = [];
+  let markedRows: () => readonly Element[] = () => [];
   const heldInList = new Set<Element>();
   const addRoot = (added: Element, rowsOfBar?: () => readonly Element[]) => {
     if (roots.has(added)) return;
@@ -1305,7 +1313,8 @@ function armPress(
     roots.add(added);
     if (!covered) for (const held of added.querySelectorAll(HELD)) heldAtArm.add(held);
     if (markedList !== null || !added.matches(SELECTION_BAR)) return;
-    markedList = markedListAround(added);
+    markedRows = barSelections.get(added) ?? markedRows;
+    markedList = markedListAround(added, markedRows());
     namedRows = rowsOfBar?.() ?? [];
     for (const list of [markedList, ...namedRows]) {
       for (const held of list?.querySelectorAll(HELD) ?? []) heldInList.add(held);
@@ -1322,9 +1331,11 @@ function armPress(
       }
     }
     if (heldInList.has(held)) return false;
+    const marked = markedRows();
     return (
-      (markedList?.contains(held) === true && rowsAround(held).some(isMarked)) ||
-      namedRows.some((row) => row.contains(held) && isMarked(row))
+      (markedList?.contains(held) === true &&
+        rowsAround(held).some((row) => marked.includes(row))) ||
+      namedRows.some((row) => row.contains(held) && marked.includes(row))
     );
   };
   /** What cancels the press's end, from the moment nothing keeps it live until the end runs. */

@@ -325,7 +325,7 @@ function MarkedRows(): ReactNode {
           <input aria-label={`Select ${key}`} type="checkbox" />
         </div>
       ))}
-      <SelectionBar count={1} label="Selected rows" returnFocus={() => null}>
+      <SelectionBar count={1} label="Selected rows" marked={() => []} returnFocus={() => null}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     </>
@@ -357,6 +357,7 @@ function EscapableBar(): ReactNode {
       <SelectionBar
         count={count}
         label="Selected rows"
+        marked={() => []}
         returnFocus={() => screen.getByRole("checkbox", { name: "Select CORE-2" })}
       >
         <button

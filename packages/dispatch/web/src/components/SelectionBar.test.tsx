@@ -17,7 +17,7 @@ import { nextFrame } from "../__tests__/frames";
 import { drawOver, layRowsOut, watchMoves } from "../__tests__/laid-out-rows";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
-import { ARM_ON_PRESS, holdHandOff, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, holdHandOff, pressIsArmedOwn, useFocusPlace } from "./focus-place";
 import { ROW_MARKER } from "./row-marker";
 import {
   focusListStop,
@@ -36,9 +36,18 @@ import {
  */
 const PLACEMENT_CSS = ".fixed{position:fixed}";
 
+/** The rows a fixture here holds marked: each keeps its selection in the checkboxes it draws, the
+ *  mark as the row's first child, so the row around each ticked one is what it hands its bar as
+ *  marked (`SelectionBarProps`'s `marked`). A fixture with none ticked hands none. */
+function tickedRows(): Element[] {
+  return [...document.querySelectorAll('input[type="checkbox"]:checked')].flatMap(
+    (mark) => mark.parentElement ?? []
+  );
+}
+
 test("nothing is drawn while no row is selected", () => {
   const view = render(
-    <SelectionBar count={0} label="Selected rows">
+    <SelectionBar count={0} label="Selected rows" marked={tickedRows}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -57,7 +66,7 @@ test("the count and the actions are drawn, over the list rather than in it", asy
   style.textContent = PLACEMENT_CSS;
   document.head.appendChild(style);
   const view = render(
-    <SelectionBar count={3} label="Selected rows">
+    <SelectionBar count={3} label="Selected rows" marked={tickedRows}>
       <button onClick={() => presses.push("clear")} type="button">
         Clear selection
       </button>
@@ -81,7 +90,7 @@ test("the count and the actions are drawn, over the list rather than in it", asy
 
 test("a state of the caller's own is said in place of the count, at a count of zero as well", () => {
   const view = render(
-    <SelectionBar count={0} label="Selected rows" state="Snoozing 3…">
+    <SelectionBar count={0} label="Selected rows" marked={tickedRows} state="Snoozing 3…">
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -96,7 +105,12 @@ test("a state of the caller's own is said in place of the count, at a count of z
 
 test("a notice is drawn in the bar, announced, and beside no action", () => {
   const view = render(
-    <SelectionBar count={2} label="Selected rows" notice="Two of those are not yours to snooze.">
+    <SelectionBar
+      count={2}
+      label="Selected rows"
+      marked={tickedRows}
+      notice="Two of those are not yours to snooze."
+    >
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -115,7 +129,7 @@ test("a notice is drawn in the bar, announced, and beside no action", () => {
 
 test("the bar's box takes the page's size: the comfortable padding by default, the compact padding at the compact size", () => {
   const bar = (size?: ControlSize) => (
-    <SelectionBar count={2} label="Selected rows" size={size}>
+    <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -173,7 +187,7 @@ function windowWidth(width: number): () => void {
 test("the compact bar's line wraps at every width and scrolls nowhere sideways, and the comfortable line keeps one line that scrolls", () => {
   const lineAt = (size: ControlSize) => {
     const view = render(
-      <SelectionBar count={2} label="Selected rows" size={size}>
+      <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     );
@@ -212,7 +226,7 @@ function placeUnder(bar: Element, css: string): string {
 test("every bar stands under the header below sm and at the foot from sm up, the compact bar as the comfortable one", () => {
   const placeAt = (size: ControlSize) => {
     const view = render(
-      <SelectionBar count={2} label="Selected rows" size={size}>
+      <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     );
@@ -255,7 +269,7 @@ test("from sm up the compact bar publishes how far above the screen's foot its t
     return new DOMRect(8, bottom - height, 344, height);
   });
   const bar = (size: ControlSize, count: number) => (
-    <SelectionBar count={count} label="Selected rows" size={size}>
+    <SelectionBar count={count} label="Selected rows" marked={tickedRows} size={size}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -294,7 +308,7 @@ test("below sm the compact bar stands under the header and publishes no band whi
     return new DOMRect(8, 56, 374, 132);
   });
   const view = render(
-    <SelectionBar count={2} label="Selected rows" size="compact">
+    <SelectionBar count={2} label="Selected rows" marked={tickedRows} size="compact">
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -319,7 +333,7 @@ test("the bar's line takes tabindex -1 at every size, and its actions keep their
   const sizes: readonly ControlSize[] = ["comfortable", "compact", "toolbar"];
   for (const size of sizes) {
     const view = render(
-      <SelectionBar count={2} label="Selected rows" size={size}>
+      <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     );
@@ -336,7 +350,7 @@ test("the bar's line takes tabindex -1 at every size, and its actions keep their
 test("the bar hands its own element back and takes focus, for a page whose keymap puts it there", () => {
   const barRef = createRef<HTMLElement>();
   const view = render(
-    <SelectionBar barRef={barRef} count={1} label="Selected rows">
+    <SelectionBar barRef={barRef} count={1} label="Selected rows" marked={tickedRows}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -367,7 +381,12 @@ function MarkedList({
       {["CORE-1", "CORE-2", "CORE-3"].map((key) => (
         <input aria-label={`Select ${key}`} key={key} type="checkbox" />
       ))}
-      <SelectionBar count={count} label="Selected rows" returnFocus={returnFocus}>
+      <SelectionBar
+        count={count}
+        label="Selected rows"
+        marked={tickedRows}
+        returnFocus={returnFocus}
+      >
         {selectAll === undefined ? null : (
           <button onClick={selectAll} type="button">
             Select all
@@ -604,7 +623,12 @@ function MarkedTable({
           <input aria-label={`Select ${key}`} type="checkbox" />
         </div>
       ))}
-      <SelectionBar count={count} label="Selected rows" returnFocus={returnFocus}>
+      <SelectionBar
+        count={count}
+        label="Selected rows"
+        marked={tickedRows}
+        returnFocus={returnFocus}
+      >
         <button type="button">Clear selection</button>
       </SelectionBar>
     </>
@@ -763,7 +787,12 @@ function EpicList({
           </button>
         </div>
       ))}
-      <SelectionBar count={count} label="Selected issues" returnFocus={returnFocus}>
+      <SelectionBar
+        count={count}
+        label="Selected issues"
+        marked={tickedRows}
+        returnFocus={returnFocus}
+      >
         <button aria-disabled={hold} type="button">
           Take out of epic
         </button>
@@ -1119,6 +1148,7 @@ function PlacedList({
         count={count}
         countAction={selectAll ? <button type="button">Select all</button> : undefined}
         label="Selected rows"
+        marked={tickedRows}
         returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
       >
         <button type="button">Dismiss</button>
@@ -3309,6 +3339,7 @@ function OpenRowView({
       <SelectionBar
         count={count}
         label="Selected rows"
+        marked={tickedRows}
         returnFocus={() => (landAtPlace.land() ? null : focusListStop(view.current))}
         rows={landAtPlace.rows}
       >
@@ -3393,6 +3424,69 @@ test("a press on a control the bar's action holds in a marked row the list gives
     view.unmount();
   }
 });
+
+/** The Inbox's reading view as this branch draws it, under the bar: a view of one row with no mark
+ *  of its own, whose first checkbox is one of the question's options, ticked, where `option` says
+ *  so, and a Dismiss of its own that the bar's Dismiss holds while `held`. The bar is handed the
+ *  view as the row its list names (`rows`), and as marked where the page's selection holds that
+ *  row (`selected`, the bar's `marked`). */
+function ViewWithNoMark({
+  held,
+  option,
+  selected,
+}: {
+  held: boolean;
+  option: boolean;
+  selected: boolean;
+}): ReactNode {
+  const view = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <div ref={view}>
+        {option ? <input aria-label="Ledger first" defaultChecked type="checkbox" /> : null}
+        <button aria-disabled={held || undefined} aria-label="Dismiss CORE-1" type="button" />
+      </div>
+      <SelectionBar
+        count={1}
+        label="Selected rows"
+        marked={() => (selected && view.current !== null ? [view.current] : [])}
+        rows={() => (view.current === null ? [] : [view.current])}
+      >
+        <button type="button">Dismiss</button>
+      </SelectionBar>
+    </>
+  );
+}
+
+// The bar reads a row it names as marked by the page's own selection alone (`marked`), never by a
+// checkbox drawn in it: a control its running action holds in the view is its press's own while
+// the page holds the view's row, though the view draws no checkbox, and is the reader's next act
+// while the page does not, though a question's ticked option is the view's first checkbox.
+test.each([
+  ["the page's selection holds the view, which draws no checkbox", false, true, true],
+  [
+    "a ticked option is the view's first checkbox, and the page's selection holds no row",
+    true,
+    false,
+    false,
+  ],
+] as const)(
+  "a control the bar's action holds in a row it names is its press's own by the page's selection alone, where %s",
+  (_drawn, option, selected, own) => {
+    const view = render(<ViewWithNoMark held={false} option={option} selected={selected} />);
+    let answered: () => void = () => undefined;
+    try {
+      pressInBar("Dismiss");
+      view.rerender(<ViewWithNoMark held option={option} selected={selected} />);
+      answered = holdHandOff();
+      expect(pressIsArmedOwn(screen.getByRole("button", { name: "Dismiss CORE-1" }))).toBe(own);
+    } finally {
+      answered();
+      disarm();
+      view.unmount();
+    }
+  }
+);
 
 // With a landing owed (a bar press whose writes are held), a pointer press on empty space inside
 // the bar's `tabindex="-1"` line counts as the reader's own act, never as the body and never as a
@@ -3554,6 +3648,7 @@ function HandOffRows({
       <SelectionBar
         count={count}
         label="Selected rows"
+        marked={tickedRows}
         returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
       >
         <button type="button">Dismiss</button>

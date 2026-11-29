@@ -42,8 +42,8 @@ import { type RefObject, useLayoutEffect } from "react";
  *     the top and counts nothing.
  *   - The shared selection bar from `sm` up (`SelectionBar`), over the issues table's and the
  *     Inbox's marked rows. Below `sm` it sits under the header and counts nothing. The issues
- *     table's publishes its band's upper edge too (`useFootInset`'s `topProperty`), the room the
- *     table keeps at its end for it.
+ *     table's compact bar publishes its band's upper edge too (`useFootInset`'s `topProperty`),
+ *     the room the table keeps at its end for it.
  *   - The margin's sheet below `xl` while it is collapsed (`MarginSheet`).
  *   - The Agents page's broadcast composer, sticky to the foot of the page's scroll
  *     (`AgentsPage`), wherever it is on screen, stuck or resting at the end of the list: the

@@ -22,8 +22,8 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { chooseDisplay, openDisplayMenu } from "./filters";
-import { openFilterFields } from "./inbox-filter";
+import { displayChoice, openDisplayMenu } from "./filters";
+import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
   agentRowId,
@@ -373,13 +373,15 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-/** The **View** display menu's panel, opened. */
+/** The **View** display menu's panel, opened. On a phone it is under the bar's Inbox options,
+ *  which this opens first. */
 export async function openView(page: Page): Promise<Locator> {
+  await showPhoneOptions(page);
   return openDisplayMenu(page);
 }
 
 /** Picks one choice of one **View** section; the sections share value words, so each is read
  *  through its own fieldset, and each choice by the value its radio carries. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  await chooseDisplay(page, section, value);
+  await displayChoice(await openView(page), section, value).click();
 }
