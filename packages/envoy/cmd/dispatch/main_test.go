@@ -10,6 +10,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
+	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -51,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1797,18 +1803,79 @@ func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
 	}
 }
 
-// A copy started with memoryTestServeEnv=1 runs main: given -h, main reads it as a subcommand it
-// does not know and refuses it, exit 2. In a build without TestMain, the testing package reads -h
-// before any test runs, prints its own flag usage and exits 0, so this test fails there by name and
-// its copy starts no copy of its own.
+// A copy started with memoryTestServeEnv=1 runs main: main first logs its one line about the Go
+// memory limit (setGoMemoryLimit), and then, given -h, reads it as a subcommand it does not
+// know and refuses it, exit 2. In a build without TestMain, the testing package reads -h before
+// any test runs, prints its own flag usage and exits 0, so this test fails there by name and its
+// copy starts no copy of its own.
 func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(dispatchCopy(t), "-h")
 	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
+	limitLine, refusal, _ := strings.Cut(string(out), "\n")
+	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(limitLine, "go memory limit") || !strings.HasPrefix(refusal, want) {
+		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2, the Go memory limit's line and then a refusal that starts %q\n%s", err, want, out)
+	}
+}
+
+// The boot path sets the runtime's memory limit to 90% of what its provider reads: a container
+// limited to 4 GiB gives 3.6 GiB, the production pod's 20Gi gives 18 GiB, 19,327,352,832 bytes
+// (infra/gcp/dispatch_kube.go's sizedResources sets appMemory as the container's limit, 20Gi in
+// the deployment repository's dispatch/Pulumi.prod.yaml since 2026-11-05), and the boot logs one
+// line naming both figures. A provider that reports no limit, or finds no control group to read,
+// leaves the runtime with none, and the one line says so.
+func TestTheGoMemoryLimitIsNinetyPercentOfTheContainers(t *testing.T) {
+	// Not parallel: it sets the runtime's memory limit (debug.SetMemoryLimit), replaces the
+	// process's default logger (logtest.SetDefault) and unsets environment variables for the whole
+	// process (fixtureenv.Unset).
+	// Either variable in the runner's environment would skip the provider (setGoMemoryLimit).
+	fixtureenv.Unset(t, "GOMEMLIMIT", "AUTOMEMLIMIT")
+	previous := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+	const noLimitLine = "dispatch: no go memory limit set: no container memory limit readable"
+	for _, row := range []struct {
+		name     string
+		provider memlimit.Provider
+		limit    int64
+		line     map[string]any
+	}{
+		{"a container limited to 4 GiB", memlimit.Limit(4 << 30), 3865470566, map[string]any{
+			"level": "INFO", "msg": "dispatch: go memory limit set from the container's",
+			"container_limit_bytes": float64(4294967296), "go_memory_limit_bytes": float64(3865470566),
+		}},
+		{"a container limited to 20Gi, as the production pod is", memlimit.Limit(20 << 30), 19327352832, map[string]any{
+			"level": "INFO", "msg": "dispatch: go memory limit set from the container's",
+			"container_limit_bytes": float64(21474836480), "go_memory_limit_bytes": float64(19327352832),
+		}},
+		{"a container whose memory is not limited", func() (uint64, error) { return 0, memlimit.ErrNoLimit }, math.MaxInt64, map[string]any{
+			"level": "INFO", "msg": noLimitLine, "reason": memlimit.ErrNoLimit.Error(),
+		}},
+		{"a process in no control group", func() (uint64, error) { return 0, memlimit.ErrNoCgroup }, math.MaxInt64, map[string]any{
+			"level": "INFO", "msg": noLimitLine, "reason": memlimit.ErrNoCgroup.Error(),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// The runtime's own default, no limit, as a process boots with.
+			debug.SetMemoryLimit(math.MaxInt64)
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+
+			setGoMemoryLimit(row.provider)
+
+			if got := debug.SetMemoryLimit(-1); got != row.limit {
+				t.Errorf("memory limit %d, want %d", got, row.limit)
+			}
+			lines := logtest.JSONLines(t, logged.String())
+			if len(lines) != 1 {
+				t.Fatalf("logged %q, want the one line of the limit", logged.String())
+			}
+			delete(lines[0], "time")
+			if !maps.Equal(lines[0], row.line) {
+				t.Errorf("logged %v, want %v", lines[0], row.line)
+			}
+		})
 	}
 }
 

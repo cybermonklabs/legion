@@ -19,6 +19,13 @@ Every Dispatch setting the server and its subcommands read is a row of one table
 those are where every setting is listed.
 The items below add only what a setting's one line cannot say.
 
+The Go runtime's own variables and those of the libraries Dispatch links are no rows of the table (the doc comment of `setting` in `cmd/dispatch/settings.go` names them), and one of those libraries sets the Go soft memory limit.
+Each start of `envoy-dispatch`, a subcommand's included, first sets that limit to 90% of its container's memory limit (automemlimit, `setGoMemoryLimit` in `cmd/dispatch/main.go`), so the collector works harder as the heap nears it rather than letting garbage pile up until the container is killed.
+A `GOMEMLIMIT` in the environment is used as it is, and the container's limit is not read;
+`AUTOMEMLIMIT=off` turns the setting off, and any other `AUTOMEMLIMIT` replaces the 0.9 ratio.
+Dispatch reads and sets no `GOGC`.
+The start logs one line of it: `dispatch: go memory limit set from the container's` with `container_limit_bytes` and `go_memory_limit_bytes`, or a line saying why no limit was set, or that `GOMEMLIMIT` gave it.
+
 Each item below names a variable, then its purpose.
 
 - `DATABASE_URL`
@@ -159,6 +166,21 @@ Each item below names a variable, then its purpose.
   `DISPATCH_AZURE_CHAT_SCOPE` is configuration because one Azure AI Foundry resource serves two inference families:
   the models inference endpoint (`/models`, an `api-version`, scope `https://cognitiveservices.azure.com/.default`) and the Azure OpenAI endpoint (`/openai/v1`, no `api-version`, scope `https://ai.azure.com/.default`), and which of the two a deployment serves is named by that deployment.
 
+- `DISPATCH_MEMORY_TRACE`
+
+  Path of a file the server writes one line of memory figures to every 50 ms, for telling a pod that is near its memory limit from one the Go runtime is holding comfortably inside it.
+  Each line is `key=value` pairs: the time it was taken;
+  every class `total` is the sum of (`heap_objects`, `heap_unused`, `heap_free`, `heap_released`, `heap_stacks`, `os_stacks`, the `metadata_*` classes, `profiling_buckets` and `other`);
+  `go_memory_limit` and `heap_goal`;
+  `gc_cycles` and `gc_limiter_last_enabled_cycle`, which names the cycle the collector last spent more than half the processor on;
+  `goroutines`;
+  the process's `vmrss`, `rssanon`, `rssfile` and `vmhwm` from `/proc/self/status`, each `-1` where the kernel keeps no such line;
+  and the container's `cgroup_memory_current`.
+  The limit the boot sets bounds `total - heap_released`, so that is the figure to compare with the container's:
+  a `vmrss` past the limit while `total - heap_released` is under it is memory the runtime has handed back that this kernel still counts (gVisor does: it drops a page only where the `madvise(MADV_DONTNEED)` that released it covered 2 MiB or more, and the scavenger releases in smaller pieces).
+  A sample costs two small file reads and one `runtime/metrics` read, and an hour of tracing is some 70,000 lines and 35 MB;
+  unset, nothing is sampled and no file is written.
+
 - `DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`
 
   Each process's own caps on the document rooms it holds in memory and the browser connections to them, so two processes of one deployment hold up to twice each;
@@ -167,7 +189,7 @@ Each item below names a variable, then its purpose.
   the room cap counts the rooms held and the rooms sockets being admitted reserved, each room once, and the connection cap the browsers connected and the sockets being admitted.
   The caps are counts kept as rooms load and unload and as sockets come and go, so admission walks no rooms.
   Boot logs both with the cold reads' cache budget, `dispatch: document rooms' limits` with `max_live_rooms`, `max_doc_connections` and `read_budget_bytes`;
-  that budget is no setting but one sixteenth of the Go memory limit, at least 64 MiB and at most 1 GiB, and 256 MiB when no limit is set.
+  that budget is no setting and does not follow the Go memory limit: it is a fixed 256 MiB in every process.
   `/debug/vars` (Profiling, below) shows how near each cap a running process is.
 
 A project's default repository belongs to the project, and no setting holds it:

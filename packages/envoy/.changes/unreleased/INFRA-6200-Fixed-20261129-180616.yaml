@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The server now sets the Go soft memory limit at boot to 90 per cent of its container's memory
+  limit, so the collector works harder as the heap nears it instead of letting garbage pile up
+  until the container is killed. One boot line names the limit read and the limit set.
+  `GOMEMLIMIT` in the environment is used as it is, and `AUTOMEMLIMIT=off` turns the setting off;
+  Dispatch reads and sets no `GOGC`. The cold reads' cache is a fixed 256 MiB in every process
+  and no longer follows the Go memory limit.
+time: 2026-11-29T18:06:16Z
+custom:
+    Issue: INFRA-6200

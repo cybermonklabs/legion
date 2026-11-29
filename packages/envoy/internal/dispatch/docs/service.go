@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -602,8 +601,7 @@ type Service struct {
 	instances sync.Map
 	roomLoads sync.Map
 	// reads holds the renderings of the documents cold reads served, each under the stored state
-	// it was rendered from (coldRead), within the budget New gives it from the Go memory limit
-	// (readBudgetFor).
+	// it was rendered from (coldRead), within the fixed budget New gives it (documentReadBudget).
 	reads *documentReads
 	// roomCap and connectionCap are the most room places and browser connections a document socket
 	// may find before it is refused (reserveRoom, reserveConnection): Deps.MaxLiveRooms and
@@ -1084,9 +1082,6 @@ func New(deps Deps) *Service {
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
 	}
-	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
-	// default of none), so the budget is read once here.
-	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
 	processID := uuid.NewString()
 	persist := deps.Persistence
 	if persist == nil {
@@ -1115,13 +1110,13 @@ func New(deps Deps) *Service {
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
-		reads:             newDocumentReads(readBudget),
+		reads:             newDocumentReads(documentReadBudget),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
 	}
-	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
+	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", documentReadBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
