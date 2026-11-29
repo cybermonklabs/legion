@@ -153,10 +153,10 @@ export type Point = readonly [node: Node, offset: number];
 
 /** A press on the row's words: where it was on screen, its count of the editor's characters before
  *  it - its text, and each hard break and the start of each paragraph after the first as one "\n" -
- *  the word pressed as drawn, read the same way, `next` where it began a drawn text after counted
- *  text, and `pastAtom` where it fell past an atom with no text between: the caret goes right
- *  after the atoms that follow the count's place, before whatever comes next - a hard break, the
- *  block's end, or text. */
+ *  the word pressed as drawn, read the same way, `next` where it began a drawn text after anything
+ *  counted - text, a "\n", or an atom, which counts as no character - and `pastAtom` where it fell
+ *  past an atom with no text between: the caret goes right after the atoms that follow the count's
+ *  place, before whatever comes next - a hard break, the block's end, or text. */
 export type CaretAt = Readonly<{
   x: number;
   y: number;
@@ -885,7 +885,11 @@ function firstPlace(block: HTMLElement): Point {
  *  before, where the count lands right before a paragraph's "\n" (`beforeParagraph`); or its last
  *  editable place. A `pastAtom` press goes on past the atoms that follow that place
  *  (`afterAtoms`). Where the text there is not the word pressed between its neighbours, it goes as
- *  far into the nearest place that is, if one is. */
+ *  far into the nearest place that is, if one is. A count of 0 for a press that is neither `next`
+ *  nor `pastAtom` lands at the start of the block's first paragraph where atoms open it, before
+ *  them, as a press inside the first of them counts: the count holds no atom, so the first thing
+ *  it counts - a text, a hard break - stands after them, and a paragraph of atoms alone holds
+ *  nothing counted. */
 function placeAt(block: HTMLElement, at: CaretAt): Point {
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   // The editor's text in `block`, in order: each text a caret can enter, each hard break, and
@@ -908,6 +912,12 @@ function placeAt(block: HTMLElement, at: CaretAt): Point {
   const earlier = text.lastIndexOf(before + word + after, start);
   const found = later < 0 || (earlier >= 0 && start - earlier < later - start) ? earlier : later;
   let remaining = Math.max(0, found < 0 ? at.offset : found + before.length + into);
+  // A count of 0 stands before the atoms that open the block's first paragraph, where any do:
+  // `afterAtoms` moves on from that paragraph's start only past an atom.
+  if (remaining === 0 && !at.next && !at.pastAtom) {
+    const opening: Point = [first, 0];
+    if (afterAtoms(block, opening) !== opening) return opening;
+  }
   let place: Point | undefined;
   for (const [index, node] of held.entries()) {
     const size = node instanceof Text ? node.data.length : 1;

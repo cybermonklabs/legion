@@ -51,16 +51,18 @@ function isAtom(element: Element): boolean {
  * lands in another word (`pressedWord`).
  *
  * An atom holds no text, so the count at the start of the text after one is also the end of the
- * text before it. A press at the start of a drawn text with text counted before it says so
- * (`CaretAt`'s `next`), and the editor puts the caret in that text, where the press was: after
- * the atom, on the line after a hard break, or in the paragraph after another. A hard break's
- * "\n" keeps the count after the break from the count before it, and so does a paragraph's: a
- * statement's block can hold more than one paragraph, and the end of each ends its last line as a
- * hard break ends a line. A hard break, or the start of a paragraph after the first, at or after
- * the press's place, met before that place is counted, ends the line the press was on: the count
- * is the end of that line, before the "\n", with no `next`, and the editor puts the caret there,
- * before the break or at the end of the paragraph before. A place inside a hard break stands at
- * the break, and a place at a paragraph's first place stands in that paragraph, after its start.
+ * text before it, or the words' start where the atom opens them. A press at the start of a drawn
+ * text with anything counted before it - text, a hard break, the start of a paragraph after the
+ * first, or an atom, which counts as no character - says so (`CaretAt`'s `next`), and the editor
+ * puts the caret in that text, where the press was: after the atom, on the line after a hard
+ * break, or in the paragraph after another. A hard break's "\n" keeps the count after the break
+ * from the count before it, and so does a paragraph's: a statement's block can hold more than one
+ * paragraph, and the end of each ends its last line as a hard break ends a line. A hard break, or
+ * the start of a paragraph after the first, at or after the press's place, met before that place
+ * is counted, ends the line the press was on: the count is the end of that line, before the "\n",
+ * with no `next`, and the editor puts the caret there, before the break or at the end of the
+ * paragraph before. A place inside a hard break stands at the break, and a place at a paragraph's
+ * first place stands in that paragraph, after its start.
  * Where an atom is the last thing counted before a press there, or before a press past everything
  * counted, the press says it fell past that atom (`CaretAt`'s `pastAtom`), and the editor puts the
  * caret after the atom, on its line, rather than before it; a press inside the atom still counts
@@ -101,7 +103,7 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   // The words as the editor holds them, and the press's place in them once it is passed.
   let held = "";
   let offset: number | undefined;
-  // Whether that place is the start of a drawn text with text counted before it.
+  // Whether that place is the start of a drawn text with anything counted before it.
   let next = false;
   // Whether that place is past an atom, with no text counted after it.
   let pastAtom = false;
@@ -140,7 +142,9 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
     if (offset === undefined) {
       if (other?.contains(end.startContainer) === true || end.comparePoint(drawn, 0) >= 0) {
         offset = held.length;
-        next = other === null && held !== "";
+        // An atom counts as no character, so after one that opens the words `held` is still
+        // empty, and `counted` is that atom.
+        next = other === null && (held !== "" || counted !== null);
       } else if (drawn === end.startContainer) offset = held.length + end.startOffset;
     }
     counted = other;

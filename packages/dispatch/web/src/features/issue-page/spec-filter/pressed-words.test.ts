@@ -166,6 +166,18 @@ test("a press at the start of the text after a hard break or an atom says the ca
   expect(pressIn(KEPT, AFTER, 0)).toEqual({ x: 1, y: 2, offset: "Kept by ".length, next: true });
 });
 
+// An atom that opens the words holds no text, so the count at the start of the text after it is
+// 0, as at the words' start and inside the atom. The atom is counted before that text all the
+// same, so the press says it goes into that text, after the atom.
+test("a press at the start of the text after an atom that opens the words says the caret goes into that text", () => {
+  expect(pressIn(`<p>${HTML_ATOM}${AFTER}</p>`, AFTER, 0)).toEqual({
+    x: 1,
+    y: 2,
+    offset: 0,
+    next: true,
+  });
+});
+
 test("a press at the end of the text before a break, inside an atom or at the words' start goes into no next text", () => {
   const end = pressIn(BROKEN, "Line one.", "Line one.".length);
   expect(end).toEqual({ x: 1, y: 2, offset: 9, word: ["Line ", "one.", "\nLine", 4] });

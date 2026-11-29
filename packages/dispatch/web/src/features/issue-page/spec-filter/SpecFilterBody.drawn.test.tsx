@@ -2950,13 +2950,15 @@ test("a press past an atom that ends a statement's block puts the caret after it
 });
 
 /**
- * Presses inside the inline HTML `<name>` that opens statement r1's words, `text`, drawn from the
- * server's reading, and waits for the caret to stand before that atom, in the statement's
- * paragraph in its editor: a ProseMirror view of the engine's schema drawing the first paragraph
- * of the editor's own parse of `text` (`editorStateOf`), the atom `contenteditable="false"`. The
- * browser answers the point with a place 2 characters into the atom's drawn text.
+ * Presses statement r1's words, `text`, which the inline HTML `<name>` opens, drawn from the
+ * server's reading: `inside` the atom, where the browser answers the point with a place 2
+ * characters into its drawn text, or `after` it, at the start of the drawn text that follows it.
+ * Then waits for the caret to stand in the statement's paragraph in its editor, a ProseMirror view
+ * of the engine's schema drawing the first paragraph of the editor's own parse of `text`
+ * (`editorStateOf`), the atom `contenteditable="false"`: before the atom for a press inside it,
+ * and for a press after it, after the atom and before the text that follows it there.
  */
-async function pressInsideOpeningAtom(text: string): Promise<void> {
+async function pressOpeningAtom(text: string, pressed: "inside" | "after"): Promise<void> {
   const user = userEvent.setup();
   const { restore, view } = stageStatement({
     block: null,
@@ -2973,10 +2975,14 @@ async function pressInsideOpeningAtom(text: string): Promise<void> {
       expect(atom.parentElement?.textContent).toStartWith("<name>");
       return atom;
     });
-    const point = mock(() => ({ offsetNode: drawn.firstChild, offset: 2 }));
+    const offsetNode = pressed === "inside" ? drawn.firstChild : drawn.nextSibling;
+    if (!(offsetNode instanceof Text) || offsetNode.parentElement === null) {
+      throw new Error(`the statement draws no text ${pressed} its inline HTML`);
+    }
+    const point = mock(() => ({ offsetNode, offset: pressed === "inside" ? 2 : 0 }));
     const unstub = stubCaretPositionFromPoint(point);
     try {
-      await user.pointer({ keys: "[MouseLeft]", target: drawn });
+      await user.pointer({ keys: "[MouseLeft]", target: offsetNode.parentElement });
       await waitFor(() => {
         const paragraph = row.querySelector('[data-block-id="r1"] p');
         const atom = paragraph?.querySelector('[data-type="html"]');
@@ -2992,12 +2998,21 @@ async function pressInsideOpeningAtom(text: string): Promise<void> {
           paragraph.contains(anchor),
           "the caret stands outside the statement's paragraph"
         ).toBe(true);
-        const before = document.createRange();
-        before.setStart(paragraph, 0);
-        before.setEndBefore(atom);
+        const between = document.createRange();
+        if (pressed === "inside") {
+          between.setStart(paragraph, 0);
+          between.setEndBefore(atom);
+        } else {
+          const next = atom.nextSibling;
+          if (!(next instanceof Text)) throw new Error("the editor draws no text after the atom");
+          between.setStartAfter(atom);
+          between.setEnd(next, 0);
+        }
         expect(
-          before.comparePoint(anchor, window.getSelection()?.anchorOffset ?? 0),
-          "the caret stands after the atom"
+          between.comparePoint(anchor, window.getSelection()?.anchorOffset ?? 0),
+          pressed === "inside"
+            ? "the caret stands after the atom"
+            : "the caret stands off the place after the atom, before the text after it"
         ).toBe(0);
       });
       expect(point).toHaveBeenCalled();
@@ -3015,15 +3030,22 @@ async function pressInsideOpeningAtom(text: string): Promise<void> {
 // text or hard break stands, after the atom: at the start of the text after it, or before the
 // break that follows it.
 test("a press inside an atom that opens a statement puts the caret before it", async () => {
-  await pressInsideOpeningAtom("<name> later");
-  await pressInsideOpeningAtom("<name>\\\nSecond line.");
+  await pressOpeningAtom("<name> later", "inside");
+  await pressOpeningAtom("<name>\\\nSecond line.", "inside");
 });
 
 // A statement whose words are inline HTML alone holds no text a caret can enter and no hard
 // break, so nothing is counted in its block. A press inside the atom puts the caret at the start
 // of the statement's paragraph, before the atom, and not on the block outside the paragraph.
 test("a press inside the one atom a statement holds puts the caret before it, in its paragraph", async () => {
-  await pressInsideOpeningAtom("<name>");
+  await pressOpeningAtom("<name>", "inside");
+});
+
+// A press at the start of the text after inline HTML that opens a statement's words counts as at
+// the words' start too, as a press inside the atom does, but it begins a drawn text after the
+// atom, so it says `next`, and the caret goes into that text, after the atom, where it was pressed.
+test("a press at the start of the text after an atom that opens a statement puts the caret after it", async () => {
+  await pressOpeningAtom("<name> later", "after");
 });
 
 /**
