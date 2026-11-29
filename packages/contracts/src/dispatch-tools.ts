@@ -1453,6 +1453,13 @@ const RELATED_CHECK_RESULT =
   "which items it found and how it searched, that it searched and found nothing, or that no " +
   "check was made, why, and the dispatch search to run instead.";
 
+/**
+ * The tools the `dispatch` command and the plugins are built from. The dashboard reads none of
+ * them, and its bundler leaves the table out only while building it calls nothing the bundler
+ * cannot prove free of side effects: Rollup cannot tell that a method of an exported list
+ * (`ISSUE_STATUSES.join`) changes nothing, and keeps the whole table for one such call. So each
+ * such call here carries a `@__PURE__` annotation.
+ */
 export const dispatchToolSpecs = [
   {
     name: "dispatch_issue",
@@ -1551,7 +1558,7 @@ export const dispatchToolSpecs = [
       "priorities it advances, attach it to " +
       "architecture components, set the repository it targets, or move it on its project's " +
       "board. Status is one of " +
-      `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
+      `${/* @__PURE__ */ ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
       "go together. On a Legion issue, where Dispatch runs with " +
@@ -3095,7 +3102,7 @@ export const dispatchToolSpecs = [
       "so narrow the query or name a project to reach the rest. Paging is exact only while the " +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
-      `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
+      `kind narrows the search to the kinds it names (${/* @__PURE__ */ SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched.",
     arguments: (z) => ({
       query: z

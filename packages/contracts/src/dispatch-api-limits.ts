@@ -237,6 +237,18 @@ export const MAX_BROADCAST_RECIPIENTS = 100;
 export const KNOWN_SESSIONS_MAX = 100;
 
 /**
+ * The longest `TmuxPlace.layout` either side handles: the cap the session's own client applies
+ * before it sends a place (`packages/envoy-client/src/tmux-place.ts`, which drops a longer
+ * layout and reports the place without it) and the cap a reader applies before it parses one
+ * (`packages/dispatch/web/src/features/machines/tmux-layout.ts`). A layout grows with every
+ * split, so a pathological window would make every heartbeat carry kilobytes a drawing can do
+ * without; and because the listener stores whatever a session registers and Dispatch answers it
+ * unchanged, a reader that trusted the sender's cap would parse a string no tmux wrote. One
+ * number here, read by both, so neither side can drift from the other.
+ */
+export const TMUX_LAYOUT_MAX = 2_000;
+
+/**
  * The most references one `GET /api/v1/reference-targets` may name, one `ref` each; past it the
  * server answers `400 CAP_EXCEEDED`. It is set above the heaviest set a page was seen to name:
  * 247 distinct references, measured on 2026-11-05 on the issue the new issue page was designed
@@ -383,6 +395,57 @@ export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
+/** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
+ *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
+ *  `person` acts as the credential's own person on every route a person reaches through the
+ *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
+ *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
+ *  sign-in revoke, and minting, changing or revoking a personal token. `p0` lets a credential make
+ *  work P0 (`POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`). It sets an issue's own
+ *  priority 0. It moves an issue under a parent, or clears an issue's own priority, where that
+ *  makes the issue, or an issue under it that takes its priority from it, P0 by the priority it
+ *  takes from an issue above it (`resolved_priority`). And it files a new issue with no priority
+ *  under a parent that reads P0, which the session of that parent's own architect may also do
+ *  without it. A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
+ *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it,
+ *  and may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds
+ *  `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its
+ *  person ticked it (`DISPATCH_SIGN_IN_SCOPES`), and only the approve-only token, which no
+ *  machine holds, holds `approve`. No shared token or service-account token holds `p0`. */
+export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
+export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
+
+/** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
+ *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
+ *  the sign-in act as its person on the routes a person's own credential reaches, and `p0`, which
+ *  lets it make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file work under a P0
+ *  issue. The consent page starts `p0` unticked, so the sign-in holds it only where its person
+ *  ticks it. `approve` is never among them, since it settles what only the person settles. The
+ *  broker (`oauthwire.ConsentableScopes`), the token verifier (`ciphertoken`'s `shapeOf`), the
+ *  clients and the machine-login page each read this one list; `scripts/gen-go.ts` emits it as
+ *  `contracts.DispatchSignInScopes`. */
+export const DISPATCH_SIGN_IN_SCOPES = ["person", "p0"] as const satisfies readonly DispatchScope[];
+export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
+
+/** The most characters, counted as Unicode code points, the reason of a request to the secrets
+ *  broker may carry (a machine login's, a Dispatch sign-in's, a secret request's): the broker
+ *  refuses a longer one (`record.MaxReasonRunes`), and a client refuses it before it asks.
+ *  `scripts/gen-go.ts` emits it as `contracts.BrokerRequestReasonMax`. */
+export const BROKER_REQUEST_REASON_MAX = 400;
+
+/** The scope words a personal token can carry, which the agent token list names and `scopes` in
+ *  `GET /api/v1/whoami` names for it: the three of `DISPATCH_SCOPES` and `read`. A token that
+ *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
+ *  beside `person`, never beside `approve` or `p0`. No mint gives `p0` by default. `read` is a
+ *  mark on the token and not a scope a credential acts under, so no act records it, and
+ *  `DISPATCH_SCOPES` and `ActorActSchema` keep `person`, `approve` and `p0` alone.
+ *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
+ *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
+ *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
+ *  records it either, and no personal token can hold it. */
+export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "read"] as const;
+export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
+
 /**
  * The most characters (Unicode code points, Go's runes) of what a CI job observed that a result
  * of a spec check keeps (`POST /api/v1/projects/{key}/results`, `observed`). A text of this many
@@ -457,6 +520,22 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *  from the record on the five routes that keep one (`IDEMPOTENCY_KEY_HEADER`), and otherwise
  *  takes the key over and runs the request again. 60 seconds. */
 export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
+
+/**
+ * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
+ * session past the listener's live window but inside its gone horizon has missed heartbeats, not
+ * ended, and under box load that is ordinary. Dispatch refuses another agent's claim or release
+ * while the holder was last seen no longer ago than this, so a stalled session keeps the issue
+ * it is working and two sessions never write the same branch; a person still forces the claim
+ * (`force`), which is the escape this grace leaves open.
+ *
+ * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
+ * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
+ * slow keeps its work while a box that really lost one frees it long before the horizon.
+ * `scripts/gen-go.ts` emits it as `contracts.IssueClaimUnresponsiveGrace`, so the refusal the
+ * server writes and the wait a client predicts are one number.
+ */
+export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
 
 /**
  * How long a repeated delivery is recognised, in milliseconds: the window behind the dashboard's

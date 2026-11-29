@@ -47,6 +47,7 @@ export * from "./dispatch-api-comments";
 export * from "./dispatch-api-core";
 export * from "./dispatch-api-delivery";
 export * from "./dispatch-api-documents";
+export * from "./dispatch-api-event-types";
 export * from "./dispatch-api-events";
 export * from "./dispatch-api-graph";
 export * from "./dispatch-api-inbox";

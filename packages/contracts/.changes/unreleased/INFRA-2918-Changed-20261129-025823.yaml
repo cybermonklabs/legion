@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `@legion/contracts` declares `"sideEffects": false`, so a bundle leaves out every module of it
+  none of whose exports it reads: the Dispatch dashboard, which reads no schema, no longer builds
+  the package's zod schemas, nor carries zod, as its first page loads. The values it reads from
+  modules that build schemas moved to modules that build none, under the same names:
+  `DISPATCH_SCOPES`, `DISPATCH_SIGN_IN_SCOPES`, `DISPATCH_TOKEN_SCOPES`,
+  `BROKER_REQUEST_REASON_MAX`, `ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS` and `TMUX_LAYOUT_MAX` to
+  `src/dispatch-api-limits.ts`, `serviceSubjectLabel` to `src/actor-label.ts`, and
+  `DISPATCH_EVENT_TYPES` and `isEventType` to `src/dispatch-api-event-types.ts`.
+time: 2026-11-29T02:58:23.000000000Z
+custom:
+    Issue: INFRA-2918

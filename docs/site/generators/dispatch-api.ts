@@ -3,7 +3,7 @@
 // route in packages/envoy/internal/dispatch/api (route_<path>+<method>.go), read through
 // `envoy-dispatch routes`, which prints the body GET /api/v1 serves without a database or a
 // listener. Contract: scripts/generate.ts; lib/reference.ts runs the binary.
-import type { DispatchScope } from "../../../packages/contracts/src/dispatch-api-core.ts";
+import type { DispatchScope } from "../../../packages/contracts/src/dispatch-api-limits.ts";
 import { inline, writePage } from "./lib/markdown.ts";
 import { readTable } from "./lib/reference.ts";
 

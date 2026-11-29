@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { serviceSubjectLabel } from "./actor-label";
 import type { BlockTypeSchema } from "./block-schema.generated";
 import {
   type Actor,
@@ -67,7 +68,6 @@ import {
   retryNoRoute,
   SEARCH_MEMBERS_EVERY_BUILD_READS,
   type Sleep,
-  serviceSubjectLabel,
   signInScopes,
   sleep,
   type TmuxPlace,

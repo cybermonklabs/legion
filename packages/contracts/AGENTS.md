@@ -18,6 +18,14 @@ It has no release of its own; its consumers bundle it.
 - `src/legion-api.ts` mirrors the daemon's Go wire shapes by hand.
   Import it as `@legion/contracts/legion-api`, never from the barrel, so a bundle that does not speak to the daemon does not carry it.
 
+- A value the dashboard reads (a constant, a closed list, a function that needs no schema) lives in a module that imports no zod, the way the caps, closed lists and wire constants live in `src/dispatch-api-limits.ts`.
+  The package declares `"sideEffects": false`, so a bundler leaves out every module none of whose exports a bundle reads, and the dashboard, which parses with no schema, carries no zod; one value it read from a module that imports zod would put that module's schemas, and zod, back into its first load.
+  `packages/dispatch/web/src/contracts-without-zod.test.ts` refuses such a read.
+
+- No module does anything a reader needs as it loads (no global it writes, nothing it registers): with `"sideEffects": false` a bundle that reads none of its exports drops it.
+
+- `dispatchToolSpecs` calls nothing as it is built that a bundler cannot prove free of side effects, or marks the call `/* @__PURE__ */`: for one such call Rollup keeps the whole table in the dashboard's bundle, which reads none of it.
+
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
 
 - Declare a new wire field in every nested `z.object` that reads it: a zod object drops the keys it does not declare.
