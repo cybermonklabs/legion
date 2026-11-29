@@ -259,15 +259,21 @@ func (r *outbox) handOverKept(ctx context.Context, root string, row int64) error
 	})
 }
 
-// workflowEngine is the outbox's workflow engine, which attach sets: a hand-over of what a tree
-// keeps writes its catch-up through the engine, which tells the owner its owed acceptance after it
-// (workflow.Engine.CatchUpTheTreesOwed). An outbox with no engine refuses the hand-over, since the
-// catch-up would go out without the telling the ready's rule owes.
+// workflowEngine is the workflow engine a hand-over of what a tree keeps writes its catch-up
+// through, which tells the owner its owed acceptance after it (workflow.Engine.CatchUpTheTreesOwed):
+// the one attach set, else the one among the outbox's fact handlers, which a runner a test builds
+// by hand carries. An outbox with neither refuses the hand-over, since the catch-up would go out
+// without the telling the ready's rule owes.
 func (r *outbox) workflowEngine() (*workflow.Engine, error) {
-	if r.engine == nil {
-		return nil, errors.New("the outbox holds no workflow engine, so it writes no hand-over's catch-up")
+	if r.engine != nil {
+		return r.engine, nil
 	}
-	return r.engine, nil
+	for _, handler := range r.handlers {
+		if engine, ok := handler.(*workflow.Engine); ok {
+			return engine, nil
+		}
+	}
+	return nil, errors.New("the outbox holds no workflow engine, so it writes no hand-over's catch-up")
 }
 
 // writeSettlement runs one settlement of what outbox row named of what root keeps
