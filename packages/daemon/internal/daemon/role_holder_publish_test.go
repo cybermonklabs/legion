@@ -1048,7 +1048,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	}
 	write("the registration", supervise.StateRegistered)
 	first := testwait.Receive(t, "the PUT of the registration's set", d.arrived)
-	if want := []dispatch.RoleHolder{{Role: "architect", Session: "ses-1"}}; !reflect.DeepEqual(first.holders, want) {
+	if want := []dispatch.RoleHolder{ownHolder(t, heldRoleIssue, claim.RoleArchitect, "ses-1")}; !reflect.DeepEqual(first.holders, want) {
 		t.Fatalf("the first PUT carried %+v, want %+v", first.holders, want)
 	}
 	// The fake holds that PUT, so the retirement is queued while the run that sends it is in its

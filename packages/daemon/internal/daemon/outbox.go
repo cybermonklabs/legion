@@ -5819,7 +5819,7 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // added, the wait is what opens that round: the pod's other roles keep working in it, so such a
 // slot or role is no drift of the pod until a start that needs it waits here, and the sweep then
 // opens the round over the pod at once (waitingStartDrift, which reads the slot of the claim the
-// start's row names, runtime.DriftRoles).
+// start reaches, runtime.DriftRoles).
 //
 // Its caller finishes, before it asks this, a start that carries no task of an agent the plan in
 // force names at no step (agentLeftItsPlan): no round opens for that agent's slot.
@@ -5896,10 +5896,15 @@ func (r *outbox) agentLeftItsPlan(ctx context.Context, issue string, token claim
 // the row's last error says it was or as this try tells it now, and pods.StartWaitsForPodPrefix
 // otherwise. A try tells it where nothing ends the wait: the deployment's idle release is off
 // (idleReleases false), so main's rule never releases the pod, and no claim of the issue records a
-// process in it (podRecorded), so no update round opens over it. The notice is one pod-wait-held
-// notice in a transaction of its own, which names the start as `legion state` names a claim
-// (api.ClaimNameInIssue) and says how the pod was made (made), and the row's last error is then
-// the one record that it was written, so the row's next try writes none.
+// process in it (podRecorded), so the sweep reads no drift of that pod and no update round opens
+// over it. Where a claim records a process there, the waiting start opens the round itself
+// (waitingStartDrift): the pod lacks the slot or the role the start needs (roleWaitsForItsPod,
+// runtime.DriftRoles), or the start's claim runs in a slot whose launcher was built before the
+// credential wait (reroleWaitsForCredential, and a launch in the new role that pod refused;
+// runtime.DriftCredentialWait). The notice is one pod-wait-held notice in a transaction of its
+// own, which names the start as `legion state` names a claim (api.ClaimNameInIssue) and says how
+// the pod was made (made), and the row's last error is then the one record that it was written, so
+// the row's next try writes none.
 func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, token claim.Token, made string) (string, error) {
 	if strings.HasPrefix(row.LastError, startWaitToldPrefix) {
 		return startWaitToldPrefix, nil

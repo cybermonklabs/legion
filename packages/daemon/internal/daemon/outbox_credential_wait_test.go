@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,8 +45,10 @@ func (r credentialWaitRuntime) SlotWaitsForCredential(_ string, slot claim.Agent
 // `…-implementer`, whose stored role is the implementer, waits on its row where the pod's
 // launcher of the slot `implementer` said no credential wait: the error is a wait and
 // runtime.ErrAwaitsPodUpdate, its text begins with pods.StartWaitsForPodPrefix and names the pod,
-// the claim keeps the implementer's role, and the runtime is asked no launch. The pod's update
-// round or its release replaces the pod with launchers that wait.
+// the claim keeps the implementer's role, and the runtime is asked no launch. That wait is what
+// opens the pod's update round (waitingStartDrift, runtime.DriftCredentialWait), since the
+// launcher's image alone drains, and the round, or the pod's release, replaces the pod with
+// launchers that wait (TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun).
 //
 // The control is the same start where that launcher waits: the claim takes the tester's role and
 // is resumed. A start that re-roles nothing — the implementer's own entry — is not held by the
@@ -142,12 +146,20 @@ func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T)
 
 // Under a deployment with no idle release (idle_minutes: 0), nothing ends a re-role's wait for a
 // pod whose slot's launcher does not wait for a start's credential where no claim records a process
-// in that pod: no release comes, and no update round opens over it. So the controller is told
-// once, as one pod-wait-held notice naming the role, the issue, the pod and why it waits, and the
-// wait's text then begins with startWaitToldPrefix, so the row's next try tells nothing more, as
-// the wait for a pod built before a role does (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce).
-// The controls are the same wait where a claim records a process in the pod, whose round replaces
-// it, and the same wait with the idle release on, which ends it: neither tells anything.
+// in that pod: no release comes, and the sweep reads no drift of a pod no claim records, so no
+// update round opens over it. So the controller is told once, as one pod-wait-held notice naming
+// the role, the issue, the pod and why it waits, and the wait's text then begins with
+// startWaitToldPrefix, so the row's next try tells nothing more, as the wait for a pod built before
+// a role does (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce).
+//
+// Where a claim records a process in the pod, nothing is told: the waiting start opens the pod's
+// update round itself. The pod's reading as the sweep makes it (groupDrift, over the starts that
+// wait for their pod: startsWaitingForPod) carries one reason of runtime.DriftCredentialWait,
+// which opens a round and breaks nothing, naming the role, the slot of the key's claim, which the
+// phases rows give the step's start, and the pod; the image of the old launcher alone drains and
+// opens none (TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun, whose round replaces
+// the pod and lets the start run). With the idle release on, the release ends the wait, and
+// nothing is told either.
 func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -157,7 +169,7 @@ func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 		told         bool
 	}{
 		{name: "no claim records a process in the pod", told: true},
-		{name: "control: a claim records a process in the pod", recorded: true},
+		{name: "a claim records a process in the pod: the waiting start opens its round", recorded: true},
 		{name: "control: the idle release is on", idleReleases: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,6 +256,30 @@ func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 						t.Errorf("the notice's reason %q does not name %q", notices[0], want)
 					}
 				}
+			}
+			if !tc.recorded {
+				return
+			}
+			// The row as the outbox leaves it on its backoff, which is what the sweep reads.
+			if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ($1, $2, $3, 2, now() + interval '1 day', $4)`, string(row.Kind), row.Issue, row.Payload, row.LastError); err != nil {
+				t.Fatalf("store the waiting start row: %v", err)
+			}
+			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
+				runtime: sup.deps.Runtime, supervisor: sup}
+			waiting, err := s.startsWaitingForPod(ctx)
+			if err != nil {
+				t.Fatalf("read the starts that wait for their pod: %v", err)
+			}
+			claims, err := sup.Claims(ctx)
+			if err != nil {
+				t.Fatalf("read the claims: %v", err)
+			}
+			drift := s.groupDrift(ctx, issue.Key, claims, waiting[issue.Key])
+			want := runtime.DriftReasons{{Kind: runtime.DriftCredentialWait,
+				Text: credentialWaitReason(claim.RoleTester, claim.Agent(claim.RoleImplementer), "pod-1")}}
+			if drift.reading != podRead || !slices.Equal(drift.reasons, want) || !drift.reasons.OpensRound() || drift.reasons.Breaks() {
+				t.Errorf("the sweep reads the pod as %+v, want the reasons %+v, which open a round and break nothing", drift, want)
 			}
 		})
 	}

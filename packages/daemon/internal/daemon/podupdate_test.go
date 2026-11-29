@@ -216,13 +216,18 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 //
 // podLacks is each role the issue's live pod was built without, with that pod's uid, as the
 // runtime the sweep reads answers it (runtime.IssuePodRoles, podRolesRuntime): the pod of a role
-// the deployment defined since. It is set before the supervision is built, so no launch the boot
-// restores reads another runtime. nil is a pod built with every role.
+// the deployment defined since. oldLaunchers is each slot whose launcher in the pod of the uid
+// beside it said no credential wait, until a replacement takes that pod, as the same runtime
+// answers it (podRolesRuntime.SlotWaitsForCredential). Either is set before the supervision is
+// built, and the machines and the outbox over the rig's supervisor read the same runtime, so no
+// launch the boot restores reads another runtime. nil is a pod built with every role, and a pod
+// whose launchers all wait.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	podLacks       map[claim.Role]string
+	oldLaunchers   map[claim.Agent]string
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -297,8 +302,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	var swept runtime.Runtime = rt
-	if opts.podLacks != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks}
+	if opts.podLacks != nil || opts.oldLaunchers != nil {
+		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks, oldLaunchers: opts.oldLaunchers}
 	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
@@ -328,7 +333,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// Every launch is built from the issue's record, as the daemon's own specs builds one:
 		// the repository the record names now and its default branch, which is what a pod is
 		// provisioned from (recordSpecs).
-		Runtime: rt, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
 		ClaimActivity:  st.ClaimActivity,
