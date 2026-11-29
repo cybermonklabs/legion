@@ -2,12 +2,14 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -98,9 +101,10 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 // read through aroundPage rather than replacing it, so what it counts is the read production
 // makes. Its timers run on the fake it returns (eventStreamRelay.clock), which moves only as the
 // test moves it: production's coalescing window (eventRelayCoalesce), read retry and gap re-reads,
-// and its listener's production redial backoff (pglisten.Listener.RedialClock). A test moves the
-// fake wherever the relay waits on it (receiveRelayedOn, quietRelayReads, untilOn), so no row waits
-// a timer of the relay's out on the wall clock or shortens one.
+// and every wait of its listener at production's durations (pglisten.Listener.Clock), the redial
+// backoff among them. A test moves the fake wherever the relay waits on it (receiveRelayedOn,
+// quietRelayReads, untilOn), so no row waits a timer of the relay's out on the wall clock or
+// shortens one.
 func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}, *clocktest.Fake) {
 	t.Helper()
 	lifetime, stop := context.WithCancel(t.Context())
@@ -542,8 +546,10 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	// waits on the fake first. The catch-up the redial's LISTEN wakes waits the coalescing window
 	// on the fake (eventStreamRelay.window): by then the relay has waited for a wake since its
 	// generation began, and the fake has moved only to the redial's backoff, so every timer it
-	// armed while it had no connection is still armed beside the window, which must be the only
-	// one.
+	// armed while it had no connection is still armed beside the window. The listener's waits run
+	// on the same fake (pglisten.Listener.Clock), and once its LISTEN has returned it waits for a
+	// notification until one idle period after that LISTEN: beside that wait, the window must be
+	// the only deadline armed.
 	committed := seedEvents(t, database, issue, 1, 0)
 	// The failed dial has the listener wait production's backoff (pglisten.RedialBackoff) on the
 	// fake before it dials again. Its jitter is the listener's own, so the test reads the moment
@@ -556,6 +562,10 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	down.Store(false)
 	fake.Set(backoff[0])
 	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(relay.window()))
+	// The fake has stood at the backoff's moment since the LISTEN, so the listener's wait for a
+	// notification ends one idle period after that moment.
+	idle := backoff[0].Add(cmp.Or(relay.listenIdle, pglisten.DefaultListenIdle))
+	fake.AwaitArmedAt(t, "the redialed listener's wait for a notification, one idle period after its LISTEN", idle)
 	// The relay waits on its window, so it has read nothing since the redial: had it read the log
 	// with no connection, the subscription would hold the event already.
 	select {
@@ -565,10 +575,10 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	}
 	if armed, moved := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		window := now.Add(relay.window())
-		return window, len(armed) == 1 && armed[0].Equal(window)
+		return window, slices.EqualFunc(armed, []time.Time{window, idle}, time.Time.Equal)
 	}); !moved {
-		t.Fatalf("the relay had %v armed on its clock as its redial's catch-up waited its %s coalescing window, want that window alone: "+
-			"a timer it armed while it had no connection reads the log by itself, a poll", armed, relay.window())
+		t.Fatalf("the relay had %v armed on its clock as its redial's catch-up waited its %s coalescing window, want that window and its listener's wait for a notification until %v alone: "+
+			"a timer it armed while it had no connection reads the log by itself, a poll", armed, relay.window(), idle)
 	}
 	receiveRelayedThroughOn(t, fake, database, subscription, opened, committed)
 
