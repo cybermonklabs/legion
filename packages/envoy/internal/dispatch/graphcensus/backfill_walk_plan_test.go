@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // walkPlanBlocksPerDocument is how many block rows naming no node seedWalkPlan writes into each
@@ -93,7 +94,11 @@ func TestTheBackfillsWalksReadOnlyTheirBatch(t *testing.T) {
 		statement: explaintest.Statement{SQL: BlockRefRowsStatement, Args: []any{"", "", "", "", backfillBatch, graphstore.NoEvent}},
 	}} {
 		t.Run(walk.index, func(t *testing.T) {
-			dropped := []explaintest.Statement{{SQL: "set local lock_timeout = '10s'"}, {SQL: "drop index " + walk.index}}
+			// Every transaction a plan is read in runs under the shared wait's bound: the control's
+			// drop index waits for every lock on the walk's table, and one held for ever fails it
+			// there.
+			ctx := testwait.Context(t)
+			dropped := []explaintest.Statement{{SQL: "drop index " + walk.index}}
 			for _, mode := range explaintest.PlanCacheModes {
 				reads := relationReads(t, keys, explaintest.ExplainAfter(t, ctx, pool, nil, walk.statement, mode, "json"), walk.table, walk.index)
 				switch {

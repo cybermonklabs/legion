@@ -1028,12 +1028,13 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	holders := newCensusRoles(time.Now())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: censusRoles{}, Sessions: censusRoles{},
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 	}()
 	defer func() {
