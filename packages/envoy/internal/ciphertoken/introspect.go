@@ -155,9 +155,10 @@ func cutOf(answer Introspection) (time.Time, error) {
 // A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
 // the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
 // yet. Consented is non-nil only for a consented token, carrying its consentable scopes, including
-// the empty list a person approved, and SignIn the sign-in it was traded from. LegionStatus is
-// whether Scope holds the word ScopeLegionStatus, read one word at a time as
-// shapeOf reads it and with no slice built, since this too runs on every request a verifier
+// the empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for
+// a confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
+// LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
+// as shapeOf reads it and with no slice built, since this too runs on every request a verifier
 // decides.
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
@@ -183,9 +184,15 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		}
 	}
 	for word := range strings.FieldsSeq(answer.Scope) {
-		if word == ScopeLegionStatus {
+		switch word {
+		case ScopeLegionStatus:
 			caller.LegionStatus = true
-			break
+			return caller
+		case ScopeApprove:
+			// Of the shapes accepted by sessionCaller, only person approve is ordinary
+			// and holds approve.
+			caller.Approve = shape == shapeOrdinary
+			return caller
 		}
 	}
 	return caller
