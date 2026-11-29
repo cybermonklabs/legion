@@ -3215,9 +3215,9 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	m.disarm(TimerRegistration)
 	if m.held != nil {
-		return m.suspendHeld(ctx)
+		return m.answeredReady(m.suspendHeld(ctx))
 	}
-	return finishReady(m, ctx)
+	return m.answeredReady(finishReady(m, ctx))
 }
 
 // finishReady persists the current claim before publishing ready or delivering work. reready may
@@ -3233,17 +3233,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
 //
-// Each claim write that lands a ready is logged, readyLine, and counted on the claim's published
-// view (countReady): finishReady's own write, the agent's retry of a ready included (reready),
-// since that retry writes the claim again, and a write that lands a ready an earlier decision left
-// owed (makeOwedReports). The count is what tells the daemon of the ready at the decision's end
-// (claimChanged, Deps.ClaimChanged), which makes due at once the outbox rows that wait for the
-// claim's ready, once for each ready (dispatch://INFRA-4131/spec#b-r-wait-ready). A ready whose
-// write the store refused is not counted: the decision ends by building the machine again over the
-// claim's row (settleRefusal), and the ready route answers it with a 500, which the agent's plugin
-// asks again (packages/pi-shared's callReadyWithRetry). That retry, a reready, writes the claim
-// once the window after the refusal has ended (writesWait); one inside the window is owed, and the
-// write at the window's end (TimerWindowEnd) is the ready counted.
+// Its write landed, the ready is counted (countReady, whose doc says what a count is).
 func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
@@ -3255,35 +3245,82 @@ func finishReady(m *Machine, ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-// countReady counts a ready whose write the store took (Machine.readies, ClaimView.Readies), which
-// publish puts on the view, and logs it under readyLine: finishReady's own write, and a write that
-// lands a ready a decision owed (makeOwedReports).
+// countReady counts a ready of the claim's agent that a claim write landed (Machine.readies,
+// ClaimView.Readies), which publish puts on the view, and logs it under readyLine. A count is a
+// ready the store took, whichever claim write landed it: the write of the ready's own decision, or
+// a later write that lands it after its own write was owed, such as the write at the end of the
+// window that holds the claim's writes after a refused one. The count is what tells the daemon of
+// the ready at the end of the decision that counts it (claimChanged, Deps.ClaimChanged), which
+// makes due at once the outbox rows that wait for the claim's ready
+// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+//
+// A decision counts at most one ready (Machine.readyCounted). A ready that retries one whose write
+// has landed counts nothing (Machine.failedReady): the agent's plugin asks a ready again only where
+// the ready route answered it with a failure (packages/pi-shared's callReadyWithRetry), so the
+// first ready of a launch after a ready answered with a failure is that ready's retry
+// (dispatch://INFRA-4131/comment/1070cfa6-6f3d-4516-8996-51bf4e734c6f). A retry of a ready whose
+// write has not landed counts once, when its write lands. Every other ready counts, a ready the
+// session sends again when it takes its Envoy role back among them.
 func (m *Machine) countReady() {
+	if m.readyCounted || m.failedReady.landedAt(m.claim.Generation) {
+		return
+	}
+	m.readyCounted = true
+	if m.failedReady != nil && m.failedReady.generation == m.claim.Generation {
+		m.failedReady.landed = true
+	}
 	m.readies++
 	m.log.Info(readyLine, "generation", m.claim.Generation)
 }
 
-// readyLine is the message a ready is logged under, at Info, once the store has taken its write
-// (countReady), with the claim, which the machine's own logger names, and the launch it is the
-// ready of (generation). It is pinned, as the turn lines are, because a reader of the daemon's log
-// counts a claim's readies by it against its launches (`supervise: launched`), and reads by the
-// two how often the daemon published to a role that was ready
-// (dispatch://INFRA-4131/spec#b-r-production).
+// failedReady is the last ready of a launch the ready route answered with a failure
+// (Machine.failedReady): the launch it is of, and whether a ready of that launch has been counted
+// since it was taken, its own write or a write that landed it later (countReady).
+type failedReady struct {
+	generation uint64
+	landed     bool
+}
+
+// landedAt is whether f is a failed ready of launch generation whose ready has been counted, so the
+// next ready of that launch is its retry and counts nothing (countReady); false for nil.
+func (f *failedReady) landedAt(generation uint64) bool {
+	return f != nil && f.generation == generation && f.landed
+}
+
+// answeredReady records err, what the ready route answers the agent for the ready this decision
+// took (ready, reready), and returns it: a success forgets a failed ready, and a failure is the
+// failed ready the agent's next ready retries (Machine.failedReady), landed where this decision
+// counted a ready or it retries a failed ready of the same launch that has landed (countReady).
+func (m *Machine) answeredReady(err error) error {
+	if err == nil {
+		m.failedReady = nil
+		return nil
+	}
+	landed := m.readyCounted || m.failedReady.landedAt(m.claim.Generation)
+	m.failedReady = &failedReady{generation: m.claim.Generation, landed: landed}
+	return err
+}
+
+// readyLine is the message a ready is logged under, at Info, once it is counted (countReady), with
+// the claim, which the machine's own logger names, and the launch it is the ready of
+// (generation). It is pinned, as the turn lines are, because a reader of the daemon's log counts a
+// claim's readies by it against its launches (`supervise: launched`), and reads by the two how
+// often the daemon published to a role that was ready (dispatch://INFRA-4131/spec#b-r-production).
 const readyLine = "supervise: ready"
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
 // claim write may have failed after the machine made the transition. The agent also sends its
-// ready again each time its session takes its Envoy role back (the plugin's onRoleRegained), and
-// either retry is a ready of its own to the outbox: finishReady counts it, so the rows that wait
-// for the claim's ready, a publish refused while the session had lost its role among them, are
-// due at once, as at the first ready (dispatch://INFRA-4131/spec#b-r-wait-ready). A retained
-// launch-time suspension still wins: the retry completes that suspension instead of publishing
-// ready and releasing notices to a claim the operator or workflow is stopping.
+// ready again each time its session takes its Envoy role back (the plugin's onRoleRegained), which
+// is a ready of its own to the outbox (countReady), so the rows that wait for the claim's ready, a
+// publish refused while the session had lost its role among them, are due at once, as at the first
+// ready (dispatch://INFRA-4131/spec#b-r-wait-ready). A retained launch-time suspension still wins:
+// the retry completes that suspension instead of publishing ready and releasing notices to a claim
+// the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
 	if m.held != nil {
-		return m.suspendHeld(ctx)
+		return m.answeredReady(m.suspendHeld(ctx))
 	}
-	return finishReady(m, ctx)
+	return m.answeredReady(finishReady(m, ctx))
 }
 
 // resume starts a suspended agent again in the session its claim records: the operator's whoever

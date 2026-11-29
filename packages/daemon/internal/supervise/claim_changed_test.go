@@ -297,6 +297,37 @@ func readiesTold(t *testing.T, told []toldChange) []uint64 {
 	return moves
 }
 
+// readyRefusedAtItsSecondWrite brings the claim to its relaunch's registration, its first ready
+// counted, through a process that died while the claim was idle, and posts the relaunch's ready
+// with the decision's second claim write refused: its first, the ready's own write, lands and is
+// counted, and the next, the delivery of the daemon's own that tells the agent what the relaunch
+// ended (queueRelaunch), is refused in the same decision.
+func readyRefusedAtItsSecondWrite(t *testing.T, h *harness, s *refusingStore, changes *claimChanges) {
+	t.Helper()
+	h.reach(StateIdle)
+	h.observe(runtime.Gone)
+	h.wantState(StateLaunching)
+	h.connect()
+	h.register()
+	h.wantState(StateRegistered)
+	if got := h.m.View().Readies; got != 1 {
+		t.Fatalf("the view counts %d readies before the relaunch's ready, want the first launch's 1", got)
+	}
+	changes.step()
+	mark, n := s.mark(), 0
+	s.refuseWhere(func(string, Claim) bool { n++; return n == 2 })
+	if err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); !errors.Is(err, s.err) {
+		t.Fatalf("the ready returned %v (writes %v), want the store's refusal", err, s.since(mark))
+	}
+	s.refuseWhere(nil)
+	if asked := s.since(mark); len(asked) != 2 || asked[0] != "PutClaim" || asked[1] != "PutDelivery"+refusedCall {
+		t.Fatalf("the ready asked for the claim writes %v; want its own PutClaim landed and the relaunch's PutDelivery refused, or this proves nothing", asked)
+	}
+	if stored := h.store.load(h.token); stored.State != StateReady {
+		t.Fatalf("the row holds %s after the ready's own write landed, want %s", stored.State, StateReady)
+	}
+}
+
 // A claim write the store refused builds the machine again over the claim's row (rebuild), and
 // the rebuild keeps what the claim's changes are read against: the count of the claim's readies,
 // which never falls (Machine.readies), the view the last decision ended on (Machine.told), and a
@@ -309,37 +340,6 @@ func readiesTold(t *testing.T, told []toldChange) []uint64 {
 // set to the rebuilt one tells nothing of what the store took before the refusal, and a refusal
 // mark cleared tells nothing of the refused lock.
 func TestARefusedWriteKeepsWhatTheClaimsChangesAreReadAgainst(t *testing.T) {
-	// readyRefusedAtItsSecondWrite brings the claim to its relaunch's registration, its first
-	// ready counted, through a process that died while the claim was idle, and posts the
-	// relaunch's ready with the decision's second claim write refused: its first, the ready's own
-	// write, lands and is counted, and the next, the delivery of the daemon's own that tells the
-	// agent what the relaunch ended (queueRelaunch), is refused in the same decision.
-	readyRefusedAtItsSecondWrite := func(t *testing.T, h *harness, s *refusingStore, changes *claimChanges) {
-		t.Helper()
-		h.reach(StateIdle)
-		h.observe(runtime.Gone)
-		h.wantState(StateLaunching)
-		h.connect()
-		h.register()
-		h.wantState(StateRegistered)
-		if got := h.m.View().Readies; got != 1 {
-			t.Fatalf("the view counts %d readies before the relaunch's ready, want the first launch's 1", got)
-		}
-		changes.step()
-		mark, n := s.mark(), 0
-		s.refuseWhere(func(string, Claim) bool { n++; return n == 2 })
-		if err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); !errors.Is(err, s.err) {
-			t.Fatalf("the ready returned %v (writes %v), want the store's refusal", err, s.since(mark))
-		}
-		s.refuseWhere(nil)
-		if asked := s.since(mark); len(asked) != 2 || asked[0] != "PutClaim" || asked[1] != "PutDelivery"+refusedCall {
-			t.Fatalf("the ready asked for the claim writes %v; want its own PutClaim landed and the relaunch's PutDelivery refused, or this proves nothing", asked)
-		}
-		if stored := h.store.load(h.token); stored.State != StateReady {
-			t.Fatalf("the row holds %s after the ready's own write landed, want %s", stored.State, StateReady)
-		}
-	}
-
 	t.Run("a read that lands tells the change the store took once, at the refused decision's end", func(t *testing.T) {
 		h, s, changes := refusingChanges(t)
 		readyRefusedAtItsSecondWrite(t, h, s, changes)
@@ -366,16 +366,22 @@ func TestARefusedWriteKeepsWhatTheClaimsChangesAreReadAgainst(t *testing.T) {
 		h, s, changes := refusingChanges(t)
 		h.store.fail("ReadClaim", brokenConnection())
 		readyRefusedAtItsSecondWrite(t, h, s, changes)
-		told := changes.step()
+		// The refused decision tells what it published at its write that landed, and no move of
+		// the count, which it publishes nothing more of while the read is owed.
+		refused := changes.step()
+		if moves := readiesTold(t, refused); len(moves) != 0 {
+			t.Fatalf("the refused decision whose read failed told the count of readies moving to %v, want no move: it publishes nothing more", moves)
+		}
 		h.store.fail("ReadClaim", nil)
 		h.advance(testProbe)
 		if lines := h.records.of(RereadLine); len(lines) != 1 {
 			t.Fatalf("the read of the row was logged %d times, want once, at the probe interval", len(lines))
 		}
-		told = append(told, changes.step()...)
-		if moves := readiesTold(t, told); !slices.Equal(moves, []uint64{2}) {
-			t.Fatalf("the count of readies was told moving to %v, want once, to 2", moves)
+		landed := changes.step()
+		if moves := readiesTold(t, landed); !slices.Equal(moves, []uint64{2}) {
+			t.Fatalf("the decision in which the read landed told the count of readies moving to %v, want once, to 2", moves)
 		}
+		told := append(refused, landed...)
 		states := 0
 		for _, change := range told {
 			if change.before.State == StateRegistered && change.after.State == StateReady {
@@ -439,8 +445,9 @@ func TestAReadyRetriedInsideTheWindowIsCountedOnceByTheWriteAtItsEnd(t *testing.
 	}
 	s.refuseWhere(nil)
 	mark := s.mark()
-	// The plugin's retries: three, a second apart, each inside the window.
-	for range 3 {
+	// The plugin makes three attempts in all, a second apart: the refused one, then two retries,
+	// each inside the window.
+	for range 2 {
 		h.advance(time.Second)
 		if err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); !errors.Is(err, errWritesWait) {
 			t.Fatalf("a retry of the ready inside the window returned %v, want the window's wait", err)
@@ -475,5 +482,137 @@ func TestAReadyRetriedInsideTheWindowIsCountedOnceByTheWriteAtItsEnd(t *testing.
 	}
 	if lines := h.records.of(readyLine); len(lines) != 1 {
 		t.Fatalf("the ready was logged %d times, want once, at the write that landed it", len(lines))
+	}
+}
+
+// readyAgain is the agent's ready posted again at the claim's launch, as its plugin's retry or a
+// ready its session sends when it takes its Envoy role back; it returns the ready route's answer.
+func readyAgain(h *harness) error {
+	return h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+}
+
+// A ready the agent's plugin asks again because the ready route answered it with a failure is the
+// same ready, so it counts nothing once that ready's write has landed, whichever decision landed it
+// (countReady, dispatch://INFRA-4131/comment/1070cfa6-6f3d-4516-8996-51bf4e734c6f), and a decision
+// counts at most one ready. A ready sent after one answered with a success is a new ready, and
+// counts. Each case holds the count's moves the claim's changes told, which make due the rows that
+// wait for the claim's ready, and the ready lines.
+func TestAReadyRetryCountsNothingOnceItsReadyHasLanded(t *testing.T) {
+	// owedReady posts the claim's first ready with its write failing for a passing fault, so the
+	// write is owed and the route answers a failure, then lets the store take writes again.
+	owedReady := func(t *testing.T, h *harness) {
+		t.Helper()
+		h.reach(StateRegistered)
+		h.store.fail("PutClaim", brokenConnection())
+		if err := readyAgain(h); err == nil {
+			t.Fatal("the ready whose write failed was answered with a success, want a failure for the plugin to retry")
+		}
+		h.store.fail("PutClaim", nil)
+		if stored := h.store.load(h.token); stored.State != StateRegistered {
+			t.Fatalf("the row holds %s after the ready's failed write, want %s", stored.State, StateRegistered)
+		}
+	}
+
+	t.Run("an owed ready that its retry's decision lands is counted once", func(t *testing.T) {
+		h, _, changes := refusingChanges(t)
+		owedReady(t, h)
+		if err := readyAgain(h); err != nil {
+			t.Fatalf("the plugin's retry was answered %v, want a success", err)
+		}
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{1}) {
+			t.Fatalf("the count of readies was told moving to %v, want once, to 1: the repair at the retry's head and the retry's own write land one ready", moves)
+		}
+		if lines := h.records.of(readyLine); len(lines) != 1 {
+			t.Fatalf("the ready was logged %d times, want once", len(lines))
+		}
+	})
+
+	t.Run("an owed ready that a later decision lands counts nothing more when its retry lands, and a ready sent after it counts", func(t *testing.T) {
+		h, _, changes := refusingChanges(t)
+		owedReady(t, h)
+		h.observe(runtime.Alive)
+		if stored := h.store.load(h.token); stored.State != StateReady {
+			t.Fatalf("the row holds %s after the probe's decision, want %s: its repair lands the owed write", stored.State, StateReady)
+		}
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{1}) {
+			t.Fatalf("the probe's decision told the count of readies moving to %v, want once, to 1", moves)
+		}
+		if err := readyAgain(h); err != nil {
+			t.Fatalf("the plugin's retry was answered %v, want a success", err)
+		}
+		if moves := readiesTold(t, changes.step()); len(moves) != 0 {
+			t.Fatalf("the retry of the ready that landed told the count of readies moving to %v, want no move", moves)
+		}
+		if lines := h.records.of(readyLine); len(lines) != 1 {
+			t.Fatalf("the ready and its retry were logged %d times, want once", len(lines))
+		}
+		// The session takes its Envoy role back and sends its ready again: a new ready.
+		if err := readyAgain(h); err != nil {
+			t.Fatalf("the ready sent again was answered %v, want a success", err)
+		}
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{2}) {
+			t.Fatalf("the ready sent again told the count of readies moving to %v, want once, to 2", moves)
+		}
+		if lines := h.records.of(readyLine); len(lines) != 2 {
+			t.Fatalf("the readies were logged %d times, want twice: the first and the one sent again", len(lines))
+		}
+	})
+
+	t.Run("a ready counted at its own write, whose next write was refused, counts nothing when its retry inside the window lands", func(t *testing.T) {
+		h, s, changes := refusingChanges(t)
+		readyRefusedAtItsSecondWrite(t, h, s, changes)
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{2}) {
+			t.Fatalf("the relaunch's ready told the count of readies moving to %v, want once, to 2", moves)
+		}
+		h.advance(time.Second)
+		if err := readyAgain(h); !errors.Is(err, errWritesWait) {
+			t.Fatalf("the plugin's retry inside the window was answered %v, want the window's wait", err)
+		}
+		h.advance(testProbe)
+		if lines := h.records.of(repairedWriteLine); len(lines) == 0 {
+			t.Fatal("the window's end made no owed write, so this proves nothing")
+		}
+		if moves := readiesTold(t, changes.step()); len(moves) != 0 {
+			t.Fatalf("the retry and the window's end told the count of readies moving to %v, want no move", moves)
+		}
+		if got := h.m.View().Readies; got != 2 {
+			t.Fatalf("the view counts %d readies, want 2: the first launch's and the relaunch's", got)
+		}
+		if lines := h.records.of(readyLine); len(lines) != 2 {
+			t.Fatalf("the readies were logged %d times, want twice: the first launch's and the relaunch's", len(lines))
+		}
+	})
+}
+
+// An owed write that lands reports what its decisions owed, and only an owed ready counts a ready:
+// a turn's start whose write failed for a passing fault, landed later by a probe's decision, makes
+// its owed working report and moves no count, so no row that waits for the claim's ready is made
+// due at a turn's start (dispatch://INFRA-4131/spec#b-r-wait-ready).
+func TestAnOwedReportThatIsNoReadyCountsNoReady(t *testing.T) {
+	h, _, changes := refusingChanges(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+	changes.step()
+	for _, method := range []string{"PutClaim", "PutDelivery", "PutClaimAndDelivery"} {
+		h.store.fail(method, brokenConnection())
+	}
+	if err := h.handle(StreamTurnStart{Claim: h.token}); err == nil {
+		t.Fatal("the turn start whose write failed returned no error")
+	}
+	if h.m.owedWrite == nil || len(h.m.owedWrite.reports) == 0 || h.m.owedWrite.reports[0].state != StateWorking {
+		t.Fatal("the turn start owes no working report, so this proves nothing")
+	}
+	for _, method := range []string{"PutClaim", "PutDelivery", "PutClaimAndDelivery"} {
+		h.store.fail(method, nil)
+	}
+	h.observe(runtime.Alive)
+	if h.m.owedWrite != nil {
+		t.Fatal("the probe's decision left the write owed, so this proves nothing")
+	}
+	if moves := readiesTold(t, changes.step()); len(moves) != 0 {
+		t.Fatalf("the owed working report told the count of readies moving to %v, want no move", moves)
+	}
+	if got := h.m.View().Readies; got != 1 {
+		t.Fatalf("the view counts %d readies, want the 1 of the claim's ready", got)
 	}
 }

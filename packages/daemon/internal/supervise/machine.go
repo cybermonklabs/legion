@@ -1020,18 +1020,15 @@ type ClaimView struct {
 	// launch waits (api's relaunchWaits); and the daemon's delivery wake reads it to hold a row
 	// until the turn of a launch that waits over no process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
-	// Readies is how many readies of its agent the store took in this machine's life: each claim
-	// write that lands a ready (countReady), finishReady's own and one that lands a ready an
-	// earlier decision left owed (makeOwedReports), the first ready of a launch and each ready the
-	// agent sends again (reready) alike. A session sends its ready again each time it takes its
-	// Envoy role back (the plugin's onRoleRegained), and that ready moves neither the claim's state
-	// nor its LastReady, so this count is how a reader of the view tells that it came. A ready that
-	// ends in a suspension held until it (suspendHeld), and one whose write the store refused, are
-	// not counted. It is memory only (Machine.readies): every machine, one the daemon restores at
-	// boot included, starts at 0, so a restart moves it for no claim; the rebuild after a refused
-	// claim write keeps it, so it never falls. A move of it is the claim's ready to a reader of the
+	// Readies is how many readies of its agent the store took in this machine's life, as countReady
+	// counts them (its doc says what a count is). A session sends its ready again each time it
+	// takes its Envoy role back (the plugin's onRoleRegained), and that ready moves neither the
+	// claim's state nor its LastReady, so this count is how a reader of the view tells that it
+	// came. It is memory only (Machine.readies): every machine, one the daemon restores at boot
+	// included, starts at 0, so a restart moves it for no claim; the rebuild after a refused claim
+	// write keeps it, so it never falls. A move of it is the claim's ready to a reader of the
 	// claim's changes (claimChanged, Deps.ClaimChanged): the daemon makes due at once, once for each
-	// ready, the outbox rows that wait for the claim's ready
+	// move, the outbox rows that wait for the claim's ready
 	// (dispatch://INFRA-4131/spec#b-r-wait-ready).
 	Readies uint64
 }
@@ -2285,12 +2282,21 @@ type Machine struct {
 	// ended them, for the daemon to read across a decision (TurnsEnded). It is atomic so that read
 	// never waits on mu.
 	turnsEnded atomic.Uint64
-	// readies counts the readies of the claim's agent the store took (ClaimView.Readies): countReady
-	// raises it by one for each claim write that lands a ready, and publish puts it on the view. It
-	// is written and read under mu, and memory only, so a restored machine starts at 0. The rebuild
-	// after a refused claim write keeps it (rebuild): that write takes back none of the readies the
-	// store took, and a count that fell would be read as a ready (claimChanged).
+	// readies counts the readies of the claim's agent the store took (ClaimView.Readies), as
+	// countReady counts them, and publish puts it on the view. It is written and read under mu, and
+	// memory only, so a restored machine starts at 0. The rebuild after a refused claim write keeps
+	// it (rebuild): that write takes back none of the readies the store took, and a count that fell
+	// would be read as a ready (claimChanged).
 	readies uint64
+	// readyCounted is whether the running decision has counted a ready (countReady), which counts
+	// at most one in a decision; unlock clears it. It is written and read under mu, and the rebuild
+	// keeps it, since it is the running decision's.
+	readyCounted bool
+	// failedReady is the last ready of a launch the ready route answered with a failure
+	// (answeredReady), whose retry the agent's next ready is; nil once a ready is answered with a
+	// success. It is what this daemon answered the agent, written and read under mu, memory only,
+	// and kept by the rebuild (rebuild).
+	failedReady *failedReady
 	// told is the view current when the last decision ended (unlock), or the one NewMachine
 	// published: what the next decision's change of the claim is read against (claimChanged). That
 	// is the view unlock published, or, while a read of the claim's row is owed after a refused
@@ -3492,14 +3498,14 @@ func (m *Machine) stoppingProcess() func() {
 // load of a process the decision left registered, or ends the load of one it left no longer
 // booting, which gives its issue pod's start to the next role (endPodLoad), tells the daemon of a
 // wait for the wake pacing that began or ended in the decision (tellWakeQueue), publishes the
-// claim, says the machine decides nothing, releases mu, and then tells the daemon of each change
-// of the claim a row waiting for it waits on, and of a caller refused mu meanwhile
-// (tellChanged). While a read of the claim's row is owed after a refused claim write
-// (Machine.rereadOwed), it publishes nothing more: memory holds what that decision left, and the
-// view current at the section's end is the one last published, before the decision or at a write
-// of it that landed or is owed (publishAnswered). tellChanged tells the change from the view
-// current when the section before it ended (Machine.told) to that view; what the rebuilt claim
-// changes is told at the end of the decision in which the read of the row lands (awaitRead).
+// claim, ends the decision's count of readies (Machine.readyCounted), says the machine decides
+// nothing, releases mu, and then tells the daemon of each change of the claim a row waiting for
+// it waits on, and of a caller refused mu meanwhile (tellChanged). While a read of the claim's
+// row is owed after a refused claim write (Machine.rereadOwed), it publishes nothing more: memory
+// holds what that decision left, and the view current at the section's end is the one last
+// published before or during that decision. tellChanged tells the change from the view current
+// when the section before it ended (Machine.told) to that view; what the rebuilt claim changes is
+// told at the end of the decision in which the read of the row lands (awaitRead).
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent, the claim's process or what a
@@ -3524,7 +3530,7 @@ func (m *Machine) unlock() {
 		m.publish()
 	}
 	before, after := m.told, m.view.Load()
-	m.told = after
+	m.told, m.readyCounted = after, false
 	m.decide(nil)
 	m.mu.Unlock()
 	m.tellChanged(before, after)
@@ -3553,9 +3559,9 @@ func (m *Machine) tellChanged(before, after *publishedView) {
 // claimChanged is whether the claim as after shows it differs from before in what a row of the
 // daemon's outbox waiting for the claim waits on (Deps.ClaimChanged,
 // dispatch://INFRA-4131/spec#b-r-wait-ready and #b-r-wait-event): its state, its launch
-// (Generation), its ready (Readies, each ready the store took, a ready the agent sends again
-// among them), its turn's start (LastTurnStart), its pending delivery or that delivery's
-// confirmation, the end of its send in flight, or the end of a suspension that holds (RuleHolds).
+// (Generation), its ready (Readies, as countReady counts them), its turn's start (LastTurnStart),
+// its pending delivery or that delivery's confirmation, the end of its send in flight, or the end
+// of a suspension that holds (RuleHolds).
 // A ready is read by its count alone: the first ready of a launch also moves LastReady, but always
 // with the state, which it moves out of registered, and a ready sent again (reready) moves
 // neither. A send or a hold that begins ends no row's wait, and a decision that records a turn's

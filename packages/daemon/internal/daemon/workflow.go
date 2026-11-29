@@ -3275,20 +3275,14 @@ func (w *workflowRuntime) promoteAfterHoldClears(ctx context.Context) error {
 // happen (dispatch://INFRA-4131/spec#b-r-wait-event).
 //
 // It is the one way a ready of any role releases the rows that wait for it
-// (dispatch://INFRA-4131/spec#b-r-wait-ready): the end of the ready's decision tells it, before the
-// ready route answers the agent, and the route's own hook releases nothing (claimReadyHook), so one
-// ready makes those rows due once. The count moves at the first ready of a launch and at each ready
-// the agent sends again (supervise's reready) alike, so each releases those rows once. A session
-// sends its ready again each time it takes its Envoy role back, and the rows that waited while it
-// had lost that role are due at once at that ready: a publish refused because no session held the
-// role, and a controller notice that its read of the role's holder held (outbox.controllerHolds),
-// which waits for any change of the controller's claim. A ready that landed in a suspension held
-// until it moves no count and records no ready's key: the rows that wait for that ready wait for
-// the claim's next launch. Nor does a ready whose write the store refused: the machine is built
-// again over the claim's row, and the agent's plugin asks the ready again; its retry inside the
-// window that holds the claim's writes after the refusal is owed, and the write at the window's
-// end, which lands that ready, is the ready counted (supervise's makeOwedReports). A machine the
-// daemon restores at boot is no change of its claim, and is not told (supervisor.restore); its
+// (dispatch://INFRA-4131/spec#b-r-wait-ready), and the ready route's own hook releases nothing
+// (claimReadyHook): the rows are released when ClaimView.Readies moves in a state that says the
+// claim is ready, at the end of the decision that moves it, and ClaimView.Readies says which
+// writes move it. A session sends its ready again each time it takes its Envoy role back, and the
+// rows that waited while it had lost that role are due at once at that ready: a publish refused
+// because no session held the role, and a controller notice that its read of the role's holder
+// held (outbox.controllerHolds), which waits for any change of the controller's claim. A machine
+// the daemon restores at boot is no change of its claim, and is not told (supervisor.restore); its
 // count starts at 0, so a restart releases no ready. The machine calls it once its decision has
 // ended, on the goroutine that made it, so it only records the keys and wakes the release.
 func (w *workflowRuntime) claimChanged(before, after supervise.ClaimView) {

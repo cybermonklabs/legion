@@ -450,11 +450,11 @@ func launchedController(ctx context.Context, st *store.Store, project string) (s
 // ready goes to its keeper, which hands the controller its start message (controllerKeeper.ready);
 // every other ready goes nowhere, and a daemon with no keeper (`controller: operator`) has no hook.
 // It releases no outbox row. The rows that wait for a ready, the controller's notices among them,
-// are released by the ready's own decision, whose end tells the claims' change hook before the
-// route calls this one (workflow's claimChanged, outbox.releaseChanged), once for each ready the
-// store took, a ready the agent sends again when its session takes its Envoy role back among them
-// (supervise's reready); a second release here would make the same rows due a second time
-// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// are released by the claims' change hook (workflow's claimChanged, outbox.releaseChanged) when the
+// claim's count of readies (supervise.ClaimView.Readies, whose doc says which writes move it) moves
+// in a state that says it is ready (supervise.SaidReady). That is at the end of the decision that
+// counts the ready, which is not always the ready's own; a second release here would make the same
+// rows due a second time (dispatch://INFRA-4131/spec#b-r-wait-ready).
 //
 // So the controller notices waiting for the controller can be made due before its keeper hands it
 // the start message, and nothing in this order holds them behind it. What holds each notice is

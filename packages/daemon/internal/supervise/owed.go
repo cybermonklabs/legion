@@ -440,10 +440,8 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 // oldest fact the daemon has not been told, and the whole of what is owed is told in the order
 // the decisions made it.
 //
-// A landed write that carried a ready one of those decisions owed is the ready the store took, so
-// it is counted once (countReady), however many readies the write carried: the agent's retries of
-// a ready whose write the window after a refused claim write held are each owed, and the window's
-// end writes them all back in one write (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// A landed write that carried an owed ready lands that ready, which countReady counts as its doc
+// says.
 func (m *Machine) makeOwedReports(reports []owedReport) {
 	ready := false
 	for _, r := range reports {
