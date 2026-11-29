@@ -357,9 +357,11 @@ const (
 
 // labelSandbox marks a microVM pod, an issue's or the project controller's, with the value
 // SandboxMicroVM; a gVisor pod carries none. It is the label a NetworkPolicy selects a microVM pod
-// by. It is on the pod template alone (podTemplate), and so on the pod, never on the Sandbox or its
-// Secrets: a Sandbox is kept across the pods it runs, which may run in either sandbox, while the
-// template is rebuilt for every pod from the sandbox the launch that builds it decided.
+// by, and the label a launch that keeps a pod reads to start its role's wrapper as the pod was
+// built (keptPod.microVM). It is on the pod template alone (podTemplate), and so on the pod, never
+// on the Sandbox or its Secrets: a Sandbox is kept across the pods it runs, which may run in either
+// sandbox, while the template is rebuilt for every pod from the sandbox the launch that builds it
+// decided.
 const labelSandbox = "legion.dev/sandbox"
 
 // labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:

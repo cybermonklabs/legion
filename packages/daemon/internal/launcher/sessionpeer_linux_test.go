@@ -58,12 +58,13 @@ func makeNotDumpable() error {
 }
 
 // traceableByAny lets any process trace this one as far as Yama decides
-// (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)): where Yama is on, as on the CI runner (ptrace_scope
-// 1), it refuses a process's ptrace attach access to a process that is not its descendant, and a
-// microVM guest has no Yama, so a case that stands in for a guest's agent leaves the verdict to
-// the other checks. A kernel without Yama answers the prctl EINVAL, since no module takes it, and
-// there Yama decides nothing already: that EINVAL, where /proc/sys/kernel/yama is absent, is no
-// failure, and every other error is.
+// (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)): where Yama is on (ptrace_scope 1), it refuses a
+// process's ptrace attach access to a process that is not its descendant, and a microVM guest has
+// no Yama, so a case that stands in for a guest's agent leaves the verdict to the other checks. The
+// daemon-go-race job sets ptrace_scope to 0 on its runner, where Yama refuses nothing either way;
+// the prctl keeps these cases right on a machine whose Yama is on. A kernel without Yama answers
+// the prctl EINVAL, since no module takes it, and there Yama decides nothing already: that EINVAL,
+// where /proc/sys/kernel/yama is absent, is no failure, and every other error is.
 func traceableByAny() error {
 	err := unix.Prctl(unix.PR_SET_PTRACER, unix.PR_SET_PTRACER_ANY, 0, 0, 0)
 	if errors.Is(err, unix.EINVAL) {

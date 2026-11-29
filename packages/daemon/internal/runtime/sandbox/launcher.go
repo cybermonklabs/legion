@@ -960,7 +960,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 // gets a `<NAME>_FILE` pointer in the worker's environment (mainEnvironment), and
 // ValidateSpawnSpec refuses a credential-shaped name outright.
 //
-// The agent-secrets flags are the one part of the command built from the pod the role will run in
+// The agent-secrets flags are a part of the command built from the pod the role will run in
 // rather than from the configuration as it now reads (launch.enrolls): the shim stats the key
 // directory and the token file those flags name and exits 1 when either is absent
 // (shim.ReadAgentSecretsFlags), and a live pod a launch keeps may have been built before the
@@ -973,6 +973,13 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 // AGENT_SECRETS_KEY_DIR an agent reads to decide it holds a broker are set from this one decision
 // too (mainEnvironment, enrollsIn), so such a role reports a resource it cannot reach rather than
 // a secrets problem it does not have.
+//
+// So is the start wrapper's nesting (launch.nestsStart, shimwire.StartScript): where the pod runs
+// in a microVM, the wrapper runs its installs and the setup command in a user namespace nested
+// under the shim's, so that no process they leave can trace the agent or read its memory, which
+// the guest's missing Yama would otherwise allow. A kept pod is read as it was built
+// (keptPod.microVM): a microVM pod kept after its issue moved to gVisor still nests, and a gVisor
+// pod kept after its issue moved to a microVM is sent a gVisor pod's wrapper.
 //
 // An Oh My Pi start names the agent's executable apart from the argv (AgentExecutable): the first
 // word of the agent's own argv (agentArgv), the executable the shim's child runs once any start
@@ -1014,7 +1021,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	agent := l.agentArgv(r.agent)
 	agentArgv := startArgv(roleStateHome(l.spec.Role), l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
+		agent, installLockWait(r.bootTimeout, r.registrationIntervals), l.nestsStart())
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,

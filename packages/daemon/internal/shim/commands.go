@@ -158,6 +158,18 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 // id to answer. The answer goes out as one line, so a refusal carries at most
 // shimwire.MaxAnswerErrorBytes of its reason (shimwire.CutAnswerError): jj's standard error has no
 // bound of its own.
+//
+// The adoption's jj runs in the shim's own user namespace, beside the agent. A microVM pod's start
+// wrapper runs its installs and the setup command in a nested one (shimwire.StartScript), so that
+// no process they leave can trace the agent before its preload makes it not dumpable. The adoption
+// needs no nested namespace, because it comes only after that preload ran. The daemon
+// sends adopt-working-copy only before a phase task, to a claim in StateReady or StateIdle
+// (internal/supervise's sendPending, which alone starts the send whose adopt asks for it). A claim
+// reaches StateReady only on its agent's own ready (POST /legion/v1/claims/ready, the onReady row
+// of internal/supervise/table.go), and StateIdle only once a turn of that agent has ended.
+// pi-legion sends that ready from inside Oh My Pi, which loads it as a plugin, so in a microVM pod
+// the preload's prctl has run in that process before it. The agent is then not dumpable, and a
+// process the adoption's jj left can neither trace it nor open its memory.
 func (s *shim) adopt(request shimwire.AdoptWorkingCopy) {
 	result := shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true}
 	if err := request.Validate(); err != nil {

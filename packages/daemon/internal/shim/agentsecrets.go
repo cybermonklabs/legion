@@ -67,6 +67,15 @@ func (w *lastLineWriter) Last() string {
 // identity runs `agent-secrets keygen --out <key dir>` once and reads the projected token: the
 // hello2 payload. It runs before the first dial, so a pod that cannot generate its key never
 // registers as one that has. The thumbprint is keygen's stdout, trimmed.
+//
+// The keygen runs in the shim's own user namespace before the agent starts, and the renewer
+// (startRenewer) runs there beside the agent for the generation's life. A microVM pod's start
+// wrapper runs its installs and the setup command in a user namespace nested under the shim's
+// (shimwire.StartScript), because the guest has no Yama, and a process that work left could trace
+// the agent before the agent's preload made it not dumpable. These two need no such namespace:
+// each is Legion's own agent-secrets binary, at the path the daemon names (--agent-secrets-bin, the
+// image's), started with the shim's own environment, which the launcher built, so no role steers
+// what they run.
 func (s *shim) identity() (*shimwire.AgentSecretsHello, error) {
 	a := s.cfg.AgentSecrets
 	if a == nil {
@@ -195,7 +204,8 @@ func writeEnrollment(dir, id string) error {
 // enrollment was made for; a terminal broker refusal exits 76 and stops the renewer. The shim and
 // agent-secrets ship in one worker image, so the renewer always knows the flag. It reads
 // AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR from the shim's own environment, where the runtime
-// set them. One renewer per shim: a second enrollment frame starts no second one.
+// set them. One renewer per shim: a second enrollment frame starts no second one. It runs in the
+// shim's own user namespace, beside the agent, for the reason identity's keygen does.
 func (s *shim) startRenewer(enrollmentID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

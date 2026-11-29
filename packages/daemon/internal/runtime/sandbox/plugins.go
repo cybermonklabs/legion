@@ -241,35 +241,6 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 	)
 }
 
-// setupBlock runs the deployment's setup command (runtime.kubernetes.setup), whose words are the
-// wrapper's positional parameters after their count: $1 is the count n, the n words after it the
-// command, and the rest the agent's argv. It shifts the count away, runs the first n words in a
-// subshell that keeps only them as its "$@" and execs them, with stdin from /dev/null, so the
-// command never reads the RPC frames the shim writes to the agent, and stdout on stderr, so it
-// never writes into the frame stream the shim reads. A command that exits non-zero ends the
-// wrapper with its status before Oh My Pi starts, after a line naming the status; otherwise its n
-// words are shifted away and "$@" is the agent's argv alone. A count of 0 runs nothing.
-const setupBlock = `n=$1
-shift
-if [ "$n" -gt 0 ]; then
-  (
-    i=0
-    for word do
-      if [ "$i" -eq 0 ]; then set --; fi
-      [ "$i" -lt "$n" ] || break
-      set -- "$@" "$word"
-      i=$((i + 1))
-    done
-    exec "$@"
-  ) </dev/null 1>&2 || {
-    status=$?
-    echo "legion setup: runtime.kubernetes.setup exited $status; not starting Oh My Pi" >&2
-    exit "$status"
-  }
-  shift "$n"
-fi
-`
-
 // claudeCodeRoot is where a Claude role's installed Claude Code generations live, beside its
 // plugin generations (pluginsRoot) under its own state home: <role state home>/legion-claude-code,
 // on the issue's volume, writable by the pod's uid and no other role's.
@@ -376,6 +347,15 @@ if (got.split(/\s+/)[0] !== want) {
 // A Claude launch never also installs the plugin pair (specs.stalePluginInstall installs none for
 // the claude backend), so its script spends at most one wait of the deadline, not installBlock's
 // two. Every path is shell-quoted into the script (shellprefix.Literal).
+//
+// In a microVM pod it runs in the user namespace nested under the shim's, with the rest of the
+// wrapper's work before the exec (shimwire.StartScript), and not in the shim's own, because a role
+// can steer what it runs. It runs the installed Claude Code (`--version`) with the role's
+// CLAUDE_CONFIG_DIR in its environment, a directory that the role's Claude Code writes and that
+// outlives the generation on the issue's volume, and npm reads a cache that the pod's Claude roles
+// write. A process left from that work would live beside the agent to the end of the generation, so
+// it gets the setup command's guard. The nesting costs the install nothing: it needs no
+// capability, and it writes its files as the same uid.
 func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 	root, genDir := claudeCodeRoot(stateHome), claudeCodeGenDir(stateHome, generation)
 	pin, lock := claudeCodePin+"/package.json", claudeCodePin+"/package-lock.json"
@@ -402,15 +382,19 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 	)
 }
 
-// startScript is the start wrapper an agent argv runs in before the harness starts when the launch
-// installs a stale-plugin relaunch's pair (plugins set), runs Claude Code (claudeDir set), the
-// deployment names a setup command, or any of them: for a Claude launch the one `mkdir -p` of the
-// Claude Code configuration directory and then the install of Claude Code itself
-// (claudeCodeBlock), then the plugin install (installBlock) when plugins is set, then the setup
-// command (setupBlock), then `exec "$@"` into the agent's real command, only once everything
-// before it has succeeded, so the shim's child is the harness itself from then on. lockWait is
-// the installs' flock bound in seconds (installLockWait), which only a Claude launch's block and
-// an installing launch's render.
+// startScript is the start wrapper (shimwire.StartScript) an agent argv runs in before the harness
+// starts when the launch installs a stale-plugin relaunch's pair (plugins set), runs Claude Code
+// (claudeDir set), the deployment names a setup command, or any of them: for a Claude launch the
+// one `mkdir -p` of the Claude Code configuration directory and then the install of Claude Code
+// itself (claudeCodeBlock), then the plugin install (installBlock) when plugins is set, then the
+// setup command, then `exec "$@"` into the agent's real command, only once everything before it
+// has succeeded, so the shim's child is the harness itself from then on. lockWait is the installs'
+// flock bound in seconds (installLockWait), which only a Claude launch's block and an installing
+// launch's render. nested is a start into a pod that runs in a microVM (launch.nestsStart): all of
+// that work before the exec then runs in a user namespace nested under the shim's, so no process
+// it leaves can trace or read the agent, which a microVM guest's missing Yama would otherwise let
+// it do (shimwire.StartScript says how). A gVisor pod's start runs the work in the shim's own
+// namespace, where Yama refuses such a process.
 //
 // claudeDir is the launch's CLAUDE_CONFIG_DIR (claudeConfigDir), "" for an Oh My Pi launch, which
 // therefore never renders claudeCodeBlock. It is made here and nowhere else: it is on the issue's
@@ -418,30 +402,31 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 // to make, and Claude Code is told it as a variable rather than asked to create it. The path is
 // shell-quoted into the script (shellprefix.Literal), as the install blocks' paths are, so it
 // travels as literal text.
-func startScript(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, lockWait int) string {
-	script := "set -eu\n"
+func startScript(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, lockWait int, nested bool) string {
+	first := ""
 	if claudeDir != "" {
-		script += "mkdir -p -- " + shellprefix.Literal(claudeDir) + "\n"
-		script += claudeCodeBlock(stateHome, generation, lockWait)
+		first += "mkdir -p -- " + shellprefix.Literal(claudeDir) + "\n"
+		first += claudeCodeBlock(stateHome, generation, lockWait)
 	}
 	if plugins != nil {
-		script += installBlock(stateHome, generation, plugins, lockWait)
+		first += installBlock(stateHome, generation, plugins, lockWait)
 	}
-	return script + setupBlock + "exec \"$@\"\n"
+	return shimwire.StartScript(first, nested)
 }
 
 // startArgv wraps agent in the start wrapper (startScript) when plugins, claudeDir or setup is
 // set: `/bin/sh -c '<script>' legion-start <len(setup)> <setup…> <agent…>`. The setup command and
 // the agent argv ride as positional parameters after $0 (startName), never quoted into the script
-// itself, so none of either is reparsed by the shell. With none of the three — every tmux launch,
-// and every Kubernetes launch of an Oh My Pi role whose deployment names no setup command and
-// which is not installing a stale-plugin relaunch's pair into a kept pod (relaunch.go) — agent is
-// returned unchanged. lockWait is the installs' flock bound in seconds (installLockWait), which
-// only a Claude launch and an installing launch render.
-func startArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int) []string {
+// itself, so none of either is reparsed by the shell, nested or not. With none of the three — every
+// tmux launch, and every Kubernetes launch of an Oh My Pi role whose deployment names no setup
+// command and which is not installing a stale-plugin relaunch's pair into a kept pod (relaunch.go)
+// — agent is returned unchanged, and nothing runs before the agent's exec to nest. lockWait is the
+// installs' flock bound in seconds (installLockWait), which only a Claude launch and an installing
+// launch render, and nested is startScript's.
+func startArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int, nested bool) []string {
 	if plugins == nil && claudeDir == "" && len(setup) == 0 {
 		return agent
 	}
-	argv := []string{"/bin/sh", "-c", startScript(stateHome, generation, plugins, claudeDir, lockWait), startName, strconv.Itoa(len(setup))}
+	argv := []string{"/bin/sh", "-c", startScript(stateHome, generation, plugins, claudeDir, lockWait, nested), startName, strconv.Itoa(len(setup))}
 	return append(append(argv, setup...), agent...)
 }

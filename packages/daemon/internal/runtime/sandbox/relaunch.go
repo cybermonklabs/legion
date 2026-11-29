@@ -699,7 +699,7 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	kind, _, _ := heldSessionStore(spec)
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	return keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role), overlays: overlays, variantFiles: variantFiles, store: kind,
-		checker: checker, recorded: recorded}, true
+		checker: checker, recorded: recorded, microVM: s.Spec.PodTemplate.Metadata.Labels[labelSandbox] == string(SandboxMicroVM)}, true
 }
 
 // dispatchCredential settles, under dispatch_token_broker, the Dispatch credential l's generation

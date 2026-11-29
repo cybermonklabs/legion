@@ -45,7 +45,7 @@
 # compiler and headers Go's cgo and race detector need (cgo stays off by default), gopls,
 # typescript-language-server with TypeScript's tsc and tsserver, pyright with its pyright-langserver,
 # and trixie's python3 with PyYAML (python3-yaml), curl, wget, jq, openssh-client (ssh-keygen),
-# util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
+# util-linux (flock, unshare), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
 # netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
 # the PostgreSQL 18 server with pgvector and /usr/local/bin/legion-testpg, the pod's own test
 # database on a pod-lifetime emptyDir (the runtime-base stage says why);
@@ -921,12 +921,15 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # (a dev server an agent runs), which under gVisor `kubectl port-forward` cannot reach. python3 or
 # bash's /dev/tcp over the same exec works too; a listener on 0.0.0.0 is also reachable on the pod IP
 # inside the cluster, unless the deployment's NetworkPolicy denies that ingress.
-# util-linux (flock): the install Legion renders for an installing launch serialises on the issue's
-# shared bun install cache with /usr/bin/flock (installBlock,
+# util-linux (flock, unshare): the install Legion renders for an installing launch serialises on the
+# issue's shared bun install cache with /usr/bin/flock (installBlock,
 # packages/daemon/internal/runtime/sandbox/plugins.go), so a pod whose image lacks it
-# fails every installing launch. The entry buys nothing today — Debian's priority:required set
-# already brings util-linux into the base — and buys a build failure instead of a fleet-wide launch
-# failure the day a base drops it. Do not delete it as redundant.
+# fails every installing launch. A microVM pod's start wrapper runs its installs and the
+# deployment's setup command under /usr/bin/unshare, in a user namespace nested under the shim's
+# (StartScript, packages/daemon/internal/shimwire/startwrapper.go), so a microVM pod whose image
+# lacks it fails every start that has such work. The entry buys nothing today — Debian's
+# priority:required set already brings util-linux into the base — and buys a build failure instead
+# of a fleet-wide launch failure the day a base drops it. Do not delete it as redundant.
 # The WebKit list, the four gstreamer1.0- packages and every lib package on the line but libc6-dev:
 # the 56 packages Playwright's own `install-deps` names for WebKit on Debian 13 (its `debian13-x64`
 # table in playwright-core/lib/coreBundle.js, at the Playwright version packages/dispatch locks,
@@ -1528,7 +1531,9 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # that line alone. ssh-keygen takes no --version (its -V is the certificate-validity option), so it
 # generates a throwaway ed25519 key in the scratch directory, which -l fingerprints and the step
 # removes. flock answers --version; it is on this line because an installing launch's rendered
-# install serialises on the issue's shared bun install cache with it.
+# install serialises on the issue's shared bun install cache with it. unshare answers --version,
+# and its --help must name --map-current-user, the option a microVM pod's start wrapper passes it
+# (trixie's util-linux, 2.41, has it): the build cannot make a user namespace to try it for real.
 # psql, redis-cli and sqlite3 answer --version, psql's being the Debian Perl wrapper, which resolves
 # because perl-base is in the image; nc takes no --version, its -h printing usage and exiting 0, and
 # it is checked under `nc`, the name the alternatives system installs, never nc.openbsd; and dig -v
@@ -1587,7 +1592,7 @@ RUN set -eu; \
     socat -V > "$scratch/socat-V"; sed -n '/^socat version/p' "$scratch/socat-V"; \
     tmux -V; busybox --help > "$scratch/busybox-help"; sed -n 1p "$scratch/busybox-help"; \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
-    flock --version; \
+    flock --version; unshare --version; unshare --help | grep -q -e --map-current-user; \
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
@@ -1738,7 +1743,9 @@ ARG GH_STACK_TOOL
 # packages/daemon/internal/runtime/sandbox/plugins.go — while the apt line, the toolchain check
 # above and the toolchain capability row all ask only that `flock` be on PATH, so a base that kept
 # flock and moved it would pass every one of those and fail every such launch. The declaration and
-# the use have to agree on the path, and this is where they are held to it. npm is pinned at
+# the use have to agree on the path, and this is where they are held to it. unshare is pinned at
+# /usr/bin/unshare for the same reason: a microVM pod's start wrapper calls it by that path
+# (StartScript, packages/daemon/internal/shimwire/startwrapper.go). npm is pinned at
 # /usr/local/bin/npm for the same reason: claudeCodeBlock calls it by that path, while the
 # toolchain check asks only that `npm` be on PATH.
 # nc is pinned for the neighbouring reason: it is the one name here the alternatives system
@@ -1849,6 +1856,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
+    unshare="$(command -v unshare)"; echo "unshare: $unshare"; test "$unshare" = /usr/bin/unshare; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
     legion="$(command -v legion)"; echo "legion: $legion"; test "$legion" = /opt/legion/bin/legion; \
     probe="$(mktemp -d)"; git init -q "$probe"; \

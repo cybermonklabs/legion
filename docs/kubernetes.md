@@ -755,6 +755,8 @@ Trixie's commands are these:
 
 - `flock --version`
 
+- `unshare --version`, with `unshare --help` naming `--map-current-user`, the option a microVM pod's start wrapper passes it
+
 - `psql --version`
 
 - `redis-cli --version`
@@ -813,6 +815,7 @@ docker run --rm --entrypoint sh ghcr.io/cybermonklabs/legion-worker@sha256:… -
   python3 -c "import yaml" &&
   jq --version &&
   flock --version &&
+  unshare --version &&
   psql --version &&
   redis-cli --version &&
   sqlite3 --version &&
@@ -1566,6 +1569,15 @@ At each connection from Oh My Pi the check reads the owners of `/proc/<pid>/stat
 The kernel gives the per-process files of a process that is not dumpable to root and leaves its `/proc/<pid>` directory to the process's owner (`task_dump_owner`, Linux's `fs/proc/base.c`), and the check reads both at every connection because an `exec` would make Oh My Pi dumpable again under the same pid and start time.
 Its refusal is the `<reason>` of the proxy's line, and it names both paths and both owners:
 `the agent of generation <n>, pid <pid>, is still dumpable: /proc/<pid>/status is owned by uid <uid> and /proc/<pid> by uid <uid>, where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent and use its connection to the session database`.
+
+Not being dumpable refuses only access that starts after the `prctl`: a tracer attached before it stays attached across `execve`, and a `/proc/<pid>/mem` descriptor opened before it stays open.
+Before Oh My Pi's `exec` the shim's child is the start wrapper, which first runs a stale-plugin relaunch's install and the deployment's `setup` command, where the launch has either ([Configuration](#configuration)).
+A process that work leaves running lives to the end of the generation, and a role can change what a later generation's `setup` runs.
+So in a microVM pod the wrapper runs that work in a user namespace nested under the shim's, with the current user mapped (`/usr/bin/unshare --user --map-current-user`; `StartScript`, `internal/shimwire/startwrapper.go`), and execs Oh My Pi in the shim's own namespace.
+A process of the nested namespace holds no `CAP_SYS_PTRACE` in Oh My Pi's, so the kernel refuses it every ptrace access to the wrapper and to Oh My Pi, before the `exec` and after it, whatever Oh My Pi's dumpable state (`cap_ptrace_access_check` in Linux's `security/commoncap.c`).
+The nested work runs with stdin from `/dev/null` and its stdout on stderr, so no process it leaves holds the shim's frames to Oh My Pi or the frame stream the shim reads.
+The daemon reads the sandbox from the pod the role starts in: a pod a launch keeps is read as it was built, by its stored template's `legion.dev/sandbox` label, so a microVM pod kept after its issue moved to gVisor still nests the work (`launch.nestsStart`, `internal/runtime/sandbox/manifest.go`).
+A gVisor pod's wrapper runs the work in the shim's own namespace, since Yama refuses such a process, which is no ancestor of Oh My Pi.
 
 Two of Oh My Pi's spawns pass the child no environment of their own (`exec/exec.ts` and its language server client's fallback, in the pinned build), and Bun hands such a child the environment Oh My Pi started with, which still names the option and the variable.
 A Bun child started so runs the module too: its parent is Oh My Pi and not the shim, so it stays dumpable, and it only removes the option and the variable from its own environment.
@@ -5126,6 +5138,7 @@ Under Kubernetes that relaunch keeps an issue pod
 the role's shim runs the start wrapper, `/bin/sh -c '<start script>' legion-start <n> <setup command…> <omp argv…>` (`startArgv`, `internal/runtime/sandbox/plugins.go`;
 `<n>` is the setup command's word count, 0 with none), whose install step runs `bun add --backend=copyfile --exact @sjawhar/pi-legion@<version> @sjawhar/pi-envoy@<version>` (a tarball path or URL source is handed to `bun add` as written;
 `--backend=copyfile` because the issue's bun install cache and the generation directory now share the issue's volume, where bun would otherwise hardlink the installed files out of that cache and an in-place edit of either would corrupt the other for the life of the volume) into a fresh generation directory, `$XDG_STATE_HOME/legion-plugins/g<generation>/` (`/legion/scratch/state/<role>/legion-plugins/g<N>/`), checks with a `node -e` snippet that the installed `pi-legion`'s packed manifest declares the daemon's own contract (exiting 1 before `exec`, printing `legion plugins: @sjawhar/pi-legion@<v> declares daemon API contract <got>; this daemon requires <want>` when it does not), and then `exec "$@"`s into Oh My Pi, which starts with `--extension <gen dir>/node_modules/@sjawhar/pi-envoy --extension <gen dir>/node_modules/@sjawhar/pi-legion` in place of `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`.
+In a microVM pod the install and the setup command run in a user namespace nested under the shim's, and the wrapper execs Oh My Pi in the shim's own ("Who may use the socket under `writer_audience`" in [What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod) says why).
 A pod the same relaunch replaces
 — a suspended Sandbox, a lost launcher binding, a failed init container, a moved address, a pod no round covers running as another ServiceAccount, a controller pod built on another image
 — installs nothing: it comes up on the configured image, whose copies the boot gate already holds to the daemon's contract.
@@ -5635,6 +5648,7 @@ It is one command for every role; a shell command is `[/bin/sh, -c, '<command>']
 It runs as the role's user (uid 1000), in the container's working directory (the issue's workspace, or the controller's `/legion`), with the environment Oh My Pi gets:
 the role's gh files and the git credential entries ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), so a `git clone` of a repository the role's App is installed on is answered with the role's own token when the pod's gh holds a directory for the repository's owner, which in an issue pod is an owner both role Apps are installed on.
 It runs after the install a stale-plugin relaunch makes ([Contract discipline](#contract-discipline)), with stdin from `/dev/null` and its stdout on stderr, so neither touches the RPC stream the shim and Oh My Pi share.
+In a microVM pod it runs, with the installs before it, in a user namespace nested under the shim's, still as uid 1000 and over the same files, so no process it leaves can trace Oh My Pi or open the files under `/proc/<pid>` of Oh My Pi that need ptrace access, such as `environ`, `fd` and `mem` ("Who may use the socket under `writer_audience`" in [What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod)).
 Its output is in the `roles` container's log on lines prefixed `<role>: ` (`kubectl logs <pod> -c roles | grep '^<role>: '`), and in the controller's pod in the `controller` container's log.
 Oh My Pi starts only once it exits 0.
 A non-zero exit ends the start with `legion setup: runtime.kubernetes.setup exited <status>; not starting Oh My Pi` on stderr and the command's own exit status, which the launcher reports as the generation's exit:
@@ -7185,7 +7199,8 @@ The launcher holds role-init's user namespace from its start, and at the end of 
 What keeps a microVM role from another role's processes, and from the launcher's, is its user namespace: Linux opens a process's `/proc/<pid>/root`, `cwd`, `fd`, `environ` and `mem`, and lets a process attach to it with `ptrace`, only from inside its user namespace or with `CAP_SYS_PTRACE` there (`cap_ptrace_access_check` in Linux's `security/commoncap.c`), and the launcher, which owns every role's namespaces, still reads them all.
 What it does not keep is the cost of a role with no PID namespace of its own: every role and the launcher run as one uid outside their namespaces, so a role can signal every process of the pod, its `pkill`, `killall` or `kill -9 -1` reaches every other role and the launcher, and a SIGTERM to the launcher stops the whole pod.
 A role there also reads the `cmdline`, `stat`, `status`, `mountinfo` and `mounts` of every other role's processes and of the launcher's, the last two with no ptrace check at all (`mounts_open_common` in Linux's `fs/proc_namespace.c`), so a credential a role puts on a command line is readable by every other role of the pod, and so is every other role's mount layout and the launcher's.
-The guest kernel has no Yama, so pi-legion's preload makes each role's Oh My Pi not dumpable before Oh My Pi's own code runs, which refuses the role's other processes ptrace access to it, and the session database's peer check under `writer_audience` admits Oh My Pi's connection only while it is not dumpable, in Yama's place (`requireNotDumpable`, "Who may use the socket under `writer_audience`", above).
+The guest kernel has no Yama, so pi-legion's preload makes each role's Oh My Pi not dumpable before Oh My Pi's own code runs, which refuses the role's other processes ptrace access to it, and the session database's peer check under `writer_audience` admits Oh My Pi's connection only while it is not dumpable (`requireNotDumpable`).
+Not being dumpable refuses no access taken before it, so the start wrapper runs its installs and the setup command, the processes that start before Oh My Pi's `exec`, in a user namespace nested under the shim's, and the two together take Yama's place ("Who may use the socket under `writer_audience`", above).
 The shim runs in role-init's own process group, so every orphan the role leaves in the shim's group (a `cmd &` whose shell exits) is reaped by role-init inside that group (`runRoleShim`, `roleinit_linux.go`).
 With the shim in a group of its own, the cluster's gVisor ended roles: it keeps, per process group, a count of the members whose parent is in another group of the session, takes one from it when such a member is reaped, and adds none when a member is reparented (`ancestors` in gVisor's `pkg/sentry/kernel/sessions.go`, and `task_exit.go` beside it).
 Each orphan role-init reaped from outside the shim's group lowered that count, until the group read as orphaned while the shim still ran, and a stopped member then brought SIGHUP and SIGCONT to the whole group, the shim and Oh My Pi among them.

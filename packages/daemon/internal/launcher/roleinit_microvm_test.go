@@ -307,10 +307,11 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 // is not there or not readable: a child of B's agent, in B's agent's own user namespace, opens B's
 // agent's root and environment; the stage, which owns B's namespaces, opens them too and seizes B's
 // agent and lets it go; and a child of the stage, in the stage's user namespace, opens the stage's
-// root and environment. Yama, where it is on (ptrace_scope 1 on the CI runner), refuses a
-// non-ancestor's memory and attach as well, so those rows prove the refusal and not which check
-// made it. Once the stage releases both agents, each role-init reports its own agent's exit 0:
-// whichever ends first signals no process of the other role's.
+// root and environment. The daemon-go-race job sets Yama's ptrace_scope to 0 on its runner, as a
+// microVM guest has no Yama, so there the user namespace alone refuses role A's agent. Where Yama is
+// on (ptrace_scope 1), it refuses a non-ancestor's memory and attach as well, and those rows prove
+// the refusal and not which check made it. Once the stage releases both agents, each role-init
+// reports its own agent's exit 0: whichever ends first signals no process of the other role's.
 func TestAMicroVMRoleCannotReachAnotherRolesOrTheLaunchersProcessesThroughProc(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)

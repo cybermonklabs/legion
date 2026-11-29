@@ -90,7 +90,10 @@ wait`,
       expect(kill.stderr.toString()).toBe("");
       expect(kill.exitCode).toBe(0);
       await untilGone(shim, "the stand-in shim role_kill_sh signals", waits.end());
-      expect({ roleInit: alive(roleInit), helper: alive(helper) }).toEqual({ roleInit: true, helper: true });
+      expect({ roleInit: alive(roleInit), helper: alive(helper) }).toEqual({
+        roleInit: true,
+        helper: true,
+      });
     } finally {
       // Only the processes this test started, by the pids it recorded.
       for (const pid of [helper, shim, roleInit, init.pid]) {
