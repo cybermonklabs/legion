@@ -838,8 +838,6 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 			return true
 		}
 		if withdrawn {
-			// A late send's withdrawal landed after the route recorded the forward: the forward
-			// below meets it as a duplicate and goes on past it.
 			return false
 		}
 		// Recorded under this request too, as a forward the stream confirmed is (confirm), so
@@ -937,8 +935,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// inProcess is the error of the send's last forward when that forward ended while an earlier
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
-	// past is what this send forwards once it has met a withdrawn frame (pastWithdrawn): that
-	// frame, to every holder, in place of forwarded.
 	var past pastWithdrawn
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
@@ -1061,10 +1057,6 @@ type pastWithdrawn struct {
 	met    bool
 }
 
-// forward is the envelope and the Nats-Msg-Id of an attempt to holder, whose agent subject is
-// subject: the send's own forwarded under the role forward's id (bus.ForwardMsgID) until the send
-// met a withdrawn frame; then that frame, under the id past it on the holder it was withdrawn on,
-// and under the role forward's id on any other.
 func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
 	switch {
 	case !p.met:
@@ -1098,8 +1090,6 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	return held, withdrawn, false
 }
 
-// withdrawnFrameMark separates, in the Nats-Msg-Id of a forward past a withdrawn frame
-// (withdrawnForwardMsgID), the id that frame was stored under from its stream sequence.
 const withdrawnFrameMark = ":past-withdrawn:"
 
 // withdrawnForwardMsgID is the Nats-Msg-Id of a forward past the frame the stream holds at seq

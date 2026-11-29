@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1078,13 +1079,22 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 		return false, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
 	}
 	frame, err := readRoleFrame(stored.Data)
-	return err != nil || isWithdrawnFrame(frame.envelope(), stored.MsgID, role), nil
+	if err != nil {
+		return true, nil
+	}
+	var rawKey []byte
+	_ = eachTopLevelField(frame.data, func(key, value []byte) {
+		if keyNames(key, "dedupe_key") {
+			rawKey = value
+		}
+	})
+	var dedupeKey string
+	if len(rawKey) == 0 || rawKey[0] != '"' || json.Unmarshal(rawKey, &dedupeKey) != nil {
+		return false, nil
+	}
+	return isWithdrawnFrame(contracts.Envelope{DedupeKey: dedupeKey}, stored.MsgID, role), nil
 }
 
-// lateFrameAge is how long after the resolution that chose its holder the stream's store of a
-// publish-route forward makes it late: roles.ForwardFenceAge and the route's own budget
-// (sendRequestBudget), the bound answeredLateForward judges a forward by
-// (roles.ForwardStoredTooLate).
 const lateFrameAge = roles.ForwardFenceAge + sendRequestBudget
 
 // streamClockAllowance is how far apart the stream's clock and a listener's may be: one minute,
@@ -1121,9 +1131,6 @@ func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFa
 	return frame, hooks.frameStoredAt(subject, seq, storedAt), nil
 }
 
-// frameRole is the role of frame, a role forward the stream holds on a holder's agent subject: the
-// role its topic names (roleOfLaneTopic), by which the session relay and a takeover pass copy it,
-// and fallback, the role of the send that met it, where its topic names none.
 func frameRole(frame contracts.Envelope, fallback string) string {
 	if role, ok := roleOfLaneTopic(frame.Topic); ok {
 		return role

@@ -216,8 +216,6 @@ func storedCopy(ctx context.Context, reader storedReader, subject string, item c
 	return held, err
 }
 
-// storedCopyAt is storedCopy with the time the stream stored the copy (bus.StoredMessage.Time),
-// which a role forward's duplicate judges the frame it names by (readStoredFrame).
 func storedCopyAt(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
 	if seq == 0 {
 		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, subject)

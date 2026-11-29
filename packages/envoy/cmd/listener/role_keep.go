@@ -2008,8 +2008,6 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 	}, key
 }
 
-// deadLetterNewKey is the sentence of a dead letter that tells the sender how to send the dropped
-// message again (keptRoleDeadLetter).
 const deadLetterNewKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
 	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 
