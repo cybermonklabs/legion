@@ -229,8 +229,7 @@ func identityRefusal(err error, reason string) error {
 // no takeover copies them for the role's next holder. The 503 carries
 // listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and that
 // it may make the call again after the Retry-After, within the window it gives the call
-// (internal/dispatch/envoy, Client.do). Every other outcome is the 401 every other refused
-// credential gets here.
+// (internal/dispatch/envoy, Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")

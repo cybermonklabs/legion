@@ -94,7 +94,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				t.Fatalf("the send while the key set cannot be read = %+v, %v; want unavailable, to be retried", result, err)
 			}
 			if len(statuses) < 2 || slices.ContainsFunc(statuses, func(status int) bool { return status != http.StatusServiceUnavailable }) {
-				t.Fatalf("the listener answered the sends %v; want each a 503, the client trying again after each Retry-After, and none on the shared token", statuses)
+				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", statuses)
 			}
 			for _, s := range []*rigSession{a, b} {
 				if frames := received(s, 3*time.Second, text)[text]; len(frames) != 0 {

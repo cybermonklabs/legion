@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// uncheckedIdentityAnswer is the body of the 503 the listener gives an identity token it could not
-// check (cmd/listener's refuseIdentityToken).
+// uncheckedIdentityAnswer is the JSON the listener answers with a 503 to an identity token it could
+// not check (cmd/listener's refuseIdentityToken).
 const uncheckedIdentityAnswer = `{"code":"identity_unchecked","error":"this identity token could not be checked; try again in a minute"}`
 
 // uncheckedListener is a listener stand-in that answers the first unchecked sends 503 with
@@ -117,7 +117,7 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 			t.Fatalf("a send the listener never checked = %v after %d tries, want ErrUnavailable and ErrUnreachable", err, len(presented))
 		}
 		if len(presented) < 2 || took >= window {
-			t.Fatalf("the listener was tried %d times in %s, want at least twice, each a Retry-After apart, inside the window of %s", len(presented), took, window)
+			t.Fatalf("the listener was tried %d times in %s, want at least twice inside the window of %s", len(presented), took, window)
 		}
 		onTheIdentity(t, presented)
 	})
