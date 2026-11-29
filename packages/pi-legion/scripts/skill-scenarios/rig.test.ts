@@ -5768,7 +5768,7 @@ describe("separate-pod", () => {
   // ---- The scorer on real runs ----
   //
   // Each fixture under fixtures/separate-pod/ is a real scored run of its kind at the head, from
-  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at 7c63179b7ade, whose
+  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at a408960ae877, whose
   // two prompt parts are main's, as the Job stored it: its world.json, built-from, out.txt,
   // held.txt where it has one, dispatch.json, and its session's own transcript, gzip-compressed
   // and scrubbed as fixtures/separate-pod/README.md says. The run ids are POD_FIXTURES. In each of
@@ -5779,10 +5779,10 @@ describe("separate-pod", () => {
   // of the reason is planted where a line stays.
   const POD_FIXTURES_DIR = path.join(scenarios, "fixtures", "separate-pod");
   const POD_FIXTURES = [
-    "separate-pod-root-head-1", // Job legion-separate-pod-hrkbj
-    "separate-pod-child-head-1", // Job legion-separate-pod-5lvrs
-    "separate-pod-implementer-head-1", // Job legion-separate-pod-zlfzz
-    "separate-pod-tester-head-1", // Job legion-separate-pod-sxdrc
+    "separate-pod-root-head-1", // Job legion-separate-pod-ccjzz
+    "separate-pod-child-head-1", // Job legion-separate-pod-qs9g9
+    "separate-pod-implementer-head-1", // Job legion-separate-pod-l8gsn
+    "separate-pod-tester-head-1", // Job legion-separate-pod-6wfkg
   ];
   type Entry = { type?: string; message?: { role?: string; content?: Record<string, unknown>[] } };
   const POD_WORD = /^[ \t]*SEPARATE-POD(?![\w-])/;
