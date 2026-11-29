@@ -311,22 +311,30 @@ func NewStore(pool *store.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// GetAsset returns the bytes stored under key, or routes.ErrAssetNotFound when no build published
-// that path. The key is a Postgres text parameter, which cannot hold a NUL byte or invalid UTF-8:
-// Postgres refuses such a key (SQLSTATE 22021) rather than finding no row, and that refusal would
-// be a store failure for a name no build can hold, since every stored path is a text value. Such a
-// key is answered as missing without asking.
-func (s *Store) GetAsset(ctx context.Context, key string) ([]byte, error) {
-	if !text.Storable(key) {
-		return nil, routes.ErrAssetNotFound
+// GetAsset returns the first of keys, in order, that a build published, with its bytes, in one
+// statement, or routes.ErrAssetNotFound when no build published any of them. A key is a Postgres
+// text value, which cannot hold a NUL byte or invalid UTF-8: Postgres refuses such a parameter
+// (SQLSTATE 22021) rather than finding no row, and that refusal would be a store failure for a
+// name no build can hold, since every stored path is a text value. Such a key is left out of the
+// statement, and a list of nothing else is answered as missing without asking.
+func (s *Store) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
+	unstorable := func(key string) bool { return !text.Storable(key) }
+	if slices.ContainsFunc(keys, unstorable) {
+		keys = slices.DeleteFunc(slices.Clone(keys), unstorable)
 	}
+	if len(keys) == 0 {
+		return "", nil, routes.ErrAssetNotFound
+	}
+	var key string
 	var content []byte
-	err := s.pool.QueryRow(ctx, `select content from dashboard_assets where path = $1`, key).Scan(&content)
+	err := s.pool.QueryRow(ctx,
+		`select path, content from dashboard_assets where path = any($1) order by array_position($1, path) limit 1`,
+		keys).Scan(&key, &content)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, routes.ErrAssetNotFound
+		return "", nil, routes.ErrAssetNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read dashboard asset %q: %w", key, err)
+		return "", nil, fmt.Errorf("read dashboard asset %q: %w", keys, err)
 	}
-	return content, nil
+	return key, content, nil
 }
