@@ -213,7 +213,7 @@ func TestARepositoryAddedMidRunIsHeardWithNoConsumerCall(t *testing.T) {
 	if got := writeCount(t, rig.pool); got != 0 {
 		t.Fatalf("%d facts applied for a repository the daemon does not hear yet, want none", got)
 	}
-	if err := consumers.SetRepositories(ctx, append(slices.Clone(capturedRepositories), ghrepo.MustParse("acme/added"))); err != nil {
+	if err := consumers.SetRepositories(append(slices.Clone(capturedRepositories), ghrepo.MustParse("acme/added"))); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	subject, data = pullRequestOpenedOn(t, "acme/added", 6)

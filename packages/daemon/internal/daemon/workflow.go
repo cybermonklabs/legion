@@ -113,7 +113,7 @@ type workflowRuntime struct {
 	consumers    *intake.Consumers
 	// setRepositories replaces the GitHub decoder's in-memory repository set in tests that
 	// open no consumers. The daemon leaves it nil and uses w.consumers.SetRepositories.
-	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
+	setRepositories func(repositories []ghrepo.Repository) error
 	outbox          *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows

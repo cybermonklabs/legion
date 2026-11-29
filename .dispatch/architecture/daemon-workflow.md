@@ -33,7 +33,7 @@ The probe has the same filter, starts at the last matching message and has no de
 The stream leader answers the create with the probe's position and pending count.
 The daemon reads the last sequence from that answer, without calling the stream API.
 After listing Dispatch issues, the reconcile uses the largest of the four Dispatch filters' last stored sequences as its target.
-An unconfirmed probe of an open consumer prevents choosing a target.
+An unconfirmed probe prevents choosing a target, whether its consumer is open or not.
 The boot retries the reconcile in that case.
 
 For an open consumer, the daemon reads its pending counts and acknowledgement floor (`CONSUMER.INFO`).
@@ -42,8 +42,9 @@ If the probe is unconfirmed, the reconcile counts the consumer as busy.
 The hold poller instead uses the pending counts and logs a warning.
 For a private consumer that is not open, a probe that finds a message counts it as busy at floor zero.
 A confirmed empty filter is idle.
-If that probe cannot confirm a result, the daemon logs a warning and leaves the unopened consumer out of the reading.
-The hold ends when all the counted Dispatch consumers are idle or the lowest busy acknowledgement floor reaches the target.
+If that probe cannot confirm a result either, the daemon counts the consumer as busy at floor zero and logs a warning.
+So the hold waits until the consumer opens or its probe confirms.
+The hold ends when all the Dispatch consumers are idle or the lowest busy acknowledgement floor reaches the target.
 The daemon uses the notification retention limit compiled into Envoy's stream configuration, rather than reading stream info.
 
 Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) wherever they compare a repository's name, so a transfer that renames a repository leaves the trees already recorded under the old name running:

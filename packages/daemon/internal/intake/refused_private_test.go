@@ -37,9 +37,9 @@ const (
 	// refusedNotOpened is the line openPrivate logs for each create of a private consumer that did
 	// not go through.
 	refusedNotOpened = "intake: a private consumer was not opened"
-	// refusedLeftOut is the words of the line a reading logs for a Dispatch consumer that is not
-	// open and whose probe is unconfirmed, which it leaves out.
-	refusedLeftOut = "is left out of the reading"
+	// refusedHoldWaits is the words of the line a position reading logs for a Dispatch consumer
+	// that is not open and whose probe is unconfirmed, which it reads as not idle at ack floor 0.
+	refusedHoldWaits = "an admission hold waits for the consumer to open or its probe to confirm"
 )
 
 // refusedPublicIssue and refusedPrivateIssue are the subjects of CAPTURE-3's issue.updated in the
@@ -134,11 +134,8 @@ func (r *refusedRig) applied(t *testing.T, id string) bool {
 	return slices.Contains(intake.GrantAppliedEvents(t, r.pool), id)
 }
 
-// reconcile reads the target and a reconcile's position, as the boot's reconcile reads them after
-// its listing, with no error, and runs admission's reconcile over a listing of CAPTURE-9, which the
-// daemon records nothing of, so the root is held behind its log until the position reaches the
-// target. It answers the target.
-func (r *refusedRig) reconcile(t *testing.T, consumers *intake.Consumers) int64 {
+// target reads DispatchTarget, as the boot's reconcile reads it after its listing, with no error.
+func (r *refusedRig) target(t *testing.T, consumers *intake.Consumers) int64 {
 	t.Helper()
 	read, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))
 	defer cancel()
@@ -146,6 +143,16 @@ func (r *refusedRig) reconcile(t *testing.T, consumers *intake.Consumers) int64 
 	if err != nil {
 		t.Fatalf("DispatchTarget: %v\n%s", err, r.logs)
 	}
+	return target
+}
+
+// reconcile reads a reconcile's position, as the boot's reconcile reads it after its target, with
+// no error, and runs admission's reconcile at target over a listing of CAPTURE-9, which the daemon
+// records nothing of, so the root is held behind its log until the position reaches the target.
+func (r *refusedRig) reconcile(t *testing.T, consumers *intake.Consumers, target int64) {
+	t.Helper()
+	read, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))
+	defer cancel()
 	position, err := consumers.ReconcilePosition(read)
 	if err != nil {
 		t.Fatalf("ReconcilePosition: %v\n%s", err, r.logs)
@@ -165,7 +172,6 @@ func (r *refusedRig) reconcile(t *testing.T, consumers *intake.Consumers) int64 
 	if !r.admission.Held() || r.admission.Target() != target {
 		t.Fatalf("after the reconcile at target %d over the position %+v, held = %v at target %d; want the root held at the target", target, position, r.admission.Held(), r.admission.Target())
 	}
-	return target
 }
 
 // release reads the poller's position (DispatchPosition) with no error and applies it through
@@ -214,130 +220,171 @@ func privateConsumer(name string) bool {
 	return strings.HasPrefix(name, "legion-go-"+refusedProject+"-private-")
 }
 
-// A private consumer's create that the grant refuses neither fails OpenConsumers nor stops the
-// boot's readings or an admission hold, and is tried again; with PrivateRetry 100 ms:
-//
-//   - The grant refuses the private creates and their probes (a static user of the hub holding the
-//     held grant without them): OpenConsumers waits for the concurrent first tries, and Run
-//     tries each again, each refusal logged with its consumer and project at
-//     least twice. DispatchTarget, ReconcilePosition and DispatchPosition answer with no error and
-//     leave the private Dispatch consumers out, saying so. A root held behind its log (admit's
-//     reconcile over them) is released once the public Dispatch consumers are caught up, the
-//     position applied through intake.ApplyFact; the daemon applies a public Dispatch event
-//     meanwhile; and Lag reads each private consumer as not open.
-//   - The grant refuses the private creates but not their probes, with a private Dispatch event
-//     of CAPTURE stored before the reading: the target counts it, the position is not idle at
-//     ack floor 0, and the root stays held while a public event is applied. Once the hub admits
-//     the private creates (a second static user holding the whole held grant, the daemon
-//     connected again), the private consumer opens, applies the event, and the hold is released.
-func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
-	t.Parallel()
+// privateRows is the private consumers of CAPTURE's table, and the private Dispatch ones among
+// them.
+func privateRows(t *testing.T) (privates, privateDispatch []natsgrant.DaemonConsumer) {
+	t.Helper()
 	rows, err := natsgrant.DaemonConsumers(refusedProject)
 	if err != nil {
 		t.Fatalf("DaemonConsumers: %v", err)
 	}
-	var privates, privateDispatch []string
 	for _, row := range rows {
 		if row.Private {
-			privates = append(privates, row.Name)
+			privates = append(privates, row)
 			if row.Dispatch {
-				privateDispatch = append(privateDispatch, row.Name)
+				privateDispatch = append(privateDispatch, row)
 			}
 		}
 	}
+	return privates, privateDispatch
+}
 
-	t.Run("the grant refuses the private creates and their probes", func(t *testing.T) {
-		t.Parallel()
-		rig := newRefusedRig(t, heldWithout(t, privateConsumer))
-		js := rig.connect(t, 0)
-		started := time.Now()
-		consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
-		bound := 2 * intake.PrivateCreateBound // One private try plus time for the public opens.
-		if took := time.Since(started); err != nil || took > bound {
-			t.Fatalf("OpenConsumers with every private create refused = %v after %s, want it open within %s\n%s", err, took, bound, rig.logs)
-		}
-		public := rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
-		if target := rig.reconcile(t, consumers); target != int64(public.Sequence) {
-			t.Fatalf("the target = %d, want the public Dispatch event's %d", target, public.Sequence)
-		}
-		for _, name := range privateDispatch {
-			if rig.lines("level=WARN", refusedLeftOut, "consumer="+name, "reading=target") == 0 || rig.lines("level=WARN", refusedLeftOut, "consumer="+name, "reading=position") == 0 {
-				t.Fatalf("no reading says it left %s out:\n%s", name, rig.logs)
-			}
-		}
+// A private consumer's create that the grant refuses neither fails OpenConsumers nor stops the
+// boot's readings or an admission hold, and is tried again. The grant refuses the private creates
+// but not their probes (a static user of the hub holding the held grant without the creates), with
+// a private Dispatch event of CAPTURE stored before the reading, and PrivateRetry is 100 ms:
+// OpenConsumers waits for the concurrent first tries alone, Run tries each create again, each
+// refusal logged with its consumer and project at least twice, and Lag reads each private consumer
+// as not open. The target counts the private event, the position is not idle at ack floor 0, and
+// the root stays held while a public event is applied. Once the hub admits the private creates (a
+// second static user holding the whole held grant, the daemon connected again), the private
+// consumer opens, applies the event, and the hold is released.
+func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
+	t.Parallel()
+	privates, _ := privateRows(t)
+	rig := newRefusedRig(t, heldWithout(t, func(name string) bool { return privateConsumer(name) && !strings.HasSuffix(name, "-probe") }), intake.GrantWithout(t, nil))
+	stored := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
+	js := rig.connect(t, 0)
+	started := time.Now()
+	consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
+	bound := 2 * intake.PrivateCreateBound // One private try plus time for the public opens.
+	if took := time.Since(started); err != nil || took > bound {
+		t.Fatalf("OpenConsumers with every private create refused = %v after %s, want it open within %s\n%s", err, took, bound, rig.logs)
+	}
+	target := rig.target(t, consumers)
+	if target != int64(stored.Sequence) {
+		t.Fatalf("the target = %d, want the private Dispatch event's %d: a private consumer not open counts through its probe", target, stored.Sequence)
+	}
+	rig.reconcile(t, consumers, target)
 
-		defer intake.GrantRun(t, consumers, refusedHandler{})()
-		testwait.Eventually(t, "the public Dispatch event applied", func() bool { return rig.applied(t, "dispatch-public-1") })
-		var position intake.DispatchConsumerPosition
-		for i := 0; rig.admission.Held(); i++ {
-			if i == 10 {
-				t.Fatalf("the root is still held after ten readings, the last %+v, want it released once the public Dispatch consumers are caught up\n%s", position, rig.logs)
-			}
-			position = rig.release(t, consumers, fmt.Sprintf("release-%d", i))
-		}
-		if !position.Idle || position.AckFloorStream != int64(public.Sequence) {
-			t.Fatalf("the position that released the root = %+v, want idle at the public event's %d", position, public.Sequence)
-		}
-		testwait.Eventually(t, "each private create refused and logged twice", func() bool {
-			for _, name := range privates {
-				if rig.lines("level=WARN", refusedNotOpened, "consumer="+name, "project="+refusedProject) < 2 {
-					return false
-				}
-			}
-			return true
-		})
-		read, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))
-		lags := consumers.Lag(read)
-		cancel()
-		for _, lag := range lags {
-			notOpen := strings.HasPrefix(lag.Unavailable, "the consumer is not open: ")
-			if notOpen != slices.Contains(privates, lag.Name) || (notOpen && lag.Waiting != 0) {
-				t.Fatalf("the lag of %s = %+v, want the private consumers alone read as not open, with their last create's error", lag.Name, lag)
+	stop := intake.GrantRun(t, consumers, refusedHandler{})
+	defer stop()
+	rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
+	testwait.Eventually(t, "the public Dispatch event applied while the root is held", func() bool { return rig.applied(t, "dispatch-public-1") })
+	if position := rig.release(t, consumers, "release-held"); position.Idle || position.AckFloorStream != 0 || !rig.admission.Held() {
+		t.Fatalf("the position with the private event waiting on a consumer not open = %+v, held = %v; want not idle at ack floor 0, and the root held",
+			position, rig.admission.Held())
+	}
+	if rig.applied(t, "dispatch-private-1") {
+		t.Fatal("the private event was applied while its consumer's create was refused")
+	}
+	testwait.Eventually(t, "each private create refused and logged twice", func() bool {
+		for _, row := range privates {
+			if rig.lines("level=WARN", refusedNotOpened, "consumer="+row.Name, "project="+refusedProject) < 2 {
+				return false
 			}
 		}
+		return true
 	})
+	read, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))
+	lags := consumers.Lag(read)
+	cancel()
+	for _, lag := range lags {
+		notOpen := strings.HasPrefix(lag.Unavailable, "the consumer is not open: ")
+		private := slices.ContainsFunc(privates, func(row natsgrant.DaemonConsumer) bool { return row.Name == lag.Name })
+		if notOpen != private || (notOpen && lag.Waiting != 0) {
+			t.Fatalf("the lag of %s = %+v, want the private consumers alone read as not open, with their last create's error", lag.Name, lag)
+		}
+	}
+	stop()
+	js.Conn().Close()
 
-	t.Run("the grant refuses the private creates but not their probes", func(t *testing.T) {
-		t.Parallel()
-		rig := newRefusedRig(t, heldWithout(t, func(name string) bool { return privateConsumer(name) && !strings.HasSuffix(name, "-probe") }), intake.GrantWithout(t, nil))
-		stored := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
-		js := rig.connect(t, 0)
-		consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
-		if err != nil {
-			t.Fatalf("OpenConsumers with the private creates refused: %v", err)
+	// The hub now admits the private creates: the daemon connects again as the second user.
+	js = rig.connect(t, 1)
+	consumers, err = intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers with the whole held grant: %v", err)
+	}
+	defer intake.GrantRun(t, consumers, refusedHandler{})()
+	testwait.Eventually(t, "the private event applied once its consumer opened", func() bool { return rig.applied(t, "dispatch-private-1") })
+	var position intake.DispatchConsumerPosition
+	for i := 0; rig.admission.Held(); i++ {
+		if i == 10 {
+			t.Fatalf("the root is still held after ten readings, the last %+v, want it released once the private consumer applied its event\n%s", position, rig.logs)
 		}
-		if target := rig.reconcile(t, consumers); target != int64(stored.Sequence) {
-			t.Fatalf("the target = %d, want the private Dispatch event's %d: a private consumer not open counts through its probe", target, stored.Sequence)
-		}
+		position = rig.release(t, consumers, fmt.Sprintf("release-%d", i))
+	}
+}
 
-		stop := intake.GrantRun(t, consumers, refusedHandler{})
-		defer stop()
-		rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
-		testwait.Eventually(t, "the public Dispatch event applied while the root is held", func() bool { return rig.applied(t, "dispatch-public-1") })
-		if position := rig.release(t, consumers, "release-held"); position.Idle || position.AckFloorStream != 0 || !rig.admission.Held() {
-			t.Fatalf("the position with the private event waiting on a consumer not open = %+v, held = %v; want not idle at ack floor 0, and the root held",
-				position, rig.admission.Held())
-		}
-		if rig.applied(t, "dispatch-private-1") {
-			t.Fatal("the private event was applied while its consumer's create was refused")
-		}
-		stop()
-		js.Conn().Close()
+// An admission hold waits on a private Dispatch filter the daemon cannot read, and releases once
+// the filter's probe confirms. The grant refuses the private creates and their probes (a static
+// user of the hub holding the held grant without them), so each private Dispatch consumer is not
+// open and its probe unconfirmed:
+//
+//   - DispatchTarget answers no target, with an error wrapping ErrTargetUnconfirmed, at the end of
+//     its context: no reading that left a filter unread becomes a hold's target.
+//   - A root held at the public Dispatch event's sequence, the target a reading reads here once the
+//     probes answer, stays held while the daemon applies that public event: each reading, the
+//     reconcile's and the poller's, is not idle at ack floor 0, and says at warn, for each private
+//     Dispatch consumer, its name, its probe and the project.
+//   - Once the hub admits the probes but not the creates (a second static user, the daemon
+//     connected again), each private Dispatch consumer is still not open, its probe confirms that
+//     its filter stores nothing, and the poller's reading releases the hold.
+//
+// Control: a consumer not open whose probe is unconfirmed, left out of the target and the
+// position, answers the public event's sequence as the target and releases the hold once the
+// public event is applied.
+func TestAHoldWaitsOnAPrivateFilterTheDaemonCannotRead(t *testing.T) {
+	t.Parallel()
+	_, privateDispatch := privateRows(t)
+	rig := newRefusedRig(t, heldWithout(t, privateConsumer), heldWithout(t, func(name string) bool { return privateConsumer(name) && !strings.HasSuffix(name, "-probe") }))
+	js := rig.connect(t, 0)
+	consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers with every private create and probe refused: %v\n%s", err, rig.logs)
+	}
+	public := rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
+	// Longer than the two private Dispatch probes' two-second bounds together, so a reading that
+	// left their filters out would answer before the context ends.
+	read, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	target, err := consumers.DispatchTarget(read)
+	cancel()
+	if !errors.Is(err, intake.ErrTargetUnconfirmed) || target != 0 {
+		t.Fatalf("DispatchTarget with the private probes refused = %d, %v; want no target and an error wrapping ErrTargetUnconfirmed\n%s", target, err, rig.logs)
+	}
+	rig.reconcile(t, consumers, int64(public.Sequence))
 
-		// The hub now admits the private creates: the daemon connects again as the second user.
-		js = rig.connect(t, 1)
-		consumers, err = intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
-		if err != nil {
-			t.Fatalf("OpenConsumers with the whole held grant: %v", err)
+	stop := intake.GrantRun(t, consumers, refusedHandler{})
+	defer stop()
+	testwait.Eventually(t, "the public Dispatch event applied while the root is held", func() bool { return rig.applied(t, "dispatch-public-1") })
+	if position := rig.release(t, consumers, "release-unread"); position.Idle || position.AckFloorStream != 0 || !rig.admission.Held() {
+		t.Fatalf("the position with the private Dispatch filters unread and the public event applied = %+v, held = %v; want not idle at ack floor 0, and the root held\n%s",
+			position, rig.admission.Held(), rig.logs)
+	}
+	for _, row := range privateDispatch {
+		if got := rig.lines("level=WARN", refusedHoldWaits, "consumer="+row.Name, "probe="+row.Probe, "project="+refusedProject); got != 2 {
+			t.Fatalf("%d warnings say the hold waits on %s and its probe %s, want one for each reading, the reconcile's and the poller's\n%s", got, row.Name, row.Probe, rig.logs)
 		}
-		defer intake.GrantRun(t, consumers, refusedHandler{})()
-		testwait.Eventually(t, "the private event applied once its consumer opened", func() bool { return rig.applied(t, "dispatch-private-1") })
-		var position intake.DispatchConsumerPosition
-		for i := 0; rig.admission.Held(); i++ {
-			if i == 10 {
-				t.Fatalf("the root is still held after ten readings, the last %+v, want it released once the private consumer applied its event\n%s", position, rig.logs)
-			}
-			position = rig.release(t, consumers, fmt.Sprintf("release-%d", i))
+	}
+	stop()
+	js.Conn().Close()
+
+	// The hub now admits the probes but not the creates: the daemon connects again as the second
+	// user.
+	js = rig.connect(t, 1)
+	consumers, err = intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers with the private creates refused: %v", err)
+	}
+	defer intake.GrantRun(t, consumers, refusedHandler{})()
+	var position intake.DispatchConsumerPosition
+	for i := 0; rig.admission.Held(); i++ {
+		if i == 10 {
+			t.Fatalf("the root is still held after ten readings, the last %+v, want it released once the private probes confirm\n%s", position, rig.logs)
 		}
-	})
+		position = rig.release(t, consumers, fmt.Sprintf("release-%d", i))
+	}
+	if !position.Idle || position.AckFloorStream != int64(public.Sequence) {
+		t.Fatalf("the position that released the root = %+v, want idle at the public event's %d", position, public.Sequence)
+	}
 }

@@ -534,7 +534,7 @@ func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bo
 // of its own. An event of it delivered before the add was acknowledged as it passed, and one
 // delivered after it is applied. No repository is a daemon that serves none yet; a zero one is
 // refused.
-func (c *Consumers) SetRepositories(_ context.Context, repositories []ghrepo.Repository) error {
+func (c *Consumers) SetRepositories(repositories []ghrepo.Repository) error {
 	if slices.ContainsFunc(repositories, ghrepo.Repository.IsZero) {
 		return fmt.Errorf("GitHub intake cannot hear a zero repository")
 	}
@@ -718,12 +718,11 @@ func checkStart(consumer jetstream.Consumer, logger *slog.Logger, durable string
 // probes' creates alone.
 //
 // A private Dispatch consumer that is not open yet (openPrivate) counts through its probe as an
-// open one does: nats-server answers a direct consumer's create whatever the consumer cap. Where
-// its probe is unconfirmed too, the daemon can read nothing of its filter, so the target leaves it
-// out and says so at warn, until the consumer opens. The probe of an open consumer that is
-// unconfirmed is tried again, every probeRetry, until it is confirmed or ctx ends; at ctx's end the
-// error wraps ErrTargetUnconfirmed, and no target is answered, so no unconfirmed reading becomes a
-// hold's target (admit's Admission.target only grows).
+// open one does: nats-server answers a direct consumer's create whatever the consumer cap. A probe
+// that is unconfirmed, its consumer open or not, is tried again every probeRetry until it is
+// confirmed or ctx ends; at ctx's end the error wraps ErrTargetUnconfirmed and no target is
+// answered, so no reading that left a filter unread becomes a hold's target (admit's
+// Admission.target only grows).
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	var target uint64
 	for _, consumer := range c.table {
@@ -742,17 +741,13 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 }
 
 // targetOf is last(filter) of consumer, a Dispatch consumer, for DispatchTarget: its probe's
-// reading, tried again every probeRetry while consumer is open and ctx lasts. A consumer that is
-// not open and whose probe is unconfirmed reads as nothing stored, logged at warn (leftOut).
+// reading, tried again every probeRetry, whether consumer is open or not, until the probe is
+// confirmed or ctx ends.
 func (c *Consumers) targetOf(ctx context.Context, consumer *tableConsumer) (lastStored, error) {
 	for {
 		last, err := c.probes.last(ctx, consumer.DaemonConsumer)
 		if err == nil {
 			return last, nil
-		}
-		if ctx.Err() == nil && consumer.open() == nil {
-			c.leftOut(consumer, "target", err)
-			return lastStored{}, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -762,23 +757,16 @@ func (c *Consumers) targetOf(ctx context.Context, consumer *tableConsumer) (last
 	}
 }
 
-// leftOut logs at warn that reading, the target or a position, leaves out consumer, a Dispatch
-// consumer that is not open and whose probe err left unconfirmed.
-func (c *Consumers) leftOut(consumer *tableConsumer, reading string, err error) {
-	c.spec.Logger.Warn("intake: a Dispatch consumer that is not open, and whose probe is unconfirmed, is left out of the reading: the daemon can read nothing of its filter until the consumer opens; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
-		"consumer", consumer.Name, "probe", consumer.Probe, "project", c.spec.Project, "reading", reading, "error", err)
-}
-
 // DispatchPosition is the position of the table's Dispatch consumers (DaemonConsumer.Dispatch)
 // taken together, read fresh from JetStream: the measurement Reconcile holds against
-// DispatchTarget (DispatchConsumerPosition.Reached). It is idle when every Dispatch consumer the
-// reading keeps is, and its ack floor is the lowest among those that are not, or the highest of
-// all when every one is: a hold is released once each Dispatch consumer has acknowledged every
-// message to the target or has nothing left, so every Dispatch event stored before the reading is
-// then applied. Each open consumer's info is read through a handle of its own (js.Consumer: one
-// CONSUMER.INFO request, the handle's cached info that answer), never the one Run consumes, so a
-// position read while Run starts shares nothing with it. Nothing here may wait for Run instead:
-// the boot's reconcile reads the position before Run starts, and pollHoldRelease beside it.
+// DispatchTarget (DispatchConsumerPosition.Reached). It is idle when every Dispatch consumer is,
+// and its ack floor is the lowest among those that are not, or the highest of all when every one
+// is: a hold is released once each Dispatch consumer has acknowledged every message to the target
+// or has nothing left, so every Dispatch event stored before the reading is then applied. Each
+// open consumer's info is read through a handle of its own (js.Consumer: one CONSUMER.INFO
+// request, the handle's cached info that answer), never the one Run consumes, so a position read
+// while Run starts shares nothing with it. Nothing here may wait for Run instead: the boot's
+// reconcile reads the position before Run starts, and pollHoldRelease beside it.
 //
 // An open consumer's idle is confirmed, not its counts alone. nats-server answers a publish once
 // it has stored the message, and only then queues the message for the stream's consumers, where a
@@ -794,8 +782,11 @@ func (c *Consumers) leftOut(consumer *tableConsumer, reading string, err error) 
 // A private Dispatch consumer that is not open yet (openPrivate) is read through its probe alone:
 // idle where its filter stores nothing, and not idle at ack floor 0 where it stores a message, so
 // a hold waits while its opener tries again, and the consumer, once open, starts at its filter's
-// first stored message. Where its probe is unconfirmed too, the reading leaves it out and says so
-// at warn (leftOut).
+// first stored message. Where its probe is unconfirmed too, the daemon can read nothing of its
+// filter, so the reading counts it not idle at ack floor 0 and says so at warn: a hold whose
+// target is above 0 waits until the consumer opens or its probe confirms. Every grant the auth
+// service answers or a hub renders allows a private consumer's create and its probe's, so that
+// wait ends once a slow server answers.
 //
 // The probe of an open consumer can be unconfirmed: its create's bound passes on a loaded server or
 // with no stream leader, or the daemon's user lacks it (NATS refuses by not answering, so it too
@@ -824,11 +815,10 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 		if !consumer.Dispatch {
 			continue
 		}
-		floor, idle, kept, err := c.positionOf(ctx, consumer, reconcile)
+		floor, idle, err := c.positionOf(ctx, consumer, reconcile)
 		switch {
 		case err != nil:
 			return DispatchConsumerPosition{}, err
-		case !kept:
 		case !idle:
 			position.Idle = false
 			if busyFloor < 0 || floor < busyFloor {
@@ -845,45 +835,47 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 	return position, nil
 }
 
-// positionOf is one Dispatch consumer's ack floor and idle (DispatchPosition), and whether the
-// reading keeps it. An open consumer whose counts say idle and whose probe is unconfirmed is idle
-// where reconcile is false and not idle where it is true, logged at warn either way; a consumer
-// that is not open and whose probe is unconfirmed is not kept (leftOut).
-func (c *Consumers) positionOf(ctx context.Context, consumer *tableConsumer, reconcile bool) (floor int64, idle, kept bool, err error) {
+// positionOf is one Dispatch consumer's ack floor and idle (DispatchPosition). An open consumer
+// whose counts say idle and whose probe is unconfirmed is idle where reconcile is false and not
+// idle where it is true, logged at warn either way. A consumer that is not open is read through
+// its probe; where that probe is unconfirmed too, it is not idle at ack floor 0 in either reading,
+// logged at warn, so a hold waits for the consumer to open or its probe to confirm.
+func (c *Consumers) positionOf(ctx context.Context, consumer *tableConsumer, reconcile bool) (floor int64, idle bool, err error) {
 	if consumer.open() == nil {
 		last, err := c.probes.last(ctx, consumer.DaemonConsumer)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return 0, false, false, fmt.Errorf("read the probe of the Dispatch consumer %s, which is not open: %w", consumer.Name, err)
+			return 0, false, fmt.Errorf("read the probe of the Dispatch consumer %s, which is not open: %w", consumer.Name, err)
 		case err != nil:
-			c.leftOut(consumer, "position", err)
-			return 0, false, false, nil
+			c.spec.Logger.Warn("intake: a Dispatch consumer that is not open, and whose probe is unconfirmed, reads as not idle at ack floor 0: the daemon can read nothing of its filter, so an admission hold waits for the consumer to open or its probe to confirm; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
+				"consumer", consumer.Name, "probe", consumer.Probe, "project", c.spec.Project, "error", err)
+			return 0, false, nil
 		}
-		return 0, !last.stored, true, nil
+		return 0, !last.stored, nil
 	}
 	handle, err := c.js.Consumer(ctx, notificationStream, consumer.Name)
 	if err != nil {
-		return 0, false, false, fmt.Errorf("read Dispatch consumer %s's info: %w", consumer.Name, err)
+		return 0, false, fmt.Errorf("read Dispatch consumer %s's info: %w", consumer.Name, err)
 	}
 	info := handle.CachedInfo()
 	floor = int64(info.AckFloor.Stream)
 	if info.NumPending != 0 || info.NumAckPending != 0 {
-		return floor, false, true, nil
+		return floor, false, nil
 	}
 	last, err := c.probes.last(ctx, consumer.DaemonConsumer)
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return 0, false, false, fmt.Errorf("read the probe of the Dispatch consumer %s: %w", consumer.Name, err)
+		return 0, false, fmt.Errorf("read the probe of the Dispatch consumer %s: %w", consumer.Name, err)
 	case err != nil && reconcile:
 		c.spec.Logger.Warn("intake: the Dispatch consumer's probe is unconfirmed, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
 			"consumer", consumer.Name, "probe", consumer.Probe, "error", err)
-		return floor, false, true, nil
+		return floor, false, nil
 	case err != nil:
 		c.spec.Logger.Warn("intake: the Dispatch consumer's probe is unconfirmed, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
 			"consumer", consumer.Name, "probe", consumer.Probe, "error", err)
-		return floor, true, true, nil
+		return floor, true, nil
 	}
-	return floor, !last.after(info.Delivered.Stream), true, nil
+	return floor, !last.after(info.Delivered.Stream), nil
 }
 
 const (

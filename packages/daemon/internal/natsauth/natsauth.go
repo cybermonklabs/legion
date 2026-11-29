@@ -360,10 +360,10 @@ func LogEvents(log *slog.Logger) nats.Option {
 // (packages/envoy/cmd/listener/delivery.go, publishDeliveryException). noticeExceptionSubjects,
 // every name under it, is the public role-exception lane. A role topic is outside the notification
 // stream, so the report goes over core NATS and reaches only a subscriber connected when it is
-// sent. The role topic has two forms while every reader takes both (dispatch://INFRA-3862), the
-// role alone and its project first, so the lane takes every name under the role lanes' prefix,
-// which the daemon's grant names whole (natsgrant.Daemon), and the daemon's reader of a report
-// (internal/daemon's exceptionNotice) reads either form.
+// sent. The role topic has two forms while every reader takes both, the role alone and its
+// project first, so the lane takes every name under the role lanes' prefix, which the daemon's
+// grant names whole (natsgrant.Daemon), and the daemon's reader of a report (internal/daemon's
+// exceptionNotice) reads either form.
 const (
 	roleExceptionPrefix     = "notifications.envoy.exceptions." + subjectforms.RoleTopicPrefix
 	noticeExceptionSubjects = roleExceptionPrefix + ">"

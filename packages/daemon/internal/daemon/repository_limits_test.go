@@ -505,7 +505,7 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
 				dispatchProject: "LEGION", stateDir: t.TempDir(), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
 				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
+				setRepositories: func(repos []ghrepo.Repository) error {
 					updates = append(updates, repos)
 					return nil
 				}}

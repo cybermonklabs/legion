@@ -1239,11 +1239,11 @@ func tradeTransient(err error) bool {
 
 // reconcileTransient is a failed attempt of the boot's reconcile the boot tries again: Dispatch out
 // of reach (dispatch.Unreachable), and a reconcile target the intake could not confirm
-// (intake.ErrTargetUnconfirmed), whose probe of an open Dispatch consumer's filter stayed
-// unanswered for the whole attempt, on a loaded NATS server or while the stream had no leader. The
-// reconcile answers no target from an unconfirmed reading, and a hold's target only grows, so the
-// boot waits for a confirmed one rather than stop on it or hold on a guess. Every other failure
-// stops the boot, named.
+// (intake.ErrTargetUnconfirmed), whose probe of a Dispatch consumer's filter, the consumer open or
+// not, stayed unconfirmed for the whole attempt, on a loaded NATS server or while the stream had no
+// leader. The reconcile answers no target from a reading that left a filter unread, and a hold's
+// target only grows, so the boot waits for a confirmed one rather than stop on it or hold on a
+// guess. Every other failure stops the boot, named.
 func reconcileTransient(err error) bool {
 	return dispatch.Unreachable(err) || errors.Is(err, intake.ErrTargetUnconfirmed)
 }

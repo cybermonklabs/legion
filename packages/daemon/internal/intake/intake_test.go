@@ -1092,7 +1092,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 		t.Fatalf("%d facts applied for a repository the daemon does not hear yet, want none", got)
 	}
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
+	if err := consumers.SetRepositories(widgets); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	const id = "widgets-pr-43"
@@ -1105,13 +1105,13 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 		t.Fatalf("recorded event IDs %q, want only %q", got, id)
 	}
 
-	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+	if err := consumers.SetRepositories(capturedRepositories); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), []byte(opened)); err != nil || decoded.Fact != nil {
 		t.Fatalf("decode of an unlisted repository's event = %#v, %v; want no fact", decoded.Fact, err)
 	}
-	if err := consumers.SetRepositories(context.Background(), nil); err != nil {
+	if err := consumers.SetRepositories(nil); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
 	}
 	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", spec.Project, consumers.repositories(), capturedGitHubEnvelope(t, "pr-opened.json")); err != nil || decoded.Fact != nil {
@@ -1134,7 +1134,7 @@ func TestASetRepositoriesOfAZeroRepositoryChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), {}}); err == nil {
+	if err := consumers.SetRepositories([]ghrepo.Repository{ghrepo.MustParse("acme/widgets"), {}}); err == nil {
 		t.Fatal("SetRepositories with a zero repository reported no failure")
 	}
 	if got := consumers.repositories(); !slices.Equal(got, capturedRepositories) {

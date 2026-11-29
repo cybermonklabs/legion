@@ -2388,7 +2388,7 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 }
 
 // The first five refresher jobs run on their own causes. Each subtest fails if its job
-// is deleted from refreshRepositories (dispatch://INFRA-4401 check a-go, item 7).
+// is deleted from refreshRepositories.
 func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Parallel()
 	t.Run("job 1 prepares the repositories the records name as the refresher starts", func(t *testing.T) {

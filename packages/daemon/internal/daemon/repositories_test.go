@@ -36,7 +36,7 @@ import (
 )
 
 // hearsNothing lets a runtime with no consumers track repositories without updating a decoder.
-func hearsNothing(context.Context, []ghrepo.Repository) error { return nil }
+func hearsNothing([]ghrepo.Repository) error { return nil }
 
 // installations answers each App's installation on each repository, by "<role> <owner/name>";
 // a repository it does not name is installed for both Apps, fail answers an error for every read

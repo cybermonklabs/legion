@@ -256,9 +256,9 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 }
 
 // The position combines the four Dispatch consumers of the table, the private ones not open
-// included through their probes: idle when every one the reading keeps is, its ack floor the
-// lowest among those that are not, so a hold is released (Reached) once each has acknowledged every
-// message to the target or is idle. One row for each state:
+// included through their probes: idle when every one is, its ack floor the lowest among those
+// that are not, so a hold is released (Reached) once each has acknowledged every message to the
+// target or is idle. One row for each state:
 //   - all idle: the reading is idle, and the target 0;
 //   - one with a pending message: not idle, at its floor, short of the target;
 //   - one past the target and one idle: not idle, at the busy one's floor, which reaches the target;
@@ -267,22 +267,26 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 //     server's store and its count): not idle, from the probe, with no warning;
 //   - a private consumer not open with nothing stored on its filter: idle;
 //   - with a message stored on it: not idle, at ack floor 0, and its sequence the target;
-//   - with its probe unconfirmed too: left out, one warning for each reading, and the target and
-//     the reading are the rest's;
+//   - with its probe unconfirmed too: no target, the probe tried again until the call's context
+//     ends, then an error wrapping ErrTargetUnconfirmed; and, the rest caught up, each reading not
+//     idle at ack floor 0, short of a target above 0, with one warning naming the consumer, its
+//     probe and the project;
 //   - an unconfirmed probe of an open consumer in the target: tried again until the call's context
 //     ends, then an error wrapping ErrTargetUnconfirmed and no target;
 //   - an unconfirmed probe of an open consumer in a position reading: a reconcile's reading is not
 //     idle, the poller's keeps the counts' idle, each with one warning.
 //
 // Control: an unconfirmed probe of an open consumer read as idle releases the reconcile's hold
-// (the last row), and one read as no stored message makes the target 0 (the row before it).
+// (the last row), and one read as no stored message makes the target 0 (the row before it). A
+// consumer not open whose probe is unconfirmed, left out of the reading, reads idle at the rest's
+// floor and makes the rest's target (the row with its probe unconfirmed too).
 func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 	t.Parallel()
 	const project = "CAPTURE"
 	dispatch, mergeHolds := dispatchConsumerName(project), mergeHoldsConsumerName(project)
 	privateDispatch, privateMergeHolds := privateDispatchConsumerName(project), tableRow(project, "private-merge-holds").Name
 	privateProbe := tableRow(project, "private-dispatch").Probe
-	leftOut := "is left out of the reading"
+	holdWaits := "an admission hold waits for the consumer to open or its probe to confirm"
 
 	t.Run("all idle", func(t *testing.T) {
 		t.Parallel()
@@ -367,8 +371,8 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 				t.Fatalf("position with %s not open and nothing stored on its filter = %+v, want idle", privateDispatch, position)
 			}
 		}
-		if target := r.target(t); target != 0 || r.warnings(leftOut) != 0 {
-			t.Fatalf("DispatchTarget = %d with %d consumers left out, want 0 and none\n%s", target, r.warnings(leftOut), r.logs)
+		if target := r.target(t); target != 0 || r.warnings(holdWaits) != 0 {
+			t.Fatalf("DispatchTarget = %d, and %d warnings say a hold waits on a consumer; want 0 and none\n%s", target, r.warnings(holdWaits), r.logs)
 		}
 	})
 
@@ -394,19 +398,28 @@ func TestTheDispatchPositionCombinesEveryDispatchConsumer(t *testing.T) {
 		r := newPositionRig(t, func(js jetstream.JetStream) { storeIssueEvent(t, js, privateIssueSubject, "dispatch-private-1") }, privateDispatch, privateMergeHolds)
 		r.gate.refuse(privateProbe)
 		applied := storeIssueEvent(t, r.js, publicIssueSubject, "dispatch-issue-1")
-		if target := r.target(t); target != int64(applied.Sequence) {
-			t.Fatalf("DispatchTarget = %d, want the public event's %d: the private consumer whose probe is unconfirmed is left out", target, applied.Sequence)
+		read, cancel := context.WithTimeout(context.Background(), 4*probeRetry)
+		target, err := r.consumers.DispatchTarget(read)
+		cancel()
+		if !errors.Is(err, ErrTargetUnconfirmed) || target != 0 {
+			t.Fatalf("DispatchTarget with %s not open and its probe refused = %d, %v; want no target and an error wrapping ErrTargetUnconfirmed: no reading that left its filter unread is a target",
+				privateDispatch, target, err)
+		}
+		if tries := r.gate.creates(privateProbe); tries < 2 {
+			t.Fatalf("the refused probe was sent %d creates, want it tried again within the call's context", tries)
 		}
 		r.runHolding(t, 1)
 		assertAcknowledgedThrough(t, r.stream, dispatch, applied)
 		for _, position := range r.positions(t) {
-			if !position.Idle || position.AckFloorStream != int64(applied.Sequence) {
-				t.Fatalf("position with %s left out and the rest caught up = %+v, want idle at ack floor %d", privateDispatch, position, applied.Sequence)
+			if position.Idle || position.AckFloorStream != 0 || position.Reached(int64(applied.Sequence)) {
+				t.Fatalf("position with %s not open, its probe unconfirmed and the rest caught up = %+v, want not idle at ack floor 0, short of the public event's %d",
+					privateDispatch, position, applied.Sequence)
 			}
 		}
-		if got := r.warnings(leftOut, "consumer="+privateDispatch); got != 3 || r.warnings(leftOut) != 3 {
-			t.Fatalf("%d warnings name %s left out of three readings, and %d any, want one for each reading and no other\n%s",
-				got, privateDispatch, r.warnings(leftOut), r.logs)
+		named := r.warnings(holdWaits, "consumer="+privateDispatch, "probe="+privateProbe, "project="+project)
+		if named != 2 || r.warnings(holdWaits) != 2 {
+			t.Fatalf("%d warnings name %s, its probe and the project as holding the hold, and %d any, want one for each position reading and no other\n%s",
+				named, privateDispatch, r.warnings(holdWaits), r.logs)
 		}
 	})
 

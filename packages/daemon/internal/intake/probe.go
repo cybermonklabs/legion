@@ -35,10 +35,11 @@ const (
 	probeRetry = 3 * probeInactive
 )
 
-// ErrTargetUnconfirmed is the error DispatchTarget's error wraps when the probe of an open Dispatch
-// consumer stayed unconfirmed to the end of the call's context, after it was tried again: the
-// daemon could not read that consumer's filter, so it has no target, and no unconfirmed reading
-// becomes a hold's target. The boot's reconcile treats it as transient and tries again.
+// ErrTargetUnconfirmed is the error DispatchTarget's error wraps when the probe of a Dispatch
+// consumer, open or not, stayed unconfirmed to the end of the call's context, after it was tried
+// again: the daemon could not read that consumer's filter, so it has no target, and no reading
+// that left a filter unread becomes a hold's target. The boot's reconcile treats it as transient
+// and tries again.
 var ErrTargetUnconfirmed = errors.New("the reconcile target is unconfirmed: the probe of a Dispatch consumer's filter got no answer of its own")
 
 // ProbeConn is what a probe sends its create on and names its delivery subject from: the daemon's
@@ -130,12 +131,6 @@ func (l lastStored) after(delivered uint64) bool { return l.stored && l.seq > de
 // errProbeAnswer is an answer that is not the create this probe sent: another probe's info.
 var errProbeAnswer = errors.New("the probe's answer is not the consumer this create made")
 
-// probeSubject is the create's API subject for row's probe: the stream, the probe's name and the
-// filter, which nats-server holds the body's filter to and a grant names.
-func probeSubject(row natsgrant.DaemonConsumer) string {
-	return row.ProbeCreateSubject()
-}
-
 // last is last(row.Filter), read from row's probe created for this call alone, within probeBound.
 // A failed, refused, unanswered, colliding or foreign create is an error, an unconfirmed reading.
 func (p *probes) last(ctx context.Context, row natsgrant.DaemonConsumer) (lastStored, error) {
@@ -193,7 +188,7 @@ func (p *probes) createOnce(ctx context.Context, row natsgrant.DaemonConsumer) (
 	if err != nil {
 		return probeAnswer{}, config, fmt.Errorf("encode the probe's create: %w", err)
 	}
-	reply, err := p.conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: probeSubject(row), Data: body})
+	reply, err := p.conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: row.ProbeCreateSubject(), Data: body})
 	if err != nil {
 		return probeAnswer{}, config, fmt.Errorf("create the probe %s: %w", row.Probe, err)
 	}

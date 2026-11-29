@@ -2082,13 +2082,13 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 	store.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
-		w.hearOrLog(ctx, repo, "workflow: GitHub intake could not hear the recorded repository")
+		w.hearOrLog(repo, "workflow: GitHub intake could not hear the recorded repository")
 	})
 }
 
 // hearOrLog adds repo to GitHub intake and logs message if intake cannot hear it.
-func (w *workflowRuntime) hearOrLog(ctx context.Context, repo ghrepo.Repository, message string) {
-	if err := w.hearRepository(ctx, repo); err != nil {
+func (w *workflowRuntime) hearOrLog(repo ghrepo.Repository, message string) {
+	if err := w.hearRepository(repo); err != nil {
 		w.log.Error(message, "repo", repo.String(), "error", err)
 	}
 }
@@ -2099,7 +2099,7 @@ func (w *workflowRuntime) hearOrLog(ctx context.Context, repo ghrepo.Repository,
 // After boot, this set only grows. Additions take heardMu and check the set again under the
 // lock so concurrent additions do not overwrite each other. The runtime stores the new set
 // only after the decoder accepts it.
-func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Repository) error {
+func (w *workflowRuntime) hearRepository(repo ghrepo.Repository) error {
 	if heardNames(w.heard.Load(), repo) {
 		return nil
 	}
@@ -2117,7 +2117,7 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 	slices.SortFunc(heard, func(a, b ghrepo.Repository) int {
 		return strings.Compare(strings.ToLower(a.String()), strings.ToLower(b.String()))
 	})
-	if err := w.updateSubscription(ctx, heard); err != nil {
+	if err := w.setDecoderRepositories(heard); err != nil {
 		return err
 	}
 	w.heard.Store(&heard)
@@ -2125,13 +2125,13 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 	return nil
 }
 
-// updateSubscription replaces the GitHub decoder's in-memory repository set without changing
+// setDecoderRepositories replaces the GitHub decoder's in-memory repository set without changing
 // the JetStream consumer. Tests that open no consumers can supply setRepositories instead.
-func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
+func (w *workflowRuntime) setDecoderRepositories(repositories []ghrepo.Repository) error {
 	if w.setRepositories != nil {
-		return w.setRepositories(ctx, repositories)
+		return w.setRepositories(repositories)
 	}
-	return w.consumers.SetRepositories(ctx, repositories)
+	return w.consumers.SetRepositories(repositories)
 }
 
 // heardNames is whether held, a set the daemon publishes to its readers — the one GitHub intake
@@ -2367,7 +2367,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 			w.log.Warn("workflow: a launch's preparation of its record's repository did not answer, so the launch works the record's repository on what the record holds",
 				"issue", key, "repo", repo.String(), "reason", err)
 		}
-		w.workLaunched(ctx, repo)
+		w.workLaunched(repo)
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
@@ -2423,7 +2423,7 @@ func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string,
 // repository, and a read of GitHub that did not answer.
 func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	if kept, held := w.keptRepository(key); held {
-		w.workLaunched(ctx, kept.Name)
+		w.workLaunched(kept.Name)
 		return kept.Name, kept.DefaultBranch, nil
 	}
 	issue, err := w.dispatch.GetIssue(ctx, key)
@@ -2441,7 +2441,7 @@ func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) 
 	if err != nil {
 		return ghrepo.Repository{}, "", fmt.Errorf("prepare %s, the repository Dispatch resolves %s to: %w", repo, key, err)
 	}
-	w.workLaunched(ctx, read.Name)
+	w.workLaunched(read.Name)
 	w.launchedMu.Lock()
 	defer w.launchedMu.Unlock()
 	if w.launched == nil {
@@ -2483,9 +2483,9 @@ func (w *workflowRuntime) dropLaunchedRepository(issue string) {
 // workLaunched has the runtime keep a repository cache of repo and GitHub intake hear it, for a
 // launch that works it (issueLaunchRepository, unrecordedRepository), until the next read of the
 // live records replaces the cache set (refreshLive).
-func (w *workflowRuntime) workLaunched(ctx context.Context, repo ghrepo.Repository) {
+func (w *workflowRuntime) workLaunched(repo ghrepo.Repository) {
 	w.cacheRepository(repo)
-	w.hearOrLog(ctx, repo, "workflow: GitHub intake could not hear the launched repository")
+	w.hearOrLog(repo, "workflow: GitHub intake could not hear the launched repository")
 }
 
 // recordOf is key's issue record, nil when the workflow does not record it.
