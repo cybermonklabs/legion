@@ -56,12 +56,11 @@ type roleForReader struct {
 // task's first step: a planner's or an implementer's, as plan.Supported holds every task to an
 // implementer step with each tester, reviewer and acceptance step after it; and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
-// task stands at, and answers an error for a task that stands at no act; and a fix's six:
+// task stands at, and answers an error for a task that stands at no act; and a fix's five:
 // Engine.startFix reads the step at the fix's place, Engine.tellStepsOfFix each step of the fix's
 // task, telling the architect only as the owner of the acceptance it stands in, Engine.unboundFacts
-// the step a start beside the fix stands at, Engine.keptFacts the step a way 2 runs again,
-// Engine.moveFromHold the step of the task its way returns to, and BesideFixTask the step a fix
-// world's fix runs again, its first implementation step; and Engine.UpdatePushes, which names
+// the step a start beside the fix stands at, Engine.keptFacts the step a way 2 runs again, and
+// Engine.moveFromHold the step of the task its way returns to; and Engine.UpdatePushes, which names
 // each bound step of the task by the role of its phase, the owner's acceptance under the
 // architect), or reads the retro's own phase and the phase of the last step of a task, neither of
 // which is admitted (retroHeldFor, the notice of every hold before a retro; Engine.StartHeldRetro,
@@ -122,7 +121,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/fix_tell.go", fn: "Engine.tellStepsOfFix"}:              {calls: 1, test: "TestTheReviewerIsToldOfTheFix"},
 	{file: "internal/workflow/fix_end.go", fn: "Engine.moveFromHold"}:                 {calls: 1, test: "TestRows3And4ForAnImplementerReviewerTask"},
 	{file: "internal/workflow/fix_start.go", fn: "Engine.unboundFacts"}:               {calls: 1, test: "TestEachStartBesideAFixHoldsItsFixAndItsBranch"},
-	{file: "internal/workflow/fix_world.go", fn: "BesideFixTask"}:                     {calls: 1, test: "TestAFixWorldsTasksAreTheTasksTheEngineWrites"},
 	{file: "internal/workflow/fix_start.go", fn: "Engine.keptFacts"}:                  {calls: 1, test: "TestAWay2KeepsTheBranchesAndTheRerunTakesItsOwn"},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                    {calls: 2, test: "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"},
 	{file: "internal/workflow/engine.go", fn: "noticeFor"}:                            {calls: 3, test: "TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole"},

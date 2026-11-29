@@ -10,7 +10,8 @@
 //	beside < world.json  prints the task the start of the step after the fix's tells its worker
 //	                     while the fix runs, on the implementer's report
 //
-// The world is a fixWorld as JSON on stdin; a field it does not name is refused. The task is
+// The world is a workflow.FixWorld as JSON on stdin, each key the name of one of its fields, in
+// any case, as encoding/json matches it; a key that names no field is refused. The task is
 // printed byte for byte as the daemon composes it, with no newline added.
 package main
 
@@ -20,29 +21,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const usage = "usage: fix-task fix|beside < world.json"
-
-// fixWorld is the request: workflow.FixWorld, with the project's default steps as the words of a
-// `default_steps` entry (plan.ParseSteps).
-type fixWorld struct {
-	Issue       string `json:"issue"`
-	Title       string `json:"title"`
-	Repository  string `json:"repository"`
-	Generation  uint64 `json:"generation"`
-	Workspace   string `json:"workspace"`
-	Steps       string `json:"steps"`
-	PullRequest int    `json:"pullRequest"`
-	Check       string `json:"check"`
-	Head        string `json:"head"`
-	Case        string `json:"case"`
-	Job         string `json:"job"`
-	Page        string `json:"page"`
-	Implemented int    `json:"implemented"`
-}
 
 func main() {
 	compose := map[string]func(workflow.FixWorld) (string, error){"fix": workflow.FixTask, "beside": workflow.BesideFixTask}
@@ -60,17 +42,11 @@ func main() {
 func printTask(compose func(workflow.FixWorld) (string, error)) error {
 	decoder := json.NewDecoder(os.Stdin)
 	decoder.DisallowUnknownFields()
-	var req fixWorld
-	if err := decoder.Decode(&req); err != nil {
+	var world workflow.FixWorld
+	if err := decoder.Decode(&world); err != nil {
 		return fmt.Errorf("read the world: %w", err)
 	}
-	steps, err := plan.ParseSteps(req.Steps)
-	if err != nil {
-		return err
-	}
-	task, err := compose(workflow.FixWorld{Issue: req.Issue, Title: req.Title, Repository: req.Repository, Generation: req.Generation,
-		Workspace: req.Workspace, Steps: steps, PullRequest: req.PullRequest, Check: req.Check, Head: req.Head, Case: req.Case,
-		Job: req.Job, Page: req.Page, Implemented: req.Implemented})
+	task, err := compose(world)
 	if err != nil {
 		return err
 	}

@@ -4437,13 +4437,14 @@ run_ci_pass_and_fail() {
 # on the implementer's report, while the fix runs (workflow.BesideFixTask). fix-task.go composes
 # it, built and run with `go run -overlay` inside the label's checkout's packages/daemon (co), as
 # daemon-pane.ts runs daemon-pane.go, four jobs and four threads wide (its BUILD_WIDTH). The world
-# it is given (fix-task.go's fixWorld) is the run's: its issue (worker_key) with the title
+# it is given (a workflow.FixWorld) is the run's: its issue (worker_key) with the title
 # fixture.json holds, on the world's repository at generation 1, whose working copy is $R/ws, so
-# the fix's own is $R/ws-fix (workspace.FixDir); the project's default steps, implementer tester
-# reviewer; #702 at its head; k-ci, failed there, and its CI job as Dispatch holds it,
-# rig-world.json's entry of fix-judge-CASE: how it ended, its name and its page; and the version of
-# the implement record seed.ts heads-events wrote. The overlay names the label's checkout, so it is
-# written outside the run's directory, which the agent sees, and removed once the task is written.
+# the fix's own is $R/ws-fix (workspace.FixDir); #702 at its head; k-ci, failed there, and its CI
+# job as Dispatch holds it, rig-world.json's entry of fix-judge-CASE: how it ended, its name and
+# its page; and the version of the implement record seed.ts heads-events wrote. Its default steps,
+# implementer tester reviewer, are the ones the daemon gives every fix world, so it names none. The
+# overlay names the label's checkout, so it is written outside the run's directory, which the agent
+# sees, and removed once the task is written.
 # The go command stands alone on its line because the fix_task row of .github/ci-gates/pi-legion.py
 # names it: CI's filter check fails that row when this script no longer holds its text, and reads
 # every Go file of the repository for the row when the line holds more than the text, or continues.
@@ -4454,7 +4455,7 @@ fix_task() {
   world=$(jq -n --argjson job "$job" --slurpfile fixture "$R/fixture.json" --slurpfile heads "$R/heads.json" \
     --arg issue "$worker_key" --arg repo "$worker_repo" --arg workspace "$R/ws" '
     {issue:$issue, title:$fixture[0].title, repository:$repo, generation:1, workspace:$workspace,
-     steps:"implementer tester reviewer", pullRequest:702, check:"k-ci", head:$heads[0]["702"],
+     pullRequest:702, check:"k-ci", head:$heads[0]["702"],
      case:$job.conclusion, job:$job.name,
      page:"https://github.com/\($repo)/actions/runs/\($job.run)/job/\($job.checkRun)",
      implemented:$fixture[0].implement.version}') || fail "the world of fix-judge-$2 could not be read from $R"

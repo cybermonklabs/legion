@@ -394,9 +394,10 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 // reaskRound re-asks issue's review round (settleRound) after a fact that changed the pull
 // request - a push, the head it left arriving, GitHub's merge state, the merge - with by the
 // fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. The round as prior had it is the before a round stuck the same way is
-// deduped against (stuckAs), so a fact at the head the round was already told stuck at tells
-// nothing again. An issue outside reviewing has no round to re-ask, and nothing is read for it.
+// the fact found it. The round as prior had it, weighed by the rule settleRound weighs the round
+// by (weighRound), is the before a round stuck the same way is deduped against (stuckAs), so a
+// fact at the head the round was already told stuck at tells nothing again. An issue outside
+// reviewing has no round to re-ask, and nothing is read for it.
 //
 // A push, or the head it left arriving, while the review step runs beside a fix of its task
 // (ReviewBesideFix) is the fix's, since only the fix pushes while it runs, and the head it moved
@@ -412,15 +413,19 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	before := e.reviewRound(issue, reviewer, &prior)
+	found := &prior
 	if by == byPush {
 		besideFix, err := e.reviewBesideFix(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
 		if besideFix != "" {
-			before = e.reviewRound(issue, reviewer, pr)
+			found = pr
 		}
+	}
+	before, err := e.weighRound(ctx, tx, issue, reviewer, found)
+	if err != nil {
+		return err
 	}
 	_, err = e.settleRound(ctx, tx, issue, reviewer, pr, before, by)
 	return err

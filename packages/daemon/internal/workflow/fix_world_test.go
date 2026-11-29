@@ -10,30 +10,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A fix world's tasks, as FixTask and BesideFixTask compose them, are the tasks a walk of the same
-// world through the engine writes. The walk: LEGION-208 on the project's default steps
-// `implementer tester reviewer`, its working copy under a directory whose path holds a space and a
-// quote, so the fix's commands quote each word that names it; the implementer completes at the
-// head with implement version 2, and the task moves to testing; k-ci fails at the head while the
-// tester runs, and the read of its job starts fix 1, whose start row holds the fix's task. The
-// tester's start beside the running fix is composed as the engine composes a step's start
-// (Engine.start's stepStanding, told by transition's task with the report of the implementer's
-// completion), from the records the walk wrote. The control: each task names what makes it that
-// world's, the fix's own working copy, its job and its quoted commands, and the step beside the fix
-// its push to its own branch and the implementer's report, so two texts that both miss them fail.
+// world through the engine writes. The walk: LEGION-208 on the project's default steps, a fix
+// world's own `implementer tester reviewer` (fixWorldSteps), its working copy under a directory
+// whose path holds a space and a quote, so the fix's commands quote each word that names it; the
+// implementer completes at the head with implement version 2, and the task moves to testing; k-ci
+// fails at the head while the tester runs, and the read of its job starts fix 1, whose start row
+// holds the fix's task. The tester's start beside the running fix is composed as the engine
+// composes a step's start (Engine.start's stepStanding, told by transition's task with the report
+// of the implementer's completion), from the records the walk wrote. The control: each task names
+// what makes it that world's, the fix's own working copy, its job and its quoted commands, and the
+// step beside the fix its push to its own branch and the implementer's report, so two texts that
+// both miss them fail.
 func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 	t.Parallel()
 	const workspace = "/work/a rig's run/LEGION-208"
-	steps, err := plan.ParseSteps("implementer tester reviewer")
-	if err != nil {
-		t.Fatalf("parse the default steps: %v", err)
-	}
 	engine := returnEngine()
-	engine.cfg.DefaultSteps = steps
+	engine.cfg.DefaultSteps = fixWorldSteps
 	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return workspace }
 	r := newFixRig(t, engine, nil)
 	completed := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer-claim",
@@ -71,7 +67,7 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 		return nil
 	})
 
-	world := FixWorld{Issue: "LEGION-208", Title: "root", Repository: statesRepo, Generation: 1, Workspace: workspace, Steps: steps,
+	world := FixWorld{Issue: "LEGION-208", Title: "root", Repository: statesRepo, Generation: 1, Workspace: workspace,
 		PullRequest: 42, Check: "k-ci", Head: fixHead, Case: "failure", Job: "unit-tests", Page: fixPage, Implemented: 2}
 	for _, tc := range []struct {
 		name    string

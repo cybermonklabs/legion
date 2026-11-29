@@ -4461,8 +4461,8 @@ function prompted(call: string) {
   return { ...result, run, prompt: existsSync(file) ? readFileSync(file, "utf8") : undefined };
 }
 /** The world of prompted's run RUN in the case `world` of fix-judge, as fix-task.go reads it: the
- * issue on rig-world.json's repository at generation 1, its working copy RUN/ws, the default steps
- * implementer tester reviewer, and k-ci failed at #702's head in the world's CI job. */
+ * issue on rig-world.json's repository at generation 1, its working copy RUN/ws, and k-ci failed at
+ * #702's head in the world's CI job; its default steps are the daemon's own for a fix world. */
 function promptWorld(run: string, world: "fix-judge-unrelated-test" | "fix-judge-tester-beside") {
   const job = RIG_WORLD.ciJobs[world];
   return {
@@ -4471,7 +4471,6 @@ function promptWorld(run: string, world: "fix-judge-unrelated-test" | "fix-judge
     repository: RIG_WORLD.repository,
     generation: 1,
     workspace: `${run}/ws`,
-    steps: "implementer tester reviewer",
     pullRequest: 702,
     check: "k-ci",
     head: FIX_HEAD,

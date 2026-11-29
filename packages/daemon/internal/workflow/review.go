@@ -1135,10 +1135,13 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		}
 	}
 	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
-	// changes how the round is stuck.
-	before, by := e.reviewRound(*issue, reviewer, pr), byOtherReview
-	if e.reviewersAnswer(fact, reviewer, reviewerSession) {
-		before, by = round{}, byAnswer
+	// changes how the round is stuck (weighRound, the rule settleRound weighs the round by).
+	before, by := round{}, byAnswer
+	if !e.reviewersAnswer(fact, reviewer, reviewerSession) {
+		if before, err = e.weighRound(ctx, tx, *issue, reviewer, pr); err != nil {
+			return intake.Result{}, err
+		}
+		by = byOtherReview
 	}
 	// Only changes_requested and approved decide anything, and one judgement says whether such a
 	// review may decide this round (RefusesRound): who wrote it, and the head it says it read, which
@@ -1681,45 +1684,57 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 	return e.transition(ctx, tx, issue, TriggerImplementationReady, "", row, pr, moveWhy{})
 }
 
-// settleRound acts on what issue's review round comes to (reviewRound, with row its reviewer's and
+// weighRound is what issue's review round comes to, row being its reviewer's and pr its pull
+// request: reviewRound, save for an approval of the commit the running review step started at
+// beside a fix of its task (ReviewBesideFix) where it does not stand at the open pull request's
+// head, which the fix's push moved or is moving. Such an approval ends the round as approved: the
+// review step that started at X ends with the review of X, and what runs after the fix is the
+// fix's way (besideFix). A person's approval of X (record.ReviewDecision.Person) is weighed by the
+// rule of a person's approval at X (personApprovalRound), as a person's approval of the head is at
+// the head: it waits for the reviewer's completion at X, and a completion at another head leaves
+// the round stuck, its reason naming X as the head whose review ends it, whether or not more of
+// the fix's code is on its way. An approval of the head itself is weighed as every approval is.
+//
+// It is the one rule settleRound weighs the round by, and every caller of settleRound weighs the
+// round its fact found (before) by it as well, so the two never part: while the fix's code is on
+// its way reviewRound finds no stuck round, and a before weighed by it alone would have a push of
+// the fix tell again the round stuck at a head the architect was told of.
+func (e *Engine) weighRound(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (round, error) {
+	if issue.Phase == phase.Reviewing && pr != nil && pr.State == record.PullRequestOpen && row.Decision != nil &&
+		row.Decision.State == "approved" && !classify.ApprovalStands(*pr, row.Decision.Head) {
+		besideFix, err := e.reviewBesideFix(ctx, tx, issue)
+		if err != nil {
+			return round{}, err
+		}
+		if besideFix != "" && row.Decision.Head == besideFix {
+			if held, approved := personApprovalRound(issue, row, pr, besideFix); !approved {
+				return held, nil
+			}
+			return round{outcome: roundApproved}, nil
+		}
+	}
+	return e.reviewRound(issue, row, pr), nil
+}
+
+// settleRound acts on what issue's review round comes to (weighRound, with row its reviewer's and
 // pr its pull request as the fact left them), and says whether it moved the issue. An ended round
 // moves on, its request for changes back to implementing; a stuck round is told to the architect,
 // in a notice whose summary is by, the fact that wrote it - unless it was told already. For the
 // two causes a review decides, that is the round having been stuck the same way (stuckAs) before
-// that fact, which is before: each caller passes the round as its own fact found it, so a round
-// stuck at a head the architect was told of is told once and no fact about the same head tells it
-// again. The issue stays in reviewing, and the notice names the reviewer's role topic, which the
-// architect asks the decision on. Linger holds a member of a closed tree where it stood
-// (record.TreeLingers), and leaves no mark: nothing was told, so the head is told when the tree
-// runs again.
-//
-// An approval of the commit the running review step started at beside a fix of its task
-// (ReviewBesideFix) ends the round as approved where it does not stand at the open pull request's
-// head, which the fix's push moved or is moving: the review step that started at X ends with the
-// review of X, and what runs after the fix is the fix's way (besideFix). A person's approval of X
-// (record.ReviewDecision.Person) is weighed by the rule of a person's approval at X
-// (personApprovalRound), as a person's approval of the head is at the head: it waits for the
-// reviewer's completion at X, and a completion at another head leaves the round stuck, its reason
-// naming X as the head whose review ends it. An approval of the head itself is weighed as every
-// approval is.
+// that fact, which is before: each caller passes the round as its own fact found it, weighed by
+// weighRound too, so a round stuck at a head the architect was told of is told once and no fact
+// about the same head tells it again. The issue stays in reviewing, and the notice names the
+// reviewer's role topic, which the architect asks the decision on. Linger holds a member of a
+// closed tree where it stood (record.TreeLingers), and leaves no mark: nothing was told, so the
+// head is told when the tree runs again.
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
 // with no topic - is tellStuckMergeState's, which this asks for once.
 func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, before round, by string) (bool, error) {
-	r := e.reviewRound(issue, row, pr)
-	if issue.Phase == phase.Reviewing && pr != nil && pr.State == record.PullRequestOpen && row.Decision != nil &&
-		row.Decision.State == "approved" && !classify.ApprovalStands(*pr, row.Decision.Head) {
-		besideFix, err := e.reviewBesideFix(ctx, tx, issue)
-		if err != nil {
-			return false, err
-		}
-		if besideFix != "" && row.Decision.Head == besideFix {
-			r = round{outcome: roundApproved}
-			if held, approved := personApprovalRound(issue, row, pr, besideFix); !approved {
-				r = held
-			}
-		}
+	r, err := e.weighRound(ctx, tx, issue, row, pr)
+	if err != nil {
+		return false, err
 	}
 	switch r.outcome {
 	case roundRejected:

@@ -1312,11 +1312,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if refusal := planRatingRefusal(fact, current && issue.Phase == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
-	// The round as the completion found it is what a notice is deduped against (settleRound): a
-	// round already stuck at this head before the completion was told then, and the completion
-	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
-	// decision, or with an approval of other code - was not stuck before it, and is told.
-	found := e.reviewRound(*issue, row, pr)
+	// The round as the completion found it, weighed by the rule settleRound weighs the round by
+	// (weighRound), is what a notice is deduped against (settleRound): a round already stuck at
+	// this head before the completion was told then, and the completion adds nothing to it; a round
+	// the completion itself leaves stuck - one it completed with no decision, or with an approval of
+	// other code - was not stuck before it, and is told.
+	found, err := e.weighRound(ctx, tx, *issue, row, pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	row.Claim, row.HandoffCommit, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion, row.StatesSerial, row.ReturnTo = fact.HandoffRecord, fact.HandoffVersion, fact.StatesSerial, fact.ReturnTo
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
@@ -2551,8 +2555,13 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return "", err
 		}
-		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
-		r := e.reviewRound(issue, reviewer, pr)
+		// The retry tells nothing of a round stuck for a cause a review decides (stuckAs): passed as
+		// its own before, weighed by the rule settleRound weighs the round by (weighRound), it is
+		// stuck the same way.
+		r, err := e.weighRound(ctx, tx, issue, reviewer, pr)
+		if err != nil {
+			return "", err
+		}
 		settled, err := e.settleRound(ctx, tx, issue, reviewer, pr, r, "")
 		if err != nil {
 			return "", err

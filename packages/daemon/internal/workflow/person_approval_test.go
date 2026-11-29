@@ -167,9 +167,13 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 // person's rule at X: the fix pushes Y, and the reviewer completes its round at Y, so it has not
 // read the code the person approved. The round stays in reviewing, and the architect is told once,
 // in a reason that names the person's approval of X and the reviewer's own APPROVE of X as what
-// ends the round, and no APPROVE of Y, which the reviewer is told not to give beside a fix. The
-// reviewer's own approval of X then ends the round. Its red is such an approval weighed as an
-// approval of other code, whose reason says the reviewer approved X and asks for an APPROVE of Y.
+// ends the round, and no APPROVE of Y, which the reviewer is told not to give beside a fix. The fix
+// then pushes Z: the round is stuck as it was, so neither the push nor the head it leaves arriving
+// tells the architect again. The reviewer's own approval of X then ends the round. Its reds are
+// such an approval weighed as an approval of other code, whose reason says the reviewer approved X
+// and asks for an APPROVE of Y, and a round the push found weighed by another rule than the round
+// it left, so the push, finding no stuck round while its code was on its way, told the same one
+// again.
 func TestAPersonsApprovalOfXBesideAFixNamesXAsTheHeadThatEndsTheRound(t *testing.T) {
 	t.Parallel()
 	r := besideTheFix(t)
@@ -196,6 +200,16 @@ func TestAPersonsApprovalOfXBesideAFixNamesXAsTheHeadThatEndsTheRound(t *testing
 		if strings.Contains(reason, never) {
 			t.Errorf("the review-stuck notice's reason = %q, want no %q: a person approved %s, and beside the fix the review of %s ends the round", reason, never, fixHead, fixHead)
 		}
+	}
+
+	r.apply("the fix's push of Z", intake.Push{Repo: statesRepo, Branch: "legion/LEGION-208", Before: headTwo, After: headThree,
+		Pusher: "legion-implementer[bot]"})
+	if told := reviewStuckNotices(t, r.pool); len(told) != 1 {
+		t.Fatalf("after the fix's push of %s the architect was told %+v, want the one review-stuck notice: the round is stuck as it was", headThree, told)
+	}
+	r.apply("Z arriving", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: headTwo, HeadSHA: headThree})
+	if told := reviewStuckNotices(t, r.pool); len(told) != 1 {
+		t.Fatalf("after %s arrived the architect was told %+v, want the one review-stuck notice: the round is stuck as it was", headThree, told)
 	}
 
 	r.reviewOf(2, "approved", fixHead)

@@ -564,12 +564,11 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // the settlement as the evidence its sign_off or its move back weighs. Without that wake an
 // approved issue whose checks settle after its architect's pod was released waits until something
 // else wakes the architect, since the outbox ends a role message to a released role undelivered
-// (the daemon's outbox.roleMessage): INFRA-5570 waited so on 2026-11-28 from its checks going
-// green at 22:07Z until another agent woke its sub-architect at 23:05Z. A head that settles again
-// as each of its checks finishes wakes the pod no second time, because the role's resume is still
-// open. A worker's wake's detail names what Legion itself does next for the task where it acts
-// next (ciNext, settlementDetail), the same act the role's report of the settlement names; an
-// architect's names the acceptance it owes (acceptanceSettled).
+// (the daemon's outbox.roleMessage). A head that settles again as each of its checks finishes
+// wakes the pod no second time, because the role's resume is still open. A worker's wake's detail
+// names what Legion itself does next for the task where it acts next (ciNext, settlementDetail),
+// the same act the role's report of the settlement names; an architect's names the acceptance it
+// owes (acceptanceSettled).
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
@@ -632,11 +631,16 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		if err != nil {
 			return "", err
 		}
-		if !found || (wake.role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
+		if !found {
 			continue
 		}
-		detail := acceptanceSettled(fact, pr.Number, issue.Key)
-		if wake.role != claim.RoleArchitect {
+		var detail string
+		if wake.role == claim.RoleArchitect {
+			detail = acceptanceSettled(fact, pr.Number, issue.Key)
+		} else {
+			if released.ServingGeneration != issue.Generation {
+				continue
+			}
 			next, err := e.ciNext(ctx, tx, *issue, w, wake.role)
 			if err != nil {
 				return "", err
