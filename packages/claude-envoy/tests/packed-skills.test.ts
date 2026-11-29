@@ -40,12 +40,23 @@ let packageCopy = ""
 let tarball = ""
 let skillNames: string[] = []
 const requiredSkills = [
-  "agent-secrets", "asd-ste100", "dispatch", "dispatch-first", "dispatch-writing-specs",
-  "envoy", "outside-message", "owner-proxy", "plain-words",
-  "thermonuclear-code-quality", "thermonuclear-deep-review",
+  "agent-secrets",
+  "asd-ste100",
+  "dispatch",
+  "dispatch-first",
+  "dispatch-writing-specs",
+  "envoy",
+  "outside-message",
+  "owner-proxy",
+  "plain-words",
+  "thermonuclear-code-quality",
+  "thermonuclear-deep-review",
 ]
 
-function expectCommittedSkills(names: readonly string[], targets: Readonly<Record<string, string | null>>): void {
+function expectCommittedSkills(
+  names: readonly string[],
+  targets: Readonly<Record<string, string | null>>,
+): void {
   expect(names).toEqual(requiredSkills)
   for (const name of requiredSkills) expect(targets[name]).toBe(`../../../skills/${name}`)
 }
@@ -151,9 +162,21 @@ test("the pack resolves every skills link into the skill's own files", async () 
 })
 
 test("the skill inventory catches a removed owner skill and a misdirected committed link", () => {
-  const correct = Object.fromEntries(requiredSkills.map((name) => [name, `../../../skills/${name}`]))
-  expect(() => expectCommittedSkills(requiredSkills.filter((name) => name !== "owner-proxy"), correct)).toThrow()
-  expect(() => expectCommittedSkills(requiredSkills, { ...correct, "owner-proxy": "../../../skills/dispatch" })).toThrow()
+  const correct = Object.fromEntries(
+    requiredSkills.map((name) => [name, `../../../skills/${name}`]),
+  )
+  expect(() =>
+    expectCommittedSkills(
+      requiredSkills.filter((name) => name !== "owner-proxy"),
+      correct,
+    ),
+  ).toThrow()
+  expect(() =>
+    expectCommittedSkills(requiredSkills, {
+      ...correct,
+      "owner-proxy": "../../../skills/dispatch",
+    }),
+  ).toThrow()
   expectCommittedSkills(requiredSkills, correct)
 })
 
@@ -161,7 +184,9 @@ test("the packed owner skill and reference are the repository's bytes", async ()
   for (const name of ["SKILL.md", "references/never-decide.md"]) {
     const member = `package/skills/owner-proxy/${name}`
     const packed = await Bun.$`tar -xOf ${tarball} ${member}`.quiet().arrayBuffer()
-    expect(new Uint8Array(packed)).toEqual(new Uint8Array(await Bun.file(join(repoRoot, "skills", "owner-proxy", name)).arrayBuffer()))
+    expect(new Uint8Array(packed)).toEqual(
+      new Uint8Array(await Bun.file(join(repoRoot, "skills", "owner-proxy", name)).arrayBuffer()),
+    )
   }
 })
 
