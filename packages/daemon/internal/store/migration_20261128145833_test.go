@@ -151,8 +151,14 @@ func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 // claims.role) would otherwise stay there, and the release before would read it as that role's
 // worker beside the claim it builds for that role's token. A claim of a role the deployment
 // defines, whose name holds dashes, comes back to it the same way; a claim in its token's role and
-// the controller's, whose token names no issue, keep theirs. The roll forward then names the
-// steps of every plan again, so a key whose name the drop took is named as it was.
+// the controller's, whose token names no issue, keep theirs. A claim of a second agent of one role,
+// whose token ends in its numbered name (`implementer-2`, or the role cut to fit, as
+// claim.NumberedAgentName gives it), holds its own role, since it has no key and no step moved it,
+// and keeps that role too: its numbered name is no role. A claim of a key's agent with a numbered
+// name, which a step of another role moved, goes back to the role of its agent's first step on its
+// issue, which the plan's rows still name when the update runs. The fault: the way back set such a
+// claim's role to its numbered name. The roll forward then names the steps of every plan again, so
+// a key whose name the drop took is named for the role of its first step.
 func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -160,22 +166,41 @@ func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	// long is a role of the grammar's full 32 bytes, which a deployment can define: the name of its
+	// second agent cuts it to fit.
+	long := claim.Role(strings.Repeat("r", 32))
 	claims := []struct {
 		token        claim.Token
 		stored, want claim.Role
+		// done is whether the claim's issue, the one its token names, is done, whose close retired
+		// the claim: the rollback waits until each issue whose plan names a numbered agent is done or
+		// stopped. Every other claim is LEGION-208's, suspended before the rollback.
+		done bool
 	}{
 		// The implementer's claim, moved to the tester's step its key works.
-		{"legion-legion-legion-208-implementer", claim.RoleTester, claim.RoleImplementer},
+		{"legion-legion-legion-208-implementer", claim.RoleTester, claim.RoleImplementer, false},
 		// The claim of a role the deployment defines, moved to the implementer's step.
-		{"legion-legion-legion-208-security-reviewer", claim.RoleImplementer, "security-reviewer"},
-		{"legion-legion-legion-208-reviewer", claim.RoleReviewer, claim.RoleReviewer},
-		{claim.ControllerToken("legion"), claim.RoleController, claim.RoleController},
+		{"legion-legion-legion-208-security-reviewer", claim.RoleImplementer, "security-reviewer", false},
+		{"legion-legion-legion-208-reviewer", claim.RoleReviewer, claim.RoleReviewer, false},
+		{claim.ControllerToken("legion"), claim.RoleController, claim.RoleController, false},
+		// The claim of the implementer's second agent, which holds the implementer's role.
+		{"legion-legion-legion-209-implementer-2", claim.RoleImplementer, claim.RoleImplementer, true},
+		// The claim of the second agent of the role of 32 bytes, which holds that role.
+		{claim.Token("legion-legion-legion-209-" + strings.Repeat("r", 30) + "-2"), long, long, true},
+		// The claim of key a's agent on LEGION-210, named implementer-2 for its first step, the
+		// implementer's, since the implementer with no key holds the role's name; the tester's step
+		// the key works next moved it.
+		{"legion-legion-legion-210-implementer-2", claim.RoleTester, claim.RoleImplementer, true},
 	}
 	for _, c := range claims {
 		seeded := supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: c.stored, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}
 		if c.stored == claim.RoleController {
 			seeded.Tree, seeded.Issue, seeded.TreeEpoch = "", "", 0
+		}
+		if c.done {
+			issue, _ := c.token.IssueKey()
+			seeded.Tree, seeded.Issue, seeded.State, seeded.SuspendedBy = issue, issue, supervise.StateRetired, ""
 		}
 		if err := store.PutClaim(ctx, seeded); err != nil {
 			t.Fatalf("seed the claim %s: %v", c.token, err)
@@ -189,6 +214,16 @@ func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 	// with the table.
 	if _, err := store.Pool().Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-208', 'tester', 'j', 1)`); err != nil {
 		t.Fatalf("record key j's name: %v", err)
+	}
+	// LEGION-210's plan, whose task is done: the implementer with no key, which holds the role's
+	// name, then key a's agent, implementer-2, at the implementer's step and the tester's.
+	seedPlanSteps(t, store, "LEGION-210", 1, [2]string{"implementer", ""}, [2]string{"implementer", "a"}, [2]string{"tester", "a"})
+	if _, err := store.Pool().Exec(ctx, `update plan_steps set agent = case agent_key when 'a' then 'implementer-2' else 'implementer' end
+		where issue = 'LEGION-210'`); err != nil {
+		t.Fatalf("name the agents of LEGION-210: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx, `update plan_tasks set state = 'done' where issue = 'LEGION-210'`); err != nil {
+		t.Fatalf("end the task of LEGION-210: %v", err)
 	}
 
 	if _, err := store.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -208,20 +243,23 @@ func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 			t.Fatalf("read the role of %s after the way back: %v", c.token, err)
 		}
 		if claim.Role(role) != c.want {
-			t.Fatalf("the claim %s stored as %s is %s after the way back, want %s, the role its token names", c.token, c.stored, role, c.want)
+			t.Fatalf("the claim %s stored as %s is %s after the way back, want %s, the role of the agent its token names", c.token, c.stored, role, c.want)
 		}
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	want := []string{"LEGION-208 1/a/1 implementer", "LEGION-208 1/a/2 implementer", "LEGION-208 1/a/3 "}
+	// LEGION-210's key a is named again for the role of its first row, as the implementer with no key
+	// is: the fill keeps no numbered name.
+	want := []string{"LEGION-208 1/a/1 implementer", "LEGION-208 1/a/2 implementer", "LEGION-208 1/a/3 ",
+		"LEGION-210 1/a/1 implementer", "LEGION-210 1/a/2 implementer", "LEGION-210 1/a/3 implementer"}
 	if got := planStepAgents(t, store); !slices.Equal(got, want) {
-		t.Fatalf("the steps after the roll forward = %q, want %q: the key named again as it was", got, want)
+		t.Fatalf("the steps after the roll forward = %q, want %q: each key named again for the role of its first step", got, want)
 	}
 	// The roll forward fills the record again from the steps it names; a name only the dropped
 	// record kept is gone, which the way back's cost is.
-	if got, want := keyNamesOf(t, store), []string{"LEGION-208 implementer k 1"}; !slices.Equal(got, want) {
+	if got, want := keyNamesOf(t, store), []string{"LEGION-208 implementer k 1", "LEGION-210 implementer a 1"}; !slices.Equal(got, want) {
 		t.Fatalf("plan_key_names after the roll forward = %q, want %q: filled again from the named steps", got, want)
 	}
 }
