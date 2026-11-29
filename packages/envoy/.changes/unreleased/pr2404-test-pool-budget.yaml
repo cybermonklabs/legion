@@ -7,9 +7,12 @@ body: |-
     a test-only setting: it needs `DISPATCH_TEST_HOOKS=1`, takes a whole number of at
     least 19, and a deployment never sets it, so every deployment's pool sizes are unchanged. The
     Dispatch test harness sets it itself on a server that allows fewer connections than production's
-    sizes need. It refuses, by name, a server too small for even the smallest pools. On a server
-    that scales the pools, it also refuses, by name, each row that runs there and needs production's
-    pool sizes.
+    sizes need. On a server too small for even the smallest pools, it refuses, by name, to start a
+    build that reads the setting. On a server that scales the pools, it also refuses, by name, each
+    row that runs there and needs production's pool sizes. A start of an earlier build that does not
+    read the setting opens its pools at production's sizes, so on a server smaller than those sizes
+    need, the harness refuses it, by name, only where the Dispatch processes then running do not fit
+    the server at production's sizes.
 time: 2026-11-15T17:15:23.000000000Z
 custom:
     Issue: pr2404

@@ -37,14 +37,17 @@ import (
 // (legion-testpg's, testlimits.ServerConnections, one connection per process short), gives each
 // process its share of the server, which the start hands the
 // process as DISPATCH_TEST_POOL_BUDGET and the process scales its pools to (store.OpenWithin). A
-// server too small for even the smallest pools refuses the start, naming the max_connections it
-// needs. A row that needs production's sizes says so (requireProductionPools) and is refused, by
-// name, on a server that would scale them.
+// server too small for even the smallest pools refuses the start of a build that reads
+// DISPATCH_TEST_POOL_BUDGET, naming the max_connections the server needs (serverPoolBudget). A row
+// that needs production's sizes says so (requireProductionPools) and is refused, by name, on a
+// server that would scale them.
 //
 // A start of an earlier build that does not read DISPATCH_TEST_POOL_BUDGET (readsPoolBudget) opens
 // its pools at production's sizes whatever budget it is given. On a server that would scale the
-// pools, such a start is refused only where the server cannot serve the Dispatch processes then
-// running at production's sizes (requireRoomAtProductionSizes).
+// pools, or is too small for even the smallest, requireRoomAtProductionSizes checks such a start
+// in place of serverPoolBudget's refusal, and refuses it only where the server cannot serve the
+// Dispatch processes then running at production's sizes. It is given the server's budget where
+// the server would scale the pools, and none where the server is too small for them.
 //
 // Each check reads max_connections, not the slots in use: a server whose slots other clients hold
 // (this binary's own pools, another test binary, any other program) passes it and refuses the
@@ -61,23 +64,38 @@ import (
 // exits, which is what it holds connections for.
 var dispatchProcessesRunning atomic.Int64
 
-// requireConnectionCeiling counts one more Dispatch process running in this test binary, refuses
-// its start when the server cannot serve the suite's smallest pools, and answers the connection
-// budget the process's pools scale to: zero where the server allows production's sizes, and
-// otherwise the value the start sets as DISPATCH_TEST_POOL_BUDGET. Every start takes a slot of
-// dispatchSlots first (dispatchSlots.take), so the count never passes
-// testlimits.MaxProcessesAtOnce. It answers too processes, the count this process's addition came
-// to, this process among them, which requireRoomAtProductionSizes checks the start of a build that
-// does not read DISPATCH_TEST_POOL_BUDGET against, and the release that takes the process off the
-// count, which the caller runs once the process has exited; the test's cleanup runs it too, for a
-// start that never ran a process, and only the first call counts.
-func requireConnectionCeiling(t *testing.T, databaseURL string) (release func(), processes, budget int) {
+// requireConnectionCeiling counts one more Dispatch process running in this test binary, checks
+// that the server can serve it, and answers the connection budget the start sets as
+// DISPATCH_TEST_POOL_BUDGET, where zero sets none: zero where the server allows production's pool
+// sizes, and otherwise testlimits.PoolBudget's. binary is the build the start runs where the test
+// names one (dispatchOptions.Binary), and empty for this tree's own build, which reads
+// DISPATCH_TEST_POOL_BUDGET. A start of a build that does not read it (readsPoolBudget), on a
+// server that would scale the pools or is too small for even the smallest, is checked only by
+// requireRoomAtProductionSizes, against the count this process's addition came to, this process
+// among them; on a server too small for the smallest pools its budget is zero. Every other start
+// is refused on a server too small for the suite's smallest pools (serverPoolBudget). Every start
+// takes a slot of dispatchSlots first (dispatchSlots.take), so the count never passes
+// testlimits.MaxProcessesAtOnce. It answers too the release that takes the process off the count,
+// which the caller runs once the process has exited; the test's cleanup runs it too, for a start
+// that never ran a process, and only the first call counts.
+func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release func(), budget int) {
 	t.Helper()
-	processes = int(dispatchProcessesRunning.Add(1))
+	processes := int(dispatchProcessesRunning.Add(1))
 	var once sync.Once
 	release = func() { once.Do(func() { dispatchProcessesRunning.Add(-1) }) }
 	t.Cleanup(release)
-	return release, processes, serverPoolBudget(t, databaseURL)
+	if binary != "" {
+		ceiling := serverCeilingOf(t, databaseURL)
+		share, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
+		if (share > 0 || err != nil) && !readsPoolBudget(t, binary) {
+			requireRoomAtProductionSizes(t, databaseURL, binary, processes)
+			if err != nil {
+				return release, 0
+			}
+			return release, share
+		}
+	}
+	return release, serverPoolBudget(t, databaseURL)
 }
 
 // serverPoolBudget is the connection budget each Dispatch process gets on the Postgres databaseURL
@@ -177,9 +195,10 @@ func readServerCeiling(t *testing.T, config *pgx.ConnConfig) serverCeiling {
 }
 
 // requireProductionPools refuses a row whose processes would run their pools scaled to budget, the
-// budget requireConnectionCeiling answered a start or, for a row that checks before it starts any
-// process, serverPoolBudget's; a budget of zero is production's sizes, and passes. why is what the
-// row does that needs production's sizes. Such a row runs on a server that allows
+// budget requireConnectionCeiling answered the start of a build that reads
+// DISPATCH_TEST_POOL_BUDGET or, for a row that checks before it starts any process,
+// serverPoolBudget's; a budget of zero is production's sizes, and passes. why is what the row does
+// that needs production's sizes. Such a row runs on a server that allows
 // testlimits.FullSizeServerConnections beyond its superuser reserve, as every CI lane's does.
 func requireProductionPools(t *testing.T, budget int, why string) {
 	t.Helper()
