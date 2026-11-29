@@ -131,16 +131,19 @@ function measure(
   setReading: (next: (before: RowReading) => RowReading) => void
 ): void {
   const box = row.getBoundingClientRect();
+  const rowGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
   const drawer = document.querySelector(DETAILS_DRAWER)?.getBoundingClientRect();
+  // The row's gap stands between its last control and the drawer, as between two controls: the
+  // drawer's resize handle reaches 4 px over the page to its left (`DetailsResizeHandle`), and a
+  // control flush with the drawer's edge would stand under it.
   const covered =
     drawer === undefined || drawer.width === 0
       ? 0
-      : Math.min(box.width, Math.max(0, box.right - drawer.left));
+      : Math.min(box.width, Math.max(0, box.right - drawer.left + rowGap));
   const room = box.width - covered;
   const toolbar = row.querySelector('[role="toolbar"]');
   let drawn: Omit<RowReading, "covered" | "room"> | undefined;
   if (toolbar !== null) {
-    const rowGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
     const toolbarGap = Number.parseFloat(getComputedStyle(toolbar).columnGap) || 0;
     drawn = {
       controls: [...row.querySelectorAll(`[${ROW_CONTROL_ATTRIBUTE}]`)].map((control, index) => ({
