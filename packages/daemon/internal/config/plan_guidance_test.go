@@ -47,7 +47,8 @@ func TestPlanGuidanceIsAPathKeyReadAtBoot(t *testing.T) {
 // line, and ends with a blank line and the operator's file verbatim; what stands between is
 // Legion's own prompt text, whose words no test holds. A configured file with nothing in it is a
 // misconfiguration, never an empty guidance, and a file that cannot be read is refused naming the
-// operator's path, as the deployment's instructions are.
+// operator's path where the file writes `plan_guidance` in a path's shape, and the key alone where
+// it does not, as the deployment's instructions are.
 func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) {
 	t.Run("the copy", func(t *testing.T) {
 		stateDir := filepath.Join(t.TempDir(), "state")
@@ -88,23 +89,63 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, path, want string
+		name, path string
+		unshaped   bool
+		want       string
 	}{
 		{name: "blank", path: blank, want: "plan guidance file " + blank + " is empty"},
 		{name: "absent", path: absent, want: "plan guidance file " + absent + " could not be read: "},
 		{name: "a directory", path: dir, want: "plan_guidance names " + dir + ", which is not a regular file"},
 		{name: "a FIFO", path: fifo, want: "plan_guidance names " + fifo + ", which is not a regular file"},
 		{name: "one byte over the bound", path: over, want: fmt.Sprintf("plan_guidance names %s, which holds more than %d bytes", over, PlanGuidanceMaxBytes)},
+		{name: "blank, written in no path's shape", path: blank, unshaped: true, want: "plan_guidance names a file that is empty"},
+		{name: "absent, written in no path's shape", path: absent, unshaped: true, want: "plan_guidance names a file that could not be read: it does not exist"},
+		{name: "a directory, written in no path's shape", path: dir, unshaped: true, want: "plan_guidance names a path that is not a regular file"},
+		{name: "a FIFO, written in no path's shape", path: fifo, unshaped: true, want: "plan_guidance names a path that is not a regular file"},
+		{name: "one byte over the bound, written in no path's shape", path: over, unshaped: true, want: fmt.Sprintf("plan_guidance names a file that holds more than %d bytes", PlanGuidanceMaxBytes)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ReadPlanGuidance(tc.path); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			_, err := Config{PlanGuidancePath: tc.path, planGuidanceUnshaped: tc.unshaped}.ReadPlanGuidance()
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
+			}
+			if tc.unshaped && strings.Contains(err.Error(), dir) {
+				t.Fatalf("err = %v names the path, want the key alone", err)
 			}
 		})
 	}
 	t.Run("the largest file the bound takes", func(t *testing.T) {
-		if contents, err := ReadPlanGuidance(largest); err != nil || len(contents) != PlanGuidanceMaxBytes {
+		if contents, err := (Config{PlanGuidancePath: largest}).ReadPlanGuidance(); err != nil || len(contents) != PlanGuidanceMaxBytes {
 			t.Fatalf("ReadPlanGuidance = %d bytes, %v; want all %d", len(contents), err, PlanGuidanceMaxBytes)
+		}
+	})
+}
+
+// The loader judges the shape of `plan_guidance` on the path as the file writes it, before it is
+// joined to the file's directory, which is no value of the operator's: a path of a path's shape is
+// named by a refusal of its file, and one in no path's shape, as a token pasted where the path goes
+// is, is never named, nor is the read's error, which repeats it.
+func TestPlanGuidanceIsNamedByItsPathOnlyInAPathsShape(t *testing.T) {
+	t.Run("a path in a path's shape", func(t *testing.T) {
+		path := writeConfigFile(t, minimalFile+"plan_guidance: rules/absent.md\n")
+		cfg, err := Load(path, noEnv)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		_, err = cfg.ReadPlanGuidance()
+		if want := "plan guidance file " + filepath.Join(filepath.Dir(path), "rules/absent.md") + " could not be read: "; err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("err = %v, want it to start %q", err, want)
+		}
+	})
+	t.Run("a path in no path's shape", func(t *testing.T) {
+		const written = "Rules/Absent-Guidance.md"
+		cfg, err := Load(writeConfigFile(t, minimalFile+"plan_guidance: "+written+"\n"), noEnv)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		_, err = cfg.ReadPlanGuidance()
+		if want := "plan_guidance names a file that could not be read: it does not exist"; err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
 		}
 	})
 }

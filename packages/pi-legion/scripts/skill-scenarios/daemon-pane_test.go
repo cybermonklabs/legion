@@ -19,7 +19,8 @@ import (
 
 // The program's rule of an owner's launch answers daemon.OwnsPlan for the rig's claim of each role,
 // on the root issue of its tree and on a child under it, its read of a guidance file answers what
-// config.ReadPlanGuidance answers, and its copy of a plan guidance is the file
+// config.Config.ReadPlanGuidance answers for a configuration that names the file in a path's shape,
+// whose refusals name the path as the program's do, and its copy of a plan guidance is the file
 // config.WritePlanGuidance writes, so a change of any of them in the daemon fails here until the
 // program takes it.
 func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
@@ -74,9 +75,9 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	}
 	for name, file := range paths {
 		got, gotErr := readPlanGuidance(file)
-		want, wantErr := config.ReadPlanGuidance(file)
+		want, wantErr := config.Config{PlanGuidancePath: file}.ReadPlanGuidance()
 		if string(got) != string(want) || (gotErr == nil) != (wantErr == nil) || (gotErr != nil && gotErr.Error() != wantErr.Error()) {
-			t.Errorf("readPlanGuidance of %s = %q, %v; config.ReadPlanGuidance = %q, %v", name, got, gotErr, want, wantErr)
+			t.Errorf("readPlanGuidance of %s = %q, %v; config.Config.ReadPlanGuidance = %q, %v", name, got, gotErr, want, wantErr)
 		}
 	}
 }

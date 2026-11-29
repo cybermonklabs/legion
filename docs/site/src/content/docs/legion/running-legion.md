@@ -770,10 +770,13 @@ What each part is for:
   its session, and the relaunched controller hears the new list.
   Under the tmux runtime, and under `legion controller start`, the next start of the controller
   takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
-  The loader refuses, naming the key, the entry's place in the list and the entry: an entry of
-  another shape; an `@` with no event, or an empty event; a name that is not one of GitHub's
-  trigger events, compared with case; an event an entry names twice; and one workflow in two
-  entries, the owner and the repository compared without case and the file with it.
+  The loader refuses, naming the key and the entry's place in the list, and the entry only where
+  it has an entry's shape (each part written as above, and no run of 8 hex digits and no run of
+  10 letters and digits that holds a digit, either read in any case, so a token pasted as an entry
+  is named by its place alone): an entry of another shape; an `@` with no event, or an empty event;
+  a name that is not one of GitHub's trigger events, compared with case; an event an entry names
+  twice; and one workflow in two entries, the owner and the repository compared without case and
+  the file with it.
   `legion config check` prints the project's entries, each with its events, and prints no such
   line for a project that names none.
   A daemon that predates the key refuses it at boot, as it does any key it does not know.
@@ -845,7 +848,7 @@ What each part is for:
   approval, which the word `off` also means. A list naming one step twice, and any other word,
   is refused at load. There is no other way past the gate. `legion state --json` answers the
   resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
-  Dispatch, which `GET /api/v1/projects` answers as
+  Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
   `gated_steps`.
 - **`instructions`** (optional) names a Markdown file of your standing rules (required checks,
   deploy and smoke commands, scope) that is appended to every agent's system prompt. It must hold no
@@ -860,8 +863,11 @@ What each part is for:
   that does not follow it. The daemon reads the file at boot and refuses to start, as
   `legion config check` refuses, when it is missing, unreadable or holds only blank lines
   (`plan guidance file <path> is empty`), and, naming `plan_guidance`, when the path is not a
-  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB; it writes its
-  copy to `<state_dir>/plan-guidance.md` under the line
+  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB. A path
+  written with a character other than lower-case letters, digits, `.`, `_`, `-` and `/`, or
+  holding a run of 8 hex digits or of 10 letters and digits that holds a digit, is never printed:
+  each of those refusals names `plan_guidance` alone (`plan_guidance names a file that is empty`).
+  It writes its copy to `<state_dir>/plan-guidance.md` under the line
   `# Plan guidance of this deployment (<project>)`. It reads the file again before every launch,
   as it reads `instructions`, so a changed file reaches each owner at its next launch with no
   restart; a running owner keeps the prompt it started with, and no pod is replaced. An edit that
@@ -1353,13 +1359,12 @@ on `modelRoles.default`, and `review` is the model of the `@review` subagents, s
 on another model family than the implementer, say), name under that role in `role_config_files` an
 overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
 operator's overlays, so its `default` outranks theirs for that role alone. Under Kubernetes the
-file must be in an operator mount, and an issue pod made before that mount has drifted: its roles
-keep running in it on the overlays it holds, so the role stays on its old model until the pod's
-update round replaces the pod, once every role in it has answered, no turn runs and each role's
-report since its last turn names no running background work, or at the round's bound, and only
-where a read of the issue's workspace finds no work that origin lacks; the controller's pod alone
-is replaced at its next launch (the `role_config_files` item above, and `docs/kubernetes.md`,
-"Rolling it out").
+file must be in an operator mount, and an issue pod made before that mount has drifted: a role's
+overlays are drift that drains, so the pod opens no update round for it and no launch replaces it,
+its roles keep running in it on the overlays it holds, and the role stays on its old model until
+the pod's idle release, when the issue's next pod mounts the file; the controller's pod alone is
+replaced for it, at the restart where the controller runs and otherwise at its next launch (the
+`role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
 
 ## Check and start the daemon
 

@@ -239,15 +239,10 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
 });
 
 // dispatch://INFRA-2746 R4: the reminder goes only to a role the daemon answers owes work, the
-// work of a phase or of a production check, so every sentence of it holds for both. A role whose
-// completion or report the daemon refuses as not current, or of a check or look that has ended, is
-// told to do nothing more for that work, since the daemon sends any next task itself. A
-// HANDOFF_ALREADY_RECORDED answer while the reminder still comes means the daemon keeps the
-// refusal of an earlier completion under that key and took none, so that sentence names none of
-// the others and tells the role to read its record and that refusal, write a new version of its
-// handoff and complete naming it, or tell its architect if its phase writes no handoff. The
-// opening and the last sentence are the live proofs' needles: scripts/e2e/lib/claude-transcript.sh
-// reads the last, and the real Oh My Pi's case
+// work of a phase or of a production check, so every sentence of it holds for both. What each
+// refusal's answer means is owedReminder's doc comment; this test finds each sentence by the code
+// it names. The opening and the last sentence are the live proofs' needles:
+// scripts/e2e/lib/claude-transcript.sh reads the last, and the real Oh My Pi's case
 // (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The WAITING
 // sentence is dispatch://INFRA-2040's to change.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
@@ -263,13 +258,45 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
     expect(reminder).toContain("This reminder repeats at the end of every turn");
 
     const nothingMore = sentences.filter((sentence) =>
-      sentence.includes("do nothing more for that work")
+      sentence.includes("`HANDOFF_NOT_CURRENT_PHASE`")
     );
     expect(nothingMore).toHaveLength(1);
-    for (const code of ["HANDOFF_NOT_CURRENT_PHASE", "CHECK_NOT_OPEN", "CHECK_LOOK_NOT_OPEN"]) {
-      expect(nothingMore[0]).toContain(`\`${code}\``);
+    expect(nothingMore[0]).toContain(
+      "do nothing more for that work: the daemon sends you any next task itself"
+    );
+    for (const other of ["CHECK_", "HANDOFF_ALREADY_RECORDED"]) {
+      expect(nothingMore[0]).not.toContain(other);
     }
-    expect(nothingMore[0]).not.toContain("HANDOFF_ALREADY_RECORDED");
+
+    const checkNotOpen = sentences.filter((sentence) => sentence.includes("`CHECK_NOT_OPEN`"));
+    expect(checkNotOpen).toHaveLength(1);
+    expect(checkNotOpen[0]).toContain(
+      "when the answer says that the issue has no open production check, do nothing more for that report"
+    );
+    expect(checkNotOpen[0]).toEndWith(
+      "when the answer names an open check that opened at another time than the " +
+        "`check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
+        "newest task of that check's current look, which the answer names, or, if you hold no " +
+        "task of that look, do nothing more for that report, since the daemon sends you any next " +
+        "task of the check itself."
+    );
+    for (const other of ["`CHECK_LOOK_NOT_OPEN`", "HANDOFF_", "for that work"]) {
+      expect(checkNotOpen[0]).not.toContain(other);
+    }
+
+    const lookNotOpen = sentences.filter((sentence) => sentence.includes("`CHECK_LOOK_NOT_OPEN`"));
+    expect(lookNotOpen).toHaveLength(1);
+    for (const step of [
+      "the `look_id` you gave is not the id of the current look",
+      "if your newest task of that check's current look, which the answer names, gives a `look_id` other than the one you gave",
+      "report again with `check_opened_at` and `look_id` from that task",
+      "otherwise do nothing more for that report, since the daemon sends you any next task of the check itself",
+    ]) {
+      expect(lookNotOpen[0]).toContain(step);
+    }
+    for (const other of ["`CHECK_NOT_OPEN`", "HANDOFF_", "for that work"]) {
+      expect(lookNotOpen[0]).not.toContain(other);
+    }
 
     const alreadyRecorded = sentences.filter((sentence) =>
       sentence.includes("`HANDOFF_ALREADY_RECORDED`")

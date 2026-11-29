@@ -78,11 +78,10 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 		return nil
 	}
 	if reads.instructions != nil {
-		source := cfg.InstructionsPath
 		if err := keep(instructionsCopy{
-			source:   source,
+			source:   cfg.InstructionsPath,
 			contents: reads.instructions,
-			read:     func() ([]byte, error) { return config.ReadDeploymentInstructions(source) },
+			read:     cfg.ReadInstructions,
 			write: func(contents []byte) error {
 				return config.WriteDeploymentInstructions(contents, cfg.StateDir, cfg.Project)
 			},
@@ -92,11 +91,10 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 		deployment = config.DeploymentInstructionsCopy(cfg.StateDir)
 	}
 	if reads.planGuidance != nil {
-		source := cfg.PlanGuidancePath
 		if err := keep(instructionsCopy{
-			source:   source,
+			source:   cfg.PlanGuidancePath,
 			contents: reads.planGuidance,
-			read:     func() ([]byte, error) { return config.ReadPlanGuidance(source) },
+			read:     cfg.ReadPlanGuidance,
 			write: func(contents []byte) error {
 				return config.WritePlanGuidance(contents, cfg.StateDir, cfg.Project)
 			},

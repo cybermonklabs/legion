@@ -285,9 +285,9 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 //     and the repository's owner as the one owner the role's App reaches; it has no owner reader,
 //     so the claim is addressed to its tree's architect;
 //   - when the request names planGuidanceFile, the deployment's plan guidance as boot gives it:
-//     the file read (config.ReadPlanGuidance), its copy written under the state directory headed
-//     with the request's project (config.WritePlanGuidance), and that copy as the specs' plan
-//     guidance, which SpawnSpec gives an owner's launch alone (OwnsPlan);
+//     the file read (config.Config.ReadPlanGuidance), its copy written under the state directory
+//     headed with the request's project (config.WritePlanGuidance), and that copy as the specs'
+//     plan guidance, which SpawnSpec gives an owner's launch alone (OwnsPlan);
 //   - the system prompt composed and written as the tmux runtime writes it (runtime.ComposePrompt,
 //     runtime.WriteSystemPrompt);
 //   - the claim's gh files (ghconfig.WriteBundle, under runtime.GHConfigDir), its launch secret's
@@ -328,7 +328,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	}
 	guidance := ""
 	if req.PlanGuidanceFile != "" {
-		contents, err := config.ReadPlanGuidance(string(req.PlanGuidanceFile))
+		contents, err := config.Config{PlanGuidancePath: string(req.PlanGuidanceFile)}.ReadPlanGuidance()
 		if err != nil {
 			t.Fatal(err)
 		}
