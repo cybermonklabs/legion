@@ -176,7 +176,7 @@ const runTimeout = time.Minute
 // replaces with a clocktest.Fake that it moves to the bound of a run that hangs.
 var runClock clock.Timeouts = clock.Real()
 
-// groupWaitBegins, when set, runs as the harness begins to wait for a run's process group
+// groupWaitBegins, when set, runs just before the harness waits for a run's process group
 // (waitGroup), with that run's command: a test's mark of the moment from which the harness waits
 // for the processes the run left behind. Only a test of this package sets it.
 var groupWaitBegins func(cmd *exec.Cmd)
@@ -523,6 +523,9 @@ func (h *harness) run(args ...string) result {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	exited := ctx.Err() == nil
+	if cmd.Process != nil && groupWaitBegins != nil {
+		groupWaitBegins(cmd)
+	}
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
 	r := result{argv: h.display(args), stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
@@ -699,12 +702,11 @@ func NewRecorder(t testing.TB) *Recorder {
 func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
 	request := req.Method + " " + req.URL.RequestURI()
 	r.mu.Lock()
-	before := r.beforeRecord
-	r.mu.Unlock()
-	if before != nil {
+	if before := r.beforeRecord; before != nil {
+		r.mu.Unlock()
 		before(request)
+		r.mu.Lock()
 	}
-	r.mu.Lock()
 	r.requests = append(r.requests, request)
 	after := r.afterRecord
 	r.mu.Unlock()

@@ -132,11 +132,11 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
 	}
-	at := time.Now()
-	if c.now != nil {
-		at = c.now()
+	now := c.now
+	if now == nil {
+		now = time.Now
 	}
-	proof, err := cipherclient.ConnectionProofAt(c.key, token.AccessToken, string(nonce), at)
+	proof, err := cipherclient.ConnectionProofAt(c.key, token.AccessToken, string(nonce), now())
 	if err != nil {
 		return nil, err
 	}

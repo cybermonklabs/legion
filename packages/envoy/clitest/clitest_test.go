@@ -132,9 +132,8 @@ func TestMain(m *testing.M) {
 // exits, so this test fails there by name and its copy starts no copy of its own.
 func TestACopyStartedAsAFakeRunsAsTheFake(t *testing.T) {
 	t.Parallel()
-	cmd := exec.CommandContext(testwait.Context(t), testBinary(t), "-h")
+	cmd := copyCommand(t, "-h")
 	cmd.Env = []string{fakeEnv + "=" + noDefect, oneP}
-	cmd.WaitDelay = copyWaitDelay
 	out, err := cmd.CombinedOutput()
 	if want := fakeRoot(noDefect).Short + "\n"; err != nil || !strings.HasPrefix(string(out), want) {
 		t.Fatalf("a copy started as the fake %s with -h: %v, want exit 0 and the fake's help, which starts %q\n%s", noDefect, err, want, out)
@@ -185,10 +184,8 @@ func TestConformanceRunsABinaryGivenByARelativePath(t *testing.T) {
 func TestRecorderCountsTheBinarysRequests(t *testing.T) {
 	t.Parallel()
 	rec := NewRecorder(t)
-	ctx := testwait.Context(t)
-	cmd := exec.CommandContext(ctx, testBinary(t), "alpha", "bob")
+	cmd := copyCommand(t, "alpha", "bob")
 	cmd.Env = []string{fakeEnv + "=" + noDefect, fakeURLEnv + "=" + rec.URL(), oneP}
-	cmd.WaitDelay = copyWaitDelay
 	out, err := cmd.CombinedOutput()
 	// The recorder answers 404, so the command fails once it has asked.
 	var exit *exec.ExitError
@@ -198,7 +195,7 @@ func TestRecorderCountsTheBinarysRequests(t *testing.T) {
 	if got, want := rec.Requests(), []string{"GET /v1/alpha?name=bob"}; !slices.Equal(got, want) {
 		t.Errorf("the recorder holds %q, want %q", got, want)
 	}
-	if made, opened, err := rec.contactsSince(ctx, 0, 0); err != nil || len(made) != 1 || opened != 1 {
+	if made, opened, err := rec.contactsSince(testwait.Context(t), 0, 0); err != nil || len(made) != 1 || opened != 1 {
 		t.Errorf("the recorder counts %q and %d connection(s) (%v), want the one request on 1 connection", made, opened, err)
 	}
 }
@@ -498,9 +495,8 @@ func TestTheRunCheckRefusesEachDifferenceFromTheDocumentedRun(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.CommandContext(testwait.Context(t), testBinary(t), "-h")
+			cmd := copyCommand(t, "-h")
 			cmd.Env, cmd.Dir = row.env, row.dir
-			cmd.WaitDelay = copyWaitDelay
 			if row.stdin != "" {
 				cmd.Stdin = strings.NewReader(row.stdin)
 			}
@@ -676,6 +672,16 @@ const oneP = "GOMAXPROCS=1"
 // bounds nothing a copy does while it runs.
 const copyWaitDelay = time.Second
 
+// copyCommand is a run of a copy of this binary with args, killed where the test's waits give up
+// (testwait.Context) and given copyWaitDelay; each caller sets its own environment, directory and
+// input.
+func copyCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), testBinary(t), args...)
+	cmd.WaitDelay = copyWaitDelay
+	return cmd
+}
+
 // requireFails runs TestConformanceChild on child in a process of its own, with path as its PATH
 // when path is not empty, fails unless that process failed, the checks that failed are exactly
 // failed, and its report says each of says, and answers that report.
@@ -706,10 +712,9 @@ func requireFails(t *testing.T, child, path string, failed []string, says ...str
 // binary may read, and answers its output and how it ended.
 func runChild(t *testing.T, child string, env ...string) (string, error) {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), testBinary(t), "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
+	cmd := copyCommand(t, "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
 	cmd.Env = append(append(os.Environ(), oneP, childEnv+"="+child), env...)
 	cmd.Stdin = strings.NewReader("standard input no run of the binary may read\n")
-	cmd.WaitDelay = copyWaitDelay
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

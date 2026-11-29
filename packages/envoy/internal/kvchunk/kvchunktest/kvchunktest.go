@@ -70,39 +70,24 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 		t.Fatalf("watch the bucket: %v", err)
 	}
 	defer func() { _ = watcher.Stop() }()
-	// The watcher's updates come through the shared wait: a goroutine hands each one on with
-	// whether the channel was still open, so a scan that ends with its nil returns the keys, one
-	// closed before that nil fails, and one that never ends fails at the wait's give-up.
-	type update struct {
-		entry natsgo.KeyValueEntry
-		open  bool
-	}
-	updates, done := make(chan update), make(chan struct{})
-	defer close(done)
-	go func() {
-		for {
-			entry, open := <-watcher.Updates()
-			select {
-			case updates <- update{entry: entry, open: open}:
-			case <-done:
-				return
-			}
-			if !open || entry == nil {
-				return
-			}
-		}
-	}()
+	// The scan runs under the shared wait: one that ends with its nil returns the keys, one whose
+	// channel closes before that nil fails, and one that never ends fails at the wait's give-up,
+	// where the deferred Stop closes the channel and ends the scan's goroutine.
 	ops := map[string]natsgo.KeyValueOp{}
-	for {
-		next := testwait.Receive(t, "the bucket's scan's next key, or its end", updates)
-		switch {
-		case !next.open:
-			t.Fatal("the bucket's scan ended before it had delivered every key")
-		case next.entry == nil:
-			return ops
+	complete := false
+	testwait.Returns(t, "the bucket's scan to deliver every key and its end", func() {
+		for entry := range watcher.Updates() {
+			if entry == nil {
+				complete = true
+				return
+			}
+			ops[entry.Key()] = entry.Operation()
 		}
-		ops[next.entry.Key()] = next.entry.Operation()
+	})
+	if !complete {
+		t.Fatal("the bucket's scan ended before it had delivered every key")
 	}
+	return ops
 }
 
 // LeaderReadAnswer is the size of the answer the stream's leader sends to a read of key from bucket

@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
@@ -128,20 +127,8 @@ func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
 	defer cancel()
 	done := runApart(ctx, f.req)
 	retryAt := fakeStart.Add(time.Hour)
-	var got ran
-	retried := false
-	testwait.Until(t, "the run's return, or the retry's wait armed on its clock for "+retryAt.Format(time.RFC3339Nano),
-		func() (string, bool) {
-			select {
-			case got = <-done:
-				return "the run returned", true
-			default:
-			}
-			armed := fake.Armed()
-			retried = slices.ContainsFunc(armed, retryAt.Equal)
-			return fmt.Sprintf("the run's clock holds timers due at %v", armed), retried
-		})
-	if retried {
+	got, returned := returnedOrArmed(t, "the retry's wait", done, fake, retryAt)
+	if !returned {
 		t.Fatalf("the run armed the retry's wait for %s, an hour after the 503, though its caller's deadline is ten minutes off: want no retry",
 			retryAt.Format(time.RFC3339Nano))
 	}

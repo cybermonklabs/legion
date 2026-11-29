@@ -128,8 +128,8 @@ func TestTheCAStandIssuesUnderItsNamesAndTheMovedClock(t *testing.T) {
 	if !slices.Equal(cert.PermittedDNSDomains, []string{"s.airlock.test", "t.airlock.test"}) {
 		t.Errorf("the certificate permits %v; want the two names of the policy", cert.PermittedDNSDomains)
 	}
-	// The CA stand dates NotBefore to its moved clock (wall + 48h) less caBackdate (5 min,
-	// castand.go:42), encoded to whole seconds in X.509.
+	// The CA stand dates NotBefore to its moved clock (wall + 48h) less proxyrulestest's caBackdate
+	// (5 min), encoded to whole seconds in X.509.
 	const shift = 48*time.Hour - 5*time.Minute
 	earliest, latest := before.Truncate(time.Second).Add(shift), after.Add(shift)
 	if cert.NotBefore.Before(earliest) || cert.NotBefore.After(latest) {

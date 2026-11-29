@@ -37,21 +37,46 @@ import (
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
-// broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
-// DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
-// reads back, which expires an hour past now's present. decided is what the row's clock held armed
-// at the stub's last introspection, which the auth service runs while a decision is under way.
-type broker struct {
+// armedAtCall records what fake held armed at a stub's last call, which the auth service makes
+// while a decision is under way. A nil fake records nothing.
+type armedAtCall struct {
+	fake    *clocktest.Fake
 	mu      sync.Mutex
-	bound   map[string]oauthwire.Introspection
-	server  *httptest.Server
-	now     clock.Clock
 	decided []time.Time
 }
 
-func newBroker(t *testing.T, now clock.Clock) *broker {
+func (a *armedAtCall) record() {
+	if a.fake == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.decided = a.fake.Armed()
+}
+
+// lastDecision is what the row's clock held armed at the stub's last call.
+func (a *armedAtCall) lastDecision() []time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.decided
+}
+
+// broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
+// DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
+// reads back, which expires an hour past now's present. It records what fake held armed at each
+// introspection (armedAtCall).
+type broker struct {
+	armedAtCall
+	mu     sync.Mutex
+	bound  map[string]oauthwire.Introspection
+	server *httptest.Server
+	now    clock.Clock
+}
+
+// newBroker is a broker stamping on now, recording fake's armed moments where fake is not nil.
+func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 	t.Helper()
-	b := &broker{bound: map[string]oauthwire.Introspection{}, now: now}
+	b := &broker{armedAtCall: armedAtCall{fake: fake}, bound: map[string]oauthwire.Introspection{}, now: now}
 	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header, _, _ := strings.Cut(r.Header.Get("DPoP"), ".")
 		raw, err := base64.RawURLEncoding.DecodeString(header)
@@ -88,19 +113,10 @@ func newBroker(t *testing.T, now clock.Clock) *broker {
 }
 
 func (b *broker) introspect(_ context.Context, token string) (oauthwire.Introspection, error) {
+	b.record()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if fake, ok := b.now.(*clocktest.Fake); ok {
-		b.decided = fake.Armed()
-	}
 	return b.bound[token], nil
-}
-
-// lastDecision is what the row's clock held armed at the stub's last introspection.
-func (b *broker) lastDecision() []time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.decided
 }
 
 // platformToken is an unsigned JWT naming account, issued at and living life, which the stub
@@ -115,25 +131,12 @@ func platformToken(account string, at time.Time, life time.Duration) string {
 }
 
 // serviceTokens is a stub ServiceToken that reads a platformToken unverified, and records what
-// fake held armed at its last call, which the auth service makes while a decision is under way.
-type serviceTokens struct {
-	fake    *clocktest.Fake
-	mu      sync.Mutex
-	decided []time.Time
-}
+// fake held armed at each call (armedAtCall).
+type serviceTokens struct{ armedAtCall }
 
 func (s *serviceTokens) read(ctx context.Context, raw string) (string, bool, time.Time, time.Time, error) {
-	s.mu.Lock()
-	s.decided = s.fake.Armed()
-	s.mu.Unlock()
+	s.record()
 	return serviceToken(ctx, raw)
-}
-
-// lastDecision is what the row's clock held armed at the stub's last call.
-func (s *serviceTokens) lastDecision() []time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.decided
 }
 
 func serviceToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
@@ -179,8 +182,8 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	fake := clocktest.New(at)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
-	stub := newBroker(t, fake)
-	tokens := &serviceTokens{fake: fake}
+	stub := newBroker(t, fake, fake)
+	tokens := &serviceTokens{armedAtCall{fake: fake}}
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)
@@ -225,8 +228,12 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 			[]string{"connected as service " + daemonAccount, "served _INBOX.probe"}, tokens.lastDecision},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, hooked := range []bool{true, false} {
-				t.Run(map[bool]string{true: "with the flush hook", false: "with no hook"}[hooked], func(t *testing.T) {
+			for _, variant := range []struct {
+				name   string
+				hooked bool
+			}{{"with the flush hook", true}, {"with no hook", false}} {
+				hooked := variant.hooked
+				t.Run(variant.name, func(t *testing.T) {
 					start := fake.Now()
 					flushedErr := make(chan error, 1)
 					var flushed func(error)
@@ -289,7 +296,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 // refused nothing. The control is the probe printing cipherclient's error without that hint.
 func TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes(t *testing.T) {
 	_, url := testnats.Start(t)
-	stub := newBroker(t, clock.Real())
+	stub := newBroker(t, clock.Real(), nil)
 	pod := filepath.Join(t.TempDir(), "pod-token")
 	require.NoError(t, os.WriteFile(pod, []byte("pod-token"), 0o600))
 	environment := map[string]string{

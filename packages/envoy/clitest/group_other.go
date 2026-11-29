@@ -11,11 +11,5 @@ import (
 // binary's own process alone there, as the package documentation says.
 func inOwnGroup(*exec.Cmd) {}
 
-// waitGroup has no group to wait for on a system that is not Unix. It calls groupWaitBegins, when
-// set, as the Unix one does as it begins.
-func waitGroup(_ context.Context, cmd *exec.Cmd) bool {
-	if groupWaitBegins != nil {
-		groupWaitBegins(cmd)
-	}
-	return true
-}
+// waitGroup has no group to wait for on a system that is not Unix.
+func waitGroup(context.Context, *exec.Cmd) bool { return true }

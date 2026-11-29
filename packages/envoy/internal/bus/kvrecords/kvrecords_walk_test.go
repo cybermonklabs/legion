@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -94,6 +95,17 @@ func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInf
 	require.NoError(t, nc.Flush())
 }
 
+// holdWalkClock has every walk until t ends time its passes after the first on a fake clock that
+// nothing moves (walkClock), so the catch-up bound (maxCatchUp) never ends a walk and a walk that
+// cannot catch its stream meets the pass bound (maxPasses), however slow the machine is. No test
+// of this package runs in parallel, so no other walk reads the clock while t holds it.
+func holdWalkClock(t *testing.T) {
+	t.Helper()
+	previous := walkClock
+	walkClock = clocktest.New(time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC))
+	t.Cleanup(func() { walkClock = previous })
+}
+
 // A walk that cannot catch its stream fails naming its bound and writes nothing. The stream is a
 // responder on a server with no JetStream that the walk's own gets move (movingStream): every get
 // stores one more message, so each pass ends with the stream moved by that pass's gets, and the
@@ -103,13 +115,13 @@ func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInf
 // TestAKeyRewrittenDuringTheWalkIsInTheCopy's.
 //
 // The bound the row reads is the pass bound. The walk times its catch-up bound on a clock the row
-// holds still (HoldWalkClockForTest) and runs under the shared wait's context (testwait.Context),
+// holds still (holdWalkClock) and runs under the shared wait's context (testwait.Context),
 // so neither the catch-up bound nor a deadline of the row's own ends a walk before its tenth pass.
 //
 // Run by hand, the control is the walk with no pass bound: it never ends, since its gets keep the
 // stream moving, and the test fails when the shared wait gives up, naming no bound.
 func TestAWalkThatCannotCatchTheStreamFailsNamingItsBound(t *testing.T) {
-	HoldWalkClockForTest(t)
+	holdWalkClock(t)
 	_, url := testnats.StartConfig(t, "", nil, true)
 	nc, err := testnats.AwaitConnectSeed(t, url, "", nats.NoReconnect())
 	require.NoError(t, err)

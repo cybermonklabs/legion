@@ -38,31 +38,9 @@ func buildStands(t *testing.T) string {
 func TestTheStandsServeTheirRecordsAndStopOnASignal(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(buildStands(t), "--dir", dir, "--host", "s=s.airlock.test")
-	cmd.Stdout = w
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		_ = r.Close()
-		_ = w.Close()
-		t.Fatalf("start the command: %v", err)
-	}
-	_ = w.Close()
-	done := make(chan error, 1)
-	reaped := make(chan struct{})
-	go func() {
-		defer close(reaped)
-		done <- cmd.Wait()
-	}()
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-reaped
-		_ = r.Close()
-	})
+	// The report, read as a script reads it: one JSON object, written before the command
+	// serves anything else.
+	cmd, done, stderr, out := launchStands(t, "--dir", dir, "--host", "s=s.airlock.test")
 	stopped := false
 	t.Cleanup(func() {
 		if !stopped {
@@ -70,17 +48,6 @@ func TestTheStandsServeTheirRecordsAndStopOnASignal(t *testing.T) {
 			testwait.Receive(t, "the stands command to exit on SIGTERM", done)
 		}
 	})
-
-	// The report, read as a script reads it: one JSON object, written before the command
-	// serves anything else.
-	var out report
-	var decodeErr error
-	testwait.Returns(t, "the stands command's JSON report", func() {
-		decodeErr = json.NewDecoder(bufio.NewReader(r)).Decode(&out)
-	})
-	if decodeErr != nil {
-		t.Fatalf("read the command's JSON: %v", decodeErr)
-	}
 	if out.Dir != dir || out.CACertFile != filepath.Join(dir, "ca.crt") || out.CAKeyFile != filepath.Join(dir, "ca.key") {
 		t.Fatalf("the report names dir %q and the authority %q, %q; want them in the directory it was given", out.Dir, out.CACertFile, out.CAKeyFile)
 	}
@@ -170,26 +137,8 @@ func TestTheStandsServeTheirRecordsAndStopOnASignal(t *testing.T) {
 // (testwait.Context), so a stand the machine's load slows is waited for.
 func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
-	}
-	defer answer.Body.Close()
-	body, err := io.ReadAll(answer.Body)
-	if err != nil {
-		t.Fatalf("read %s: %v", url, err)
-	}
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s answered %d %s; want 200", url, answer.StatusCode, body)
-	}
 	var records []proxyrulestest.Request
-	if err := json.Unmarshal(body, &records); err != nil {
-		t.Fatalf("%s answered no JSON array of records: %v\n%s", url, err, body)
-	}
+	getJSON(t, url, &records)
 	return records
 }
 
@@ -198,14 +147,28 @@ func recordsOf(t *testing.T, url string) []proxyrulestest.Request {
 // are what it is about; this is for a row about what the stands answer once they are up.
 func startStands(t *testing.T, args ...string) report {
 	t.Helper()
+	cmd, done, _, out := launchStands(t, args...)
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		testwait.Receive(t, "the stands command to exit on SIGTERM", done)
+	})
+	return out
+}
+
+// launchStands starts the command with args and answers it, the channel its exit comes on, its
+// stderr and the report it printed, read through the shared wait. A cleanup kills it and waits
+// for it to be reaped; a caller that stops it with a signal registers that stop after this call,
+// so the stop runs before the kill.
+func launchStands(t *testing.T, args ...string) (*exec.Cmd, <-chan error, *strings.Builder, report) {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(buildStands(t), args...)
 	cmd.Stdout = w
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
+	stderr := &strings.Builder{}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		_ = r.Close()
 		_ = w.Close()
@@ -223,10 +186,6 @@ func startStands(t *testing.T, args ...string) report {
 		<-reaped
 		_ = r.Close()
 	})
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		testwait.Receive(t, "the stands command to exit on SIGTERM", done)
-	})
 	var out report
 	var decodeErr error
 	testwait.Returns(t, "the stands command's JSON report", func() {
@@ -235,7 +194,7 @@ func startStands(t *testing.T, args ...string) report {
 	if decodeErr != nil {
 		t.Fatalf("read the command's JSON: %v", decodeErr)
 	}
-	return out
+	return cmd, done, stderr, out
 }
 
 // TestTheModelStandsAnswerIsSetWhileItRuns is the command's own half of the model stand: the
@@ -296,21 +255,7 @@ func TestTheModelStandsAnswerIsSetWhileItRuns(t *testing.T) {
 // setTheAnswer posts one answer to the model stand's answer route.
 func setTheAnswer(t *testing.T, url, answer string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, url, strings.NewReader(answer))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	reply, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("POST %s: %v", url, err)
-	}
-	defer reply.Body.Close()
-	body, err := io.ReadAll(reply.Body)
-	if err != nil {
-		t.Fatalf("read %s: %v", url, err)
-	}
-	return reply.StatusCode, strings.TrimSpace(string(body))
+	return askStand(t, http.MethodPost, url, map[string]string{"Content-Type": "application/json"}, answer)
 }
 
 // askTheModel makes one Messages API call against the model stand and answers the event stream
@@ -415,21 +360,7 @@ func askForAToken(t *testing.T, url, asked string) (int, string) {
 	if asked == "" {
 		asked = `{"repositories":["proofs"]}`
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
-		url+"/app/installations/7/access_tokens", strings.NewReader(asked))
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("ask the GitHub stand for a token: %v", err)
-	}
-	defer answer.Body.Close()
-	body, err := io.ReadAll(answer.Body)
-	if err != nil {
-		t.Fatalf("read the GitHub stand's answer: %v", err)
-	}
-	return answer.StatusCode, strings.TrimSpace(string(body))
+	return mintAt(t, url, 7, asked)
 }
 
 // TestTheAWSStandsRefusalsAreReadBack: the AWS stand's refusals are served beside its records, so

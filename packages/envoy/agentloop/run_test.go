@@ -174,6 +174,26 @@ func runApart(ctx context.Context, req Request) <-chan ran {
 	return done
 }
 
+// returnedOrArmed waits for the first of two events: the run's return on done, or a timer armed
+// on fake for at. It answers the run's outcome and true where the run returned first, and false
+// where the timer was armed first.
+func returnedOrArmed(t *testing.T, what string, done <-chan ran, fake *clocktest.Fake, at time.Time) (ran, bool) {
+	t.Helper()
+	var outcome ran
+	returned := false
+	testwait.Until(t, "the run's return, or "+what+" armed on its clock for "+at.Format(time.RFC3339Nano), func() (string, bool) {
+		select {
+		case outcome = <-done:
+			returned = true
+			return "the run returned", true
+		default:
+		}
+		armed := fake.Armed()
+		return fmt.Sprintf("the run's clock holds timers due at %v", armed), slices.ContainsFunc(armed, at.Equal)
+	})
+	return outcome, returned
+}
+
 // writeToken writes the endpoint's token to its file.
 func writeToken(t *testing.T, path, token string) {
 	t.Helper()
@@ -1825,20 +1845,7 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 				// the run's clock before its one retry, and the row moves that clock once the
 				// wait is armed; where a request from another client took the drop, the run
 				// returns with no wait, and the row moves nothing.
-				retryAt := fakeStart.Add(defaultRetryWait)
-				var outcome ran
-				returned := false
-				testwait.Until(t, "the run's return, or the wait before its retry armed on its clock for "+retryAt.Format(time.RFC3339Nano),
-					func() (string, bool) {
-						select {
-						case outcome = <-done:
-							returned = true
-							return "the run returned", true
-						default:
-						}
-						armed := fake.Armed()
-						return fmt.Sprintf("the run's clock holds timers due at %v", armed), slices.ContainsFunc(armed, retryAt.Equal)
-					})
+				outcome, returned := returnedOrArmed(t, "the wait before its retry", done, fake, fakeStart.Add(defaultRetryWait))
 				if !returned {
 					fake.Advance(defaultRetryWait)
 					outcome = testwait.Receive(t, "the run's return after its one retry", done)

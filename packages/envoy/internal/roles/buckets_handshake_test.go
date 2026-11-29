@@ -106,11 +106,11 @@ func TestABucketsOpenHoldsNoLockAcrossAHeldHandshake(t *testing.T) {
 				return err
 			}
 			if err := testwait.InHelper("the move to the read's bound", fmt.Sprintf("the read's bound armed on the Buckets' clock at %s", bound.Format(time.RFC3339Nano)), func() bool {
-				return slices.Contains(fake.Armed(), bound)
+				armed = fake.Armed()
+				return slices.Contains(armed, bound)
 			}); err != nil {
 				return err
 			}
-			armed = fake.Armed()
 			fake.Set(bound)
 			return nil
 		})
