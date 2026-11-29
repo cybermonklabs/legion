@@ -26,13 +26,13 @@ import {
 import { configureDispatchLinks } from './dispatch-links.js';
 import { schema as gfmSchema } from '@milkdown/preset-gfm';
 import { Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
-import { ParserState, SerializerState, type MarkdownNode } from '@milkdown/transformer';
+import { ParserState, SerializerState } from '@milkdown/transformer';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkStringify from 'remark-stringify';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
-import { unified, type Processor } from 'unified';
+import { unified } from 'unified';
 
 import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext.js';
 import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter.js';
@@ -43,6 +43,7 @@ import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
 import { remarkHoistNestedLinks } from './nested-links.js';
 import { remarkKeepAddressesWhole } from './whole-addresses.js';
+import { remarkWithoutEmptyTexts } from './without-empty-texts.js';
 import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from './html-blocks.js';
 import { remarkReadOnlyDirectives } from './read-only-directives.js';
@@ -158,33 +159,6 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
       },
     },
   };
-}
-
-/** `node` without the empty text nodes under it: a copy of each parent, so the tree it was handed
- *  stays as it is. */
-function withoutEmptyTexts(node: MarkdownNode): MarkdownNode {
-  if (node.children === undefined) return node;
-  return {
-    ...node,
-    children: node.children.filter((child) => child.type !== 'text' || child.value !== '').map(withoutEmptyTexts),
-  };
-}
-
-/**
- * unified plugin, used after remark-stringify: the writer it set writes the tree without its empty
- * text nodes. Milkdown's serializer leaves an empty text inside a mark where it moved the run's
- * white space out of it: `***[a](u) [b](v)***` reaches the writer as an emphasis that holds an
- * empty text and a strong, which holds an empty text and the link `b`. When a strong or emphasis
- * run asks for the character before it to be written as a character reference, remark-stringify
- * (`containerPhrasing` in mdast-util-to-markdown) takes the last character the node before it
- * wrote. An empty text wrote none, so the reference was that of no character, `&#xNAN;`, which
- * reads back as those seven characters.
- */
-function remarkWithoutEmptyTexts(this: Processor): void {
-  const compile = this.compiler;
-  if (compile === undefined) throw new Error('remarkWithoutEmptyTexts wraps the compiler remark-stringify sets');
-  // unified types the tree as a node of any kind; it is the one Milkdown's serializer built.
-  this.compiler = (tree, file) => compile(withoutEmptyTexts(tree as MarkdownNode), file);
 }
 
 export async function createHeadlessProof(options: HeadlessProofOptions = {}): Promise<HeadlessProofEditor> {
@@ -325,6 +299,8 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
         dispatchMark: dispatchMarkHandler,
       },
     } as RemarkStringifyOptions)
+    // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
+    // back as the same words (./without-empty-texts.ts).
     .use(remarkWithoutEmptyTexts);
   const serializer = SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
     doc: ProseMirrorNode,
