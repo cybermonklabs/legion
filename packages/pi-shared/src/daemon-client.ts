@@ -5,6 +5,7 @@ import {
   LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionCompleteStepRequest,
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
   type LegionControllerRegistration,
@@ -331,6 +332,12 @@ export interface LegionDaemonClient {
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** The owner's `complete_step` (the daemon API entry `complete-step`): its report of a step of
+   * its own issue's running task whose key is owner, naming the run its owner-step notice named
+   * (`task`, `run`), held to the rules of that place's completion. */
+  readonly completeStep: (
+    input: z.input<typeof LegionCompleteStepRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -579,7 +586,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing) and
+ * repeat finds the task stopped and changes nothing), `complete_step` (a repeat finds the run it
+ * names ended, OWNER_STEP_NOT_RUNNING, and changes nothing) and
  * `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat writes the
  * cell its first attempt wrote). `call` is the whole
  * operation, grant mint included, since grants live in the daemon's memory and do not survive
@@ -1006,6 +1014,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
+    completeStep: (input) =>
+      post("/legion/v1/steps/complete", LegionCompleteStepRequest, LegionEmptyResponse, input),
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>

@@ -3103,6 +3103,45 @@ export const LegionSignOffRequest = z.strictObject({
   issue: nonEmptyString,
 });
 
+/** `api.CompleteStepRequest`, the owner's report of a step of its own (the daemon API entry
+ * `complete-step`): a step of the issue's running task whose key is owner, or the default steps'
+ * acceptance of an issue with no plan rows (`step` 5). Only the issue's own architect sends it
+ * (`NOT_THE_OWNER` for any other grant), and only for the run of the step that runs now with the
+ * owner as its agent (`OWNER_STEP_NOT_RUNNING`, naming where the task stands). `step` names the
+ * step by its place in the task, 1 for its first, and 0 for the retro; `task` and `run` name the
+ * run the report answers as the step's `owner-step` notice names it, its task and its count of
+ * starts (0 for a run the upgrade opened with no count). The three are required: a stopped task
+ * can be replaced by a task of another id at the same place, so `run` alone names no run. The
+ * other fields are what a worker's completion of that place carries
+ * (`LegionHandoffCompleteRequest`), under the same names and rules: the verdict `pass` or `fail` of
+ * a step that reports one (a review step of the owner's does), the commit (the one a review step
+ * read), the handoff record of a phase that ends with one, `returnTo` with a fail, and the rating
+ * of the plan on the retro. The owner's acceptance passes as its sign-off and fails as a move
+ * back. */
+export const LegionCompleteStepRequest = z
+  .strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    step: z.number().int().nonnegative(),
+    task: nonEmptyString,
+    run: z.number().int().nonnegative(),
+    summary: nonEmptyString,
+    verdict: z.enum(["pass", "fail"]).optional(),
+    commit: nonEmptyString.optional(),
+    handoffId: nonEmptyString.optional(),
+    handoffVersion: z.number().int().positive().optional(),
+    returnTo: z.number().int().positive().optional(),
+    planRating: legionPlanRatingScale(z.number()).optional(),
+    planReason: legionPlanReason.optional(),
+  })
+  .refine(
+    (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
+    { message: "planRating and planReason appear together" }
+  )
+  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
+    message: "returnTo is carried only by a report with the verdict fail",
+  });
+
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
  * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,

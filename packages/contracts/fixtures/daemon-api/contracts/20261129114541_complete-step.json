@@ -1,0 +1,34 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/steps/complete",
+      "change": "add",
+      "addFieldPaths": [
+        "commit",
+        "grantId",
+        "handoffId",
+        "handoffVersion",
+        "issue",
+        "planRating",
+        "planReason",
+        "returnTo",
+        "run",
+        "step",
+        "summary",
+        "task",
+        "verdict"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/steps/complete"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}
