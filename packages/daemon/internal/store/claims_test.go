@@ -161,6 +161,39 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// The retro run a claim serves (claims.serving_retro_run) and the retro run its pending task is
+// of (pending_task_deliveries.retro_run) round-trip beside the production check look the claim
+// serves and its task is of, as a restart reads them: a claim rebuilt without them would route
+// the report of its retro after a close as a phase completion (INFRA-5602). The claim also serves
+// a look and the task is of a run and an entry, so a column written under another's name is read
+// back as the wrong field and fails by its field. The claim and the delivery are compared whole
+// (sameClaim), the look's times as instants.
+func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.ServingRetroRun = 6
+	want.Pending = &supervise.Delivery{
+		ID:          "delivery-1",
+		Task:        "Continue the issue. Issue: LEGION-209. Phase: retro.",
+		Generation:  4,
+		CheckLook:   supervise.CheckLook{Look: 2, OpenedAt: at(3)},
+		RetroRun:    5,
+		QueuedAt:    at(1),
+		DeliveredAt: at(2),
+	}
+
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
+		t.Fatalf("put delivery: %v", err)
+	}
+
+	sameClaim(t, onlyClaim(t, store), want)
+}
+
 // The record of this task's sends that never reached a turn round-trips with the delivery: how
 // many failed, when the last of them failed and the error it failed with. A restart rebuilds
 // every claim from this table, so a record lost here is a claim that has waited days on a send
@@ -1944,6 +1977,41 @@ func TestAStepOfAnUnknownClaimIsNotRecorded(t *testing.T) {
 	if known {
 		t.Fatal("a step of a claim the store does not hold was recorded")
 	}
+}
+
+// A launch is the generation a claim's locator is first written under (supervise's launchNow): the
+// claim write that records the process records the launch in the same statement. A write with no
+// process records none, and nor does a write at generation 0, which no launch has. A later write
+// of the same launch records it no second time, and the next launch is a row of its own.
+func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	locator := c.Locator
+	launches := func() []string {
+		t.Helper()
+		return rowsAsText(t, store, `select row(claim, generation)::text from claim_launches order by claim, generation`)
+	}
+	put := func(what string, generation uint64, state supervise.ClaimState, withLocator bool, want ...string) {
+		t.Helper()
+		c.Generation, c.State, c.Locator = generation, state, nil
+		if withLocator {
+			c.Locator = locator
+		}
+		if err := store.PutClaim(ctx, c); err != nil {
+			t.Fatalf("%s: put the claim: %v", what, err)
+		}
+		if got := launches(); !slices.Equal(got, want) {
+			t.Fatalf("after %s the launches are %v, want %v", what, got, want)
+		}
+	}
+	put("a write at generation 0 that carries a locator", 0, supervise.StateIdle, true)
+	put("the write of a launch that has no process yet", 3, supervise.StateLaunching, false)
+	put("the write that records the launch's process", 3, supervise.StateLaunching, true, "(legion-LEGION-209-implementer,3)")
+	put("a later write of the same launch", 3, supervise.StateIdle, true, "(legion-LEGION-209-implementer,3)")
+	put("the write of the next launch's process", 4, supervise.StateLaunching, true,
+		"(legion-LEGION-209-implementer,3)", "(legion-LEGION-209-implementer,4)")
 }
 
 // A claim's message mark is written apart from the claim (MarkClaimMessage), so a machine's write

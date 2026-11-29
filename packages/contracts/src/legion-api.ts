@@ -2085,14 +2085,21 @@ export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
 /** `api.OwedResponse`, the body `POST /legion/v1/claims/owed` answers: whether the claim owes work
  * now, and what that work is called as a person reads it in a reminder — `the testing phase of
  * LEGION-208`, `the production check of LEGION-208`. The daemon reads it from the issue's record,
- * so a role whose phase has finished owes nothing whatever its process remembers, and a role
- * whose phase is open owes it. `work` is empty exactly when `owes` is false; a reminder renders
- * the phrase it is given and names no work of its own. `architect` is the architect claim that
- * owns the claim now, the end of the owner walk the daemon's own notices of the issue take: the
- * issue's own architect while its claim holds its role, else the nearest one above it that does,
- * else the tree root's. It is named for a phase worker whose issue the daemon records, owed or
- * not, and absent for an architect, the controller, a failed claim and an unrecorded issue; the
- * reminder's architect notice and the stall watch's notice go to it. */
+ * so a role whose phase has finished owes nothing whatever its process remembers. `owes` is true
+ * only while the record holds the work open for the claim's role, and only where the completion
+ * route would take the claim's completion of it (`owedBy`, `packages/daemon/internal/api/
+ * owed.go`). So a role whose completion stands owes nothing, and so does a planner, tester,
+ * reviewer or merger that a merge forward holds, and a claim behind its entry or serving no run
+ * of the issue's current generation. A reminder is sent only on `owes` true, and a read that
+ * fails sends none (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`). `work` is empty
+ * exactly when `owes` is false; a reminder renders the phrase it is given and names no work of its
+ * own.
+ * `architect` is the architect claim that owns the claim now, the end of the owner walk the
+ * daemon's own notices of the issue take: the issue's own architect while its claim holds its
+ * role, else the nearest one above it that does, else the tree root's. It is named for a phase
+ * worker whose issue the daemon records, owed or not, and absent for an architect, the
+ * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
+ * stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
@@ -2747,8 +2754,10 @@ export function legionPlanRatingLoneField(
 }
 
 /** `api.HandoffCompleteRequest`, the observation one worker reports to the workflow: a phase
- * completion, or a production check's look report when `checkOpenedAt` names that check. The
- * field alone selects the call, on any phase; absent it, the completion is a phase's.
+ * completion, a production check's look report when `checkOpenedAt` names that check, or the
+ * report of the retro Legion runs after an issue's close. `checkOpenedAt` alone selects a check
+ * report, on any phase; absent it, the completion is the retro's report when the caller's claim
+ * serves that retro, and a phase completion otherwise.
  * A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on
  * the Dispatch issue, which the worker writes with `dispatch handoff-write` under its own session;
  * its completion names it, `handoffId` and `handoffVersion`, which the daemon reads back from
@@ -2763,9 +2772,10 @@ export function legionPlanRatingLoneField(
  * head is not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
  * the reviewer's completion without one. Retro and every completion of a phase its
  * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report carries neither commit nor record (the look pushed
- * nothing), so all three are optional here, and the daemon requires each where it applies.
- * A named check report with any of these phase fields is refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * head the merger merged, and a check report or a report of the retro after a close carries
+ * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
+ * requires each where it applies. A named check report with any of these phase fields is refused
+ * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * `verdict` is `pass`
  * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
@@ -2782,7 +2792,13 @@ export function legionPlanRatingLoneField(
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
  * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
- * one, whatever its verdict). Which step the task then runs is the workflow's to decide. */
+ * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
+ * report of the retro after a close is a completion of a `done` issue with that rating and the
+ * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
+ * no handoff record, no `wakeAt` and no `returnTo`. The daemon takes it from the retro's own
+ * agent while that retro is open (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a
+ * completion of a `done` issue that names no check with `checkOpenedAt` from a session working
+ * no retro after its close `CHECK_LOOK_NOT_SERVED`. */
 export const LegionHandoffCompleteRequest = z
   .strictObject({
     grantId: nonEmptyString,
