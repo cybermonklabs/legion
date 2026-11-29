@@ -1425,18 +1425,20 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 // nats.go fails no request its connection drops, so a leader read lost with its connection ends
 // at the loss, with bus.ErrRequestLostWithConnection, rather than holding its caller until ctx ends.
 //
-// It is the read for the callers that cannot afford a stale answer, because they take something
-// away from the session on a miss or decide a write on the record: the listener's delete of a
-// session's JetStream consumer, which re-reads this bucket under the session's lock and deletes
-// only where the session is gone from it; the interest and role claim reapers' test of a session
-// the cache does not hold (cmd/listener's sessionMayBeLive); a soft role claim's reads of the
-// holder it would take the role from (roleSupersessionVerdict); the claim route's read of its
-// claimant (POST /v1/roles/set), which decides the claim's write; and the registration view of GET
-// /v1/registry/<session_id> (bucketSessionEntry), whose caller names the instance id it reads in
-// the delete that follows. A copy behind the leader would answer "not found" for a live session,
-// or an instance id it has replaced, and a live session would lose its consumer, interest or role,
-// a claimant be refused, or a stop be kept as another instance's. Every other caller asks Refresh,
-// which costs the server less: a direct get is answered by any copy near enough to current.
+// It is the read for the callers that cannot afford a stale answer, which act on a miss: they take
+// something away from the session, or pass it over, on the strength of the session having no
+// record at all. A caller that only answers or waits on a session asks Refresh instead.
+//
+// A copy that has not applied a relaunch's registration, or the registration of a session that
+// took a role a moment ago, would answer that read "not found", and a caller acting on that miss
+// would act on a live session as if it were gone.
+//
+// The reads of a registration for its client instance id, which an entry a copy has not caught up
+// with can lack or carry stale, ask here too: the claimant's own registration when a claim is set
+// and the registration view of a session whose caller names that id in the delete that follows.
+//
+// Every other caller asks Refresh, which costs the server less: a direct get is answered by any
+// copy that is near enough to current, where this read is one more thing for the leader to do.
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })

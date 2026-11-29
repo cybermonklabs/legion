@@ -113,6 +113,57 @@ to a role nobody holds for an hour, unless its sender set `keep: false`, and han
 session that claims the role, so `/resume <id>` of the named session within that hour still gets
 them: that session's own record of the claim is acted on, and it claims the role again.
 
+A deployment can name, for each role, topics its holder follows while it holds the role:
+`ENVOY_ROLE_TOPICS`, a JSON object from role name to a list of topics, which a pod's launch sets
+as it sets `ENVOY_SESSION_ROLE`. For example, every message posted in a private Slack channel,
+mention or not, for the session holding an alert owner's role:
+
+```sh
+ENVOY_ROLE_TOPICS='{"ops-owner": ["notifications.slack.*.C0ALERTS.message"]}'
+```
+
+Each time a hold of a named role lands in this process, however it was taken (the launch's role,
+`envoy_role_set`, the Legion plugin's claim, a hold restored after a hand-back), the session
+follows that role's topics and registers them at once, so its consumer is filtered on them from
+the claim on rather than from the next heartbeat. A subject can be wanted twice, by the role and
+by the session itself (a topic it followed with `envoy_subscribe`, or one its transcript
+remembers), and it stays followed while either wants it. When the role ends, the subjects only
+the role wanted are closed, each exactly, and taken out of the listener's registry, as a plugin's
+role notices are; the session's own stay followed, the base of a `>` topic included. So a
+relaunched session follows them again as soon as it takes the role, a new session that claims it
+follows them too, and a session holding any other role follows none of them, though every pod
+carries the same variable. `envoy_unsubscribe` of a subject the held role wants keeps it, saying
+it lasts while the session holds the role, and drops only the session's own want of it;
+`envoy_subscribe` of one makes it the session's own too, so the role's end leaves it.
+`envoy_role_set` says which it now follows. They are not one plugin's: a move to another role
+with `envoy_role_set` closes them and follows the new role's. A topic an edge listener refuses
+leaves the role's and is not followed again for it until the role ends.
+
+A process that ends closes nothing, so the listener's row still holds the role's topics when that
+session id resumes. The resumed session follows as its own only what its transcript remembers as
+its own. The topics of the role it wants (its launch's role, its transcript's, else the role lane
+its own row holds) it opens before its first registration, so the follow stamps the transcript
+restored carry over and a post the stream kept while it was down is shown, but only where the
+listener names this session or nobody as the role's holder: where another session holds the role,
+the backlog on its topics is that session's, and nothing opens. A read that fails, and a 404 that
+names a lapsed holder which is another session, open nothing for the same reason; the claim opens
+them where it lands, so what the stream kept meanwhile is lost to this session rather than read by
+two. A claim refused naming this same
+session id (another process's claim, standing until its live window ends) keeps them open, so a
+post sent meanwhile is shown once the claim lands; a claim refused naming another holder closes
+them. Once after a resume, the pass reads the session's row and takes out every role topic nothing
+follows, reading again on a later pass if the read fails. A resumed daemon-launched controller,
+which unregisters every Slack topic an earlier session registered, keeps the role's by the same
+rule.
+
+A role name is read as the listener reads a claim's. Each topic must be one the notification
+stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
+with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
+listener's own; a value that is not such an object, two keys the listener reads as one role (the
+same key twice included) or a topic refused this way refuses the whole variable: no role follows
+any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
+it names: <why>`, and each session start says the same. Unset, no role follows anything.
+
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
 temporary registration drift does not hide the extension's actual delivery state.
@@ -559,12 +610,23 @@ A command that writes to an owner names either an issue (`--issue`, a native `KE
 session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue number there is read
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
-`dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask`, and
-`dispatch follow` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
-comment with `--comment`. No result carries a subscription topic: opening an ask, or replying to
-one with `dispatch comment --reply-to-ask`, makes the session a follower of that ask (its answer
-and replies reach the session directly, server-side), and the command prints
-`Following ask <id> on <owner>: …` after its result the first time the session follows that ask.
+`dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
+identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+`dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
+`--comment` for the comment thread that comment is in. No result carries a subscription topic:
+opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
+follower of that ask (its answer and replies reach the session directly, server-side), and the
+command prints `Following ask <id> on <owner>: …` after its result the first time the session
+follows that ask. Writing a comment in a thread makes the session a follower of that thread in
+the same way: its later replies, and their edits and deletes, reach the session. The thread's
+resolution and reopening reach the author of its first comment, and a person's also reach the
+issue's claim holder and the session the issue is routed to. `dispatch unfollow --comment <id>`
+stops what reached the session as the thread's follower, including what reached it as a writer of
+the thread's document or of the issue's spec. After it, a reply that mentions the session still
+reaches it, and the session's next comment in the thread rejoins it, as does
+`dispatch follow --comment <id>`. The session that holds the issue's claim keeps getting every
+reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
+to keeps getting them while the route names it.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
 write result names (`notifications.dispatch.issue.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -319,7 +320,7 @@ func (r *displayTreeReader) storedTrees(sums [][32]byte) map[[32]byte]json.RawMe
 // be an INSERT a cold reader with misses waits out, after its answer is built and before it has
 // every byte of it.
 //
-// It runs on the request's context detached from its cancellation (context.WithoutCancel), since
+// It runs on the request's context detached from its cancellation and its line (detachedFrom), since
 // a reader who goes away must not leave the saving to the next one, and bounded by
 // storeTreesTimeout, which is what bounds it once cancellation no longer does. The hold mark is
 // the goroutine's own (store.ForConcurrentWorker), as the fill's connections are marked and as
@@ -330,9 +331,14 @@ func (r *displayTreeReader) storedTrees(sums [][32]byte) map[[32]byte]json.RawMe
 // A caller still holding a pooled connection stores nothing, which is decided here, while that
 // connection is still held: a document load and a compaction shape their answers inside
 // read-only transactions (docs/persistence.go, docs/compaction.go), and the fresh mark the
-// goroutine takes cannot see the connection those hold.
+// goroutine takes cannot see the connection those hold. A read at a cut stores nothing either:
+// the store refuses each write under a cut (asof.Bind), and the present read stores the same
+// trees, which are keyed by their text alone.
 func (r *displayTreeReader) storeOf(missing []int) {
 	if r.server == nil || len(missing) == 0 || store.HoldsPooledConnection(r.ctx) {
+		return
+	}
+	if _, atCut := asof.CutFrom(r.ctx); atCut {
 		return
 	}
 	built := make([]texttrees.Tree, 0, len(missing))
@@ -345,7 +351,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if len(built) == 0 {
 		return
 	}
-	storing := store.ForConcurrentWorker(context.WithoutCancel(r.ctx))
+	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
 	r.server.detached.goDetached(func() {
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
