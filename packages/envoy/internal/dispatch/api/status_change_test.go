@@ -2141,16 +2141,13 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, st
 	})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.keyedStatusChange(t, write, key) }()
-	testwait.Eventually(t, fmt.Sprintf("%s to reach its step %d", write, step), func() bool {
-		select {
-		case <-stopped:
-			return true
-		case response := <-answered:
-			t.Fatalf("%s answered %d before its step %d committed: %s", write, response.Code, step, response.Body.String())
-		default:
-		}
-		return false
-	})
+	select {
+	case <-stopped:
+	case response := <-answered:
+		t.Fatalf("%s answered %d before its step %d committed: %s", write, response.Code, step, response.Body.String())
+	case <-testwait.Context(t).Done():
+		t.Fatalf("%s had not reached its step %d by the test's deadline", write, step)
+	}
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
 		releaseOnce()
