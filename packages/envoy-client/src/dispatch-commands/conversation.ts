@@ -202,8 +202,7 @@ async function threadCommentId(
  * is no comment id or comment reference.
  */
 async function setFollow(context: CommandContext, follow: boolean): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
-  const sessionId = input.sessionId?.trim();
+  const { args, client, actor, input, hostSession: sessionId } = context;
   if (!sessionId) {
     throw new Error(`host session id is required for dispatch ${commandName(input.tool)}`);
   }
@@ -500,7 +499,8 @@ function conversationReadBack(messageId: string): string {
 
 /** `dispatch message`: post on the issue's conversation, or answer a direct message. */
 export async function messageCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input, owner, pictures, postWithPictures, issue } = context;
+  const { args, client, actor, input, owner, pictures, postWithPictures, issue, hostSession } =
+    context;
   const target = messageInReplyTo(args);
   const inReplyTo = target?.id;
   const written = stringArg(args, "body");
@@ -509,12 +509,11 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // session's own conversation, where the person reads the reply.
     let body = written;
     if (pictures.length > 0) {
-      const sessionId = input.sessionId?.trim();
-      if (!sessionId) {
+      if (!hostSession) {
         throw new Error("host session id is required to send pictures in a direct-message reply");
       }
-      body = await postWithPictures(written, `agent/${sessionId}`, (upload) =>
-        client.agentArtifact(sessionId, upload)
+      body = await postWithPictures(written, `agent/${hostSession}`, (upload) =>
+        client.agentArtifact(hostSession, upload)
       );
     }
     // No owner beside an `in_reply_to`: `resolveOwnerArguments` left it that way because the
