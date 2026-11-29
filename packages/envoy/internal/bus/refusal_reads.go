@@ -115,10 +115,9 @@ func (r refusalReads) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) 
 // carries UseLegacyDurableConsumers, which no context of this package does.
 //
 // nats.go reads the version off the connection just before it sends the create (jsm.go:511), and
-// the callers read it just before they hand the create to nats.go, with no request between the
-// two reads (UpdateConsumer, and AddConsumer's create, which follows its read of the consumer). A
-// connection that is not CONNECTED reports no version (ConnectedServerVersion answers "",
-// nats.go:2828-2830), which nats.go reads as a server older than 2.9.0, and so does this. While
+// a caller that hands the create to nats.go reads it just before that, with no request between the
+// two reads. A connection that is not CONNECTED reports no version (ConnectedServerVersion answers
+// "", nats.go:2828-2830), which nats.go reads as a server older than 2.9.0, and so does this. While
 // the connection reconnects nothing is sent: a bus connection buffers nothing then
 // (ReconnectBufSize -1, internal/bus Connect), so nats.go fails the create at once with
 // nats.ErrReconnectBufExceeded and there is no refusal to read
@@ -258,7 +257,7 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // The server's version is read once the client has a connection that can take the request
 // (ensureConnWithContext). A connection nats.go is reconnecting reports none, which reads as a
 // server older than 2.9.0, so a version read then would send the update, once the connection is
-// back, to the durable create subject, which Dispatch's grant does not admit.
+// back, to an older server's create subject, which Dispatch's grant does not admit.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {

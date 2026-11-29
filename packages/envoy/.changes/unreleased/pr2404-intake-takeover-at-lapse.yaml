@@ -3,8 +3,8 @@ body: |-
     Dispatch's GitHub intake promises to replace a process that died within 17 s - its hold's 15 s
     and one 2 s try - and missed that when the process died just after renewing its hold and the
     standby's try came just before the hold lapsed: the next try came 2 s later, and the
-    take-over's own work ran past 17 s. A standby that finds the hold held now also tries again the
-    moment it lapses, so the same case is replaced soon after the hold's 15 s.
+    take-over's own work ran past 17 s. A standby whose read finds the hold held now also tries
+    again when that read says it lapses, so the same case is replaced soon after the hold's 15 s.
 time: 2026-11-15T17:15:48.000000000Z
 custom:
     Issue: pr2404

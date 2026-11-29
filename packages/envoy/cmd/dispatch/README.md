@@ -1352,13 +1352,13 @@ What the two processes share, and what each keeps to itself:
 
 - The two delivery durables keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with a 15-second lease on the database's clock, renewed every five seconds).
-  The other processes stand by and try for the hold every two seconds, and again the moment a hold they found live lapses.
+  The other processes stand by and try for the hold every two seconds, and also when a hold their read found live is due to lapse (`heldDurable.run`).
   A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
   a process that dies is replaced within the hold's 15 seconds and one try.
   A Postgres stall can delay the take-over past that bound, since the take-over waits on Postgres for the hold and the durable's consumer lease (`delivery/held_durable.go`, `heldDurable.attempt`).
   A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
   a subscription its client sends again after a reconnect gets nothing.
-  It keeps the durable where `takeOver`, `takeOverStart` and `keptConfig` allow it (`delivery/held_durable_takeover.go`, `delivery/takeover_start.go`), and otherwise creates it again at the start `takeOverStart` reads.
+  It keeps the durable where `takeOver`, `takeOverStart` and `keptConfig` allow it (`delivery/held_durable_takeover.go`, `delivery/takeover_start.go`), and otherwise creates it again.
   A kept durable is updated to `keptConfig`'s config on that subject and keeps its acknowledgement state.
   Created again at its floor, a durable delivers again to the new holder every message it delivered past that floor, at most 4 stream sequences' worth where it is created again because it delivered no more than that past the floor;
   kept, it delivers again at most its own `MaxAckPending` of the messages it had not had acknowledged, 4 for the events durable (`delivery.intakeMaxAckPending`) and 64 for the jobs durable (`delivery.jobMaxAckPending`).
@@ -1866,7 +1866,7 @@ A process of such a build registers no schema numbers either, so while one is li
 So during the first rollout onto this release every page is read-only on this build's processes, and a page is writable on a process of the older build only where its version is that build's own.
 That lasts until every process of the older build is gone: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain and leaves the fleet then, and one killed without deregistering leaves it up to 15 seconds after its last heartbeat, the registry's live window.
 Each page is writable again on the socket it opens after that, which is the socket a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
-In that first overlap, a take-over (`delivery/held_durable_takeover.go`, `heldDurable.takeOver`) that does not keep the durable deletes it and creates it again at its ack floor, all under the durable's consumer lease, and tries a failed create again for up to 10 seconds while it holds its hold; one that keeps the durable never leaves it absent.
+In that first overlap, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again for up to 10 seconds while it holds its hold; one that keeps the durable never leaves it absent.
 The build before holds reconciles the durable under that same lease every 30 seconds and does not read the start the take-over recorded.
 So one case is left: a process of the new build killed between the delete and the create (or one that loses its hold, or fails every try, first) gives up the lease with the durable absent.
 A process of the build before holds that takes the lease next creates the durable with its own config:
@@ -1968,8 +1968,8 @@ A process that finds it held tries again
 **Boot passes** run at start, and again only as each item below states:
 
 - The embedding coverage pass (`embedqueue.Cover`, Search below) runs at start, with no lease, on a process with an embedder.
-  A boot pass that fails runs again whole every `identityRecheckInterval` until it succeeds.
-  After a boot pass that succeeds, only its identity steps and the step that records each issue's inputs (`recordIssueSources`) run again:
+  A boot pass that fails runs again whole every `identityRecheckInterval`, plus up to a tenth again, until it succeeds.
+  After a boot pass that succeeds, only its identity steps and the step that records issues' inputs (`recordIssueSources`) run again:
   at once when this process's queue first embeds successfully after the pass skipped the identity steps for a canary the embedder did not answer, and every `identityRecheckInterval` (10 minutes, plus up to a tenth again) for as long as the process runs, so a vector an old-configuration process commits during a roll is dropped, and the inputs of an issue edited since the run before are recorded, so the refresh of its state row stops building and hashing its text.
   Only the process whose embedder has the active identity drops or re-admits anything;
   a process whose identity is not active sends no canary and looks again on the timer, since the identity it is configured with becomes active once no live process carries the one before it.
@@ -4730,18 +4730,18 @@ So a write holds its owner's lock for its own rows alone, and a comment's and a 
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 An issue's text is its title and its spec, the latest version of its primary document (its title alone while that is blank), and a new version of the spec queues the issue again through `0140`'s trigger on `artifact_versions`, so meaning search, and the related-item check below, find an issue with a terse title by what its spec says.
-A server with an embedder also runs a coverage pass (`embedqueue.Cover`) when it starts, as soon as its process has registered (below), so a deployment runs nothing by hand to embed what it already holds:
+A server with an embedder also runs a coverage pass (`embedqueue.Cover`) when it starts, once its process has registered (below), so a deployment runs nothing by hand to embed what it already holds:
 the pass adds a row for every searchable issue that has none (one written before the trigger existed, or with it off, as a restore or a replication writes), points a row whose issue's text changed with the trigger off at the current text, records, for every issue whose row then holds its current text, the inputs that text was built from (`recordIssueSources`), takes every vector another identity made out of the index and queues its item again, gives a row that died under another identity this identity's attempts once, and settles a dead row whose text has nothing to embed (empty or only white space) with no vector, as the queue settles a pending one.
 The window kinds take those last three steps alone:
 which windows exist is the block index's to say, so a row the pass invented would be embedded for ever at a text no reader can reach.
-A server with no embedder (search off, or an embedder that could not be built) runs no pass.
+A server with no embedder runs no pass.
 The two steps that act on another identity's rows wait until the configured embedder has answered:
 an embedding this process's queue made has succeeded, or, when none has yet and such rows exist, the pass embeds a short fixed canary text and it succeeds.
 Until then the pass leaves those vectors and dead rows as they are and logs one WARN naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
 a pass with no such rows calls the embedder not at all.
 After the boot pass succeeds, those two steps run again, and so does the step that records issues' inputs (Background loops, above):
 at once when this process's queue first embeds successfully after the pass skipped the two, and every `identityRecheckInterval` (10 minutes, plus up to a tenth again) for as long as the process runs, a canary first when the queue has not proved the embedder.
-A boot pass that fails runs again whole every `identityRecheckInterval` until it succeeds.
+A boot pass that fails runs again whole every `identityRecheckInterval`, plus up to a tenth again, until it succeeds.
 Otherwise the rest of the pass runs again only at the next start:
 a live write enqueues its own text through its trigger or through the block-index tick that windows its blocks, and what is written with the trigger off waits for that start.
 Each step is a statement of at most 500 rows in its own short transaction, repeated until it changes nothing, and is safe beside a live write and beside another process's pass, so the pass takes no lease.
@@ -4812,7 +4812,7 @@ One embedder identity is active at a time, the one row of `embedder_active` (mig
 Each process registers its embedder's identity in `server_processes` (`embedder_identity`), and the active identity stays active while any live process carries it, so a restart or a roll of the processes that carry it keeps it.
 When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
 with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
-A process's embedding queue, and so its coverage pass, starts only once the process has registered, so every process that looks carries its own identity in a live row, and two processes that start at once with different embedders keep the identity a live process carries or both take the earliest-started one's.
+A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders keep the identity a live process carries or both take the earliest-started one's.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Only a process whose identity is active drops other identities' vectors, re-admits rows dead under another identity, embeds queue rows and reserves tokens;
 any other process leaves every row as it is, and its coverage pass logs `identityStepsSkipped=true` with the `activeIdentity`.
