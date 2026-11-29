@@ -518,9 +518,15 @@ const readingsEntryQuery = `
 
 // bucketedReadingsIn reads both ranges in one statement. It probes the series index for each
 // column (readingCols), then scans that column's standing readings within each range. M4 ranks the
-// rows inside each time bucket and group. Minima, maxima and gaps use the first reading in time and
-// ID order in case of a tie. Only a band series needs the extra sorts for its confidence interval
-// edges.
+// rows inside each time bucket and group with one sort, in time and ID order, of only the columns
+// the ranks read, each column's series and col numbered as one line. Over each whole span it takes
+// the span's size and its lowest and highest value (for a band, also ci_low's lowest and ci_high's
+// highest); over the readings before each reading, its place, the gaps and their lowest and
+// highest. A role goes to the reading that holds the span's value where no reading before it does,
+// so minima, maxima, band edges and gaps go to the first reading in time and ID order in case of a
+// tie. min and max skip nulls and order float8 as a sort does, NaN above every number and -0 equal
+// to 0, so that reading is the one `order by value nulls last` (or `desc nulls last`) puts first
+// after the same tie-break. Only the kept readings are read back by id, in the same statement.
 func bucketedReadingsIn(ctx context.Context, q delivery.Querier, evalID string, series, bands []string, repos []string, ranges []evals.Range, request evalItemsRequest) ([][]bucketedReading, error) {
 	answer := make([][]bucketedReading, len(ranges))
 	if len(series) == 0 || len(ranges) == 0 {
@@ -542,59 +548,65 @@ func bucketedReadingsIn(ctx context.Context, q delivery.Querier, evalID string, 
 		args = append(args, repos)
 		filter += ` and r.attributes ->> 'repo' = any($` + strconv.Itoa(len(args)) + `)`
 	}
-	partition := "nth, series, col, bucket"
+	columns, partition := "r.id, r.measured_at, r.value", "nth, line, bucket"
 	switch request.group {
 	case charts.GroupRow:
-		partition += ", r.row_key"
+		columns, partition = columns+", r.row_key as group_key", partition+", group_key"
 	case charts.GroupRowGroup:
-		partition += ", r.attributes ->> 'row_group'"
+		columns, partition = columns+", r.attributes ->> 'row_group' as group_key", partition+", group_key"
 	}
-	var bandRanks, bandRoles string
+	var bandEdges, bandRoles string
 	if len(bands) != 0 {
 		args = append(args, bands)
 		bandSeries := "$" + strconv.Itoa(len(args)) + "::text[]"
-		bandRanks = `,
-			row_number() over (span order by ci_low, measured_at, id) as lows,
-			row_number() over (span order by ci_high desc nulls last, measured_at, id) as highs`
+		columns += ", r.series, r.ci_low, r.ci_high"
+		bandEdges = `,
+				min(ci_low) over span as lowest_low,
+				max(ci_high) over span as highest_high,
+				min(ci_low) over earlier as lowest_low_before,
+				max(ci_high) over earlier as highest_high_before`
 		bandRoles = `,
-			case when series = any(` + bandSeries + `) and ci_low is not null and lows = 1 then 'min_low' end,
-			case when series = any(` + bandSeries + `) and ci_high is not null and highs = 1 then 'max_high' end`
+				case when series = any(` + bandSeries + `) and ci_low = lowest_low and lowest_low_before is distinct from lowest_low then 'min_low' end,
+				case when series = any(` + bandSeries + `) and ci_high = highest_high and highest_high_before is distinct from highest_high then 'max_high' end`
 	}
 	query := `
 		with recursive ` + readingCols + `,
 		bucketed as (
-			select r.*, b.nth,
+			select r.*, c.line, b.nth,
 				width_bucket(extract(epoch from r.measured_at - b.start_at), 0,
 					extract(epoch from b.end_at - b.start_at), $5::int) as bucket
-			from cols c
+			from (select series, col, dense_rank() over (order by series, col) as line from cols where col is not null) c
 			cross join unnest($3::timestamptz[], $4::timestamptz[]) with ordinality as b(start_at, end_at, nth)
 			cross join lateral (
-				select * from eval_readings r
+				select ` + columns + ` from eval_readings r
 				where r.eval_id = $1 and r.series = c.series and r.col = c.col and r.superseded_at is null
 				  and r.measured_at >= b.start_at and r.measured_at < b.end_at` + filter + `
 				offset 0
 			) r
-			where c.col is not null
 		), ranked as (
 			select r.*,
-				row_number() over chronological as place,
-				count(*) over (chronological rows between unbounded preceding and unbounded following) as span_size,
-				count(*) filter (where value is null) over (chronological rows unbounded preceding) as gaps,
-				row_number() over (span order by value, measured_at, id) as minimum,
-				row_number() over (span order by value desc nulls last, measured_at, id) as maximum` + bandRanks + `
+				count(*) over span as span_size,
+				min(value) over span as lowest,
+				max(value) over span as highest,
+				row_number() over earlier as place,
+				count(*) filter (where value is null) over earlier as gaps_before,
+				min(value) over earlier as lowest_before,
+				max(value) over earlier as highest_before` + bandEdges + `
 			from bucketed r
-			window span as (partition by ` + partition + `), chronological as (span order by measured_at, id)
+			window span as (partition by ` + partition + ` order by measured_at, id rows between unbounded preceding and unbounded following),
+				earlier as (partition by ` + partition + ` order by measured_at, id rows between unbounded preceding and 1 preceding)
 		), marked as (
-			select ranked.*, array_remove(array[
+			select id as kept_id, nth, array_remove(array[
 				case when place = 1 then 'first' end,
 				case when place = span_size then 'last' end,
-				case when value is not null and minimum = 1 then 'min' end,
-				case when value is not null and maximum = 1 then 'max' end,
-				case when value is null and gaps = 1 then 'no_value' end` + bandRoles + `
+				case when value = lowest and lowest_before is distinct from lowest then 'min' end,
+				case when value = highest and highest_before is distinct from highest then 'max' end,
+				case when value is null and gaps_before = 0 then 'no_value' end` + bandRoles + `
 			], null) as kept
 			from ranked
 		)
 		select ` + evals.ReadingColumns + `, nth, kept from marked
+		cross join lateral (select * from eval_readings r where r.id = kept_id offset 0) r
 		where cardinality(kept) > 0
 		order by nth, measured_at desc, id`
 	rows, err := q.Query(ctx, query, args...)

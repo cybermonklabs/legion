@@ -1,6 +1,7 @@
 package api
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,11 @@ import (
 )
 
 // TestTheStepReadsUseTheSeriesIndex covers the M4 statement beside the same-named evals test
-// for the two older step reads. Leave sequential scans enabled.
+// for the two older step reads. Leave sequential scans enabled. Every read of eval_readings is
+// the series index constrained by eval ID, the ranges' scans by the time range too, but one: the
+// statement ranks narrow rows and reads back only the readings it keeps, the full row of each
+// through eval_readings_pkey keyed by that ranked row's id and nothing else (keptReadBack), so no
+// sort carries a whole reading.
 func TestTheStepReadsUseTheSeriesIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -65,6 +70,9 @@ func TestTheStepReadsUseTheSeriesIndex(t *testing.T) {
 		if !strings.HasPrefix(scan.Index, "eval_readings") {
 			continue
 		}
+		if scan.Index == "eval_readings_pkey" && keptReadBack.MatchString(scan.Cond) {
+			continue
+		}
 		if scan.Index != "eval_readings_series" || !strings.Contains(scan.Cond, "eval_id =") {
 			t.Errorf("M4 used %s with condition %q, want the series index constrained by eval ID:\n%s", scan.Index, scan.Cond, outline)
 		}
@@ -75,3 +83,7 @@ func TestTheStepReadsUseTheSeriesIndex(t *testing.T) {
 	}
 	t.Logf("M4 plan:\n%s", outline)
 }
+
+// keptReadBack is the one condition the M4 statement reads eval_readings_pkey by: a kept
+// reading's id, the ranked row's.
+var keptReadBack = regexp.MustCompile(`^\(id = [a-z_0-9]+\.id\)$`)
