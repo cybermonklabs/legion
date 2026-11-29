@@ -526,6 +526,13 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 // decline's last check (StartedSince).
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
 
+// CheckedSince is whether the decline's last check began at at or after it. The daemon's update
+// round reads it against the moment the oldest start or claim that waits on the pod began to wait
+// (internal/daemon's podKeepStands): a decline checked before every such wait began was read for
+// nothing that waits now, so it holds back no round for them. A check at the very moment the wait
+// began is read as one made for it.
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
+
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands).
 func (d IdleDecline) RetryDue(now time.Time) bool {
