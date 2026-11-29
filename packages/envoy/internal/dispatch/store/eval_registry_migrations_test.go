@@ -440,9 +440,9 @@ func TestANewVersionLogsOneEvalVersionsChange(t *testing.T) {
 }
 
 // TestAWriteOfRepoProjectsLogsNoChange: repo_projects is a read-only legacy table (no route writes
-// it, and dispatch://INFRA-4411 drops it), and no rule of the eval day rows reads it, so no trigger
-// logs a change of it: a row made, saved again by another person, made a default and deleted
-// leaves the change log and its outbox as they stood.
+// it), and no rule of the eval day rows reads it, so no trigger logs a change of it: a row made,
+// saved again by another person, made a default and deleted leaves the change log and its outbox
+// as they stood.
 func TestAWriteOfRepoProjectsLogsNoChange(t *testing.T) {
 	ctx := context.Background()
 	store := migratedEvalStore(t)

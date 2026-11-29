@@ -25,19 +25,19 @@ import (
 //
 // readDeliveryDays reads the three days two times. The first read gets no apply rows (applyRows
 // nil), so it takes the apply rows of each day from its deploys read. The second read gets the
-// apply rows that delivery.ReadApplyRows reads from the first day on, as a walk gives them. The
-// first read must not fail. In each read, the day past the bound names one refused window: the
-// deploy runs on main of the repository, with a bound of 50,000. No other day names a refused
-// window. In the second read, the refused day loses only the zero rows of the deploy evals of the
-// repository (ZeroDeliveryDay). For each day, the two reads build the same rows and items for
-// the project (deliveryRead.Rows), the same zero rows (deliveryRead.zeros) and the same refused
-// windows. On the refused day, each read keeps a merge-to-production row of the repository with
-// n 1. That row is the lead time of the day's pull request, and no refusal drops it (refusedEval).
+// apply rows that delivery.ReadApplyRows reads from the first day on, as a caller that read them
+// once gives them. The first read must not fail. In each read, the day past the bound names one
+// refused window: the deploy runs on main of the repository, with a bound of 50,000. No other day
+// names a refused window. In the second read, the refused day loses only the zero rows of the
+// deploy evals of the repository (ZeroDeliveryDay). For each day, the two reads build the same
+// rows and items for the project (deliveryRead.Rows), the same zero rows (deliveryRead.zeros) and
+// the same refused windows. On the refused day, each read keeps a merge-to-production row of the
+// repository with n 1. That row is the lead time of the day's pull request, and no refusal drops
+// it (refusedEval).
 //
 // Red where readDeliveryDays takes the apply rows of a refused day from its deploys read
 // (delivery.DaysDeploys.Applies, delivery.ApplyRows.Since): those rows hold no window of a
-// refused day, so the whole read fails
-// (dispatch://INFRA-6227/comment/cc69604a-08e0-42af-b472-78fa554602c9).
+// refused day, so the whole read fails.
 func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testing.T) {
 	t.Parallel()
 	first := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)
@@ -184,20 +184,20 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 				}
 			}
 
-			walked, err := delivery.ReadApplyRows(ctx, pool, settings, first)
+			given, err := delivery.ReadApplyRows(ctx, pool, settings, first)
 			if err != nil {
 				t.Fatalf("read the deploy runs created from %s on: %v", first.Format(time.DateOnly), err)
 			}
-			if len(walked.Runs) != len(days) {
-				t.Fatalf("%d deploy runs were created from %s on, want the deploys of the %d days alone", len(walked.Runs), first.Format(time.DateOnly), len(days))
+			if len(given.Runs) != len(days) {
+				t.Fatalf("%d deploy runs were created from %s on, want the deploys of the %d days alone", len(given.Runs), first.Format(time.DateOnly), len(days))
 			}
 			kept := []keptRepo{{name: alphaRepo, deploys: true, since: first.AddDate(0, 0, -1)}}
-			oracle, err := r.registry.readDeliveryDays(ctx, settings, kept, days, map[string]*delivery.ApplyRows{alphaRepo: &walked})
+			oracle, err := r.registry.readDeliveryDays(ctx, settings, kept, days, map[string]*delivery.ApplyRows{alphaRepo: &given})
 			if err != nil {
 				t.Fatalf("read the three days with the deploy runs created from %s on: %v", first.Format(time.DateOnly), err)
 			}
-			refusals("the read with the walk's apply rows", oracle)
-			leadTime("the read with the walk's apply rows", oracle[c.over])
+			refusals("the read with the apply rows given", oracle)
+			leadTime("the read with the apply rows given", oracle[c.over])
 			for i, day := range days {
 				var want []DayRow
 				for _, row := range ZeroDeliveryDay(settings, project, day, []string{alphaRepo}).Rows {
@@ -206,7 +206,7 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 					}
 				}
 				if got, wanted := keys(oracle[i].zeros(settings, project)), keys(want); !slices.Equal(got, wanted) {
-					t.Errorf("the read with the walk's apply rows: %s: the zero rows are\n\t%s\nwant\n\t%s", day.Format(time.DateOnly),
+					t.Errorf("the read with the apply rows given: %s: the zero rows are\n\t%s\nwant\n\t%s", day.Format(time.DateOnly),
 						strings.Join(got, "\n\t"), strings.Join(wanted, "\n\t"))
 				}
 			}
@@ -220,16 +220,16 @@ func TestARefusedDeploysReadOfADayCostsThatDayAloneAndKeepsItsLeadTimes(t *testi
 			for i, day := range days {
 				what := day.Format(time.DateOnly)
 				if got, want := sorted(reads[i].Rows(project)), sorted(oracle[i].Rows(project)); !reflect.DeepEqual(got, want) {
-					t.Errorf("%s: the read with no apply rows given builds the rows\n\t%s\nand the items %v\nwant the rows of the read with the walk's apply rows\n\t%s\nand its items %v",
+					t.Errorf("%s: the read with no apply rows given builds the rows\n\t%s\nand the items %v\nwant the rows of the read with the apply rows given\n\t%s\nand its items %v",
 						what, strings.Join(allFacts(got.Rows), "\n\t"), got.Members, strings.Join(allFacts(want.Rows), "\n\t"), want.Members)
 				}
 				if got, want := slices.SortedFunc(slices.Values(reads[i].zeros(settings, project)), rowOrder),
 					slices.SortedFunc(slices.Values(oracle[i].zeros(settings, project)), rowOrder); !reflect.DeepEqual(got, want) {
-					t.Errorf("%s: the read with no apply rows given holds the zero rows\n\t%s\nwant those of the read with the walk's apply rows\n\t%s",
+					t.Errorf("%s: the read with no apply rows given holds the zero rows\n\t%s\nwant those of the read with the apply rows given\n\t%s",
 						what, strings.Join(keys(got), "\n\t"), strings.Join(keys(want), "\n\t"))
 				}
 				if !reflect.DeepEqual(reads[i].refused, oracle[i].refused) {
-					t.Errorf("%s: the read with no apply rows given names %v refused, want %v, as the read with the walk's apply rows names",
+					t.Errorf("%s: the read with no apply rows given names %v refused, want %v, as the read with the apply rows given names",
 						what, reads[i].refused, oracle[i].refused)
 				}
 			}

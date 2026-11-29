@@ -9,12 +9,12 @@ import (
 
 // TestAnEvalChangeRecomputesNoView: a change of an eval's readings, of its definition's versions
 // or of its day rows touches no view of any kind, though it names a project and an eval of it and
-// its days lie inside every view's window. No live view reads the eval registry's rows yet: there
-// is no evals view, the Legion board reads the stored facts and its daemon, a legion_issue view its
-// project's daemon and its runs, and the delivery views read the delivery rows alone. So a change
-// of one must wake none: from the next slice on, every refresher statement logs an eval_days
-// change, and on touchedBy's default arm each would wake every timeline, measures and pipeline
-// view.
+// its days lie inside every view's window. No live view reads the eval registry's rows: the Legion
+// board reads the stored facts and its daemon, a legion_issue view its project's daemon and its
+// runs, and the delivery views read the delivery rows alone. So a change of one must wake none.
+// Each statement that writes or deletes eval_days rows logs an eval_days change (migration
+// 20261117100014). On touchedBy's default arm, each such change would wake every timeline,
+// measures and pipeline view.
 func TestAnEvalChangeRecomputesNoView(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)

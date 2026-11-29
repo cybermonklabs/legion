@@ -417,8 +417,8 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 	}
 	// A day the deploys read refused holds no window of the read's apply rows, which answer only an
 	// answered day (delivery.ApplyRows.Since). That day's apply rows are read on their own from its
-	// start, as a walk reads them, so the day keeps the lead times its pull requests' shipping
-	// decides and the refusal drops only what its window decides.
+	// start, so the day keeps the lead times its pull requests' shipping decides and the refusal
+	// drops only what its window decides.
 	refusedApplies := make([][]*delivery.ApplyRows, len(reads))
 	var reread []func(context.Context) error
 	for i := range reads {

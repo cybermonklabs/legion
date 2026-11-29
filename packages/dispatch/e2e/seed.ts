@@ -56,7 +56,7 @@ const keptTables: readonly { table: string; why: string }[] = [
   // read as exactly one row. The suite measured what emptying them costs: with
   // document_search_backfill emptied, the next server to boot logged "read the document_search
   // fill's progress: no rows in result set" and exited 1, and the harness refused to start at
-  // all (2026-11-12, this pod). The other three are read the same way.
+  // all. The other three are read the same way.
   {
     table: "document_search_backfill",
     why: "The one row that says how far the fill of document_search for documents stored before that release has got (migration 20261101182501). A process reads `select done from document_search_backfill` at boot, over one row, and a boot that finds none logs the read's error and exits 1: measured, the harness could then start no stack at all.",
