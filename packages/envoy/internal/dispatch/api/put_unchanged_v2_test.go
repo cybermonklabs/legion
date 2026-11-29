@@ -19,6 +19,7 @@ type widgetAnswer struct {
 // setter's PUT that changes any one member, are changes. Member by member, a nil and an empty list
 // are one state and two times are one at one instant in any zone.
 func TestAnEqualPutBySetterChangesNothing(t *testing.T) {
+	t.Parallel()
 	text, other := "Yes.", "No."
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	sameInstant := at.In(time.FixedZone("UTC+1", 3600))
