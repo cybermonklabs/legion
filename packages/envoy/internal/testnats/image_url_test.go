@@ -1,4 +1,4 @@
-//go:build natslive
+//go:build natslive && unix
 
 package testnats
 
