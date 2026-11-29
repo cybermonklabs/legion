@@ -2,6 +2,7 @@ package bus
 
 import (
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -18,6 +19,25 @@ import (
 // reads how long the reconnect took: the row waits for the reconnect through
 // awaitReconnectsAfterCut.
 const cutReconnectWait = 10 * time.Millisecond
+
+// cutClients connects the two clients of a cut to the server at uri, each redialling at
+// cutReconnectWait: the stream's owner, on a stream of one replica, and then the session
+// consumers, which write their lines to logger (nil for the client's own). The test's cleanup
+// closes both.
+func cutClients(t *testing.T, uri string, logger *slog.Logger) (*Client, *SessionConsumers) {
+	t.Helper()
+	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logger, WithReconnectWait(cutReconnectWait))
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	return owner, consumers
+}
 
 // reconnectsBeforeCut reads how many times each connection has reconnected so far. A test reads
 // them before CutStream, then awaitReconnectsAfterCut waits until each count has risen and both

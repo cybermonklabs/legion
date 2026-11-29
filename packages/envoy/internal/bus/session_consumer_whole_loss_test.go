@@ -34,16 +34,7 @@ import (
 func TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMessagesAgain(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithReconnectWait(cutReconnectWait))
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
+	owner, consumers := cutClients(t, uri, nil)
 	ctx := context.Background()
 	const session = "ses_whole_loss"
 	// before is how many messages the stream holds when the consumer is created, and acked how

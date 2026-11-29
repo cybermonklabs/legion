@@ -387,8 +387,7 @@ func requireNoMessage(t *testing.T, pull *SessionPull, window time.Duration) {
 // held before the consumer's start, a second delivery of a message the pull already took, a
 // message the consumer should not filter -- would be handed over ahead of the marker. A delivery
 // again that only the consumer's ack wait schedules (SessionConsumerAckWait, 60 s, or longer where
-// a row sets it) comes after any marker; no row here runs that long, and a quiet span of a second
-// did not see it either.
+// a row sets it) comes after any marker; no row here runs that long.
 func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject string) SessionMessage {
 	t.Helper()
 	marker := publishStored(t, owner, subject, "marker")
@@ -407,10 +406,13 @@ func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject s
 // (nats-server v2.15.1 server/consumer.go deliverMsg, 5808-5809) and reports the last it took as
 // Delivered.Consumer, with the count of messages it delivered again (infoWithSnapAndReply,
 // 3592-3601), so by then every delivery up to the marker is counted, a second delivery of a
-// message among them. want counts the marker's.
+// message among them. want counts the marker's. Its read waits until the test's deadline
+// (forgedWait), as requireAckWait's does: a read with no deadline of its own takes the product's
+// storedMessageWait, 10 s (requestConfirmed), which a slow answer on a loaded machine outlasts
+// with nothing wrong.
 func requireDeliveredOnce(t *testing.T, consumers *SessionConsumers, sessionID string, want uint64) {
 	t.Helper()
-	info, err := consumers.Info(context.Background(), sessionID)
+	info, err := consumers.Info(forgedWait(t), sessionID)
 	if err != nil {
 		t.Fatalf("info of %s: %v", sessionID, err)
 	}
@@ -555,10 +557,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 		t.Fatalf("after the restart got %d %q, want %d \"held\"", redelivered.StreamSeq, redelivered.Data, held)
 	}
 	// The marker comes next: nothing the stream held before the consumer, and no second delivery of
-	// held, came ahead of it. The marker moves the last delivery the row reads later: the row acks
-	// it with held, waits for the ack floor at the marker, and expects the restart with everything
-	// acked to start right after the marker -- the same claim, a start after the last delivery,
-	// which without the marker was held+1.
+	// held, came ahead of it.
 	marker := requireMarkerNext(t, owner, again, agent)
 	for _, msg := range []SessionMessage{redelivered, marker} {
 		if err := msg.Ack(); err != nil {
@@ -793,22 +792,14 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 // redelivery then goes to that pull and is lost with it, and the next pull reads the message as
 // delivery 3 or later, not 2. And after the restart, the ack wait can pass on the consumer created
 // again before the server delivered the acked message: the message nobody answered is then handed
-// over again ahead of it. Last, the shared wait's give-up names the attempts: the row logs each
-// attempt that decided nothing by its number and why, the failure at the give-up prints that log,
-// and a give-up that falls between two attempts names the last of them as its last reading.
+// over again ahead of it. Last, the shared wait's give-up names each attempt that decided nothing,
+// and why (untilAnAttemptDecides).
 func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	consumers.ackWait = 100 * time.Millisecond
-	attempts := 0
-	testwait.Until(t, "an attempt to read a message whose ack wait passed that decides", func() (string, bool) {
-		attempts++
-		undecided := ackWaitPassed(t, owner, consumers, fmt.Sprintf("ses_ack_wait_passed_%d", attempts))
-		if undecided == "" {
-			return fmt.Sprintf("attempt %d decided", attempts), true
-		}
-		t.Logf("attempt %d decided nothing: %s; trying again on a session of its own", attempts, undecided)
-		return fmt.Sprintf("attempt %d decided nothing: %s", attempts, undecided), false
+	untilAnAttemptDecides(t, "an attempt to read a message whose ack wait passed that decides", "ses_ack_wait_passed", func(session string) string {
+		return ackWaitPassed(t, owner, consumers, session)
 	})
 }
 
@@ -930,6 +921,26 @@ func waitUntil(t *testing.T, want string, ready func() (bool, string)) {
 	testwait.Until(t, want, func() (string, bool) {
 		done, got := ready()
 		return got, done
+	})
+}
+
+// untilAnAttemptDecides runs attempt through the shared wait until an attempt decides, naming
+// want, which is what the row waits for. Each attempt runs on a session of its own, named prefix,
+// an underscore and the attempt's number, and answers why it decided nothing, or "" once it
+// decided. The row logs each attempt that decided nothing by its number and why, the failure at
+// the give-up prints that log, and a give-up that falls between two attempts names the last of
+// them as its last reading.
+func untilAnAttemptDecides(t *testing.T, want, prefix string, attempt func(session string) string) {
+	t.Helper()
+	attempts := 0
+	testwait.Until(t, want, func() (string, bool) {
+		attempts++
+		undecided := attempt(fmt.Sprintf("%s_%d", prefix, attempts))
+		if undecided == "" {
+			return fmt.Sprintf("attempt %d decided", attempts), true
+		}
+		t.Logf("attempt %d decided nothing: %s; trying again on a session of its own", attempts, undecided)
+		return fmt.Sprintf("attempt %d decided nothing: %s", attempts, undecided), false
 	})
 }
 
@@ -1260,9 +1271,8 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // ack wait can fire on a path the row needs not to fire on, the attempt reads that as no result
 // and goes again, never as a pass: the message handed over again during the rounds, and a marker
 // of the attempt handed over again because its own ack wait passed before the server took its ack
-// (keepInProgress). And the shared wait's give-up names the attempts: the row logs each attempt
-// that decided nothing by its number and why, the failure at the give-up prints that log, and a
-// give-up that falls between two attempts names the last of them as its last reading.
+// (keepInProgress). And the shared wait's give-up names each attempt that decided nothing, and why
+// (untilAnAttemptDecides).
 //
 // The consumer must carry the shortened ack wait the row sets (requireAckWait): on the default
 // SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
@@ -1271,15 +1281,8 @@ func TestInProgressExtendsTheAckWait(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	consumers.ackWait = 250 * time.Millisecond
-	attempts := 0
-	testwait.Until(t, "an attempt to keep a message in progress past its ack wait that decides", func() (string, bool) {
-		attempts++
-		undecided := keepInProgress(t, owner, consumers, fmt.Sprintf("ses_progress_%d", attempts))
-		if undecided == "" {
-			return fmt.Sprintf("attempt %d decided", attempts), true
-		}
-		t.Logf("attempt %d decided nothing: %s; trying again on a session of its own", attempts, undecided)
-		return fmt.Sprintf("attempt %d decided nothing: %s", attempts, undecided), false
+	untilAnAttemptDecides(t, "an attempt to keep a message in progress past its ack wait that decides", "ses_progress", func(session string) string {
+		return keepInProgress(t, owner, consumers, session)
 	})
 }
 

@@ -52,16 +52,7 @@ type lossCut struct {
 func runLossCut(t *testing.T, cut lossCut) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithReconnectWait(cutReconnectWait))
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
+	owner, consumers := cutClients(t, uri, nil)
 	ctx := context.Background()
 	const before = lossCutBefore
 	name, _ := SessionConsumerName(cut.session)

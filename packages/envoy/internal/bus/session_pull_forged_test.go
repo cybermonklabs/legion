@@ -244,13 +244,9 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	// has been answered (above).
 	requireHeld := func(when string) {
 		t.Helper()
-		marker := publishStored(t, owner, agentTwo, "two's marker")
-		got := next(t, twoPull)
-		if got.StreamSeq != marker {
-			t.Fatalf("%s: session two's pull handed over %d (delivery %d), want its marker at %d", when, got.StreamSeq, got.Delivered, marker)
-		}
-		if err := got.SessionAcker.(sessionAck).msg.AckSync(nats.Context(testwait.Context(t))); err != nil {
-			t.Fatalf("%s: ack session two's marker at %d: %v", when, marker, err)
+		marker := requireMarkerNext(t, owner, twoPull, agentTwo)
+		if err := marker.SessionAcker.(sessionAck).msg.AckSync(nats.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("%s: ack session two's marker at %d: %v", when, marker.StreamSeq, err)
 		}
 		info, err := consumers.Info(ctx, two)
 		if err != nil {
