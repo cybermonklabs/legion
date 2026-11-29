@@ -144,9 +144,9 @@ func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 
 // A round an older daemon opened with its reasons as text, still open at this daemon's boot, ends
 // with no replacement at the first sweep that reads its pod's drift when that drift only drains:
-// each claim it asked gets the task the round held back, and the pod keeps working. A round whose
-// claims record no pod ends the same way, its drift read by the issue. A round over a pod whose
-// drift holds a kind that breaks goes on.
+// each claim that answered it gets the task the round held back, and the pod keeps working. A
+// round whose claims record no pod ends the same way, its drift read by the issue. A round over a
+// pod whose drift holds a kind that breaks goes on.
 func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	t.Parallel()
 	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
@@ -154,15 +154,19 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		role.round, role.reasons = podUpdateRound, olderReasons
 		return role
 	}
-	held := func(rig *podUpdateRig, role claim.Role) string {
+	// held delivers a task to role, a member that answered the round, which the round holds back
+	// (supervise's answeredOpenRound): the machine sends it nothing while the round is open.
+	held := func(t *testing.T, rig *podUpdateRig, role claim.Role) string {
+		t.Helper()
 		task := "work the phase, " + string(role)
 		rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], Task: task, ID: "outbox:held-" + string(role)})
+		rig.settle(role)
 		if prompts := rig.workers[role].Prompts(); len(prompts) > 0 {
 			t.Fatalf("the %s was prompted %+v while its round was open, want its task held", role, prompts)
 		}
 		return task
 	}
-	wantTaskSent := func(rig *podUpdateRig, role claim.Role, task string) {
+	wantTaskSent := func(t *testing.T, rig *podUpdateRig, role claim.Role, task string) {
 		t.Helper()
 		rig.awaitClaim(role, "the round to end with its held task sent", func(c supervise.Claim) bool {
 			return c.UpdateRound == "" && slices.ContainsFunc(rig.workers[role].Prompts(), func(p fake.Prompt) bool { return p.Message == task })
@@ -171,15 +175,20 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 
 	t.Run("by claim", func(t *testing.T) {
 		t.Parallel()
-		rig := newPodUpdateRig(t, inRound(readyWorker(claim.RoleImplementer)), inRound(readyWorker(claim.RoleTester)))
+		answered := func(role claim.Role) podUpdateRole {
+			member := inRound(readyWorker(role))
+			member.signalled = true
+			return member
+		}
+		rig := newPodUpdateRig(t, answered(claim.RoleImplementer), answered(claim.RoleTester))
 		tasks := map[claim.Role]string{}
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-			tasks[role] = held(rig, role)
+			tasks[role] = held(t, rig, role)
 		}
 		rig.driftsBy(driftOf(runtime.DriftImage))
 		rig.tick()
 		for role, task := range tasks {
-			wantTaskSent(rig, role, task)
+			wantTaskSent(t, rig, role, task)
 		}
 		rig.sweepsSettled(2)
 		rig.wantNoRound("the sweeps after the round open at the boot ended")
