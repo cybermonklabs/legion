@@ -4,8 +4,9 @@
 // value, or being gone. On GCP the secret is made, empty, before its value is read
 // (secretstore.Create's Begin), and from then until Store succeeds or Discard has run, neither a failure
 // nor a signal may leave the empty secret behind, and nothing may delete a secret that may hold
-// the value. Each store call of the stretch has a deadline (secretstore.DefaultCallDeadline), and a second
-// signal ends the form at once rather than waiting on the call the first one's cleanup waits on.
+// the value. Each store call of the stretch has a deadline, the writer options' CallDeadline
+// (secretstore.DefaultCallDeadline, 60 s, as main leaves it), and a second signal ends the form at
+// once rather than waiting on the call the first one's cleanup waits on.
 package main
 
 import (
