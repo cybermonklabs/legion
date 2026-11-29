@@ -14,11 +14,10 @@ import { needsYou } from "./BlockedOnYou";
 /**
  * The Inbox's `Blocked on you` strip and the project page's pill, which count what waits for the
  * reader by `needsYou`'s one rule (`BlockedOnYou.tsx`). A file of its own, apart from that rule,
- * because the shell's `Needs you N` imports it (`useNeedsYouCount`, through
- * `useInboxCount.ts`), which puts that module in the entry chunk, and a module's every function
- * goes where the module goes. Only the Inbox's list (`Inbox.tsx`) and the project page
- * (`ProjectPage.tsx`) draw this, so a module that needs only the rule imports it without this
- * component.
+ * because the shell's `Needs you N` reads the rule (`useNeedsYouCount`, through
+ * `useInboxCount.ts`) and draws none of this: a module's every function goes where the module
+ * goes, so a module that needs only the rule imports it without this component. Only the Inbox's
+ * list (`Inbox.tsx`) and the project page (`ProjectPage.tsx`) draw this.
  */
 export function BlockedOnYou({
   asks,

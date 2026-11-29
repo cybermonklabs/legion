@@ -10,9 +10,8 @@
  * Why they are a module of their own rather than beside the schemas of their area. The area
  * modules `dispatch-api.ts` re-exports build about two hundred zod schemas at their top level,
  * and a bundler may drop none of them: a value is used, so its module is kept, and the schemas
- * are kept with it. A reader who only needs a header's name was therefore given zod as well -
- * 79,622 bytes of it in the dashboard's entry chunk, which every page parses before it draws
- * anything, for a page that validates nothing (dispatch://INFRA-1109, R13). A constant a reader
+ * are kept with it. A reader who only needs a header's name was therefore given zod as well, on
+ * a page that validates nothing (dispatch://INFRA-1109, R13). A constant a reader
  * needs must not drag a schema builder into a browser, so each one the dashboard reads lives
  * here, an area module that reads one imports it from here, and `dispatch-api.ts` re-exports
  * every one of them: an import of that module, or of the package index, answers exactly what it
@@ -893,7 +892,7 @@ export async function retryNoRoute<T>(
  *  out of it and a key that is no type. The union is `dispatch-api-events.ts`'s, beside its
  *  payloads' schemas; this record, the list and `isEventType` below are here, for the reason the
  *  head of this module gives: the dashboard's event feed reads `isEventType` on every frame, and
- *  from beside the union it would bring every area module's schemas into the entry chunk. */
+ *  from beside the union it would bring the union's payload schemas, and zod, with it. */
 const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "architecture.sync_failed": true,
   "architecture.synced": true,

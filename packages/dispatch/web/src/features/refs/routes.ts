@@ -334,7 +334,7 @@ export function parseAgentArtifactPath(
  *  is percent-encoded as a session id is, because it holds dots and may be a whole domain name.
  *  The builder lives in `features/refs` with the other paths the app builds, so a page links to
  *  a machine without importing `features/machines`; it is in this module and not in
- *  `page-routes.ts` because no module of the entry chunk reads it. */
+ *  `page-routes.ts` because the shell does not read it. */
 export function buildMachinePath(host: string): string {
   return `/machines/${encodeURIComponent(host)}`;
 }

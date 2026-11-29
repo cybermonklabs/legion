@@ -51,7 +51,7 @@ const WEB_SRC_ROOT = join(THEME_DIR, "..");
 
 // ------------------------------------------------------------------------------------------
 // Step 1: classify every string-valued export of the theme's two modules of classes
-// (`classes.ts`, and `shell-classes.ts`, the strings the entry chunk draws) as a background
+// (`classes.ts`, and `shell-classes.ts`, the strings of the shell) as a background
 // and/or text role, by parsing their own source text (not the evaluated modules — the tokens
 // must appear literally for Tailwind's scanner to see them, exactly `no-raw-colors.test.ts`'s
 // premise).

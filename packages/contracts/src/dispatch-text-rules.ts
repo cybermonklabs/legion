@@ -9,7 +9,7 @@
  * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
  * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
  * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
- * own (`dispatch-issue-tabs.ts`), which the dashboard's entry chunk reads without these.
+ * own (`dispatch-issue-tabs.ts`), which a reader of the tabs imports without these.
  */
 
 /**

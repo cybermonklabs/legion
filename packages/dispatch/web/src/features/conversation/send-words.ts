@@ -3,9 +3,9 @@ import type { DeliveryCapability } from "../../api/types";
 /**
  * The words a send says of itself - the command that picks its mode, where it goes, and what a
  * stopped one may have done - in a module of their own, apart from the rest of the composer's
- * words (`composer-words.ts`). A send is made in the entry chunk (`send-request.ts`, which the
- * held-send store in the entry imports): through `composer-words.ts` it would carry every
- * sentence the composer says too. So a send imports these alone.
+ * words (`composer-words.ts`). A send is made by `send-request.ts`, which the held-send store
+ * imports: through `composer-words.ts` it would import every sentence the composer says too. So
+ * a send imports these alone.
  * Like `composer-words.ts`, this module imports nothing but types, so the issue page's list of
  * words reads them where no component can load (`issue-page/page-words-l.ts`), and so do the
  * composers (`MentionComposer.tsx`).

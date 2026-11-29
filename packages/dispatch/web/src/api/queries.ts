@@ -378,9 +378,9 @@ export const boardMoveMutationKey = (project: string): readonly unknown[] => [
  *  when labels are active. List and Board build their keys here, so one set of labels is one
  *  key in both; `projectIssuesQuery` then forks on `open`, so the open-only read of a view that
  *  hides closed issues is a key of its own under the same prefix. It is declared here, beside
- *  the query that reads it, and not in `features/project/issue-filters.ts`: the entry imports
- *  this file, and a key taken from the filters' module would bring that module, the issue
- *  page's claim chip and what the chip draws into the entry with it. */
+ *  the query that reads it, and not in `features/project/issue-filters.ts`, so that a reader of
+ *  the key imports neither the filters' module nor the issue page's claim chip that module
+ *  imports. */
 export function projectIssuesQueryKey(
   project: string,
   labels: readonly string[]

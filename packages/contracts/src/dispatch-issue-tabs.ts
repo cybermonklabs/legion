@@ -10,9 +10,9 @@
  * `DISPATCH_TEXT_REFERENCES` holds a row per tab, so a tab added here that the server does not
  * read fails its table.
  *
- * A module of its own that imports nothing: the dashboard's page addresses read it in the entry
- * chunk every page parses first (`packages/dispatch/web/src/features/refs/page-routes.ts`), and
- * the rest of the text rules (`dispatch-text-rules.ts`) stay out of that chunk.
+ * A module of its own that imports nothing, so that a reader of the tabs - the dashboard's page
+ * addresses (`packages/dispatch/web/src/features/refs/page-routes.ts`) - imports them without
+ * the rest of the text rules (`dispatch-text-rules.ts`).
  */
 export const PLAIN_ISSUE_TABS = [
   "verification",

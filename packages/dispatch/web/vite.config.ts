@@ -120,8 +120,8 @@ export default defineConfig({
       // Vite's alias matches a prefix, so `@legion/contracts` alone would resolve every subpath
       // to a path inside `index.ts`. The subpaths are what keeps the barrel out of this bundle
       // - one import of it reaches every module of the package, and rollup may drop none whose
-      // top level builds anything, which is how the whole `DISPATCH_TEXT_REFERENCES` table and
-      // zod's schema modules were in the entry chunk of a page that reads neither
+      // top level builds anything, so one constant read through it would bring the whole
+      // `DISPATCH_TEXT_REFERENCES` table and zod's schema modules with it
       // (dispatch://INFRA-1109, R13). Each is published by that package's own `exports`, which
       // is what Bun, tsc and every other consumer read. Four keys are read by no shipped module
       // of this bundle today - `dispatch-api` by nothing in the repository,

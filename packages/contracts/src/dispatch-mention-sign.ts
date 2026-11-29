@@ -1,10 +1,9 @@
 /**
  * The sign a mention's words open with, and the words a mention of a party draws: the part of
  * the mention rule (`dispatch-mentions.ts`) that writes a mention rather than reads one. A module
- * of its own that imports nothing: the dashboard writes a kept draft's old mentions back as
- * links in the entry chunk every page parses first
- * (`packages/dispatch/web/src/features/refs/party-mention.ts`), and the readers of the rule stay
- * out of that chunk.
+ * of its own that imports nothing, so that a writer of a mention imports it without the readers
+ * of the rule: the dashboard writes a kept draft's old mentions back as links
+ * (`packages/dispatch/web/src/features/refs/party-mention.ts`).
  */
 
 /** The sign a mention's words open with. */

@@ -11,7 +11,7 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
  * address or what a write may have done is cut around that name, and one that differs by the kind
  * of post or by one or many is keyed by it. The words a send says of itself - its mode's command,
  * where it goes, what a stopped one may have done - are a module of their own (`send-words.ts`,
- * which says why): a send is made in the entry chunk, and imports those alone.
+ * which says why), so that a send imports them without the rest of these words.
  */
 
 /** A table of words whose every string may be another host's: the shape of `COMPOSER_WORDS`. */
