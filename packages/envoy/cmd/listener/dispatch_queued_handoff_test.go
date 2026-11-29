@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,17 +28,19 @@ import (
 // still finds no record, is decided (decideNoRecordAgentMessage): it is handed off
 // (offerAgentDeliveryToLegion) in place of its wake, the hand-off on the agent's daemon subject
 // carries the queued copy whole, and nothing is woken. So the person's message is answered by the
-// daemon about one wait after it was queued, rather than waiting for a run that never comes. The
-// hand-off's own reads and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, since every read
-// it makes here answers.
+// daemon about one wait after it was queued, rather than waiting for a run that never comes, and
+// the delivery that handed it off acknowledges it, so the durable holds nothing pending. The
+// hand-off's read contexts and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
+// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
+// and an hour as the JetStream MaxWait of each get and put it makes.
 func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
 	ctx := testwait.Context(t)
 	const target = "ses_dispatch_queued_impl"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -85,12 +88,20 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	wakes := subscribeWakes(t, harness.client.Conn)
 	// inFlight counts the deliveries the handler has taken and not yet returned from. The hand-off
 	// is published inside the handler, so once the stream holds it and nothing is in flight, the
-	// delivery that handed the copy off has returned.
+	// delivery that handed the copy off has returned. taken records each delivery's count as the
+	// handler takes it, before any answer it sends the server.
 	var inFlight atomic.Int64
+	taken := &aloneDeliveries{}
 	handler := jetStreamDeliveryHandler(cfg)
 	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
 		inFlight.Add(1)
 		defer inFlight.Add(-1)
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Errorf("read the metadata of a delivery of %s: %v", target, err)
+			return
+		}
+		taken.add(meta)
 		handler(msg)
 	}, target, item)
 
@@ -125,6 +136,19 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	}
 	if reports := recordsFor(deliveryRecords(t, logs, "listener agent wake reported"), target); len(reports) != 0 {
 		t.Fatalf("the queued copy's wake was reported as well as the copy handed off:\n%s", logs)
+	}
+	// The delivery that handed the copy off acknowledged it: the server holds the message acked
+	// with nothing pending before the markers go out. The handler sends that ack before it returns
+	// (deliveryMessage.finalize), so the server's state does not say the handler has returned; the
+	// inFlight wait above says that, which the log and counter reads need. A message acked with
+	// nothing pending is delivered no more, so the deliveries taken by then are all the handler
+	// takes, and they must be the wait's send-back and the hand-off alone: a hand-off left
+	// unacknowledged is delivered again once the durable's ack wait runs out, and that delivery is
+	// a dedupe skip that acknowledges it (agentSubjectDelivery: the hand-off recorded its dedupe
+	// key), which the durable's state alone would not tell apart.
+	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
+	if count, _ := taken.seen(); !slices.Equal(count, []uint64{1, 2}) {
+		t.Fatalf("the handler took deliveries %v of the queued copy, want 1 and 2: the send-back for the wait, and the hand-off, which acknowledges it:\n%s", count, harness.logs.String())
 	}
 	requireNoException(t, run)
 	// The delivery stores a wake report inline on harness.client (storeAgentWake), before the

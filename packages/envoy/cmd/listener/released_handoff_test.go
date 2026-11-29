@@ -216,13 +216,14 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // so that delivery decides it (decideNoRecordAgentMessage) and hands it to the agent's daemon in
 // place of its wake. The control, a session the registry does not name in the same shape, reports
 // its wake (`listener agent wake reported`) and, as every message on an agent subject, publishes
-// no delivery exception. The hand-off's own reads and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, since every read
-// it makes here answers.
+// no delivery exception. The hand-off's read contexts and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
+// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
+// and an hour as the JetStream MaxWait of each get and put it makes.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	harness := unplaceableHarness(t)
 	const released, unnamed = "ses_released_thread", "ses_unnamed_thread"
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

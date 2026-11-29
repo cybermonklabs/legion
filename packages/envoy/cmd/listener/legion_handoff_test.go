@@ -661,16 +661,17 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // the agent wake (`listener agent wake reported`), with no delivery exception and no failed
 // delivery. Every session that is not a Legion agent's is in this shape, which is why the hand-off
 // is offered and not assumed: what it does not take keeps the answer it has without it. The
-// hand-off's own reads and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, since every read
-// it makes here answers.
+// hand-off's read contexts and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
+// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
+// and an hour as the JetStream MaxWait of each get and put it makes.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
 	ctx := testwait.Context(t)
 	const sessionID = "ses-not-a-legion-agent"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -727,6 +728,14 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	if count, data := handoffs(t, harness.client, sessionID); count != 0 {
 		t.Fatalf("the stream holds %d hand-offs for %s, want none: the registry names no such agent; the last: %s", count, sessionID, data)
 	}
+}
+
+// handoffRegistryOptions are the Legion agent registry store's options for a rig whose hand-off
+// reads must answer however slowly the machine runs: a listing's scan idle bound
+// (legionagents.ReadTimeout) on a clock nothing moves (unmovedClock), and an hour, longer than any
+// run, as the JetStream MaxWait of each get and put the store makes (legionagents.WithReadWait).
+func handoffRegistryOptions() []legionagents.Option {
+	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithReadWait(time.Hour)}
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that
