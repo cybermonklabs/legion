@@ -3,6 +3,7 @@ package bus
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"syscall"
@@ -20,10 +21,15 @@ import (
 // lives, so only the write deadline can end a write on it. The first publish that fails with the
 // deadline's own error (os.ErrDeadlineExceeded) is the proof that a write stalled and that the
 // deadline in force ended it: without the option the write would hold the lock for nats.go's
-// minute, and the wait for that error gives up. The publisher goes on writing, so Close is called
-// while a write on the frozen link holds the lock (testnats.AwaitLockHeld), waits for it, and
-// takes the lock once the deadline ends that write. Whatever the order of these steps and the
-// deadlines, the verdict is the same: no step races the deadline.
+// minute, and the wait for that error gives up. The publisher then goes on writing, so Close is
+// called while a write on the frozen link holds the lock (testnats.AwaitLockHeld), waits for it,
+// and takes the lock once the deadline ends that write. No step races the deadline, so the
+// deadline can be short: no verdict depends on its value.
+//
+// A first timed-out write that sent part of its frame makes nats.go close the socket
+// (natsWriter.flush), and no later write can stall on it. That attempt proves nothing either way,
+// so the row starts another, with a client and a frozen link of its own, through testwait until
+// one attempt reaches Close (fillFrozenWriteBuffer makes such an attempt rare).
 //
 // No verdict reads a clock, as INFRA-3149's answer for this option asks
 // (dispatch://INFRA-3149/comment/3bd2a3bb-89d9-41e9-9fc9-243cd4e5b5e0): the deadline in force is
@@ -32,7 +38,37 @@ import (
 // own record of its socket (severableConn.writeFailed).
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
 	t.Parallel()
-	const deadline = 500 * time.Millisecond
+	const deadline = 100 * time.Millisecond
+	var attempt int
+	testwait.Until(t, "an attempt that can check Close behind a frozen write", func() (string, bool) {
+		attempt++
+		var conclusive bool
+		// Each attempt's cleanups run before the next one starts.
+		if !t.Run(fmt.Sprintf("attempt-%d", attempt), func(t *testing.T) {
+			conclusive = checkCloseBehindFrozenWrite(t, deadline)
+		}) {
+			t.FailNow()
+		}
+		if conclusive {
+			return "Close returned with the connection closed", true
+		}
+		reading := fmt.Sprintf("%d inconclusive attempt(s): the first timed-out publish closed the frozen socket", attempt)
+		t.Logf("%s; retrying", reading)
+		return reading, false
+	})
+}
+
+// checkCloseBehindFrozenWrite returns false only if the first timed-out publish closed the frozen
+// socket. In that case the attempt's cleanup closes the client and thaws the hold.
+func checkCloseBehindFrozenWrite(t *testing.T, deadline time.Duration) bool {
+	t.Helper()
+	var publisherDone chan struct{}
+	// Join after the fixture's cleanups: thawing the hold can release an outstanding write.
+	t.Cleanup(func() {
+		if publisherDone != nil {
+			testwait.Receive(t, "the frozen-link publisher to stop", publisherDone)
+		}
+	})
 	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline))
 	conn := client.Connection()
 	if got := conn.Opts.FlusherTimeout; got != deadline {
@@ -45,12 +81,15 @@ func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T
 	hold.Freeze()
 	raw := fillFrozenWriteBuffer(t, socket)
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	publishErrors := make(chan error, 1)
+	defer close(stop)
+	publisherDone = make(chan struct{})
+	firstPublishError := make(chan error, 1)
+	resume := make(chan struct{})
 	go func() {
-		defer close(publishErrors)
+		defer close(publisherDone)
 		// A publish of this size flushes under nats.go's connection lock.
 		payload := make([]byte, 64<<10)
+		first := true
 		for {
 			select {
 			case <-stop:
@@ -61,33 +100,38 @@ func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T
 			if err == nil {
 				continue
 			}
-			select {
-			case publishErrors <- err:
-			case <-stop:
-				return
+			if first {
+				firstPublishError <- err
 			}
 			if !errors.Is(err, os.ErrDeadlineExceeded) {
 				return
 			}
+			if first {
+				first = false
+				// Let the test check whether this write closed the socket before writing again.
+				select {
+				case <-resume:
+				case <-stop:
+					return
+				}
+			}
 		}
 	}()
 
-	err := testwait.Receive(t, "the write deadline's error from a publish on the frozen link", publishErrors)
+	err := testwait.Receive(t, "the write deadline's error from a publish on the frozen link", firstPublishError)
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("publish on the frozen link returned %v, want %v", err, os.ErrDeadlineExceeded)
 	}
 	if !socketWriteFailed(socket) {
 		t.Fatal("the write deadline ended a publish, but the socket did not record a failed write")
 	}
-	if err := raw.Control(func(uintptr) {}); err != nil {
-		t.Fatalf("the timed-out publish closed the frozen socket instead of leaving it for the next write: %v", err)
+	if err := raw.Control(func(uintptr) {}); errors.Is(err, net.ErrClosed) {
+		return false
+	} else if err != nil {
+		t.Fatalf("check whether the timed-out publish closed the frozen socket: %v", err)
 	}
 
-	// Drain later errors so the publisher can keep trying writes until Close takes the lock.
-	go func() {
-		for range publishErrors {
-		}
-	}()
+	close(resume)
 	testnats.AwaitLockHeld(t, conn)
 
 	testwait.Returns(t, "Close after the frozen write ends", client.Close)
@@ -97,13 +141,13 @@ func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T
 	if !socketWriteFailed(socket) {
 		t.Fatal("Close returned, but the frozen socket did not record a failed write")
 	}
+	return true
 }
 
-// fillFrozenWriteBuffer fills the frozen socket's send queue and then lowers its limit below what
-// the queue holds, so each later write of nats.go's sends no byte before its deadline ends it.
-// nats.go v1.55.0 closes a socket whose write failed part way (natsWriter.flush), which would end
-// the row's link and start a reconnect, and keeps a socket whose failed write sent nothing, so the
-// next write stalls on it as the first did.
+// fillFrozenWriteBuffer fills the frozen socket's send queue and lowers its limit so that later
+// writes are likely to time out without sending any bytes. nats.go keeps the socket open when a
+// failed write sends nothing, so the next write can stall on it. If the queue drains enough for
+// the first stalled write to send part of its frame, nats.go closes it and the test retries.
 func fillFrozenWriteBuffer(t *testing.T, socket *severableConn) syscall.RawConn {
 	t.Helper()
 	tcp, ok := socket.socket.(*net.TCPConn)
