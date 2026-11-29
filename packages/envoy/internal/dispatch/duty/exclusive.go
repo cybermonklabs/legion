@@ -235,13 +235,7 @@ func LeaseCall() (context.Context, context.CancelFunc) {
 // LeaseCallOn is LeaseCall with its timeout on c, independent of the pass's context.
 // A nil c means clock.Real().
 func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
-	c = orReal(c)
-	return leaseCallOn(c)
-}
-
-// leaseCallOn arms the bound on a clock the caller has already chosen.
-func leaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
-	return c.WithTimeout(context.Background(), leaseCallTimeout)
+	return orReal(c).WithTimeout(context.Background(), leaseCallTimeout)
 }
 
 // ExclusiveFunc is Exclusive's signature. A loop that gates its passes on a lease takes one of

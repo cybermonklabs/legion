@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -46,12 +47,21 @@ func TestLeaseCallOnANilClockBoundsOnTheWallClock(t *testing.T) {
 
 // refusedLeases records when a tick tries to take a lease without opening a connection.
 type refusedLeases struct {
+	mu       sync.Mutex
 	attempts []time.Time
 }
 
 func (l *refusedLeases) Acquire(context.Context) (*pgxpool.Conn, error) {
+	l.mu.Lock()
 	l.attempts = append(l.attempts, time.Now())
+	l.mu.Unlock()
 	return nil, errors.New("test refuses the lease connection")
+}
+
+func (l *refusedLeases) taken() []time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.attempts)
 }
 
 func requireNilClockTicks(t *testing.T, form string, run func(context.Context, *slog.Logger, duty.Leases, string, time.Duration, func(context.Context))) {
@@ -74,8 +84,9 @@ func requireNilClockTicks(t *testing.T, form string, run func(context.Context, *
 		}()
 		requireAttempts := func(want ...time.Time) {
 			t.Helper()
-			if !slices.EqualFunc(leases.attempts, want, time.Time.Equal) {
-				t.Fatalf("%s tried to acquire a lease at %v, want %v", form, leases.attempts, want)
+			got := leases.taken()
+			if !slices.EqualFunc(got, want, time.Time.Equal) {
+				t.Fatalf("%s tried to acquire a lease at %v, want %v", form, got, want)
 			}
 		}
 		synctest.Wait()
@@ -111,7 +122,7 @@ func TestRunLeasedAfterEachPassOnANilClockTicksOnTheWallClock(t *testing.T) {
 	})
 }
 
-// FreeSessionLockOn given a nil clock bounds its unlock on the wall clock and gives the lock back.
+// FreeSessionLockOn given a nil clock does not panic, and gives the lock back.
 func TestFreeSessionLockOnANilClockGivesBackTheLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

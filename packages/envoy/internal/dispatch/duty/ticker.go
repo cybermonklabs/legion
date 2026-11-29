@@ -130,7 +130,8 @@ func orReal(c clock.Clock) clock.Clock {
 //
 // A test can move the tick clock c by whole intervals, such as a minute or an hour, which
 // would expire any in-flight lease call bounded on that clock. The lease calls keep LeaseCall's
-// bound on clock.Real(), and a test of those bounds drives ExclusiveOn with its own clock.
+// bound on clock.Real(), and a test of those bounds drives exclusiveOn (exported to tests as
+// ExclusiveOn) with its own clock.
 //
 // first selects a tick at start or one interval after start. Each tick hands Exclusive the
 // moment the ticker delivered, not the moment the loop took the tick. On clock.Real(), ticks
@@ -188,7 +189,8 @@ func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases L
 //
 // A test can move the tick clock c by whole intervals, such as a minute or an hour, which
 // would expire any in-flight lease call bounded on that clock. The lease calls keep LeaseCall's
-// bound on clock.Real(), and a test of those bounds drives ExclusiveOn with its own clock.
+// bound on clock.Real(), and a test of those bounds drives exclusiveOn (exported to tests as
+// ExclusiveOn) with its own clock.
 //
 // Once Exclusive returns, a timer on c waits the positive duration that pass returned, or
 // interval if the pass did not run. For example, block-index reconciliation asks for a
