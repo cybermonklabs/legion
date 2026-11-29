@@ -1634,7 +1634,17 @@ older run's `ci-ok (dispatch)` is required by nothing
 cancelled one blocks no merge. A re-run of an older dispatched run of the branch (`gh run rerun`)
 joins that same group, so it cancels the branch's newer dispatched run, waiting or running, and
 tests the older commit in its place: re-run only the newest dispatch of a branch, or dispatch
-again. A dispatch of main keys on the commit it runs at and is never
+again. A dispatch that names two-builds-previous
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone) adds that input to the key
+(`ci-refs/tags/<tag>-<previous>`; on main, which the scope step refuses, `ci-<commit>-<previous>`),
+so release_publish's run at a release's tag, which names the release before it, and a run a
+person or another workflow starts at that tag beside another release are two groups, and neither
+cancels the other: the deployment repository's move of Dispatch can read a run of either kind.
+Two dispatches of one ref that name the same previous build share a group, and the newer cancels
+the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
+at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
+release_publish run 46271851086, which named legion-envoy-v35.60.1's. A
+dispatch of main keys on the commit it runs at and is never
 cancelled: each bypass check's run answers for its own push. That one comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
 refs/heads/Main keys on its commit and is never cancelled either; it errs toward running, and
