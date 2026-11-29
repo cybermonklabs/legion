@@ -717,6 +717,52 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       ).not.toHaveText(/^\s*$/u);
       await readChrome(`the body of row ${index}`);
     }
+
+    // A document opened from Documents' list with its References list drawn (R2, R9): what the
+    // issue's documents reference is drawn open beside an opened document, so its words are the
+    // page's too. The seed's documents reference nothing until the notes link a document of the
+    // parent issue, as row (1) seeds it; the list is read once the issue's references hold it and
+    // the opened document draws its first entry, at 1440 px and at 390 px.
+    const cited = ((await getIssue(seeded.key)).artifacts ?? []).find(
+      (one) => one.slug === seeded.documents.cited
+    );
+    if (cited === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
+    const foreign = await createIssueArtifact(seeded.parentKey, {
+      content: "# Foreign\n\nA document of the parent issue.\n",
+      name: "foreign.md",
+    });
+    await editArtifact(cited.id, {
+      ops: [
+        {
+          after: "end",
+          markdown: `Revision 1, which reads dispatch://${seeded.parentKey}/artifact/${foreign.artifact.slug}.`,
+          op: "insert",
+        },
+      ],
+    });
+    await expect
+      .poll(
+        async () =>
+          (
+            (await (await page.request.get(`/api/v1/issues/${seeded.key}/references`)).json())
+              .members ?? []
+          ).length,
+        { message: "the issue's references hold no document of another issue" }
+      )
+      .toBeGreaterThan(0);
+    for (const width of [DESKTOP.width, PHONE.width]) {
+      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
+      const where = `${cited.name} opened from ${PRESET_NAMES.documents}' list with its References list drawn at ${width} px`;
+      await gotoIssue(page, presetPath(seeded.key, "documents"));
+      await documentLink(page, cited.name).click();
+      await expect(openedEditor(page), `${where}: no editor`).toBeVisible();
+      const references = openedArtifact(page).getByRole("region", { name: "References" });
+      await expect(
+        references.getByRole("listitem").first(),
+        `${where}: the References list draws no entry`
+      ).toBeVisible();
+      await readChrome(where);
+    }
   });
 });
 
