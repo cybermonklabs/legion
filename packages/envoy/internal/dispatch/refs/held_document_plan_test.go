@@ -29,7 +29,8 @@ const heldDocumentPlanBlocks = 1000
 // the statistics have not reached yet. The blocks are written in the explaining transaction,
 // before the read, by the store's own writer (graphstore.QueueWrite). With hash and merge joins
 // off, under each plan-cache mode the plan must read each member's node by its own key through
-// graph_nodes_pkey, once (explaintest.RequireEachRowProbedOnce).
+// graph_nodes_pkey, once (explaintest.UnprobedReads, the check explaintest.RequireEachRowProbedOnce
+// makes).
 //
 // The statement is the one the read sends, with the argument it binds (explaintest.RecordedTx).
 // The control is that statement with its join to graph_nodes as it stood before
@@ -37,14 +38,17 @@ const heldDocumentPlanBlocks = 1000
 // condition, reading every block node again for each member: it must plan and run, and the check
 // must fail on it under both modes.
 //
-// Each claim is a parallel subtest on a store of its own, analyzed as above. The statement the
-// read sends is read once, off the store of "the read", and the control is made from it once:
-// "the read" holds the read to the check under both modes, and "the control under <mode>", one
-// for each of explaintest.PlanCacheModes, holds the control to planning and running under that
-// mode (explaintest.ExplainAfter) and to failing the check there (explaintest.UnprobedReads), as
-// explaintest.RequireTheCheckFails does under every mode. The stores are not shared, since the
-// seeds of two transactions insert the same keys and the second would wait on the first. The seed
-// is recorded once, as explaintest.BatchedBy runs nothing.
+// Each claim under each of explaintest.PlanCacheModes is a parallel subtest, so none explains the
+// seed and a statement under more than one mode. The statement the read sends is read once, off
+// the test's own store, and the control is made from it once: "the read under <mode>" holds the
+// read to the check under that mode, with the parts explaintest.RequireEachRowProbedOnce is made
+// of, and "the control under <mode>" holds the control to planning and running under that mode
+// (explaintest.ExplainAfter) and to failing the check there (explaintest.UnprobedReads), as
+// explaintest.RequireTheCheckFails does under every mode. The read under the first mode runs on
+// the test's own store; every other subtest opens a store of its own, analyzed as above, since the
+// seeds of two transactions insert the same keys and the second would wait on the first. Each
+// subtest reads the keys of its own store's indexes. The seed is recorded once, as
+// explaintest.BatchedBy runs nothing.
 func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,10 +93,23 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	read := heldDocumentStatement(t, ctx, database, seed, refKey)
 	control := explaintest.Statement{SQL: explaintest.Spliced(t, read.SQL, heldDocumentJoinBefore...), Args: read.Args}
 
-	t.Run("the read", func(t *testing.T) {
-		t.Parallel()
-		explaintest.RequireEachRowProbedOnce(t, ctx, database.Pool, keys, keyed, "the held document read", seed, read)
-	})
+	for index, mode := range explaintest.PlanCacheModes {
+		t.Run("the read under "+mode, func(t *testing.T) {
+			t.Parallel()
+			database, keys := database, keys
+			if index > 0 {
+				database, keys = open(t)
+			}
+			const name = "the held document read"
+			forbidden, allowed := explaintest.UnprobedReads(t, keys, explaintest.ExplainAfter(t, ctx, database.Pool, seed, read, mode, "json"), keyed)
+			if len(forbidden) > 0 {
+				t.Errorf("%s under %s reads its batch more than once or a table other than by its key:\n  %s\nplan:\n%s",
+					name, mode, strings.Join(forbidden, "\n  "), explaintest.ExplainAfter(t, ctx, database.Pool, seed, read, mode, "text"))
+				return
+			}
+			t.Logf("%s under %s probes each row of its batch once:\n  %s", name, mode, strings.Join(allowed, "\n  "))
+		})
+	}
 	for _, mode := range explaintest.PlanCacheModes {
 		t.Run("the control under "+mode, func(t *testing.T) {
 			t.Parallel()
