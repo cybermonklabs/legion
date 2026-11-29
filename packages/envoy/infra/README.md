@@ -4507,6 +4507,69 @@ It publishes to:
   callback, `internal/bus/connect.go`).
   It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
   reconnect), so it takes the grant without a restart;
+- for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
+  stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
+  opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function
+  behind each call), where `<u>` is `listener-<m>` as the bucket's keys spell it
+  (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
+  of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
+  durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
+  No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
+  dispatch://INFRA-6344 will, and the grant is shaped to its calls:
+  - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
+    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
+  - `$JS.API.STREAM.UPDATE.KV_envoy_listener`: the copy raise, the age raise, the keeper's raise
+    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.<u>` and
+    `$KV.envoy_listener.lease.<u>`: the lease's reads (`Get`) and its create, renewal and release
+    (`Create`, `Update`);
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.<u>.*` and
+    `$KV.envoy_listener.handback.<u>.*`: a clean-hand-back mark, written (`Put`) when a pod of
+    that listener stops gracefully and read (`Get`) by the pod that takes its lease, one token
+    after the prefix, the revision the mark vouches for;
+  - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.<u>.*.*` and
+    `$KV.envoy_listener.delivery.<u>.*.*`: the delivery ledger's attempt (`Create`, `Get`,
+    `Update`), record (`Put`) and clear (`Delete`), two tokens after the prefix, the digest and
+    the session token.
+
+  A read is a direct get of the key's own subject, which a `Get` sends, and so does nats.go's
+  `Create` after a write that failed. The entry holds no other call on the bucket: no get by
+  revision, history, key list or watch, so no stream message get, no consumer create or delete
+  and no flow-control reply, and one machine's user cannot write another machine's lease,
+  hand-back marks or ledger by a key write, nor request a read of one by a direct get.
+  That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
+  subjects, not on headers or stream configuration. Every listener user of the fleet can purge
+  the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
+  which the bucket's stream takes and answers by purging every machine's keys), change its
+  configuration, its limits included, through `$JS.API.STREAM.UPDATE.KV_envoy_listener`, which
+  the raises need, and read every reply through `_INBOX.>`, another machine's direct-get answer
+  included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
+  subscription already trusts them with every reply.
+  An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
+- for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
+  the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
+  the same for every machine.
+  No listener of this release opens this bucket yet either; the same listener of
+  dispatch://INFRA-557 and dispatch://INFRA-6344 will:
+  - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
+    the copy and leader waits, the read of an age raise and the keeper's raise;
+  - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
+  - `$JS.API.STREAM.UPDATE.KV_envoy_last_seen`: the copy raise, the age raise, the keeper's raise
+    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and
+    `$KV.envoy_last_seen.seen.*`: every session's last-seen record, which that listener will
+    write when a session registers (`Put`) and read for a lapsed session (`Get`), one token after
+    the prefix, the session token.
+
+  The keys are not scoped to the reading or writing machine because that listener will read them
+  across machines: a role claim names its holder session and no machine, so that listener will
+  answer a lapsed holder's `last_seen` out of that session's record on whichever machine is asked
+  about the role, not only on the one the holder registered through. So the grant gives no
+  machine keys of its own there: every listener user of the fleet may write and read all of it,
+  and can purge it or change its configuration as it can `envoy_listener`'s.
+  A hub's users gain these subjects only when envoy-infra renders their grant again.
+  An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection
   sends, and `$JS.API.STREAM.PURGE.KV_envoy_known_sessions`, which the known-session store's
   purge of its replaced chunks' markers sends every five minutes (a user without it keeps those
@@ -4519,11 +4582,14 @@ It publishes to:
   Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
   a running listener keeps serving that record until it reads the bucket again.
 
-Each bucket in that list is granted to every user built on this set: the listener's own, the host
-user a host's sessions share (`HostPermissions`) and Dispatch's.
-So every session on a host can write another session's record in any of those buckets, its
-session entry in `envoy_sessions` and its known-session record in `envoy_known_sessions` among
-them.
+Each bucket in the entries above is granted to every user built on this set: the listener's own,
+the host user a host's sessions share (`HostPermissions`) and Dispatch's.
+So every session on a host can write another session's record in any of the seven key-value
+buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
+its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
+in `envoy_last_seen`.
+In `envoy_listener` it can write, by a key write, the keys of the machine its host user names,
+and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
@@ -4665,7 +4731,10 @@ session and no other listener shares. It is `ListenerPermissions(machineID)` wit
 no other, its publish deny included: it denies Dispatch's lane and GitHub's lane, as every set
 built on the listener grant does, since an edge listener publishes neither. Its publish list names
 neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
-the list grows. It refuses a machine id that holds a wildcard, white space, a control character or
+the list grows.
+It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
+bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
 its relay receipts spell the id as the durable spells it, each dot as `%2E`, so each is one subject

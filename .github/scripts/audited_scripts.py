@@ -70,37 +70,47 @@ BACKEND_COUNT_TESTS = (
 # bound is on time, which envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS). Which packages each
 # leg runs is go_legs.py's, which the legs step's lister runs.
 UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
-             "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|"
+             "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|"
+             "TestADeletedBucketFailsAWriteWithinTheBudget|"
              "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|"
              "TestAProcessReportsASilentNATSCutWithinSeconds|"
              "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|"
              "TestAStalledListingFailsWithinTheReadTimeout|"
              "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|"
              "TestAStandbyTakesAFreeHoldWithNoNotification|"
-             "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|"
+             "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|"
+             "TestAWriteIsEmbeddedOnItsNotification|"
              "TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|"
              "TestAnOutboxThatLosesNATSReleasesThePublisher|"
              "TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|"
              "TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|"
              "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|"
              "TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|"
-             "TestExecLearnsOfTheGrantWithinASecond|TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken|"
+             "TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|"
+             "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|"
+             "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|"
+             "TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|"
+             "TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|"
+             "TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|"
              "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|"
              "TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|"
              "TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|"
              "TestNoSecretFormAsksTheBrokerForACredential|"
-             "TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|"
-             "TestReserveTokensSharesItsBudgetAcrossConnections|"
+             "TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|"
+             "TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|"
              "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|"
              "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|"
              "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget|"
              "TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|"
-             "TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|"
-             "TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|"
+             "TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|"
+             "TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|"
+             "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|"
              "TestTheListenerReplacesAHalfOpenConnection|"
-             "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheOutboxDoesNotScanWhileIdle|"
+             "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|"
+             "TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|"
              "TestTheWebFixtureFindsItsFilesFromAnyDirectory|"
-             "TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture)$'")
+             "TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|"
+             "TestWithNoSourceTheRefusalNamesEverySource)$'")
 
 # The forced-order run: every TestForcedOrder… test of the packages, with -tags odatrace and -race,
 # under .github/scripts/go-test.sh.
@@ -148,9 +158,11 @@ AUDITED_SCRIPTS = {
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the
     # packages before its `--`, the -run built from the test names after it, then counts each
-    # test's `aws` and `gcp` passes in the jsonfile's last attempts. It keeps the jsonfile for the
-    # job's artifact when RUNNER_TEMP is set. GO_TEST_SKIP adds a -skip. The job sets neither
-    # GO_TEST_SKIP nor GO_TEST_TIMEOUT. envoy-go's count step passes the argument list below.
+    # test's passes on each store the registry holds (the base names of
+    # internal/cipher/secretstore/backends' files) in the jsonfile's last attempts. It keeps the
+    # jsonfile for the job's artifact when RUNNER_TEMP is set. GO_TEST_SKIP adds a -skip. The job
+    # sets neither GO_TEST_SKIP nor GO_TEST_TIMEOUT. envoy-go's count step passes the argument list
+    # below.
     "packages/envoy/scripts/backend-count.sh": AuditedScript(
         module="packages/envoy",
         commands={
@@ -158,7 +170,7 @@ AUDITED_SCRIPTS = {
                 f"go test -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="300814c53880b681960df2aea899f16e615ce59e3cc723fb21c5d29ec2c4aa2d",
+        sha256="95e39fef1bcb21d39182c9685fbaf8c8c2a81fc807df0ae96d73abe093a33653",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -count=1 -race` under .github/scripts/go-test.sh, whose gotestsum writes the run's
