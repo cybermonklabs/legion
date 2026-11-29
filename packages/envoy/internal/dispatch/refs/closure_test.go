@@ -901,13 +901,13 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	// are the issue's, each document with up to six links to documents of its graph, a block its
 	// document holds or a block none holds, and a comment of the issue citing one to four of them,
 	// the first a document that is not the issue's, which main answers at depth 1
-	// (loadRandomGraphs). The 200 seeds run as 8 parallel subtests of 25 consecutive seeds each,
+	// (loadRandomGraphs). The 200 seeds run as 20 parallel subtests of 10 consecutive seeds each,
 	// named by their seeds, each on a database of its own that holds only the RAND project and its
-	// own graphs, so its reads run over the rows of 25 graphs, not 200. On the first graph of each,
+	// own graphs, so its reads run over the rows of 10 graphs, not 200. On the first graph of each,
 	// the cut of main's statement the comparisons read is first held to main's whole walk
 	// (requireTheCutAgrees).
 	t.Run("200 random graphs", func(t *testing.T) {
-		const seeds, chunk = 200, 25
+		const seeds, chunk = 200, 10
 		for first := 0; first < seeds; first += chunk {
 			t.Run(fmt.Sprintf("seeds %d to %d", first+1, first+chunk), func(t *testing.T) {
 				t.Parallel()
