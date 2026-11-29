@@ -1112,12 +1112,20 @@ pid_running() {
   [ "${stat%% *}" != Z ]
 }
 
-# daemon_alive NAME: NAME's pidfile names a live `cluster.sh _NAME` of this run.
-daemon_alive() {
+# daemon_pid NAME: prints the pid that NAME's pidfile names when that is a live `cluster.sh _NAME`
+# of this run, and fails otherwise. It reads the pidfile once. A daemon removes its own pidfile when
+# it ends (the heartbeat's and the sampler's ends), so a second read can find no file.
+daemon_pid() {
   local pid
   pid=$(cat -- "$RUN_DIR/$1.pid" 2>/dev/null) || return 1
   [[ $pid =~ ^[0-9]+$ ]] || return 1
-  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "_$1 --namespace $NS --run $RUN"
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "_$1 --namespace $NS --run $RUN" || return 1
+  printf '%s\n' "$pid"
+}
+
+# daemon_alive NAME: NAME's pidfile names a live `cluster.sh _NAME` of this run.
+daemon_alive() {
+  daemon_pid "$1" >/dev/null
 }
 
 ensure_daemons() {
@@ -1132,8 +1140,7 @@ ensure_daemons() {
 
 stop_daemon() {
   local name=$1 pid i
-  if daemon_alive "$name"; then
-    pid=$(<"$RUN_DIR/$name.pid")
+  if pid=$(daemon_pid "$name"); then
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for ((i = 0; i < 100; i++)); do
       kill -0 "$pid" 2>/dev/null || break
@@ -3966,7 +3973,7 @@ cmd_replay() {
 cmd_status() {
   parse "namespace run" "" "$@"
   positional 0 "no positional arguments"
-  local lock run=${OPT[run]:-} name hold
+  local lock run=${OPT[run]:-} name hold pid
   lock=$(kube_lock_get)
   if [ -n "$lock" ]; then
     jq -r '.data | "lock: run \(.run), holder pod \(."holder-pod") (uid \(."holder-uid"), issue \(.issue)), started \(.started), heartbeat \(.heartbeat)"' <<<"$lock"
@@ -3993,7 +4000,7 @@ cmd_status() {
       printf 'hold: expired at %s (%s s ago)\n' "$(hold_at "$hold")" "$((EPOCHSECONDS - hold))"
     fi
     for name in heartbeat sampler; do
-      if daemon_alive "$name"; then printf '%s: running (pid %s)\n' "$name" "$(<"$RUN_DIR/$name.pid")"; else printf '%s: not running\n' "$name"; fi
+      if pid=$(daemon_pid "$name"); then printf '%s: running (pid %s)\n' "$name" "$pid"; else printf '%s: not running\n' "$name"; fi
     done
   else
     printf 'run %s has no directory in %s on this pod\n' "$run" "$CLUSTER_ROOT"
