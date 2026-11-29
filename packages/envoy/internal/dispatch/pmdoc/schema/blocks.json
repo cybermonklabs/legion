@@ -135,6 +135,11 @@
           "since": 7,
           "creatable_since": 8
         },
+        "owner": {
+          "kind": "string",
+          "since": 8,
+          "creatable_since": 9
+        },
         "merges": {
           "kind": "enum",
           "choices": ["true", "false"],

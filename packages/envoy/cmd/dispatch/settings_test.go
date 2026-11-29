@@ -2523,7 +2523,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
 					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A plan under its task", "Ship it.")
+					key, _ := process.createIssueIn(t, "ACME", "A plan with a sub-owner", "Ship it.")
 					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), run.status)
 				}
 			})

@@ -34,11 +34,10 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest creates the task block's `parent` and stages `merges`: it reads
-// `merges` from its version and creates it only from the next. So `merges` leaves R where the
-// same manifest without it has it, below V, and it counts toward R in the manifest at the next
-// version. The numbers come from the manifest, never from a literal here.
-test("the compiled manifest creates plan_task.parent and reads plan_task.merges without creating it", () => {
+// computes it. The manifest creates `parent` and `owner` and stages `merges` for the next version.
+// `merges` leaves R where the same manifest without it has it, below V. It counts toward R in
+// the manifest at the next version.
+test("the page's compiled manifest creates parent and owner but only reads merges", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -48,12 +47,13 @@ test("the compiled manifest creates plan_task.parent and reads plan_task.merges 
     "check",
   ]);
   const version = compiledBlockSchema.version;
+  expect(version).toBe(11);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
-  const parent = task?.attributes.parent;
-  if (task === undefined || parent === undefined) {
-    throw new Error("the compiled manifest declares the plan_task block's parent");
+  if (task === undefined) {
+    throw new Error("the compiled manifest declares plan_task");
   }
-  expect(parent.creatable_since).toBeLessThanOrEqual(version);
+  expect(task.attributes.parent).toMatchObject({ creatable_since: 8, kind: "block[]", since: 7 });
+  expect(task.attributes.owner).toMatchObject({ creatable_since: 9, kind: "string", since: 8 });
   expect(task.attributes.merges).toMatchObject({
     choices: ["true", "false"],
     creatable_since: version + 1,
