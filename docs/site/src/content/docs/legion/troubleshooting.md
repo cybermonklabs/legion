@@ -1682,20 +1682,22 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   path wrote the end: the request itself, the end of the turn a suspension was held for, or the
   retirement of an update round's ask. The end's own refusal wrote no `owed` line, the role's
   session stayed listed in Dispatch, a closed tree's cleanup waited on the claim's row (it waits
-  on every claim of the tree whose row is not retired), and a restart reads the claim back from
+  on every claim of the tree that still runs in it: each whose row is not retired, except one that
+  runs nothing and whose issue moved to another tree), and a restart reads the claim back from
   the row. Only the same end, asked again through the operator's or the controller's own command
   (`legion claims stop`, `legion claims suspend`, the operator's close of the tree, whose stops of
   the tree's other claims are part of it) and, for a suspension, by the source the suspension
-  records, makes the write; a close is put to its own refusals first, and one they refuse writes
-  nothing. The daemon's own decisions never make it, those that name the operator included (a
-  boot's session conflict, the boot's stop of a controller an earlier boot launched), nor do the
-  agent's, nor a request for another end or from another source; any claim write that lands in
-  between brings the row level too. **`supervise: a claim write the server refused, made for the
-  end asked again, was refused again; the request fails`** at Warn is the store still refusing:
-  the request answers with that refusal, and the end stays unwritten until the store takes it. A
-  request whose decision met the same refusal in its repair fails with it without writing again.
-  A daemon that stopped since builds the claim from its row, as it was before the end: ask the end
-  again.
+  records, makes the write. A tree's root retires only by its close: a stop asked of a root whose
+  close was refused writes nothing, and a close is put to its own refusals first, so one they
+  refuse writes nothing either. The daemon's own decisions never make it, those that name the
+  operator included (a boot's session conflict, the boot's stop of a controller an earlier boot
+  launched), nor do the agent's, nor a request for another end or from another source; any claim
+  write that lands in between brings the row level too. **`supervise: a claim write the server
+  refused, made for the end asked again, was refused again; the request fails`** at Warn is the
+  store still refusing: the request answers with that refusal, and the end stays unwritten until
+  the store takes it. A request whose decision met the same refusal in its repair fails with it
+  without writing again. A daemon that stopped since builds the claim from its row, as it was
+  before the end: ask the end again.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.

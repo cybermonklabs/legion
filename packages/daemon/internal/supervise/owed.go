@@ -222,18 +222,24 @@ func (m *Machine) endAhead() bool {
 	return m.rows.held() != endOf(c)
 }
 
-// asksEndAgain is whether ev asks of this claim the end memory holds, by the source that end
-// records: a stop asked of it (RequestStop.Asked) of a retired claim, an operator's close of a
-// retired claim (RequestOperatorClose, which only the operator's close route sends), or a
-// suspension asked of it by the source of the suspension memory holds. Asked is what tells a
-// person's or the controller's request from the daemon's own, which names the operator too (a
-// boot's session conflict, a tree's close of its other claims); the source is what keeps one
-// source's request from writing an end another source placed, before that request's own row
-// refuses it.
+// asksEndAgain is whether ev asks of this claim the end memory holds, with the authority to ask
+// it, by the source that end records: a stop asked of it (RequestStop.Asked) of a retired claim
+// that is no tree's root, an operator's close of a retired claim (RequestOperatorClose, which only
+// the operator's close route sends), or a suspension asked of it by the source of the suspension
+// memory holds. Asked is what tells a person's or the controller's request from the daemon's own,
+// which names the operator too (a boot's session conflict, the boot's stop of a controller an
+// earlier boot launched); the source is what keeps one source's request from writing an end
+// another source placed, before that request's own row refuses it.
+//
+// A root is left out of the stop because a root ends only with its tree's close, which reserves the
+// tree's cleanup too, and the stop's row refuses a stop of a root (rootStopRefusal). A retired root
+// never reaches that row, so without this a stop, the controller's included, would write a root's
+// retirement that only a close that passed closeRefusal may write: the remake must ask what the
+// request's own row asks, not only whether the end is the same.
 func (m *Machine) asksEndAgain(ev Event) (string, bool) {
 	switch r := ev.(type) {
 	case RequestStop:
-		return "stop", r.Asked && m.claim.State == StateRetired
+		return "stop", r.Asked && m.claim.State == StateRetired && !m.claim.treeRoot()
 	case RequestOperatorClose:
 		return "close", m.claim.State == StateRetired
 	case RequestSuspend:

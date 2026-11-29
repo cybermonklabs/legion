@@ -116,6 +116,39 @@ func TestAnOperatorsCloseWhoseRetirementWasRefusedIsWrittenWhenTheCloseIsAskedAg
 	})
 }
 
+// A tree's root ends only with its tree's close, which also reserves the tree's cleanup, and the
+// stop's row refuses a stop of a root (rootStopRefusal). A retired root never reaches that row, so
+// a stop asked of a root whose close the store refused must not write the root's retirement: the
+// controller, which may not stop a root, and the operator's stop would otherwise end the root
+// outside its close. Only the close asked again writes it.
+func TestAStopOfARootWhoseCloseWasRefusedWritesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop RequestStop
+	}{
+		{"the controller's stop", RequestStop{Claim: rootToken, By: SuspendedByController, Asked: true}},
+		{"the operator's stop", RequestStop{Claim: rootToken, By: SuspendedByOperator, Asked: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, counted := newCountedRootHarness(t)
+			h.reach(StateIdle)
+			refusedEnd(t, h, RequestOperatorClose{Claim: rootToken}, StateRetired)
+			h.takeWrites()
+			attempted := counted.mark()
+			_ = h.handle(tc.stop)
+			if asked := counted.writes()[attempted:]; len(asked) != 0 {
+				t.Fatalf("%s of a retired root made the writes %v; only the root's close may write its retirement", tc.name, asked)
+			}
+			h.wantRow(StateIdle, tc.name+" of a root whose close the store refused")
+
+			if err := h.handle(RequestOperatorClose{Claim: rootToken}); err != nil {
+				t.Fatalf("the close asked again after %s answered %v", tc.name, err)
+			}
+			h.wantRow(StateRetired, "the close asked again after "+tc.name)
+		})
+	}
+}
+
 // A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
 // other. Here the pause's stop of the claim is owed (its write, and the repair at the head of the
 // next decision, fail for a connection), and the operator's suspension takes the claim over
