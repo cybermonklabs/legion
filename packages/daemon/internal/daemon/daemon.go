@@ -637,6 +637,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// so no claim write of this boot is left out.
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
+		// The work hold holds no work of an issue that has left the workflow, so the read a claim's
+		// decision makes of its tree's hold reads the claim's issue by the workflow's status rule,
+		// which the store cannot import (store.ReadOutOfWorkflowWith, supervise's readHoldForStop).
+		// It is handed in before supervision restores a claim, so no stop of this boot misses it.
+		st.ReadOutOfWorkflowWith(record.OutOfWorkflow)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		plan.workHoldEndedUnderStop = workflow.workHoldEndedUnderStop
 		// The project's pause (dispatch://INFRA-3759) runs its stops on this runtime's outbox, so

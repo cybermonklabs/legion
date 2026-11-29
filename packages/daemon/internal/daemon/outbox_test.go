@@ -2995,9 +2995,10 @@ func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
-// WorkHoldStands answers that every tree's work hold stands: no test of this fake opens one.
-func (s *outboxClaimStore) WorkHoldStands(context.Context, string) (bool, error) {
-	return true, nil
+// WorkHoldStands answers that every tree's work hold stands over every issue: no test of this
+// fake opens one or takes an issue out of the workflow.
+func (s *outboxClaimStore) WorkHoldStands(context.Context, string, string) (bool, bool, error) {
+	return true, false, nil
 }
 
 func (s *outboxClaimStore) PutDelivery(_ context.Context, token claim.Token, delivery supervise.Delivery) error {

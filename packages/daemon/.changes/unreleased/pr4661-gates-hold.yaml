@@ -29,7 +29,14 @@ body: |-
   agent takes a task, or 2 minutes after the close at the latest. Where a daemon restart leaves
   a worker's launch uncertain, the daemon launches the worker again and stops it at the latest
   64 seconds after its agent's ready, where that is later than those 2 minutes. A merger is told
-  `Your phase goes on.` and is not stopped. The architects go on. The stop is a suspension source
+  `Your phase goes on.` and is not stopped. The architects go on.
+  `work` does not hold the retro that Legion runs after an issue closes, or the look of a
+  production check, because that issue has left the workflow. Where the hold stopped the worker
+  of that retro or look before the issue closed, the start of the retro or look ends the hold for
+  that worker, with its own task alone: no sentence of the gate's opening, and not the task of the
+  phase the worker held. A retro that ran when the hold stopped its worker gets its task at the
+  close. The daemon makes no stop of a worker whose issue has left the workflow, so a close in the
+  2 minutes before the stop lets that worker's turn go on. The stop is a suspension source
   of its own, `hold`: no rule starts the claim, the daemon keeps its pod, and `legion claims list`
   shows it as `suspended:hold`. A worker the hold stopped stays in Dispatch's role holders of its
   issue through the hold, as a worker the idle release suspended does. A pod update round passes

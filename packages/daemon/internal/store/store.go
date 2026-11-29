@@ -82,6 +82,11 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
+	// outOfWorkflow is the workflow's rule for a status that takes an issue out of it
+	// (record.OutOfWorkflow), which ReadOutOfWorkflowWith sets. It is nil until the daemon wires
+	// it, and while it is nil the read of a claim's work hold (WorkHoldStands) takes no issue as
+	// out of the workflow.
+	outOfWorkflow atomic.Pointer[func(status string) bool]
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that

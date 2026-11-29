@@ -1145,19 +1145,19 @@ func TestWorkHoldHoldsTheStartOfARoleNoListNames(t *testing.T) {
 	for _, role := range held {
 		want := fmt.Sprintf("the %s of %s waits for the work hold of its tree to end: version 4 of the spec document (%s) of %s closed the design gate",
 			role, r.tree.key, r.tree.document, r.tree.key)
-		if err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), role, 0); !routineWait(err) || err.Error() != want {
+		if err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), role, false); !routineWait(err) || err.Error() != want {
 			t.Fatalf("the fence of a start of the %s with the gate closed = %v, want the work hold's routine wait %q", role, err, want)
 		}
 	}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleController, claim.RoleMerger} {
-		if err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), role, 0); err != nil {
+		if err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), role, false); err != nil {
 			t.Fatalf("the fence of a start of the %s with the gate closed = %v, want nil: the hold holds no %s", role, err, role)
 		}
 	}
 
 	r.approve(4, 12)
 	r.drain()
-	if err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), unlisted, 0); err != nil {
+	if err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), unlisted, false); err != nil {
 		t.Fatalf("the fence of a start of the %s once the gate opened = %v, want nil: the opening lets it go", unlisted, err)
 	}
 }
@@ -1872,12 +1872,12 @@ func (s heldReadAfterStop) PutClaim(ctx context.Context, c supervise.Claim) erro
 	return err
 }
 
-func (s heldReadAfterStop) WorkHoldStands(ctx context.Context, tree string) (bool, error) {
+func (s heldReadAfterStop) WorkHoldStands(ctx context.Context, tree, issue string) (bool, bool, error) {
 	if s.written.CompareAndSwap(true, false) {
 		close(s.reading)
 		<-s.proceed
 	}
-	return s.Store.WorkHoldStands(ctx, tree)
+	return s.Store.WorkHoldStands(ctx, tree, issue)
 }
 
 // Spec step 7, H33, the other order: the released tester's stop is made and committed before the
@@ -2059,11 +2059,11 @@ type refusedHoldRead struct {
 	refuse *atomic.Bool
 }
 
-func (s refusedHoldRead) WorkHoldStands(ctx context.Context, tree string) (bool, error) {
+func (s refusedHoldRead) WorkHoldStands(ctx context.Context, tree, issue string) (bool, bool, error) {
 	if s.refuse.Load() {
-		return false, errors.New("the database did not answer")
+		return false, false, errors.New("the database did not answer")
 	}
-	return s.Store.WorkHoldStands(ctx, tree)
+	return s.Store.WorkHoldStands(ctx, tree, issue)
 }
 
 // Spec step 7, the backstop of a stop made with no read of the tree's work hold row (the stop

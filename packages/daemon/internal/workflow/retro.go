@@ -84,8 +84,9 @@ const (
 	// retroCloseRunning: the issue stands in its retro, delivered to its agent, which keeps its
 	// turn, its step row and its claim.
 	retroCloseRunning
-	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered; the
-	// task goes out with no phase on the step row the move into retro started.
+	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered, or
+	// whose agent the work hold stopped (retroAgentHeld); the task goes out with no phase on the
+	// step row the move into retro started.
 	retroCloseQueued
 )
 
@@ -118,7 +119,10 @@ func (p retroClosePlan) handsTask() bool {
 // open. An issue in its retro (not held for its children, whose retro has not started) has that
 // retro, and the close keeps it rather than owing another: running, or queued and not yet
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
-// start queued for news alone brings it none). Its bound counts from the start of the retro's row
+// start queued for news alone brings it none). A retro whose agent the work hold stopped
+// (retroAgentHeld) is read as queued: its turn does not go on, and the hold holds no work of an
+// issue out of the workflow, so the close hands it its task, whose start ends the hold
+// (internal/daemon's startOfAHeldClaim). Its bound counts from the start of the retro's row
 // that runs now, which, in a run whose work went back from an earlier retro, is later than the
 // run's first retro start.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
@@ -160,7 +164,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return retroClosePlan{}, err
 	}
-	if queuedStartActs(run, 0, phase.Retro) {
+	if queuedStartActs(run, 0, phase.Retro) || retroAgentHeld(run) {
 		plan.kind = retroCloseQueued
 		return plan, nil
 	}
@@ -170,6 +174,17 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	plan.kind, plan.entry = retroCloseRunning, row.Entry
 	return plan, nil
+}
+
+// retroAgentHeld is whether the work hold stopped the claim of the retro's agent, run being its
+// queued rows and claim at the issue's generation: the stored claim stands suspended by the hold
+// (supervise.HoldStopped). The close spares that claim for the retro (spareRole), and the hold's
+// opening starts no claim of an issue out of the workflow (treeClaims), so the retro's turn, which
+// the hold cut, would never go on. A stop the hold holds for the agent's turn lives in the
+// machine alone, and the claim's decision makes it no more once the issue has left the workflow
+// (supervise's readHoldForStop), so that turn goes on, and the retro reads as running.
+func retroAgentHeld(run record.RoleRun) bool {
+	return run.Claim != nil && supervise.HoldStopped(run.Claim.State, run.Claim.SuspendedBy)
 }
 
 // openRetroAfterClose opens the retro plan names on issue's run, in the close's transaction and

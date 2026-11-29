@@ -1201,16 +1201,22 @@ type Store interface {
 	// frees nothing, so the claim's record of which abandoned session a release freed never
 	// disagrees with the names the store still holds for it.
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
-	// WorkHoldStands is whether the work hold of tree stands: whether the tree's work_holds row
-	// exists. The workflow writes that row at the hold's close. The opening takes it for update
-	// before it reads the tree's claims, and deletes it in that same transaction (workflow's
-	// tellAndEndWorkHold). The read takes the row for share in a transaction of its own, apart from
-	// the claim writes, which writes nothing and ends before the read returns. So a read asked while
+	// WorkHoldStands is whether the work hold of tree stands over a claim of issue: whether the
+	// tree's work_holds row exists and, where issue is not empty, issue has not left the workflow,
+	// with issueLeft true where it has (a person's close, a park). The hold holds no work of an
+	// issue that has left the workflow, so it does not stand over such a claim, whatever the row.
+	// An empty issue reads the row alone. The workflow writes that row at the hold's close. The
+	// opening takes it for update before it reads the tree's claims, and deletes it in that same
+	// transaction (workflow's tellAndEndWorkHold). The read takes the row for share in a
+	// transaction of its own, apart from the claim writes, and reads the issue's record in that
+	// same transaction; it writes nothing and ends before the read returns. So a read asked while
 	// an opening holds the row waits for the opening's commit and then reads no row, and no read
 	// holds an opening back once it returns. The wait ends at ctx's deadline. A decision that may
-	// make the hold's stop reads it before it decides (Machine.readHoldForStop), and once the
-	// hold's stop is written, the machine reads it again (Machine.holdReadAfterStop).
-	WorkHoldStands(ctx context.Context, tree string) (bool, error)
+	// make the hold's stop reads it, given the claim's issue, before it decides
+	// (Machine.readHoldForStop), and once the hold's stop is written, the machine reads it again
+	// (Machine.holdReadAfterStop). The controller's refusal reads the tree's row alone
+	// (Machine.workHoldRefuses).
+	WorkHoldStands(ctx context.Context, tree, issue string) (stands, issueLeft bool, err error)
 }
 
 // Specs builds the part of a launch the claim does not carry — the pane's environment, its
@@ -1817,6 +1823,16 @@ var ErrHeldByWorkHold = wait.New("the work hold holds the claim until its tree's
 // reads it as the stop not made and finishes (internal/daemon's holdStop); where the claim
 // stands stopped by the hold, its line says the stop was made and the opening starts the claim.
 var ErrWorkHoldEnded = errors.New("the work hold of the claim's tree has ended, so its stop is not made")
+
+// ErrIssueLeftWorkflow is the work hold's stop (RequestSuspend, By SuspendedByHold) meeting a
+// claim whose issue has left the workflow: the decision read the claim's issue in the read of the
+// tree's work hold (Store.WorkHoldStands), and the hold holds no work of such an issue. The stop is
+// not made, and a stop held over the claim is dropped (readHoldForStop). The daemon is not told
+// that the hold has ended, since the tree may still hold work. A claim the hold stopped before its
+// issue left stays stopped until the start of that issue's look or retro ends its hold
+// (Machine.EndHold). The outbox's stop row reads it as the stop not made and finishes
+// (internal/daemon's holdStop).
+var ErrIssueLeftWorkflow = errors.New("the claim's issue has left the workflow, which the work hold does not hold, so its stop is not made")
 
 // ErrNoSuchDelivery is the store's refusal of a retirement of a delivery the claim's row no
 // longer holds. It is named here, rather than matched as a string where the refusal is read,

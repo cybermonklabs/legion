@@ -190,8 +190,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // A claim the work hold holds (supervise.Claim.WorkHeld) owes no phase until the hold's opening
 // starts it again, since its close message told it to end its turn and no phase of its tree but
 // the merge runs while the standing design gate is closed. It owes no retro after the close
-// either, whatever it serves: the start of that retro waits at the one fence a phase start waits
-// at (the outbox's startWaitsForTheHold), so the hold holds that retro as it holds the phase.
+// either, whatever it serves, while the hold holds it: the hold holds no work of an issue that has
+// left the workflow, so the start of that retro passes the hold's fence (the outbox's
+// startWaitsForTheHold) and ends the hold of a claim the hold stopped, with the retro's task alone
+// (the outbox's startOfAHeldClaim), and the claim owes the retro, as below, from that start on.
 //
 // The retro Legion runs after the issue's close is read the same way, after the look and the work
 // hold: a claim serving that retro (servedRetroRun, the rule the completion route takes the

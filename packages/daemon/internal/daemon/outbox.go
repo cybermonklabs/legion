@@ -3666,13 +3666,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A claim the work hold holds (supervise.Claim.WorkHeld) — stopped by it, or with its stop
 		// held for the agent's turn — waits while its tree holds work, and once the tree no longer
 		// does the hold ends before this start goes on as an ordinary start (startOfAHeldClaim). A
-		// start of the opening that reaches here with no hold is one that continues the start of
-		// the opening that ended the hold (continuesTheOpening: its own retry, or a start that took
-		// that start's place before its task reached the claim), or one whose read of the claim
-		// that it decides on found the hold holding it before an operator's resume took the claim
-		// over: the one read before its news for a start that took the opening on
-		// (openingTakenOff), the read after its news for a start of the opening the opening wrote
-		// (openingStartFindsNoHold). It builds the opening's sentences there again.
+		// start of a production check's look or of the retro after a close ends the hold at once,
+		// with its own task alone, since the hold holds no work of an issue that has left the
+		// workflow (leftWorkflowStart). A start of the opening that reaches here with no hold is one
+		// that continues the start of the opening that ended the hold (continuesTheOpening: its own
+		// retry, or a start that took that start's place before its task reached the claim), or one
+		// whose read of the claim that it decides on found the hold holding it before an operator's
+		// resume took the claim over: the one read before its news for a start that took the
+		// opening on (openingTakenOff), the read after its news for a start of the opening the
+		// opening wrote (openingStartFindsNoHold). It builds the opening's sentences there again.
 		// Under `work`, any other start of a phase worker's claim that a start ran against before
 		// this row waits while that start is the opening's, still in flight behind an operator's
 		// task (openingMayBeInFlight, waitForOpeningInFlight); this costs that start one read
@@ -5408,8 +5410,10 @@ func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record
 //  2. A start waits at the fence of its tree's closed standing design gate (startWaitsForTheHold):
 //     every phase worker's but the merger's under `work` while the gate is closed, and a merger's,
 //     under either hold and whatever the gate, while its news is not recorded
-//     (mergerWaitsForItsNews). The fence comes after the refusal, so a news-only start that
-//     reaches no claim finishes rather than waits.
+//     (mergerWaitsForItsNews). A production check's look and the retro after a close
+//     (record.SuperviseRequest.CheckLook and RetroRun) are work of an issue that has left the
+//     workflow, which the hold does not hold, so neither waits for the gate. The fence comes after
+//     the refusal, so a news-only start that reaches no claim finishes rather than waits.
 //  3. Every phase start (an entry's work, the held phase's retry among them), every start of the
 //     work hold's opening (record.SuperviseRequest.Opening) and every news-only start carries the
 //     news its role is owed, read from the record as it stands now (newsForStart), with no
@@ -5440,7 +5444,9 @@ func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record
 //     its member's phase only now, after a move of the phase, so the earlier attempt settled
 //     nothing (settleHeldOpening). Any other start that finds no claim the hold stopped settles
 //     nothing: a later opening can owe its holder the opening, and such a start gives no opening's
-//     sentences.
+//     sentences. Nor does a start of a production check's look or of the retro after a close
+//     (leftWorkflowStart): it ends the hold of a claim the hold stopped with its own task alone,
+//     and settles nothing.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
@@ -5454,7 +5460,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 			return startNews{}, true, nil
 		}
 	}
-	if err := r.startWaitsForTheHold(ctx, issue, payload.Role, payload.CheckLook); err != nil {
+	if err := r.startWaitsForTheHold(ctx, issue, payload.Role, leftWorkflowStart(payload)); err != nil {
 		return startNews{}, false, err
 	}
 	if found {
@@ -5549,10 +5555,13 @@ func (r *outbox) mergerWaitsForItsNews(ctx context.Context, issue record.Issue, 
 // (claim.Roles), so a kind of step that a later change adds, and that starts a worker through the
 // outbox, is held with no new code here. No phase of the tree but the merge starts while the gate
 // is closed, so its member's first phase, the next phase of a transition, a retry, an owed entry,
-// a wake and every other start of such a role wait. A production check's look (checkLook) is not
-// held: its issue has left the workflow. That wait is routine (routineWaiting): the gate's opening
-// ends it, and the state says why each held issue waits. Under `start` it holds nothing for the
-// gate: the first phase of an issue that has not started waits at admission (record.Waiting).
+// a wake and every other start of such a role wait. A production check's look and the retro Legion
+// runs after a close (leftWorkflow: the start carries record.SuperviseRequest.CheckLook or RetroRun,
+// leftWorkflowStart, which no delivery's wake carries) are not held: the issue of each has left
+// the workflow, and such a start ends the hold of a claim the hold stopped (startOfAHeldClaim). That
+// wait is routine (routineWaiting): the gate's opening ends it, and the state says why each held
+// issue waits. Under `start` it holds nothing for the gate: the first phase of an issue that has
+// not started waits at admission (record.Waiting).
 //
 // No value of the hold holds the merger: its start, and its wake for a CI settlement, a hook
 // prompt or a merge-queue message, go on while the gate is closed. Under either hold the merger
@@ -5560,8 +5569,8 @@ func (r *outbox) mergerWaitsForItsNews(ctx context.Context, issue record.Issue, 
 // controller. The gate's opening releases the row's next try, within the outbox's backoff (64
 // seconds at most), and tells every phase worker of the tree and the root's architect as well
 // (workflow's tellGateMoved).
-func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, role claim.Role, checkLook int) error {
-	if !r.holdIsWork() || checkLook != 0 || !claim.HeldByWorkHold(role) {
+func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, role claim.Role, leftWorkflow bool) error {
+	if !r.holdIsWork() || leftWorkflow || !claim.HeldByWorkHold(role) {
 		return r.mergerWaitsForItsNews(ctx, issue, role)
 	}
 	gate, err := r.treeGate(ctx, issue.Tree)
@@ -5573,6 +5582,16 @@ func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, r
 			role, issue.Key, closed.LatestVersion, closed.Step.OrSpec(), closed.ArtifactID, issue.Tree)}
 	}
 	return nil
+}
+
+// leftWorkflowStart is whether payload, a start, is of work of an issue that has left the
+// workflow, which the work hold does not hold: a production check's look
+// (record.SuperviseRequest.CheckLook) or the retro Legion runs after a close (RetroRun). Neither
+// waits at the hold's fence (startWaitsForTheHold), and either ends the hold of a claim the hold
+// stopped with its own task alone (startOfAHeldClaim, supervise.Machine.EndHold, which reads the
+// delivery the same way). No delivery's wake carries either mark.
+func leftWorkflowStart(payload record.SuperviseRequest) bool {
+	return payload.CheckLook != 0 || payload.RetroRun != 0
 }
 
 // openingStartFindsNoHold is whether a start of the work hold's opening
@@ -5737,6 +5756,8 @@ func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 //     (startOfAHeldClaim), or waits for the claim's own start of the opening, which gives them
 //     (openingGoesFirst) — or continues the start of the opening that ended the hold
 //     (continuesTheOpening), the holder row of its issue is settled as told (settleHeldOpening).
+//     A start of work of an issue that has left the workflow (leftWorkflowStart) gives no
+//     opening's sentences when it ends the hold, so it settles nothing.
 //   - Where the start carries news (startReadsNews) and the hold's end keeps the task the claim
 //     stopped by the hold kept (supervise.OpeningKeeps), the start's task is that kept work, with
 //     its review round: the work the kept task's news carries (heldNews, record.DeliveryNews.Task),
@@ -5747,7 +5768,7 @@ func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 // It reads the claim as its machine holds it at each step.
 func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	machine *supervise.Machine) (record.SuperviseRequest, error) {
-	if held := machine.Claim(); held.StoppedByHold() || (payload.Opening != "" && continuesTheOpening(held, row)) {
+	if held := machine.Claim(); !leftWorkflowStart(payload) && (held.StoppedByHold() || (payload.Opening != "" && continuesTheOpening(held, row))) {
 		if err := r.settleHeldOpening(ctx, issue, payload.Role); err != nil {
 			return record.SuperviseRequest{}, err
 		}
@@ -5777,9 +5798,22 @@ func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, i
 // startOfAHeldClaim is a start that reached held, a claim the work hold holds
 // (supervise.Claim.WorkHeld), or a start of the opening that continues the start of the opening
 // that ended that hold (openingStartFindsNoHold, continuesTheOpening), past the fence
-// (startWaitsForTheHold). It answers whether the row is done without going on. It reads the role's
-// queued rows, the tree root and the tree's record of its hold in one transaction (heldStartRead),
-// and then:
+// (startWaitsForTheHold). It answers whether the row is done without going on.
+//
+// A start of work of an issue that has left the workflow (leftWorkflowStart: a production check's
+// look, or the retro Legion runs after a close) reads nothing of the opening. The hold holds no
+// such work, so, whatever the tree's record shows, it ends the hold for the claim
+// (supervise.Machine.EndHold) with its own task alone, and goes on as an ordinary start: no
+// opening's sentences, and not the task the claim kept before the stop, which is work of a phase
+// the issue has left. It gives way to no start of the opening and waits for none. A start of the
+// opening queued for the claim then meets a claim the hold no longer holds
+// (openingStartFindsNoHold). An operator's task the claim kept goes first, and this start's
+// delivery waits behind it (EndHold). A close that spared the claim of the retro's agent or of the
+// look's role, where the hold had stopped it, leaves its hold to this start (the architect's
+// decision of 2026-11-29 in dispatch://INFRA-4528's plan).
+//
+// Any other start reads the role's queued rows, the tree root and the tree's record of its hold in
+// one transaction (heldStartRead), and then:
 //
 //   - A start that a queued start of the hold's opening stands over gives way to it, the role's
 //     one task (workflow.OpeningStartStands, the rule the opening reads too): it finishes without
@@ -5823,6 +5857,15 @@ func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, i
 func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
 	machine *supervise.Machine, held supervise.Claim, task *supervise.RequestDeliver) (bool, error) {
 	token := held.Token
+	if leftWorkflowStart(payload) {
+		started, err := machine.EndHold(ctx, task)
+		if err != nil {
+			return false, fmt.Errorf("end the work hold of claim %s: %w", token, err)
+		}
+		r.log.Info("outbox: a start of work of an issue that has left the workflow ends the work hold of its claim, and goes on with its own task alone",
+			"row", row.ID, "issue", issue.Key, "role", payload.Role, "started", started, "look", payload.CheckLook, "retroRun", payload.RetroRun)
+		return false, nil
+	}
 	read, err := r.heldStartRead(ctx, payload, issue, token)
 	if err != nil {
 		return false, err
@@ -6033,6 +6076,13 @@ func (r *outbox) roleRunAndRoot(ctx context.Context, tx pgx.Tx, role claim.Role,
 //     the row finishes as the first item says.
 //   - A claim that another source holds, an operator's or the daemon's suspension, which outranks
 //     the hold's, is not stopped by the hold, and the row finishes.
+//   - A claim whose issue has left the workflow (a person's close, a park) is not stopped: the
+//     hold holds no work of such an issue. The claim's decision reads the issue in the same read
+//     as the tree's work hold row (supervise.Store.WorkHoldStands) and answers
+//     supervise.ErrIssueLeftWorkflow, so no stop held over the claim from an earlier attempt is
+//     made either, at the turn's end or at the deadline. The row finishes with one line. A stop
+//     made before the issue left stays, and the start of the issue's look or retro ends it
+//     (startOfAHeldClaim).
 //
 // A read of the row that fails is an error, and the row is asked again rather than make the stop
 // on no read. A released claim the stop takes over keeps its session and its pending task; the
@@ -6054,6 +6104,15 @@ func (r *outbox) holdStop(ctx context.Context, row record.OutboxRow, payload rec
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "tree", issue.Tree, "version", payload.HoldVersion)
 		} else {
 			r.log.Info("outbox: the design gate opened again before the work hold's stop was made; the stop is not made",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "version", payload.HoldVersion)
+		}
+		return nil
+	case errors.Is(err, supervise.ErrIssueLeftWorkflow):
+		if machine.Claim().WorkHeld() {
+			r.log.Info("outbox: the work hold's stop was made before the issue left the workflow; the start of its look or its retro ends that hold",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "version", payload.HoldVersion)
+		} else {
+			r.log.Info("outbox: the issue left the workflow, which the work hold does not hold, before the work hold's stop was made; the stop is not made",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "version", payload.HoldVersion)
 		}
 		return nil
@@ -6085,12 +6144,14 @@ func (r *outbox) logHoldNotWork(row record.OutboxRow, stop record.SuperviseReque
 // message starts in a ready or idle claim (supervise.RequestSuspend.TurnAfter). A message that
 // reached no claim, a released one's, names neither, and its stop takes the claim over at once.
 // The stop is queued only while the tree's standing gate still stands closed
-// (record.TreeGate.Standing), read in the same transaction (treeGateTx) and under `work` alone,
-// since under `start` the hold holds no running work: a stop not yet made when the gate opens
-// again is not made. The row the stop is written as stores the deadline, so a restart posts it
-// again as stored. The transaction is a store.Transact of its own, so the records wake the
-// supervise lane once the row has committed (projectRecords.wakeOnCommit, store.OnCommit), and
-// the lane finds the stop at that wake.
+// (record.TreeGate.Standing) and the message's issue has not left the workflow (record.InWorkflow:
+// a person's close or a park while the message was on its way), both read in the same transaction
+// (treeGateTx) and under `work` alone, since under `start` the hold holds no running work and no
+// value of the hold holds work of an issue out of the workflow: a stop not yet made when the gate
+// opens again or the issue leaves is not made. The row the stop is written as stores the deadline,
+// so a restart posts it again as stored. The transaction is a store.Transact of its own, so the
+// records wake the supervise lane once the row has committed (projectRecords.wakeOnCommit,
+// store.OnCommit), and the lane finds the stop at that wake.
 func (r *outbox) postHoldStop(ctx context.Context, row record.OutboxRow, payload record.RoleMessage, reached bool) error {
 	if payload.Stop == nil {
 		return nil
@@ -6105,13 +6166,22 @@ func (r *outbox) postHoldStop(ctx context.Context, row record.OutboxRow, payload
 		r.logHoldNotWork(row, stop)
 		return nil
 	}
-	queued := false
+	queued, left := false, false
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		queued, left = false, false
 		gate, err := r.treeGateTx(ctx, tx, stop.Tree)
 		if err != nil {
 			return err
 		}
 		if _, holds := gate.Standing(); !holds {
+			return nil
+		}
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && !record.InWorkflow(*issue) {
+			left = true
 			return nil
 		}
 		next, err := record.NewOutboxRow(row.Issue, stop, r.now().UTC())
@@ -6123,7 +6193,12 @@ func (r *outbox) postHoldStop(ctx context.Context, row record.OutboxRow, payload
 	}); err != nil {
 		return fmt.Errorf("queue the work hold's stop of %s's %s: %w", row.Issue, stop.Role, err)
 	}
-	if !queued {
+	switch {
+	case left:
+		r.log.Info("outbox: the issue left the workflow, which the work hold does not hold, before the work hold's stop was queued; the stop is not made",
+			"row", row.ID, "issue", row.Issue, "role", stop.Role)
+		return nil
+	case !queued:
 		r.log.Info("outbox: the design gate opened again before the work hold's stop was queued; the stop is not made",
 			"row", row.ID, "issue", row.Issue, "role", stop.Role)
 		return nil

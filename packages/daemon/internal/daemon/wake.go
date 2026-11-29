@@ -493,7 +493,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	}
 	machine, issue, held := wake.machine, wake.issue, wake.view
 	if !fenced {
-		if err := r.startWaitsForTheHold(ctx, issue, held.Role, 0); err != nil {
+		if err := r.startWaitsForTheHold(ctx, issue, held.Role, false); err != nil {
 			return false, time.Time{}, fmt.Errorf("%s does not wake the released %s: %w", detail, held.Role, err)
 		}
 	}

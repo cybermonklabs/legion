@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -161,35 +163,44 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	})
 }
 
-// WorkHoldStands is whether the work hold of tree stands (supervise.Store.WorkHoldStands): whether
-// tree's work_holds row exists. The workflow writes the row at the hold's close, and the opening
-// takes it for update and deletes it in its own transaction (record.Store.PutWorkHold,
-// LockWorkHold, OpenWorkHold). The opening keeps the hold as the record of the tree's last
-// opening, in work_hold_openings, which this read does not read: a hold an opening ended does not
-// stand. The read takes the row for share in a transaction of its own (Transact: PostgreSQL
-// refuses a row lock in a read-only transaction), which writes no row. So a read asked while an
-// opening holds the row waits for the opening's commit and then reads no row, and no decision of
-// a claim holds the row across another store call or a call of the runtime. A read asked while the
-// caller holds a connection is refused (ErrNestedAcquire): it does not join the caller's
-// transaction, since its lock_timeout would then bound that transaction.
+// WorkHoldStands is whether the work hold of tree stands over a claim of issue
+// (supervise.Store.WorkHoldStands): whether tree's work_holds row exists and, where issue is not
+// empty, issue has not left the workflow, with issueLeft true where it has. The workflow writes
+// the row at the hold's close, and the opening takes it for update and deletes it in its own
+// transaction (record.Store.PutWorkHold, LockWorkHold, OpenWorkHold). The opening keeps the hold
+// as the record of the tree's last opening, in work_hold_openings, which this read does not read:
+// a hold an opening ended does not stand. The read takes the row for share in a transaction of its
+// own (Transact: PostgreSQL refuses a row lock in a read-only transaction), which writes no row.
+// So a read asked while an opening holds the row waits for the opening's commit and then reads no
+// row, and no decision of a claim holds the row across another store call or a call of the
+// runtime. A read asked while the caller holds a connection is refused (ErrNestedAcquire): it does
+// not join the caller's transaction, since its lock_timeout would then bound that transaction.
+//
+// The same transaction reads issue's status and phase, and the workflow's rule says whether the
+// issue has left the workflow (pods.Standing.InWorkflow over the rule ReadOutOfWorkflowWith
+// handed in, record.OutOfWorkflow, since this package cannot import record). The hold holds no
+// work of such an issue, so it does not stand over its claim. An issue the record does not hold,
+// an empty issue and a store the daemon handed no rule are read as in the workflow, so the row
+// alone decides.
 //
 // The wait for the row ends at ctx's deadline, laid twice as the state route lays its bound
 // (internal/api's projectState): the context ends the Go side's wait, and the same bound is the
 // transaction's lock_timeout, which ends a lock wait inside the server. Transact ends the
 // transaction on a context apart from ctx (commitContext), so a read asked at the deadline still
 // ends its transaction.
-func (s *Store) WorkHoldStands(ctx context.Context, tree string) (bool, error) {
+func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (stands, issueLeft bool, err error) {
 	if err := s.pool.guard(ctx); err != nil {
-		return false, err
+		return false, false, err
 	}
 	var bound time.Duration
 	if deadline, ok := ctx.Deadline(); ok {
 		if bound = time.Until(deadline); bound <= 0 {
-			return false, fmt.Errorf("read the work hold of %s: %w", tree, context.DeadlineExceeded)
+			return false, false, fmt.Errorf("read the work hold of %s: %w", tree, context.DeadlineExceeded)
 		}
 	}
-	var stands bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	outOfWorkflow := s.outOfWorkflowRule()
+	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		stands, issueLeft = false, false
 		if bound > 0 {
 			if _, err := tx.Exec(ctx, "set local lock_timeout = "+strconv.FormatInt(max(bound.Milliseconds(), 1), 10)); err != nil {
 				return fmt.Errorf("bound the wait for the row: %w", err)
@@ -198,17 +209,47 @@ func (s *Store) WorkHoldStands(ctx context.Context, tree string) (bool, error) {
 		var one int
 		switch err := tx.QueryRow(ctx, `select 1 from work_holds where tree = $1 for share`, tree).Scan(&one); {
 		case errors.Is(err, pgx.ErrNoRows):
-			return nil
 		case err != nil:
 			return err
+		default:
+			stands = true
 		}
-		stands = true
+		if issue == "" || outOfWorkflow == nil {
+			return nil
+		}
+		var status, at string
+		switch err := tx.QueryRow(ctx, `select status, phase from issues where key = $1`, issue).Scan(&status, &at); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("read the standing of %s: %w", issue, err)
+		}
+		issueLeft = !pods.Standing{Phase: phase.Phase(at), Status: status}.InWorkflow(outOfWorkflow)
+		stands = stands && !issueLeft
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("read the work hold of %s: %w", tree, err)
+		return false, false, fmt.Errorf("read the work hold of %s: %w", tree, err)
 	}
-	return stands, nil
+	return stands, issueLeft, nil
+}
+
+// ReadOutOfWorkflowWith hands the store the workflow's rule for a status that takes an issue out
+// of it (record.OutOfWorkflow), which this package cannot import: record's own tests import it.
+// From this call on, the read of a claim's work hold (WorkHoldStands) says whether the claim's
+// issue has left the workflow, which the hold does not hold. The daemon calls it where it wires
+// the workflow's switches on the store (internal/daemon's run). Until it is called that read takes
+// no issue as out of the workflow, as on a store a test builds by hand.
+func (s *Store) ReadOutOfWorkflowWith(outOfWorkflow func(status string) bool) {
+	s.outOfWorkflow.Store(&outOfWorkflow)
+}
+
+// outOfWorkflowRule is the rule ReadOutOfWorkflowWith handed the store, nil while none was.
+func (s *Store) outOfWorkflowRule() func(status string) bool {
+	if rule := s.outOfWorkflow.Load(); rule != nil {
+		return *rule
+	}
+	return nil
 }
 
 // ReserveWorkflowTreeCleanup records the workflow close before any resource snapshot. A retry of an
