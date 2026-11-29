@@ -2585,7 +2585,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return added;
   };
-  // Follows `topic`; answers whether it added any subject.
   const follow = (topic: string): boolean => followNew(topic).length > 0;
 
   // Whether taking `subjects` out of the registry takes a subject the session still follows with

@@ -156,7 +156,7 @@ describe("the topics a registration carries", () => {
     // listener reads it: a topic left out here would stay out of the session's consumer filter,
     // and the consumer would move past what is stored on it. `notifications.team` is the bare base
     // an earlier build expanded `notifications.team.>` to, which a stored row or a transcript
-    // brings back (INFRA-771 review); it goes too, and the listener answers its warning.
+    // brings back; it goes too, and the listener answers its warning.
     expect(
       registrationTopics(OWN, [
         "notifications.x.y",

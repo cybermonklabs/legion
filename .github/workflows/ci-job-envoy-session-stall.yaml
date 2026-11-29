@@ -150,7 +150,7 @@ jobs:
         working-directory: packages/envoy-client
       # The client sends a topic only a newer build's stream subject captures, and a real listener
       # built from this tree keeps it in the session's consumer filter, so a message stored on it
-      # after the stream gained the subject reaches the session (INFRA-557).
+      # after the stream gained the subject reaches the session.
       - name: Delivery of a topic only a newer build's stream subject captures
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun test src/__tests__/newer-subject-delivery.test.ts
         working-directory: packages/envoy-client

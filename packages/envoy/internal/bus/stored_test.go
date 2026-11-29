@@ -304,8 +304,7 @@ func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
 // Every private stream subject of the listener has a shared case of its own: a literal subject
 // under it that the rule answers private. @legion/envoy-client's mirror runs the same file, so a
 // private subject the listener adds without a case fails here, and one whose case the client's
-// list does not reach fails there. Its client list once named itself the listener's own while it
-// lacked the kept and resume lanes, and no case under either lane said so.
+// list does not reach fails there.
 func TestEveryPrivateStreamSubjectHasALiteralSharedCase(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "private-stream-subjects.json"))

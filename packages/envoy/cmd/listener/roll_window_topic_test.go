@@ -337,8 +337,8 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 		if want := []string{own, topic}; !slices.Equal(stored.Topics, want) {
 			t.Fatalf("registration %d stored %v, want %v: the topic no stream subject captures is kept", registration+1, stored.Topics, want)
 		}
-		// The filter carries every form of each subject (bus.SessionConsumerFilters, 2200c28e #4134
-		// added the agent subject's new form, notifications.agent.*.<session>), the kept topic among them.
+		// The filter carries every form of each subject (bus.SessionConsumerFilters), the kept topic
+		// among them.
 		if want := bus.SessionConsumerFilters([]string{own, topic}); !slices.Equal(rig.filters(t, sessionID), want) {
 			t.Fatalf("registration %d left the consumer of %s filtering on %v, want %v", registration+1, sessionID, rig.filters(t, sessionID), want)
 		}
@@ -367,7 +367,7 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 // an older build's whose one issue subject captures the issue's old form,
 // notifications.dispatch.issue.INFRA-12.>, and the newer build's start adds
 // notifications.dispatch.issue.INFRA.>, which captures the form with the project first that a
-// producer moving to the new names (dispatch://INFRA-3884) publishes on.
+// producer moving to the new names publishes on.
 //
 // A filter that judged each form on the deployed stream's subjects as this listener last read them
 // would leave the new form out at the registration, and the consumer, which moves past a message
