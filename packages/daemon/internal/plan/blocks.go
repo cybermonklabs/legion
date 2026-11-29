@@ -119,14 +119,15 @@ func FromTree(artifactID, document string, version int, tree Tree) (Plan, error)
 		return at.ID
 	})
 	if err == nil && hasTupleNeeds {
-		tree.addTupleNeeds(&p, documents)
+		issue, _, _ := strings.Cut(strings.TrimPrefix(document, "dispatch://"), "/")
+		tree.addTupleNeeds(&p, documents, issue)
 	}
 	return p, err
 }
 
 // addTupleNeeds appends tuple targets after the written needs of each task without repeating
 // a block address. Out-of-plan targets retain their whole store reference for validation.
-func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string) {
+func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string, issue string) {
 	tasks := make(map[string]*Task, len(p.Tasks))
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
@@ -141,32 +142,37 @@ func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string) {
 		if task == nil || len(block.TupleNeeds) == 0 {
 			continue
 		}
-		seen := make(map[TreeNeed]bool)
+		seenBlocks := make(map[BlockAt]bool)
+		seenEnds := make(map[[2]string]bool)
+		var writtenExternal map[externalNeed]bool
 		for _, id := range task.Needs {
-			seen[TreeNeed{At: BlockAt{Document: documents[id], ID: id}}] = true
+			seenBlocks[BlockAt{Document: documents[id], ID: id}] = true
 		}
 		for _, word := range task.ElementNeeds {
 			if at := tree.NeedAt(word, documents); at.ID != "" {
-				seen[TreeNeed{At: at}] = true
+				seenBlocks[at] = true
 			}
 		}
 		for _, word := range task.Unresolved {
-			if at := tree.NeedAt(word, documents); at.ID != "" {
-				seen[TreeNeed{At: at}] = true
+			at := tree.NeedAt(word, documents)
+			if at.ID != "" {
+				seenBlocks[at] = true
 			}
-			if kind, id, ok := strings.Cut(word, ":"); ok {
-				seen[TreeNeed{Kind: kind, StoreID: id}] = true
+			if external, ok := externalWrittenNeed(word, at, issue); ok {
+				if writtenExternal == nil {
+					writtenExternal = make(map[externalNeed]bool)
+				}
+				writtenExternal[external] = true
 			}
 		}
 		for _, target := range block.TupleNeeds {
 			at := target.At
-			byAddress := TreeNeed{At: at}
-			byReference := TreeNeed{Kind: target.Kind, StoreID: target.StoreID}
-			if (at.ID != "" && seen[byAddress]) || seen[byReference] {
+			end := [2]string{target.Kind, target.StoreID}
+			if seenEnds[end] || seenBlocks[at] {
 				continue
 			}
 			if at.ID != "" {
-				seen[byAddress] = true
+				seenBlocks[at] = true
 				if documents[at.ID] == at.Document {
 					switch {
 					case tasks[at.ID] != nil:
@@ -177,10 +183,54 @@ func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string) {
 						continue
 					}
 				}
+			} else if len(writtenExternal) != 0 {
+				if external, ok := target.externalNeed(issue); ok && writtenExternal[external] {
+					continue
+				}
 			}
-			seen[byReference] = true
+			seenEnds[end] = true
 			task.Unresolved = append(task.Unresolved, target.Kind+":"+target.StoreID)
 		}
+	}
+}
+
+// externalNeed identifies another issue, or a block of that issue by id without its document slug.
+// A foreign block's written document can differ from its store slug, for example plan-md and tree.
+type externalNeed struct{ issue, block string }
+
+func externalWrittenNeed(word string, at BlockAt, localIssue string) (externalNeed, bool) {
+	ref, ok := strings.CutPrefix(word, "dispatch://")
+	if !ok {
+		return externalNeed{}, false
+	}
+	if at.Document == "" {
+		return externalNeed{issue: ref}, ref != "" && ref != localIssue && !strings.ContainsAny(ref, "/#")
+	}
+	doc, ok := strings.CutPrefix(at.Document, "dispatch://")
+	if !ok || at.ID == "" {
+		return externalNeed{}, false
+	}
+	issue, path, _ := strings.Cut(doc, "/")
+	if issue == "" || issue == localIssue {
+		return externalNeed{}, false
+	}
+	slug, artifact := strings.CutPrefix(path, "artifact/")
+	if path != "spec" && path != "tree" && (!artifact || slug == "" || strings.Contains(slug, "/")) {
+		return externalNeed{}, false
+	}
+	return externalNeed{issue: issue, block: at.ID}, true
+}
+
+func (target TreeNeed) externalNeed(localIssue string) (externalNeed, bool) {
+	switch target.Kind {
+	case "issue":
+		return externalNeed{issue: target.StoreID}, target.StoreID != "" && target.StoreID != localIssue
+	case "block":
+		address, block, _ := strings.Cut(target.StoreID, "#")
+		issue, slug, _ := strings.Cut(address, "/")
+		return externalNeed{issue: issue, block: block}, issue != "" && issue != localIssue && slug != "" && block != ""
+	default:
+		return externalNeed{}, false
 	}
 }
 
@@ -379,14 +429,17 @@ func resolved(words []string, ids map[string]bool, resolve func(string) string) 
 // pin is the `@v<N>` that pins a reference to version N, as Dispatch reads one.
 var pin = regexp.MustCompile(`^v[1-9][0-9]*$`)
 
-// splitBlockWord splits at the last `#b-` and reads the fragment as Dispatch does.
-// Without a fragment, the word is a bare id. A malformed fragment gives an empty id.
+// splitBlockWord reads the document before the first `#b-` and the id after the last.
+// Without a fragment, the word is a bare id. A malformed final fragment gives an empty id.
 func splitBlockWord(word string) (document, id string) {
-	at := strings.LastIndex(word, "#b-")
-	if at < 0 {
+	document, fragment, ok := strings.Cut(word, "#b-")
+	if !ok {
 		return "", word
 	}
-	return word[:at], fragmentID(word[at+len("#b-"):])
+	if at := strings.LastIndex(fragment, "#b-"); at >= 0 {
+		fragment = fragment[at+len("#b-"):]
+	}
+	return document, fragmentID(fragment)
 }
 
 // neededID gives the id of an already resolved needs word, for element diagnostics.

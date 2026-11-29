@@ -42,6 +42,57 @@ func TestFromTreeAgreesWithFromBlocks(t *testing.T) {
 	}
 }
 
+func TestPlanReadsReferencesWithRepeatedBlockMarkers(t *testing.T) {
+	const reference = planDocument + "#b-x#b-b"
+	for _, tc := range []struct {
+		name     string
+		block    Block
+		under    string
+		elements []Element
+		needs    []string
+	}{
+		{
+			name:  "parent",
+			block: Block{ID: "guide", Type: TaskBlockType, Attributes: map[string]string{"parent": reference}},
+			under: "b", elements: []Element{{ID: "guide", Of: "b", Under: "b"}},
+		},
+		{name: "need", block: taskNeeding("a", reference), needs: []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := taskNeeding("b")
+			document := planOf(t, 2, b, tc.block)
+			tree, err := FromTree(document.ArtifactID, planDocument, 2, Tree{
+				Blocks: []TreeBlock{{Block: b, Document: treeRoom}, {Block: tc.block, Document: treeRoom, Under: tc.under}},
+				Room:   map[string]string{planDocument: treeRoom},
+				Held:   map[BlockAt]bool{{treeRoom, "b"}: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree.Tree = false
+			for _, read := range []struct {
+				name string
+				plan Plan
+			}{{"document", document}, {"tree", tree}} {
+				p := read.plan
+				if tc.under != "" {
+					if len(p.Tasks) != 1 || p.Tasks[0].ID != "b" || !reflect.DeepEqual(p.Elements, tc.elements) {
+						t.Errorf("%s read: tasks = %+v, elements = %+v; want task b and element guide under b", read.name, p.Tasks, p.Elements)
+					}
+				} else if len(p.Tasks) != 2 || !reflect.DeepEqual(p.Tasks[1].Needs, tc.needs) || len(p.Tasks[1].Unresolved) != 0 {
+					t.Errorf("%s read: tasks = %+v; want a needing b with no unresolved need", read.name, p.Tasks)
+				}
+				if reasons := Validate(p, Deployment{Roles: BuiltinRoles()}); len(reasons) != 0 {
+					t.Errorf("%s read: unexpected refusals: %+v", read.name, reasons)
+				}
+			}
+			if !reflect.DeepEqual(tree, document) {
+				t.Errorf("tree plan = %+v, want document plan %+v", tree, document)
+			}
+		})
+	}
+}
+
 // TestFromTreePlacesBlocksByTheTreeAndChecksWrittenParents catches placement by the written
 // parent instead of the tree, and missing-parent checks against the wrong document or issue.
 func TestFromTreePlacesBlocksByTheTreeAndChecksWrittenParents(t *testing.T) {
@@ -152,6 +203,29 @@ func TestFromTreeAddsTupleNeedsAfterWrittenNeeds(t *testing.T) {
 		!reflect.DeepEqual(d.ElementNeeds, []string{"guide"}) {
 		t.Errorf("task d has needs %q, unresolved %q, element needs %q; want [b a c], [%q %q], [guide]",
 			d.Needs, d.Unresolved, d.ElementNeeds, written, "block:"+spaced)
+	}
+	for _, tc := range []struct {
+		name, word string
+		end        TreeNeed
+	}{
+		{"foreign block", "dispatch://ACME-2/artifact/plan-md#b-x", TreeNeed{Kind: "block", StoreID: "ACME-2/tree#x"}},
+		{"foreign issue", "dispatch://ACME-3", TreeNeed{Kind: "issue", StoreID: "ACME-3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := taskNeeding("a", tc.word)
+			document := planOf(t, 2, a)
+			tree, err := FromTree(document.ArtifactID, planDocument, 2, Tree{Blocks: []TreeBlock{
+				{Block: a, Document: treeRoom, TupleNeeds: []TreeNeed{tc.end}},
+			}, Room: map[string]string{planDocument: treeRoom}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deployment := Deployment{Roles: BuiltinRoles()}
+			want := Validate(document, deployment)
+			if got := Validate(tree, deployment); len(want) != 1 || !reflect.DeepEqual(got, want) {
+				t.Errorf("tree refusals = %+v; want the document's one refusal %+v", got, want)
+			}
+		})
 	}
 }
 
