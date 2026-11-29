@@ -648,6 +648,8 @@ func TestTailnetServiceEnv(t *testing.T) {
 	key := env["TS_AUTHKEY"].ValueFrom.(*corev1.EnvVarSourceArgs).SecretKeyRef.(*corev1.SecretKeySelectorArgs)
 	require.Equal(t, pulumi.String("example-auth-key"), key.Name)
 	require.Equal(t, pulumi.String("TS_AUTHKEY"), key.Key)
+	require.NotContains(t, env, "TS_CLIENT_ID")
+	require.NotContains(t, env, "TS_AUDIENCE")
 	_, socks := env["TS_SOCKS5_SERVER"]
 	require.False(t, socks, "a SOCKS5 server nobody asked for")
 
@@ -655,6 +657,21 @@ func TestTailnetServiceEnv(t *testing.T) {
 	env = tailnetEnvOf(t, h)
 	require.Equal(t, "0.0.0.0:1055", tailnetEnvValue(t, env, "TS_SOCKS5_SERVER"))
 	require.Equal(t, "127.0.0.1:9012", tailnetEnvValue(t, env, "TS_LOCAL_ADDR_PORT"))
+
+	t.Run("identity", func(t *testing.T) {
+		keyEnv := tailnetServiceEnv(h)
+		h.authKeySecret, h.authKeyKey = "", ""
+		h.identity = &TailnetIdentityArgs{ClientID: "example-client", Audience: "example-audience"}
+		env := tailnetEnvOf(t, h)
+		require.NotContains(t, env, "TS_AUTHKEY")
+		require.Equal(t, "example-client?ephemeral=true&preauthorized=true", tailnetEnvValue(t, env, "TS_CLIENT_ID"), "TS_CLIENT_ID")
+		require.Equal(t, "example-audience", tailnetEnvValue(t, env, "TS_AUDIENCE"), "TS_AUDIENCE")
+		identityEnv := tailnetServiceEnv(h)
+		require.Len(t, identityEnv, len(keyEnv)+1)
+		require.Equal(t, pulumi.String("TS_CLIENT_ID"), identityEnv[0].(corev1.EnvVarArgs).Name)
+		require.Equal(t, pulumi.String("TS_AUDIENCE"), identityEnv[1].(corev1.EnvVarArgs).Name)
+		require.Equal(t, keyEnv[1:], identityEnv[2:], "all variables after the credential are unchanged")
+	})
 }
 
 // The serve configs, byte for byte: an HTTPS Service terminating TLS on 443 and proxying to an
