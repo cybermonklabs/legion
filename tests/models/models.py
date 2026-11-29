@@ -70,28 +70,47 @@ def tlc_timeout(bounds):
     return bounds.get('timeout', DEFAULT_TLC_TIMEOUT)
 
 
-def quint_stage_checks(props, stage, stages, depth):
-    """Yield each property's check, whether it is combined, and whether faults run here."""
-    if stage not in stages or stage not in depth:
+def quint_entry(config, bounds):
+    return bounds.get('main', config['main']), bounds.get('module', config['module'])
+
+
+def tlc_follows_simulation(depth, stages):
+    """Whether this run's exhaustive stage follows its simulate stage, so TLC decides what sampling missed."""
+    return all(stage in stages and stage in depth for stage in ('simulate', 'exhaustive'))
+
+
+def simulation_backed(model, depth, stages):
+    """Whether a simulated trace also decides for TLC: both stages run the same main file and module."""
+    if not tlc_follows_simulation(depth, stages):
+        return False
+    sim_file, sim_module = quint_entry(model['quint'], depth['simulate'])
+    tlc_file, tlc_module = quint_entry(model['quint'], depth['exhaustive'])
+    return Path(sim_file) == Path(tlc_file) and sim_module == tlc_module
+
+
+def quint_stage_checks(props, stage, depth):
+    """Yield each property the stage checks and whether TLC checks it in the combined run."""
+    if stage not in depth:
         return
     tlc = stage == 'exhaustive'
-    sim_selected = 'simulate' in stages and bool(depth.get('simulate'))
     for prop in props:
         temporal = prop.get('temporal', False)
         if 'go_test' in prop or (not tlc and temporal):
             continue
         combined = tlc and not temporal and prop['kind'] == 'hold'
-        fault_here = not tlc or not sim_selected or temporal
-        yield prop, combined, fault_here
+        yield prop, combined
 
 
 def tlc_run_count(model, depth, stages):
-    """Count the TLC runs when all unpatched checks pass."""
+    """Count the TLC runs when simulation finds every trace and holds pass."""
+    if 'exhaustive' not in stages:
+        return 0
+    backed = simulation_backed(model, depth, stages)
     combined_run, singles, fault_targets = False, 0, set()
-    for prop, combined, fault_here in quint_stage_checks(model['properties'], 'exhaustive', stages, depth):
+    for prop, combined in quint_stage_checks(model['properties'], 'exhaustive', depth):
         combined_run |= combined
-        singles += not combined
-        if fault_here:
+        if not backed or prop.get('temporal'):
+            singles += not combined
             fault_targets.add(prop['name'])
     return combined_run + singles + sum(fault['violates'] in fault_targets for fault in model['faults'])
 
@@ -433,7 +452,8 @@ def tlc_completed(text):
             and re.search(r'\b[1-9][0-9]* distinct states found\b', text))
 
 
-def quint_verdict(output, prop, *, tlc=False):
+def quint_verdict(output, prop, *, tlc=False, defer_absence=False) -> Verdict | None:
+    """Return None for a completed search without a trace when TLC will decide."""
     if problem := quint_problem(output):
         return problem
     name, kind = prop['name'], prop['kind']
@@ -451,6 +471,8 @@ def quint_verdict(output, prop, *, tlc=False):
             return Verdict('PASS', f'observed {name}')
         if (not tlc or tlc_done) and re.search(
                 rf'^\[not observed\] (?:No trace reached|No reachable state satisfies) {quoted}(?:\s|$)', text, re.M):
+            if defer_absence:
+                return None
             return Verdict('FAIL', f'no trace reached {name}', text, True)
     else:
         if tlc:
@@ -469,6 +491,8 @@ def quint_verdict(output, prop, *, tlc=False):
             status = 'PASS' if kind == 'violate' else 'FAIL'
             return Verdict(status, f'{name} was violated', text, True)
         if checked:
+            if defer_absence:
+                return None
             return Verdict('FAIL' if kind == 'violate' else 'PASS', f'no violation of {name} found')
     return noresult(output, f'no checker result for {name} (exit {output.code})')
 
@@ -910,13 +934,16 @@ class Runner:
             self.record(model, [prop], stage, Verdict('NORESULT', 'unpatched property did not pass'),
                         backend, bounds, seed, fault)
 
+    def check_fault(self, model, fault, check, **tree_options):
+        try:
+            with self.tree(model, fault, **tree_options) as scratch:
+                return check(scratch)
+        except (OSError, RuntimeError, ValueError) as err:
+            return Verdict('NORESULT', ' '.join(str(err).split()))
+
     def run_faults(self, model, prop, stage, backend, bounds, seed, check, **tree_options):
         for fault in self.faults(model, prop):
-            try:
-                with self.tree(model, fault, **tree_options) as scratch:
-                    verdict = check(scratch)
-            except (OSError, RuntimeError, ValueError) as err:
-                verdict = Verdict('NORESULT', ' '.join(str(err).split()))
+            verdict = self.check_fault(model, fault, check, **tree_options)
             self.record(model, [prop], stage, verdict, backend, bounds, seed, fault)
 
     def quint(self, model, props, stages, depth, tree):
@@ -948,11 +975,19 @@ class Runner:
                 output = capture(args, directory, self.env)
                 self.record(model, props, 'test', quint_test_verdict(output), rust,
                             f'file={file.relative_to(tree)} samples={samples}', seed)
+        # A sampled miss gives no verdict wherever TLC follows; a simulated trace spares TLC's run of
+        # that check only where both stages run the same main file and module (plan decision 10).
+        follows = tlc_follows_simulation(depth, stages)
+        backed = simulation_backed(model, depth, stages)
+        sim_passes = {}
+        sim_decided_faults = set()
         for stage in ('simulate', 'exhaustive'):
             if stage not in stages or stage not in depth:
                 continue
             bounds = depth[stage]
             tlc = stage == 'exhaustive'
+            sampled = follows and not tlc
+            trusted = backed and not tlc
             if tlc:
                 apalache = self.tools.get('APALACHE_VERSION') or self.apalache_pin()
                 backend = f'TLC (Apalache {apalache}, {version})'
@@ -972,8 +1007,7 @@ class Runner:
                 limits = f"samples={bounds['samples']} steps={bounds['steps']} threads=1"
                 opts = ['run', '--backend=rust', '--n-threads=1', f"--max-samples={bounds['samples']}",
                         f"--max-steps={bounds['steps']}", f'--seed={seed}', '--verbosity=3']
-            main_file = bounds.get('main', config['main'])
-            module = bounds.get('module', config['module'])
+            main_file, module = quint_entry(config, bounds)
             limits += f' main={main_file} module={module}'
 
             def run_check(scratch, flags):
@@ -981,22 +1015,20 @@ class Runner:
                 return capture([quint, *opts, str(cwd / main_file), '--main', module, *flags],
                                cwd, self.env, timeout=timeout)
 
-            checks = list(quint_stage_checks(props, stage, stages, depth))
+            checks = list(quint_stage_checks(props, stage, depth))
+            notrun = self.exhaustive_notrun(model) if tlc and not self.java else None
             hold_verdicts = {}
             if tlc and self.java:
-                holds = [prop for prop, combined, _ in checks if combined]
+                holds = [prop for prop, combined in checks if combined]
                 if holds:
                     output = run_check(tree, ['--invariants', *(p['name'] for p in holds)])
                     hold_verdicts = quint_hold_verdicts(output, holds)
 
-            for prop, _, fault_here in checks:
-                if tlc and not self.java:
-                    verdict = self.exhaustive_notrun(model)
-                    self.record(model, [prop], stage, verdict, backend, limits, seed)
-                    if fault_here:
-                        for fault in self.faults(model, prop):
-                            self.record(model, [prop], stage, verdict, backend, limits, seed, fault)
-                    continue
+            def note_no_trace(label):
+                print(f"note: {model['id']} {label}: no trace in {bounds['samples']} samples "
+                      f"of {bounds['steps']} steps; TLC decides", flush=True)
+
+            for prop, _ in checks:
                 name = prop['name']
                 if prop['kind'] == 'witness':
                     flags = ['--no-invariant', f'--observation={name}']
@@ -1004,16 +1036,36 @@ class Runner:
                     flag = 'temporal' if prop.get('temporal') else 'invariant'
                     flags = [f'--{flag}={name}']
 
-                def check(scratch):
-                    return quint_verdict(run_check(scratch, flags), prop, tlc=tlc)
+                def check(scratch, *, defer_absence=False):
+                    return quint_verdict(run_check(scratch, flags), prop, tlc=tlc, defer_absence=defer_absence)
 
-                verdict = hold_verdicts.get(name) or check(tree)
-                self.record(model, [prop], stage, verdict, backend, limits, seed)
-                if fault_here:
-                    if verdict.status == 'PASS':
-                        self.run_faults(model, prop, stage, backend, limits, seed, check)
+                verdict = sim_passes.get(name) if tlc else None
+                if verdict is None:
+                    needs_trace = prop['kind'] != 'hold'
+                    verdict = notrun or hold_verdicts.get(name) or check(tree, defer_absence=sampled and needs_trace)
+                    if verdict is None:
+                        note_no_trace(f'{name} simulate')
+                        continue
+                    self.record(model, [prop], stage, verdict, backend, limits, seed)
+                    if trusted and needs_trace and verdict.status == 'PASS':
+                        sim_passes[name] = verdict
+
+                for fault in self.faults(model, prop):
+                    if tlc and fault['name'] in sim_decided_faults:
+                        continue
+                    if notrun:
+                        planted = notrun
+                    elif verdict.status != 'PASS':
+                        planted = Verdict('NORESULT', 'unpatched property did not pass')
                     else:
-                        self.blocked_faults(model, prop, stage, backend, limits, seed)
+                        planted = self.check_fault(model, fault,
+                                                   lambda scratch: check(scratch, defer_absence=sampled))
+                        if planted is None:
+                            note_no_trace(f"{name} fault {fault['name']} (simulate)")
+                            continue
+                        if trusted and planted.status in {'PASS', 'FAIL'}:
+                            sim_decided_faults.add(fault['name'])
+                    self.record(model, [prop], stage, planted, backend, limits, seed, fault)
 
     def apalache_pin(self):
         return tool_field(self.root, 'apalache', 'version')
@@ -1022,7 +1074,9 @@ class Runner:
         return Verdict('NOTRUN', 'exhaustive runs TLC on a JDK only in CI (formal-models) or in a build Job: '
                        f"python3 tests/models/models.py job {model['id']} --depth {self.args.depth} "
                        f'--stage exhaustive --image {JOB_IMAGE} '
-                       '| kubectl -n <the build namespace> create -f -')
+                       "--node-selector 'cloud.google.com/compute-class=<a build class>' --runtime-class gvisor "
+                       '| kubectl -n <the build namespace> create -f - '
+                       '(see "Tools and Java" in tests/models/README.md for cluster placement options)')
 
     def lean(self, model, props, stages, tree):
         config = model['lean']

@@ -57,8 +57,8 @@ class ManifestTest(unittest.TestCase):
                 self.assert_refused('depths.deep.exhaustive.timeout', 'expected a positive Go duration')
 
     def test_deep_budget_sums_models_and_fuzz(self):
-        # With simulation enabled, each fixture has two TLC runs, not three.
-        self.model['depths']['deep']['exhaustive']['timeout'] = '80m'
+        # Each fixture needs one TLC run if simulation finds every trace.
+        self.model['depths']['deep']['exhaustive']['timeout'] = '160m'
         second = deepcopy(self.model)
         second['id'] = 'second'
         (self.root / self.fixture / 'Proofs.lean').write_text('theorem verified : True := by trivial\n')
@@ -317,26 +317,238 @@ class QuintExhaustiveTest(unittest.TestCase):
                           ('reached', '', 'PASS')])
 
 
+class SampledSearchTest(unittest.TestCase):
+    """A sampled search that finds no trace decides nothing that TLC checks.
+
+    Plan decision 10 (dispatch://INFRA-6551/artifact/legion-plan-md): the simulator here finds no
+    trace of the expected violation, of the witness or of the planted fault, as when the shortest
+    trace is longer than the simulated steps, and TLC finds each one.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+                 'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+        self.runner = models.Runner(work, work, tools, SimpleNamespace(depth='ci'), java=True)
+        self.props = [{'kind': 'hold', 'name': 'first'}, {'kind': 'violate', 'name': 'expected'},
+                      {'kind': 'witness', 'name': 'reached'}]
+        self.model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'model.qnt', 'module': 'example'},
+                      'faults': [{'name': 'planted', 'violates': 'first'}]}
+        self.simulate = {'seed': '0x51a7', 'samples': 100, 'steps': 12}
+        self.exhaustive = {'workers': 1, 'heap': '2G'}
+
+    def checker(self, args, cwd, env, timeout=None, split_stderr=False):
+        tlc = 'verify' in args
+        flags = args[args.index('--main') + 2:]
+        if '--no-invariant' in flags:
+            if tlc:
+                return models.Output('Error: Invariant q_noObservation0 is violated.\n'
+                                     '[observed] Observed reached (1ms).\n', 1)
+            return models.Output('[not observed] No trace reached reached (5ms).\n', 1)
+        names = {flag.partition('=')[2] for flag in flags if flag.startswith('--invariant=')}
+        if '--invariants' in flags:
+            names.update(flags[flags.index('--invariants') + 1:])
+        faulted = 'fault' in Path(cwd).parts
+        if tlc and ('expected' in names or (faulted and 'first' in names)):
+            return models.Output(QuintVerdictTest.tlc_bad, 1)
+        return models.Output(QuintVerdictTest.tlc_ok if tlc else QuintVerdictTest.ok)
+
+    def run_quint(self, stages, depth):
+        fault_tree = nullcontext(self.runner.work / 'fault')
+        with patch.object(models, 'capture', side_effect=self.checker), \
+                patch.object(self.runner, 'tree', return_value=fault_tree), redirect_stdout(io.StringIO()):
+            self.runner.quint(self.model, self.props, stages, depth, self.runner.work)
+        rows = {}
+        for result in self.runner.results:
+            rows.setdefault((result.property, result.fault), []).append(result.verdict.status)
+        return rows, [result.line() for result in self.runner.results]
+
+    def test_tlc_decides_what_the_simulator_did_not_find(self):
+        rows, lines = self.run_quint(('simulate', 'exhaustive'),
+                                     {'simulate': self.simulate, 'exhaustive': self.exhaustive})
+        failing = {status for statuses in rows.values() for status in statuses} & {'FAIL', 'NORESULT', 'NOTRUN'}
+        self.assertEqual(failing, set(), lines)
+        for key in (('first', ''), ('expected', ''), ('reached', ''), ('first', 'planted')):
+            with self.subTest(property=key[0], fault=key[1]):
+                self.assertIn('PASS', rows.get(key, []), lines)
+
+    def test_a_sampled_search_alone_passes_nothing_it_did_not_find(self):
+        rows, lines = self.run_quint(('simulate',), {'simulate': self.simulate})
+        for key in (('expected', ''), ('reached', ''), ('first', 'planted')):
+            with self.subTest(property=key[0], fault=key[1]):
+                self.assertTrue(rows.get(key), lines)
+                self.assertNotIn('PASS', rows[key], lines)
+
+
+class BackedSimulationTest(unittest.TestCase):
+    sim_ok = models.Output(QuintVerdictTest.ok)
+    tlc_ok = models.Output(QuintVerdictTest.tlc_ok)
+    tlc_bad = models.Output(QuintVerdictTest.tlc_bad, 1)
+    reached = models.Output('[observed] Observed reached (1ms).\n', 1)
+    missed = models.Output('[not observed] No trace reached reached (3ms).\n', 1)
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name)
+        self.model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'model.qnt', 'module': 'example'},
+                      'faults': [{'name': 'planted', 'violates': 'mutex'}]}
+        self.props = [QuintVerdictTest.hold, {'kind': 'violate', 'name': 'expected'},
+                      {'kind': 'witness', 'name': 'reached'}]
+        self.depth = {'simulate': {'seed': '0x51a7', 'samples': 100, 'steps': 12},
+                      'exhaustive': {'workers': 1, 'heap': '2G', 'main': './model.qnt', 'module': 'example'}}
+
+    def run_quint(self, outputs, *, java=True, stages=('simulate', 'exhaustive')):
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+                 'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+        runner = models.Runner(self.work, self.work, tools, SimpleNamespace(depth='ci'), java=java)
+        with patch.object(models, 'capture', side_effect=outputs) as capture, \
+                patch.object(runner, 'tree', side_effect=lambda _, fault: nullcontext(self.work / fault['name'])), \
+                redirect_stdout(io.StringIO()) as stdout:
+            runner.quint(self.model, self.props, stages, self.depth, self.work)
+        calls = []
+        for call in capture.call_args_list:
+            args, cwd, _ = call.args
+            flags = args[args.index('--main') + 2:]
+            calls.append((args[1], cwd.parent != self.work, flags))
+        rows = [(r.check, r.property, r.fault, r.verdict.status) for r in runner.results]
+        return calls, rows, stdout.getvalue().splitlines()
+
+    def violation(self, name='mutex'):
+        return models.Output(QuintVerdictTest.violated.replace('mutex', name), 1)
+
+    def test_tlc_skips_found_witness_violation_and_caught_fault(self):
+        calls, rows, _ = self.run_quint([self.sim_ok, self.violation(), self.violation('expected'),
+                                        self.reached, self.tlc_ok])
+        self.assertEqual(calls, [
+            ('run', False, ['--invariant=mutex']), ('run', True, ['--invariant=mutex']),
+            ('run', False, ['--invariant=expected']), ('run', False, ['--no-invariant', '--observation=reached']),
+            ('verify', False, ['--invariants', 'mutex']),
+        ])
+        self.assertEqual(rows, [
+            ('simulate', 'mutex', '', 'PASS'), ('simulate', 'mutex', 'planted', 'PASS'),
+            ('simulate', 'expected', '', 'PASS'), ('simulate', 'reached', '', 'PASS'),
+            ('exhaustive', 'mutex', '', 'PASS'),
+        ])
+
+    def test_notrun_reports_only_remaining_checks_and_job_placement(self):
+        self.model['faults'].extend([{'name': 'missed', 'violates': 'mutex'},
+                                     {'name': 'no-witness', 'violates': 'reached'}])
+        calls, rows, lines = self.run_quint([self.sim_ok, self.violation(), self.sim_ok, self.violation('expected'),
+                                            self.missed], java=False)
+        self.assertTrue(all(command == 'run' for command, _, _ in calls))
+        self.assertEqual(rows, [
+            ('simulate', 'mutex', '', 'PASS'), ('simulate', 'mutex', 'planted', 'PASS'),
+            ('simulate', 'expected', '', 'PASS'), ('exhaustive', 'mutex', '', 'NOTRUN'),
+            ('exhaustive', 'mutex', 'missed', 'NOTRUN'), ('exhaustive', 'reached', '', 'NOTRUN'),
+            ('exhaustive', 'reached', 'no-witness', 'NOTRUN'),
+        ])
+        self.assertEqual([line for line in lines if line.startswith('note:')], [
+            'note: example mutex fault missed (simulate): no trace in 100 samples of 12 steps; TLC decides',
+            'note: example reached simulate: no trace in 100 samples of 12 steps; TLC decides',
+        ])
+        for line in (line for line in lines if line.startswith('NOTRUN ')):
+            self.assertIn("--node-selector 'cloud.google.com/compute-class=<a build class>' --runtime-class gvisor", line)
+            self.assertIn('"Tools and Java" in tests/models/README.md', line)
+
+    def test_simulated_hold_counterexample_still_fails(self):
+        self.props = [QuintVerdictTest.hold]
+        _, rows, _ = self.run_quint([self.violation(), self.tlc_ok, self.tlc_bad])
+        self.assertIn(('simulate', 'mutex', '', 'FAIL'), rows)
+        self.assertIn(('exhaustive', 'mutex', 'planted', 'PASS'), rows)
+
+    def test_different_main_or_module_lets_tlc_decide_every_check(self):
+        # A sampled miss still gives no verdict, but no simulated trace spares a TLC run.
+        tlc_reached = models.Output('Error: Invariant q_noObservation0 is violated.\n' + self.reached.text, 1)
+        for field, value in (('main', 'other.qnt'), ('module', 'other')):
+            with self.subTest(field=field):
+                old = self.depth['exhaustive']
+                self.depth['exhaustive'] = dict(old, **{field: value})
+                calls, rows, lines = self.run_quint([
+                    self.sim_ok, self.violation(), self.violation('expected'), self.missed,
+                    self.tlc_ok, self.tlc_bad, self.tlc_bad, tlc_reached,
+                ])
+                self.depth['exhaustive'] = old
+                self.assertNotIn(('simulate', 'reached', '', 'FAIL'), rows)
+                self.assertEqual([line for line in lines if line.startswith('note:')],
+                                 ['note: example reached simulate: no trace in 100 samples of 12 steps; TLC decides'])
+                self.assertEqual([row for row in rows if row[0] == 'exhaustive'], [
+                    ('exhaustive', 'mutex', '', 'PASS'), ('exhaustive', 'mutex', 'planted', 'PASS'),
+                    ('exhaustive', 'expected', '', 'PASS'), ('exhaustive', 'reached', '', 'PASS'),
+                ])
+                self.assertEqual([call for call in calls if call[0] == 'verify'], [
+                    ('verify', False, ['--invariants', 'mutex']), ('verify', True, ['--invariant=mutex']),
+                    ('verify', False, ['--invariant=expected']),
+                    ('verify', False, ['--no-invariant', '--observation=reached']),
+                ])
+
+    def test_simulate_only_selection_does_not_defer_misses(self):
+        _, rows, lines = self.run_quint([self.sim_ok, self.sim_ok, self.sim_ok, self.missed], stages=('simulate',))
+        self.assertEqual(rows, [
+            ('simulate', 'mutex', '', 'PASS'), ('simulate', 'mutex', 'planted', 'FAIL'),
+            ('simulate', 'expected', '', 'FAIL'), ('simulate', 'reached', '', 'FAIL'),
+        ])
+        self.assertFalse(any(line.startswith('note:') for line in lines))
+
+    def test_temporal_property_and_fault_run_in_tlc(self):
+        self.props = [{'kind': 'hold', 'name': 'always', 'temporal': True}]
+        self.model['faults'][0]['violates'] = 'always'
+        violation = models.Output('Error: Temporal property q_temporalProps was violated.\n', 1)
+        calls, rows, _ = self.run_quint([self.tlc_ok, violation])
+        self.assertEqual(calls, [('verify', False, ['--temporal=always']), ('verify', True, ['--temporal=always'])])
+        self.assertEqual(rows, [('exhaustive', 'always', '', 'PASS'), ('exhaustive', 'always', 'planted', 'PASS')])
+
+    def test_tlc_checks_fault_when_simulation_found_the_unpatched_witness_only(self):
+        self.props = [self.props[-1]]
+        self.model['faults'] = [{'name': 'planted', 'violates': 'reached'}]
+        tlc_missed = models.Output(self.tlc_ok.text + '[not observed] No reachable state satisfies reached (4ms).\n')
+        calls, rows, _ = self.run_quint([self.reached, self.missed, tlc_missed])
+        self.assertEqual([(command, faulted) for command, faulted, _ in calls],
+                         [('run', False), ('run', True), ('verify', True)])
+        self.assertEqual(rows, [('simulate', 'reached', '', 'PASS'), ('exhaustive', 'reached', 'planted', 'PASS')])
+
+    def test_witness_reached_in_faulted_model_fails_without_tlc(self):
+        self.props = [self.props[-1]]
+        self.model['faults'] = [{'name': 'planted', 'violates': 'reached'}]
+        calls, rows, _ = self.run_quint([self.reached, self.reached])
+        self.assertEqual([(command, faulted) for command, faulted, _ in calls], [('run', False), ('run', True)])
+        self.assertEqual(rows, [('simulate', 'reached', '', 'PASS'), ('simulate', 'reached', 'planted', 'FAIL')])
+
+    def test_noresult_in_simulation_remains_a_failure(self):
+        self.props = [self.props[-1]]
+        for output in (models.Output(self.missed.text, problem='timed out after 600s'),
+                       models.Output('', problem='checker output is not UTF-8'),
+                       models.Output('Fetching Rust evaluator\n' + self.missed.text)):
+            with self.subTest(output=output):
+                _, rows, lines = self.run_quint([output], java=False)
+                self.assertEqual(rows, [('simulate', 'reached', '', 'NORESULT'),
+                                        ('exhaustive', 'reached', '', 'NOTRUN')])
+                self.assertFalse(any(line.startswith('note:') for line in lines))
+
+
 class TlcRunCountTest(unittest.TestCase):
     def test_fixture_run_count_depends_on_stages(self):
         fixture = next(m for m in models.load_manifest(models.ROOT)['models'] if m['id'] == 'fixture')
         for name in ('ci', 'deep'):
             with self.subTest(depth=name):
                 depth = fixture['depths'][name]
-                self.assertEqual(models.tlc_run_count(fixture, depth, models.STAGES['quint']), 2)
+                self.assertEqual(models.tlc_run_count(fixture, depth, models.STAGES['quint']), 1)
                 self.assertEqual(models.tlc_run_count(fixture, depth, ('exhaustive',)), 3)
                 self.assertEqual(models.tlc_run_count(fixture, depth, ('simulate',)), 0)
                 self.assertEqual(models.tlc_run_count(fixture, {}, ('exhaustive',)), 0)
 
     def test_simulation_does_not_displace_temporal_faults(self):
         model = {
+            'quint': {'main': 'model.qnt', 'module': 'example'},
             'properties': [{'kind': 'hold', 'name': 'always', 'temporal': True},
                            {'kind': 'witness', 'name': 'reached'}],
             'faults': [{'violates': 'always'}, {'violates': 'always'}, {'violates': 'reached'}],
         }
         depth = {'exhaustive': {'workers': 1, 'heap': '2G'},
                  'simulate': {'steps': 12, 'samples': 10000, 'seed': '0x51a7'}}
-        self.assertEqual(models.tlc_run_count(model, depth, models.STAGES['quint']), 4)
+        self.assertEqual(models.tlc_run_count(model, depth, models.STAGES['quint']), 3)
         self.assertEqual(models.tlc_run_count(model, depth, ('exhaustive',)), 5)
 
 

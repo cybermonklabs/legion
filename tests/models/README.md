@@ -42,9 +42,22 @@ A Quint property without `go_test` names a definition in the main module.
 For simulation, a witness is an observation and a `hold` or `violate` property is an invariant.
 The exhaustive stage checks the selected non-temporal Quint `hold` invariants together in one TLC run per model and depth.
 If TLC reports that the combined invariant was violated, the runner checks each invariant separately to identify the failures.
-Each temporal property, expected violation and witness still gets its own run.
 Each fault names a `hold` or `witness` property of the same model and runs alone in a scratch copy.
 The fault counts as caught only when the checker refutes the named property.
+
+A sampled search that finds no trace shows nothing about whether a trace exists.
+So when a run has both the `simulate` and the `exhaustive` stage of a depth, simulation decides only what it finds.
+If simulation finds no trace for a witness, an expected violation or a fault, it prints a `note:` line and gives no verdict, and TLC decides that check.
+A trace that simulation finds is a run of the model: a reached witness and an expected violation pass, and a fault is caught when simulation refutes its named property.
+Reaching a witness in the faulted model shows that the fault was not caught, so that fault fails.
+When both stages run the same main file and module, TLC skips each check that a simulated trace decided.
+When they run different entries, TLC checks every property, witness and fault itself.
+TLC checks a fault only after its unpatched property passes.
+
+Simulation still passes a `hold` invariant if it finds no violation, and fails it if it finds one.
+TLC still checks the `hold` invariants, and it always checks temporal properties and their faults.
+A checker error, such as a timeout, still gives `NORESULT`.
+Without the exhaustive stage, as at the `sim` depth or with `--stage simulate`, a search that finds no trace fails its check.
 
 The `ci` depth runs in the `formal-models` CI job.
 The `deep` depth uses larger bounds, runs both sets of inputs and runs on main on a schedule.
@@ -56,7 +69,10 @@ A `go-test-data` input adds its absolute path to `LEGION_MODEL_INPUTS`, one path
 The timeout applies to the combined run, individual checks, reruns after a violation and planted fault runs.
 The validator rejects the manifest if the sum of the `deep` TLC and fuzz bounds exceeds 350 minutes.
 It adds each Lean model's `deep` fuzz time and each Quint model's timeout multiplied by its number of TLC runs.
-The count includes planted fault runs that simulation does not run. It excludes reruns after a violation.
+If both stages use the same main file and module, the count assumes simulation finds every trace it needs.
+It counts one combined hold run if there are non-temporal hold invariants, plus each temporal property and each of its faults.
+Otherwise it also counts each non-temporal witness and expected violation, and each non-temporal fault that TLC can check.
+The count excludes reruns after a violation.
 
 The Kubernetes Job and its pod use the same `activeDeadlineSeconds`.
 The deadline is 1,800 seconds for setup plus the TLC timeout multiplied by the number of exhaustive-only runs.
@@ -126,7 +142,7 @@ The Lean project's `lean-toolchain` pins its compiler, and the runner installs e
 The runner and the CI action use [the same elan installer](../../.github/actions/install-elan/install.sh).
 
 Do not run Java in a development pod.
-Without `MODELS_JAVA=1`, the exhaustive stage runs no Java and prints a `NOTRUN` line with the build Job command.
+Without `MODELS_JAVA=1`, the exhaustive stage prints `NOTRUN` for each remaining check and includes the build Job command.
 Set `MODELS_JAVA=1` only in CI or in a build Job that runs the exhaustive check.
 The command installs Java and Apalache only if the selected checks include an exhaustive Quint check.
 `job` prints a Kubernetes Job as JSON without submitting it or including credentials.
