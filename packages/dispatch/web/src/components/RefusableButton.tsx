@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { type MouseEventHandler, type ReactNode, useId } from "react";
 
 import {
   pageInkFill,
@@ -38,8 +38,10 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
  * click on a refused button does nothing, a submit button's included, so the refusal holds
  * whatever the host's handler checks; a form's other ways to submit (Ctrl/Cmd+Enter) remain the
  * host's to refuse. A host that keeps its line blank until a person tries takes that press as
- * `onRefusedPress`. Only `busy` - a press already in flight, which its label names - disables it
- * outright.
+ * `onRefusedPress`. `busy` - a press already in flight, which its label names - holds the button
+ * the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`, so the
+ * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
+ * included. A busy press is no refused one: `onRefusedPress` does not hear it.
  */
 export function RefusableButton({
   busy,
@@ -47,13 +49,15 @@ export function RefusableButton({
   className = "",
   describedBy,
   look = "primary",
+  onMouseDown,
   onPress,
   onRefusedPress,
   refusal,
   refusalShownBy,
   type = "button",
 }: {
-  /** The label while a press is in flight; the one state that renders `disabled`. */
+  /** The label while a press is in flight, which holds the button: `aria-disabled`, and a press
+   *  that does nothing. */
   readonly busy?: string;
   readonly children: ReactNode;
   /** Placement only: the button's look, refused or not, is this component's. */
@@ -61,6 +65,9 @@ export function RefusableButton({
   /** The id of a line on screen that bears on the press, read after the reason. */
   readonly describedBy?: string;
   readonly look?: keyof typeof LOOKS;
+  /** Told of the press as it starts, before the browser moves the focus; a host that keeps the
+   *  focus where it is prevents the event's default. */
+  readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: () => void;
   /** Told of a press the refusal swallowed, for a host whose line reads nothing until then. */
   readonly onRefusedPress?: () => void;
@@ -78,10 +85,13 @@ export function RefusableButton({
     <>
       <button
         aria-describedby={description === "" ? undefined : description}
-        aria-disabled={refusal === null ? undefined : true}
+        aria-disabled={refusal === null && busy === undefined ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
-        disabled={busy !== undefined}
         onClick={(event) => {
+          if (busy !== undefined) {
+            event.preventDefault();
+            return;
+          }
           if (refusal !== null) {
             event.preventDefault();
             onRefusedPress?.();
@@ -89,6 +99,7 @@ export function RefusableButton({
           }
           onPress?.();
         }}
+        onMouseDown={onMouseDown}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
       >

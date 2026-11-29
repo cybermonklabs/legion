@@ -251,8 +251,8 @@ that execs `legion gh` by its absolute path), and every command under a `GH_HOST
 and send nothing.
 A read that names only owners the bundle holds no directory for runs, rather than being refused,
 with the token of `GH_CONFIG_DIR`, the directory a command naming no owner runs with
-(`selectors.dir`): a call `ghWritesNothing` admits, or `gh api graphql` in the one form
-`ghGraphQLQueryRead` reads for certain (`api graphql` typed first, its query given with
+(`selectors.dir` in `internal/ghroute`): a call `writesNothing` admits, or `gh api graphql` in the
+one form `graphQLQueryRead` reads for certain (`api graphql` typed first, its query given with
 `-f query=…` and holding the words `mutation` and `subscription` nowhere, in any case and inside a
 string or a comment too, its other fields given with `-f` or with `-F` values that read no file
 and none of them with a key that holds `query`, no `-H` naming a method override or
@@ -792,8 +792,12 @@ When `dispatch_token_file` holds one of the deployment's shared agent tokens
 project from it. Whatever the bearer, the acting session is the one the request body names
 (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`). Dispatch takes any other
 bearer as a service token or a personal token (`optionalActor`, the same file), and every pane's
-session then carries that token's service or owner as well. `dispatch whoami` in a pane tells the
-two apart: for a shared agent token it answers
+session then carries that token's service or owner as well. A personal token acts for its owner,
+so Dispatch refuses it the routes only the daemon writes (a step record, its rating and its
+experiment, a plan, an issue's role holders) whatever session the body names (`isIssueDaemon`,
+`packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
+`dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
+from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes.md`,
 "Anatomy of a Sandbox pod". A person's own session on the same box trades the person's sign-in

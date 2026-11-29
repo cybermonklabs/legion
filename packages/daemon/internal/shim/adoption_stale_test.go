@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
@@ -67,7 +68,7 @@ func recordingJJ(t *testing.T, jj, cases string) (bin, log string) {
 	bin, log = t.TempDir(), filepath.Join(t.TempDir(), "jj-commands")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + shellQuoted(log) + "\nREAL=" + shellQuoted(jj) + "\n" +
 		"case \" $* \" in\n" + cases + "esac\nexec \"$REAL\" \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return bin, log

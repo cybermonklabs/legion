@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -84,7 +85,7 @@ func provisionPodWorkspace(t *testing.T, jj, remote string, budget time.Duration
 	for name, path := range map[string]string{"git": git, "jj": jj} {
 		wrapper := filepath.Join(bin, name)
 		script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec '" + path + "' \"$@\"\n"
-		if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		tools[name] = wrapper
