@@ -18,11 +18,16 @@ import (
 
 // lockOrderServiceFor is a document service on database whose settle timer stays out of the test
 // (Settle: time.Hour), shut down through the shared wait once the test ends (docstest.Shutdown).
+// A shutdown that fails fails the test.
 func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Settle: time.Hour})
 	stop := testwait.Context(t)
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, stop, service) })
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, stop, service); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
 	return service
 }
 
@@ -35,16 +40,19 @@ func lockOrderService(t *testing.T) (*store.Store, *Service, string) {
 
 // waitForLockWait returns once a statement matching like waits on a lock, and fails at once with
 // the waiting operation's result if it returns first. The wait has no bound of its own: its one
-// bound is the test binary's deadline less testwait's margin (testwait.Until).
+// bound is the test binary's deadline less testwait's margin (testwait.Until). It reads the lock
+// waits on ctx without ctx's deadline and cancel (context.WithoutCancel), so a caller's context
+// that ends first cannot end the wait with a read error in place of the lock wait it names.
 func waitForLockWait(t *testing.T, ctx context.Context, database *store.Store, like string, returned <-chan error) {
 	t.Helper()
+	read := context.WithoutCancel(ctx)
 	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
 		default:
 		}
-		waiting := lockWaits(t, ctx, database, like)
+		waiting := lockWaits(t, read, database, like)
 		return waiting, waiting > 0
 	})
 }
@@ -176,14 +184,15 @@ func lockOrderDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, lockOrderServiceFor(t, database), id
 }
 
-// awaitUnblocked runs op and waits for it to return, with no span of its own. op runs under the
-// test's own context (t.Context()), which outlives the wait, so a writer the document's owner lock
-// blocks never returns, and the wait then fails at the test binary's deadline less testwait's
-// margin, naming the lock-order inversion. subject names the writer in either failure.
-func awaitUnblocked(t *testing.T, subject string, op func() error) {
+// awaitUnblocked runs op on the test's own context (t.Context()) and waits for it to return, with
+// no span of its own. That context ends with the test and so after the shared wait's give-up, so a
+// writer the document's owner lock blocks stays blocked until the wait gives up and names the
+// lock-order inversion. subject names the writer in either failure.
+func awaitUnblocked(t *testing.T, subject string, op func(ctx context.Context) error) {
 	t.Helper()
+	ctx := t.Context()
 	var err error
-	testwait.Returns(t, subject+" to return while the document's owner lock and row are held (a writer the owner lock blocks never returns: a lock-order inversion)", func() { err = op() })
+	testwait.Returns(t, subject+" to return while the document's owner lock and row are held (a writer the owner lock blocks never returns: a lock-order inversion)", func() { err = op(ctx) })
 	if err != nil {
 		t.Fatalf("run %s while the owner's lock and row are held: %v", subject, err)
 	}
@@ -211,7 +220,7 @@ func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 	defer appending.Rollback(context.Background())
 	doc := crdt.New()
 	doc.GetXmlFragment(fragmentName)
-	awaitUnblocked(t, "a durable append", func() error {
+	awaitUnblocked(t, "a durable append", func(ctx context.Context) error {
 		_, err := service.persistence.AppendUpdateTx(
 			ctx, appending, id, crdt.EncodeStateAsUpdateV1(doc, nil), true,
 		)
@@ -235,7 +244,7 @@ func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
 	// CaptureSnapshot owns its transaction and takes the room lock on its own connection
 	// before it can reach the artifact row, so it is the writer the owner lock could only
 	// ever deadlock with rather than merely delay.
-	awaitUnblocked(t, "a snapshot", func() error {
+	awaitUnblocked(t, "a snapshot", func(ctx context.Context) error {
 		_, err := service.persistence.(*PgVersioned).CaptureSnapshot(ctx, id, "live", []byte{0})
 		return err
 	})
@@ -259,7 +268,7 @@ func TestLiveUpdateIsNotBlockedByTheOwnerLock(t *testing.T) {
 
 	doc := crdt.New()
 	doc.GetXmlFragment(fragmentName)
-	awaitUnblocked(t, "a live document update", func() error {
+	awaitUnblocked(t, "a live document update", func(ctx context.Context) error {
 		_, err := service.persistence.(*PgVersioned).AppendUpdatesWithCredit(
 			ctx, id, []BrowserUpdate{{Update: crdt.EncodeStateAsUpdateV1(doc, nil), ContentChanged: true}},
 		)

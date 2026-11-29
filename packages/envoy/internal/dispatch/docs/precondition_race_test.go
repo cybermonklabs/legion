@@ -6,17 +6,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,13 +36,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			testwait.Returns(t, "every connection of the test database's first pool to come back, so the pool closes", database.Pool.Close)
 			database = storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = 8 })
 			artifactID := createDocument(t, database, "")
-			service := New(Deps{Store: database, Settle: time.Hour})
-			stop := testwait.Context(t)
-			testcleanup.Add(t, func() {
-				if err := docstest.Shutdown(t, stop, service); err != nil {
-					t.Errorf("shutdown service: %v", err)
-				}
-			})
+			service := lockOrderServiceFor(t, database)
 			seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nkeep")
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
