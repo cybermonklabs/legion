@@ -301,28 +301,44 @@ func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) 
 // names the role of its step now, the tester. That launch may run a fresh session, which holds no
 // earlier message, so it is asked the merge again (askAgainAtLaunch) and held by nothing
 // (holdSentWorker): a hold would have it wait for a merge that is its own to make. The ask sent
-// again is the record's ask (askAgain), which no addressing of the event covers anything for. The
-// control is `implementer tester`, whose tester's launch 2 is held, and asked nothing.
+// again carries the cover of the ask it re-sends (askAgain, askAgainCover; dispatch://INFRA-4382,
+// the architect's answer of 19:23Z): the claim works the held step, so its ask at launch 2 covers
+// the hold and says the step goes on at the head the merge leaves, as the first ask did. The
+// landing sends no landed to the agent that pushed the merge, so the held step is told once, by
+// that covering ask. The control is `implementer tester`, whose tester's launch 2 is held, and
+// asked nothing, and whose tester the landing tells. The rows of a claim that works no held step,
+// whose ask sent again carries no cover, are TestAReadyAsksAgainOnlyWhileTheMergeIsOwed's and
+// sentAgainAtLaunch2's. The control of the cover is askAgain with none, as the tree had it at
+// e1766dd0: the first row's ask at launch 2 then covers nothing, and the landing tells the held
+// step nothing.
 func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
 	implementer := seededClaim(t, claim.RoleImplementer)
 	coversHold := implementerAsked(t, phase.Testing, why)
 	coversHold.Covers = record.MergeForwardHold
+	testerLanded := func(tester claim.Token) record.MergeForwardMessage {
+		return record.MergeForwardMessage{Role: claim.RoleTester, Claim: tester, Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead,
+			Base: "main", Phase: phase.Testing, PullRequest: 42, Why: why}
+	}
+	tester := seededClaim(t, claim.RoleTester)
 	for _, tc := range []struct {
 		name   string
 		steps  []string
 		tester claim.Token
-		// asked is what the confirmed conflict queues, and again what the ready of launch 2 of the
-		// tester's step's claim queues.
-		asked, again []record.MergeForwardMessage
+		// asked is what the confirmed conflict queues, again what the ready of launch 2 of the
+		// tester's step's claim queues, and landed what the landing queues after it.
+		asked, again, landed []record.MergeForwardMessage
 	}{
-		{name: "key a's agent on the implementer's and the tester's steps", steps: []string{"implementer:a", "tester:a"}, tester: implementer,
-			asked: []record.MergeForwardMessage{coversHold},
-			again: []record.MergeForwardMessage{sentAgain(implementerAsked(t, phase.Testing, why), 2)}},
-		{name: "control: the tester on a step of no key", steps: []string{"implementer", "tester"}, tester: seededClaim(t, claim.RoleTester),
-			asked: []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why)},
-			again: []record.MergeForwardMessage{heldIn(t, claim.RoleTester, phase.Testing, why)}},
+		{name: "key a's agent on the implementer's and the tester's steps, whose ask at launch 2 covers the hold", steps: []string{"implementer:a", "tester:a"},
+			tester: implementer,
+			asked:  []record.MergeForwardMessage{coversHold},
+			again:  []record.MergeForwardMessage{sentAgain(coversHold, 2)},
+			landed: []record.MergeForwardMessage{}},
+		{name: "control: the tester on a step of no key", steps: []string{"implementer", "tester"}, tester: tester,
+			asked:  []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why)},
+			again:  []record.MergeForwardMessage{heldIn(t, claim.RoleTester, phase.Testing, why)},
+			landed: []record.MergeForwardMessage{testerLanded(tester)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
@@ -338,6 +354,13 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 			if got := mergeForwardMessages(t, pool)[before:]; !reflect.DeepEqual(got, tc.again) {
 				t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, tc.again)
 			}
+			asksDelivered(t, pool, 2)
+			before = len(mergeForwardMessages(t, pool))
+			landsMergeForward(t, pool)
+			if got := mergeForwardMessages(t, pool)[before:]; !reflect.DeepEqual(got, tc.landed) {
+				t.Errorf("the landing after launch 2 queued %+v, want %+v: the held step is told once, by the ask that covers its hold or by the landed",
+					got, tc.landed)
+			}
 		})
 	}
 }
@@ -348,7 +371,8 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 // the tester's, so the ask made in testing reaches its claim, and covers the tester's hold. The
 // ready of its launch 2 names the role of its step now, the tester, which is neither the
 // implementer, nor the merger, nor a role of the deployment: that launch is asked the merge again,
-// the record's ask with no cover (askAgain), and held by nothing.
+// the record's ask covering the tester's hold as the first ask did (askAgain, askAgainCover), and
+// held by nothing.
 func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *testing.T) {
 	t.Parallel()
 	coder := claim.Token(token(t, "LEGION-208", "coder"))
@@ -370,7 +394,7 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	asksDelivered(t, pool, 1)
 	before := len(mergeForwardMessages(t, pool))
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: coder, Launch: 2})
-	if got, want := mergeForwardMessages(t, pool)[before:], []record.MergeForwardMessage{sentAgain(asked, 2)}; !reflect.DeepEqual(got, want) {
+	if got, want := mergeForwardMessages(t, pool)[before:], []record.MergeForwardMessage{sentAgain(coversHold, 2)}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, want)
 	}
 }
@@ -406,10 +430,12 @@ func TestTheReadyOfAnotherClaimOfARoleAsksAndHoldsNothing(t *testing.T) {
 		// again is what the ready of launch 2 of key a's agent queues.
 		again []record.MergeForwardMessage
 	}{
+		// Key a's agent works the held tester's step too, so its ask sent again covers the hold, as
+		// its first ask did (askAgain, askAgainCover).
 		{name: "key a's agent asked to merge", steps: []string{"implementer:a", "tester:a"}, agent: implementer,
 			rows: []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1},
 				{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1}},
-			again: []record.MergeForwardMessage{sentAgain(implementerAsked(t, phase.Testing, why), 2)}},
+			again: []record.MergeForwardMessage{sentAgain(coveringTheHold(implementerAsked(t, phase.Testing, why)), 2)}},
 		{name: "key a's agent held while the implementer merges", steps: []string{"implementer", "reviewer:a", "tester:a"}, agent: reviewer,
 			rows: []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, StepTask: "a", StepPlace: 2, Entry: 1},
 				{Issue: "LEGION-208", Role: claim.RoleTester, Claim: reviewer, StepTask: "a", StepPlace: 3, Entry: 1}},
@@ -438,6 +464,13 @@ func TestTheReadyOfAnotherClaimOfARoleAsksAndHoldsNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// coveringTheHold is ask covering the hold its event sends (record.MergeForwardMessage.Covers), as
+// an ask to an agent that also works the held step is sent, at the first ask and sent again.
+func coveringTheHold(ask record.MergeForwardMessage) record.MergeForwardMessage {
+	ask.Covers = record.MergeForwardHold
+	return ask
 }
 
 // conflictConfirms is the due time of every second read of a conflict the outbox holds, in the

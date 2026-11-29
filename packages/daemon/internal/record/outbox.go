@@ -3036,7 +3036,11 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // ask that covers the hold says that the agent also works the step the issue stands in, so it
 // writes nothing else in the workspace until the merge is pushed and then goes on with that step
 // at the head the merge leaves; the review that covers the landed says that the agent also works
-// that step, and goes on with it at the new head after its review.
+// that step, and goes on with it at the new head after its review. Where the agent asked is the
+// issue's owner, its own architect (OwnerClaim), the step it also works is a step of its own,
+// already told, which waits for the merge (OwnersStepWaits): the daemon refuses every end of it
+// while the ask is open and tells the step again once the ask ends (workflow's
+// tellWaitingStepAgain), so the ask says that, not to go on with it.
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the
 // implementer that the merge forward it was asked for is no longer its work - the merger is asked
@@ -3051,6 +3055,8 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		switch {
 		case pr.MergeForward != nil && pr.MergeForward.Own && pr.MergeForward.Phase == p.Phase:
 			own = fmt.Sprintf(" Your own assignment in %s stands, and so does its completion.", p.Phase)
+		case p.Covers == MergeForwardHold && p.toTheOwner():
+			own = " " + OwnersStepWaits(p.Phase) + " Write nothing else in the workspace until the merge is pushed."
 		case p.Covers == MergeForwardHold:
 			own = fmt.Sprintf(" You also work the step of %s. Write nothing else in the workspace until the merge is pushed."+
 				" Then go on with that step at the head the merge leaves.", p.Phase)
@@ -3105,6 +3111,26 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 			" Write no handoff and make no completion for this review. Then tell %s.%s",
 			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell, goOn)
 	}
+}
+
+// toTheOwner says whether p goes to the claim of an issue's own architect (claim.RoleArchitect's
+// agent of the issue its token names, OwnerClaim), the owner, rather than a worker's claim.
+func (p MergeForwardMessage) toTheOwner() bool {
+	_, agent, ok := p.Claim.Cut()
+	return ok && agent == claim.Agent(claim.RoleArchitect)
+}
+
+// OwnersStepWaits is the sentence of the merge forward asked of the owner that covers the hold of a
+// step of the owner's own in phase at (MergeForwardMessage.Message): the step was told before the
+// ask, and it waits for the merge. The owner ends it by no report, sign-off or move back until the
+// daemon tells it the step again, once the merge lands or the ask ends, naming the head to do it
+// at; until then each such end is refused OWNER_STEP_WAITS_FOR_MERGE_FORWARD (workflow's
+// ownersStepWaits). It is a function so that a test reads the message for it and holds none of its
+// words.
+func OwnersStepWaits(at phase.Phase) string {
+	return fmt.Sprintf("You also do the step of %s, a step of your own told before this ask, and it waits for this merge:"+
+		" end it by no complete_step, sign_off or request_backward_move until the daemon tells you that step again,"+
+		" once the merge lands or this ask ends, naming the head to do it at.", at)
 }
 
 // Tells is the worker of the phase a review names that the reviewer tells what it decided beside

@@ -3545,7 +3545,9 @@ func (s *Postgres) MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, h
 // DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
 // no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
 // it): the close of an issue whose retro's owner-step reached no session tells the retro after the
-// close in its place (workflow's tellOwnersRetroAgain), so the owner is told once.
+// close in its place (workflow's tellOwnersRetroAgain), and the end of a merge forward a step of
+// the owner's waited for tells that step again with the head it goes on at (workflow's
+// tellWaitingStepAgain), so the owner is told once.
 func (s *Postgres) DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
 	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
 		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5

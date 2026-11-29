@@ -1417,6 +1417,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if refusal := intake.StepsWorkerFence(issue.Key, fact.Role, fact.Claim, "", row); refusal != nil && !owners {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
+	// The owner's report of a step of its own that waits for a merge forward asked of the owner is
+	// refused while that ask is open, recording nothing and leaving the report unspent: the owner's
+	// slot holds the implement App until the ask ends, and the step is told again then
+	// (ownersStepWaits, tellWaitingStepAgain).
+	if owners && current {
+		refusal, err := ownersStepWaits(*issue, w, pr, fact.Claim, "complete_step")
+		if err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+		}
+	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
 	// merge landed says nothing about which head it judged: each is refused and moves nothing
@@ -3313,7 +3323,25 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 				issue.Key, issue.Phase, owner, fact.By)).Refusal, Unspent: true}, nil
 		}
 	}
-	if err := e.recordOwnersReview(ctx, tx, *issue, w, fact.Commit); err != nil {
+	// The owner's move of a step of its own that waits for a merge forward asked of it is refused
+	// while the ask is open (ownersStepWaits), and the commit it names is judged by the merge
+	// forwards the record holds (ownersCommitAt), each before anything is written.
+	commit := fact.Commit
+	if fact.Requester == claim.RoleArchitect {
+		act := "complete_step"
+		if fact.Direct {
+			act = "request_backward_move"
+		}
+		waits, err := ownersStepWaits(*issue, w, pr, fact.By, act)
+		if err != nil || waits != nil {
+			return intake.Result{Refusal: waits, Unspent: waits != nil}, err
+		}
+		var refusal *intake.Refusal
+		if commit, refusal, err = ownersCommitAt(*issue, w, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired, act); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal}, err
+		}
+	}
+	if err := e.recordOwnersReview(ctx, tx, *issue, w, commit); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerBackward, target, row, pr, fact.Reason)
@@ -3324,11 +3352,14 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 // (record.PhaseRow.ReviewedHead): the commit its acceptance read when it signs the step off or
 // moves the work back, which the next run of that step is told (namingTheReviewRound), as a review
 // step's completion keeps the commit it read (recordStepReview). commit is the commit the owner's
-// report named (complete_step's commit, which the route passes on its SignOff and BackwardMove);
-// sign_off and request_backward_move name none, and the step's task gave the owner the commit to
-// read: the commit the nearest step before the owner's place reported, the HandoffCommit its phases
-// row holds (ownersReadCommit), with a pull request record as with none, never the pull request's
-// head at the move, which a push after the owner read may have moved. A place the owner does not
+// report named (complete_step's commit, which the route passes on its SignOff and BackwardMove),
+// or the commit an owner's own sign_off or request_backward_move named where its step waited for
+// a merge forward that landed (ownersCommitAt), which may also answer the head the pull request
+// stands at for a caller below the contract that added `commit`. Where commit is "", the step's
+// task gave the owner the commit to read: the commit the nearest step before the owner's place
+// reported, the HandoffCommit its phases row holds (ownersReadCommit), with a pull request record
+// as with none, never the pull request's head at the move, which a push after the owner read may
+// have moved. A place the owner does not
 // work and a step of another type write nothing. A run with no plan rows walks the default steps,
 // whose acceptance is the owner's and of the type review, so its row of the role acceptance is
 // written too.
@@ -3683,7 +3714,23 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.recordOwnersReview(ctx, tx, *issue, w, fact.Commit); err != nil {
+	// The owner's acceptance that waits for a merge forward asked of it is signed off by nothing
+	// while the ask is open (ownersStepWaits), and the commit a sign-off names is judged by the
+	// merge forwards the record holds (ownersCommitAt): a pass prepared at the head a landing
+	// replaced is refused, and after a landing the sign-off names the head it read.
+	act := "complete_step"
+	if fact.Direct {
+		act = "sign_off"
+	}
+	waits, err := ownersStepWaits(*issue, w, pr, fact.By, act)
+	if err != nil || waits != nil {
+		return intake.Result{Refusal: waits, Unspent: waits != nil}, err
+	}
+	commit, refusal, err := ownersCommitAt(*issue, w, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired, act)
+	if err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
+	}
+	if err := e.recordOwnersReview(ctx, tx, *issue, w, commit); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, record.TaskPlace{}, report, pr, "")

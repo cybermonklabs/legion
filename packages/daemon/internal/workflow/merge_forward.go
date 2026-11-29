@@ -629,6 +629,14 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // executing daemon's deployment, which the daemon's executor makes without an engine, so it writes
 // the row through store (queuedRow). The ask is read before the plan: a ready of a claim no ask
 // is owed to reads no plan.
+//
+// The ask sent again carries the cover the first ask carried (askAgainCover): where token's claim
+// is also the worker of the step the issue stands at, which the ask's hold reaches, it covers the
+// hold, as mergeForward's ask (addressMergeForward) and the owner's ask again (askOwnerAgain) do.
+// So a later launch, a fresh session among them, learns from the same message as the first that
+// its step waits for the merge and goes on at the head the merge leaves, and the landing, which
+// sends no landed to the agent that pushed the merge, leaves that step told once
+// (dispatch://INFRA-4382, the architect's answer of 19:23Z).
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, issue record.Issue, role claim.Role, token claim.Token, launch uint64,
 	now time.Time) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
@@ -658,6 +666,9 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment pla
 	}
 	ask := mergeForwardMessageOf(issue, *pr, asked.Asked(), token, record.MergeForwardAsk, asked.Why)
 	ask.SentLaunch = launch
+	if ask.Covers, err = askAgainCover(ctx, store, tx, issue, asked, token); err != nil {
+		return nil, err
+	}
 	row, err := queuedRow(ctx, tx, store, issue.Key, ask, now)
 	if err != nil {
 		return nil, err
@@ -666,6 +677,28 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment pla
 		return nil, err
 	}
 	return pr, nil
+}
+
+// askAgainCover is the cover of the ask askAgain sends token again: the hold, where the hold the
+// ask asked (mergeForwardHold) reaches token's claim, the agent asked working the step the issue
+// stands at too, and "" where no hold goes or it reaches another claim. A hold addressed by its
+// role's phases row names no claim of its own, and the row's claim is read (workerClaimOf), as
+// addressMergeForward addresses it.
+func askAgainCover(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, asked record.MergeForward, token claim.Token) (record.MergeForwardStep, error) {
+	hold, held, err := mergeForwardHold(issue, asked)
+	if err != nil || !held {
+		return "", err
+	}
+	holder := hold.claim
+	if holder == "" {
+		if holder, err = workerClaimOf(ctx, store, tx, issue, hold.role); err != nil {
+			return "", err
+		}
+	}
+	if holder != token {
+		return "", nil
+	}
+	return record.MergeForwardHold, nil
 }
 
 // MergeForwardAskEnded settles the end of ask, a row of the merge-forward ask of its head to its
@@ -1256,10 +1289,14 @@ func mergeForwardReviewOwed(pr record.PullRequest) bool {
 }
 
 // mergedForwardRefusal is the completion fence of a merge forward (dispatch://INFRA-4374 R1): a
-// completion of planning, testing, reviewing, step or retro whose commit is the head a merge
-// forward was asked of, once that merge landed and the pull request stands at another head,
+// completion of planning, testing, reviewing, step, accepting or retro whose commit is the head a
+// merge forward was asked of, once that merge landed and the pull request stands at another head,
 // reports work on code the issue no longer stands on, and is refused with
-// HANDOFF_HEAD_MERGED_FORWARD (handoff), which moves nothing. The workflow keeps that refusal
+// HANDOFF_HEAD_MERGED_FORWARD (handoff), which moves nothing. Accepting's is the owner's report of
+// its acceptance (complete_step, whose pass is a sign-off, signOff) and its own sign_off or
+// request_backward_move naming the commit it read (ownersCommitAt), so a pass prepared at the head
+// a landing replaced and delayed past the landing is refused as every other completion is
+// (dispatch://INFRA-4382, P6). The workflow keeps that refusal
 // under the completion's key (intake.ApplyFact), so a completion at the new head, its handoff
 // record naming that head where its phase writes one, is a new key and is applied. The merge
 // forward is the record's landed ask (record.MergeForward.Landed) or any that landed before it in
@@ -1338,7 +1375,7 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 // merge is the completing claim's own to make (mergedForwardFence.Own) in place of the wait.
 func mergedForwardRefusalFor(issue record.Issue, role claim.Role, by claim.Token, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
 	switch reported {
-	case phase.Planning, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
+	case phase.Planning, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro:
 	default:
 		return mergedForwardFence{}, false
 	}
@@ -1408,7 +1445,9 @@ func (e *Engine) mergedForwardRefusalOf(ctx context.Context, tx pgx.Tx, issue re
 // told only to the role the ask's hold told to wait (heldWorker). Own is the role that open merge
 // was asked of where the completing agent works that role's step too (mergedForwardRefusalOf),
 // "" otherwise: that agent is told to make the merge itself and push it, and do the phase's work
-// at the head it leaves. Otherwise the role is told to do the phase's work at Head now.
+// at the head it leaves. Otherwise the role is told to do the phase's work at Head now. Act is the
+// owner's own act the refusal answers, sign_off or request_backward_move, which names the commit it
+// read (ownersCommitAt), and "" for a completion.
 type mergedForwardFence struct {
 	Issue    string
 	Role     claim.Role
@@ -1420,11 +1459,13 @@ type mergedForwardFence struct {
 	Landed   string
 	Wait     bool
 	Own      claim.Role
+	Act      string
 }
 
 // Message is the refusal's sentence: what the completion reports, the merge forward that replaced
 // that head or the newest that landed, and the instruction Wait or Own names. A phase that ends
-// with a handoff record is told to write it again, its `head` set to the head it completes at.
+// with a handoff record is told to write it again, its `head` set to the head it completes at. An
+// owner's own act (Act) is told to send it again naming that head in `commit`.
 func (f mergedForwardFence) Message() string {
 	var clause string
 	if f.Replaced == "" {
@@ -1433,24 +1474,29 @@ func (f mergedForwardFence) Message() string {
 	} else {
 		clause = fmt.Sprintf("is at head %s, and a merge of %s forward replaced that head with head %s", f.Replaced, f.Base, f.Landed)
 	}
-	again := "complete again at that head"
-	if word, _, ok := phase.Handoff(f.Reported); ok {
+	what, again := "completion", "complete again at that head"
+	if word, _, ok := phase.Handoff(f.Reported); ok && f.Act == "" {
 		again = fmt.Sprintf("write this phase's handoff again with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, its `head` set to that head, and complete again naming it",
 			f.Issue, word)
+	}
+	subject := fmt.Sprintf("the %s's completion of phase %s of %s", f.Role, f.Reported, f.Issue)
+	if f.Act != "" {
+		what, again = f.Act, fmt.Sprintf("send %s again naming that head in `commit`", f.Act)
+		subject = fmt.Sprintf("the owner's %s of %s in phase %s", f.Act, f.Issue, f.Reported)
 	}
 	var next string
 	switch {
 	case f.Wait:
-		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked and has not landed. Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, then %s; this completion changed nothing",
-			f.Number, f.Head, f.Base, f.Head, again)
+		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked and has not landed. Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, then %s; this %s changed nothing",
+			f.Number, f.Head, f.Base, f.Head, again, what)
 	case f.Own != "":
-		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
-			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again)
+		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this %s changed nothing",
+			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again, what)
 	default:
-		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this completion changed nothing",
-			f.Number, f.Head, f.Landed, f.Head, again)
+		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this %s changed nothing",
+			f.Number, f.Head, f.Landed, f.Head, again, what)
 	}
-	return fmt.Sprintf("the %s's completion of phase %s of %s %s. %s", f.Role, f.Reported, f.Issue, clause, next)
+	return fmt.Sprintf("%s %s. %s", subject, clause, next)
 }
 
 // Result is the refusal as the completion route answers it: HANDOFF_HEAD_MERGED_FORWARD with

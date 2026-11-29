@@ -56,7 +56,8 @@ func newOwnerHoldRig(t *testing.T, at phase.Phase, place record.TaskPlace, words
 
 // putPlannedIssue writes issue in tx and the plan its architect gave at given: version 1, its one
 // task a running at place, whose steps are words (`role` or `role:key`), each of its built-in
-// role's type, with their agents named as a plan's are (record.NameAgents).
+// role's type, with their agents named as a plan's are (record.NameAgents). With no words it writes
+// issue alone: a run with no plan rows, which walks the project's default steps.
 func putPlannedIssue(t *testing.T, ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, place record.TaskPlace, given time.Time,
 	words ...string) error {
 	t.Helper()
@@ -71,7 +72,7 @@ func putPlannedIssue(t *testing.T, ctx context.Context, tx pgx.Tx, records recor
 		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: i + 1, Role: role, AgentKey: key,
 			Type: roles[role].Type})
 	}
-	if err := records.PutIssue(ctx, tx, issue); err != nil {
+	if err := records.PutIssue(ctx, tx, issue); err != nil || len(words) == 0 {
 		return err
 	}
 	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))

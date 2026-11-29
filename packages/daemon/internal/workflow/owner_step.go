@@ -89,8 +89,9 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 // notice to, so a notice of a run that ended is never delivered. It is the one writer of the
 // notice. The start of every run of the owner's tells through it (startStep), and so do the retry
 // of the owner's step, which starts no run (retellOwnersStep), the telling again of a step no
-// turn heard (tellOwedStep), and the close of an issue whose retro's owner-step reached no session
-// (tellOwnersRetroAgain).
+// turn heard (tellOwedStep), the close of an issue whose retro's owner-step reached no session
+// (tellOwnersRetroAgain), and the end of a merge forward a step of the owner's waited for
+// (tellWaitingStepAgain).
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	role, at := claim.Role(step.role), issue.Phase
 	if step.place.Kind == record.PlaceRetro {
