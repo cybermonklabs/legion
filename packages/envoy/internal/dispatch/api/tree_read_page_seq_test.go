@@ -29,13 +29,13 @@ const pageSeqSpec = ":::requirement{#r1}\nA tree read reads each of its pages at
 // write moves between the first page and the second is answered once, at its place as of the first
 // page; a comment written between the two is answered on no page; and the pages answer the first
 // page's nodes and its remaining, each node once. A later page of the read with no view whose
-// documents changed since its first page is refused 409 TREE_CURSOR_STALE, a cursor whose digest
-// of the documents is not lowercase hex 400 INVALID_QUERY, and a cursor that names no cut, as a
-// server of the release before wrote it, reads the head. Every later page reads the plan view's
-// order (refs.PlanOrder), the issues under the issue (refs.IssueDescendants), and each document's
-// positions and block counts at the head, as a read at a version does. Each case reads an issue
-// of its own, which the head projection holds whole (issue_head_marks), on a test server whose
-// pages end at the node the case names.
+// documents changed since its first page is refused 409 TREE_CURSOR_STALE; a cursor whose digest is
+// not lowercase hex, whose time does not parse or is earlier than Postgres holds, or whose seq is
+// past the store's newest, 400 INVALID_QUERY; and a cursor that names no cut, as a server of the
+// release before wrote it, reads the head. Every later page reads the plan view's order
+// (refs.PlanOrder), the issues under the issue (refs.IssueDescendants), and each document's
+// positions and block counts at the head, as a read at a version does. Each case reads an issue of
+// its own on a test server whose pages end at the node the case names.
 func TestALaterPageOfATreeCursorReadsTheSeqTheFirstPageRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -43,7 +43,7 @@ func TestALaterPageOfATreeCursorReadsTheSeqTheFirstPageRead(t *testing.T) {
 	createReferenceAPIProject(t, handler, "PSEQ")
 	pageSeqMovedNode(t, handler, whole, database)
 	pageSeqLaterComment(t, handler, whole, database)
-	pageSeqChangedDocuments(t, handler, whole, database)
+	pageSeqRefusedCursors(t, handler, whole, database)
 	pageSeqReadsAtHead(t, handler, whole, database)
 }
 
@@ -606,4 +606,62 @@ func pageSeqDocumentCount(page treeAnswer, slug string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// pageSeqRefusedCursors is each case of a later page's cursor the read refuses: one whose documents
+// changed since its first page (pageSeqChangedDocuments), and one that names no cut of the store
+// (pageSeqCursorOutsideTheStore).
+func pageSeqRefusedCursors(t *testing.T, handler, whole http.Handler, database *store.Store) {
+	pageSeqChangedDocuments(t, handler, whole, database)
+	pageSeqCursorOutsideTheStore(t, handler, whole, database)
+}
+
+// pageSeqCursorOutsideTheStore is the cut a cursor names: alice creates an issue of the requirements
+// r1 and r2, and a server whose pages end right before r2 reads the first page of the read with no
+// view, whose cursor names r2, the cut the page read and the documents its skeleton opened; that
+// cursor answers 200. The same cursor with its time replaced by -9000000000000000000 microseconds,
+// earlier than any time Postgres's timestamptz holds, with its time replaced by `noon`, which does
+// not parse, and with its seq replaced by one 2^30 past the store's newest each answers 400
+// INVALID_QUERY, refused before the read walks the tree.
+func pageSeqCursorOutsideTheStore(t *testing.T, handler, whole http.Handler, database *store.Store) {
+	key := createDigestIssue(t, handler, database, "PSEQ", "A cursor that names no cut of the store",
+		":::requirement{#r1}\nA cursor names a cut the store holds.\n:::\n\n"+
+			":::requirement{#r2}\nAny other cursor is refused before the walk.\n:::\n", false).Key
+	r2 := readDecisionDocument(t, database, key, "spec").address("r2")
+	var shape treeAnswer
+	pageSeqStable(t, database, "the tree of "+key+" as one page", func() { shape = treeRead(t, whole, key, "", "alice", false) })
+	cursorAt := shape.index(refs.BlockNodeKind, r2)
+	if shape.Cursor != nil || cursorAt < 1 {
+		t.Fatalf("the tree of %s reads as %v (cursor %v), want r2 after the issue's node on one page: this case proves nothing", key, shape.addresses(), orNull(shape.Cursor))
+	}
+
+	small, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, settle: time.Hour, issueTreePageSize: cursorAt})
+	var first treeAnswer
+	var from, to time.Time
+	seq := pageSeqStable(t, database, "the first page of the tree of "+key, func() {
+		from = pageSeqClock(t, database)
+		first = treeRead(t, small, key, "", "alice", false)
+		to = pageSeqClock(t, database)
+	})
+	named := pageSeqFirstCursor(t, key, first, refs.Target{Kind: refs.BlockNodeKind, ID: r2}, seq, from, to)
+	if named.documents == "" {
+		t.Fatalf("the first page of %s answers the cursor %q, which names no digest of the documents: this case proves nothing", key, *first.Cursor)
+	}
+	if response := treeResponse(t, small, key, treeCursorTarget("", *first.Cursor), "alice", false); response.Code != http.StatusOK {
+		t.Fatalf("the first page's cursor %q of %s answers status %d %.300s, want 200: this case proves nothing", *first.Cursor, key, response.Code, response.Body.String())
+	}
+	address, past := treeCursor(named.node.Kind, named.node.ID), seq+1<<30
+	for _, refused := range []struct{ what, cursor string }{
+		{"its time -9000000000000000000 microseconds, earlier than Postgres's timestamptz holds",
+			fmt.Sprintf("%s.%d.%d.%s", address, named.cut.ReadSeq, int64(-9000000000000000000), named.documents)},
+		{"its time noon, which does not parse", fmt.Sprintf("%s.%d.noon.%s", address, named.cut.ReadSeq, named.documents)},
+		{fmt.Sprintf("its seq %d, past the store's newest, %d", past, seq),
+			fmt.Sprintf("%s.%d.%d.%s", address, past, named.cut.At.UnixMicro(), named.documents)},
+	} {
+		response := treeResponse(t, small, key, treeCursorTarget("", refused.cursor), "alice", false)
+		if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response).Code != "INVALID_QUERY" {
+			t.Errorf("c-tree-read-bound: the cursor %q of %s, the first page's with %s, answers status %d %.300s, want 400 INVALID_QUERY: it names no cut of the store",
+				refused.cursor, key, refused.what, response.Code, response.Body.String())
+		}
+	}
 }

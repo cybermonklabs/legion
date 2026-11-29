@@ -33,11 +33,11 @@ import (
 
 // readUncutIssueTree is the un-cut walk (above): an issueTreeReader serveIssueTree answers a
 // request through, as the route answers one through readIssueTree.
-func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, key, view string, kinds []string, version int, cursor string,
-	before *refs.CommentPosition, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error) {
+func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, query treeReadQuery,
+	trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("open the un-cut tree read of %s: %w", key, err)
+		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("open the un-cut tree read of %s: %w", query.key, err)
 	}
 	defer tx.Rollback(ctx)
 	if err := refs.TurnJITOff(ctx, tx); err != nil {
@@ -47,23 +47,23 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, key, v
 	// reads (issueTreeReadCut), under the deployment the read is served from, whose dashboard URLs
 	// each excerpt is cut around, and, at a past cut, with the blocks a later write deleted from the
 	// cut (readHistoricalBlocks).
-	cut, past, err := issueTreeReadCut(ctx, tx, key, view, version, cursor)
+	cut, past, err := issueTreeReadCut(ctx, tx, query)
 	if err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	pageSize := cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize)
-	whole := &issueTreeBuilder{ctx: ctx, q: tx, who: who, key: key, view: view, pageSize: pageSize, serverURL: s.deps.ServerURL, past: past}
+	whole := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: treeReadQuery{key: query.key, view: query.view}, pageSize: pageSize, serverURL: s.deps.ServerURL, past: past}
 	if err := whole.readWholeTree(cut); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
-	builder := &issueTreeBuilder{ctx: ctx, q: tx, who: who, key: key, view: view, kinds: kinds, before: before, pageSize: pageSize,
+	builder := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query, pageSize: pageSize,
 		serverURL: s.deps.ServerURL, past: past}
 	builder.takeReadsOf(whole)
-	if err := builder.applySkeleton(cut, cursor); err != nil {
+	if err := builder.applySkeleton(cut); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("close the un-cut tree read of %s: %w", key, err)
+		return model.IssueTreeRead{}, treePagePlan{}, fmt.Errorf("close the un-cut tree read of %s: %w", query.key, err)
 	}
 	page := builder.page
 	builder.page = sortedTargets(builder.inAnswer)
@@ -77,7 +77,7 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, key, v
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	builder.page = page
-	answer, plan := builder.answer(version, trees)
+	answer, plan := builder.answer(trees)
 	return answer, plan, nil
 }
 
@@ -134,9 +134,9 @@ func (b *issueTreeBuilder) takeReadsOf(whole *issueTreeBuilder) {
 // applySkeleton is build less its reads of the members, at cut: the skeleton and the comment page
 // of the read with no view (readSkeleton) or a view's comments on text, the walk of the tuples
 // that takes them (docs.WalkIssueSkeleton with no head rows, docs.WalkIssueTree), the others, the
-// nodes the answer keeps and its context, and the page window from cursor on, each step reading
-// only what the reads taken from the whole tree (takeReadsOf) do not hold.
-func (b *issueTreeBuilder) applySkeleton(cut refs.TreeCut, cursor string) error {
+// nodes the answer keeps and its context, and the page window from the read's cursor on, each step
+// reading only what the reads taken from the whole tree (takeReadsOf) do not hold.
+func (b *issueTreeBuilder) applySkeleton(cut refs.TreeCut) error {
 	b.cut = cut
 	var err error
 	if b.view == "" {
@@ -172,7 +172,7 @@ func (b *issueTreeBuilder) applySkeleton(cut refs.TreeCut, cursor string) error 
 	if err := b.readContext(); err != nil {
 		return err
 	}
-	return b.window(cursor)
+	return b.window()
 }
 
 // sortedTargets is each node of held, by kind and then id, byte for byte.

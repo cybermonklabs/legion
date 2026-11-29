@@ -839,3 +839,71 @@ func cycleNames(answer TreeOrder) [][]OrderNode {
 	}
 	return cycles
 }
+
+// TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes holds the ordered read to the one rule of
+// where a node hangs (TreeParentSQL), the rule the tree walk (docs.WalkIssueTree) and the coverage
+// read's climb up an issue above (api's closedAboveStatement) hang a node by: an ask stands under
+// its issue, whatever its part_of names - the document that holds its block - so the state of that
+// document closes nothing under the ask. HANG-1's plan writes the tasks a, b and c, and b moves
+// under an ask of the issue, which states a part_of to the spec's node, a document of the issue
+// that its part_of hangs under the issue, and that node is marked overtaken. The rule answers the
+// ask's parent as the issue, and the read answers a, b and c at positions and none overtaken, over
+// the tuples and over the head rows alike (orderFixture.read). The fault it holds the read to - the
+// hang that takes an ask's part_of before its issue - answers the ask's parent as the document and
+// b overtaken, and fails the test, which names the parent and the overtaken nodes it read.
+func TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	f := newOrderFixture(t, database, "HANG")
+	const key = "HANG-1"
+	f.issue(key, "")
+	f.plan(key, orderTask("a", ""), orderTask("b", ""), orderTask("c", ""))
+	ask, _ := conversationItem(t, f.tx, "asks", key, `{"kind":"user","id":"alice"}`, "Which store holds the queue?", time.Now(), "")
+	f.place(f.address(key, "b"), graphstore.KindAsk, ask)
+	document := f.documents[key].refKey
+	at := time.Now()
+	if err := graphstore.Write(ctx, f.tx, nil, []graphstore.Tuple{
+		graphstore.ArtifactPartOf(document, key, orderAuthor, at),
+		{FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: document,
+			At: at, Who: orderAuthor, SourceEvent: graphstore.NoEvent, Asserted: true},
+	}); err != nil {
+		t.Fatalf("hang the spec %s under %s and state the ask's part_of to it: %v", document, key, err)
+	}
+	f.markOvertaken(graphstore.KindArtifact, document, graphstore.ArtifactNode(document, "HANG", "", orderAuthor, at))
+
+	partOf := func(kind, id string) string {
+		return `select newest.to_kind, newest.to_id from (
+			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+			`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+			) newest
+			where newest.asserted`
+	}
+	rows, err := f.tx.Query(ctx, `
+		select up.kind, up.id
+		from (select $1::text as kind, $2::text as id) node
+		cross join lateral (`+TreeParentSQL(`node.kind`, `node.id`, partOf, func(_, toID string) string { return toID })+`) up (kind, id, conversed)`,
+		graphstore.KindAsk, ask)
+	if err != nil {
+		t.Fatalf("read the parent of the ask %s: %v", ask, err)
+	}
+	parents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Target, error) {
+		var parent Target
+		return parent, row.Scan(&parent.Kind, &parent.ID)
+	})
+	if err != nil {
+		t.Fatalf("read the parent of the ask %s: %v", ask, err)
+	}
+	if want := (Target{Kind: graphstore.KindIssue, ID: key}); !slices.Equal(parents, []Target{want}) {
+		t.Errorf("the rule of where a node hangs answers the parent of the ask %s, whose part_of names the document %s, as %v, want its issue %v alone, as the tree walk hangs it",
+			ask, document, parents, want)
+	}
+
+	answer := f.read(orderAuthor, key)
+	requireOrderStands(t, answer)
+	order := slices.SortedFunc(slices.Values(namesOf(answer.Order)), compareOrderNodes)
+	want := slices.SortedFunc(slices.Values([]OrderNode{issueStart(key), f.task(key, "a"), f.task(key, "b"), f.task(key, "c"), issueDone(key)}), compareOrderNodes)
+	if !reflect.DeepEqual(order, want) || len(answer.Overtaken) > 0 {
+		t.Errorf("the ordered read of %s answers the order\n%v\nand overtaken\n%v\nwant b, under the ask %s, at a position beside a and c and nothing overtaken:\n%v\n"+
+			"the ask stands under its issue, whatever the overtaken document %s its part_of names", key, order, namesOf(answer.Overtaken), ask, want, document)
+	}
+}

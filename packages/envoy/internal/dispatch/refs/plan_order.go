@@ -125,12 +125,12 @@ const planOrderDepth = authoredChainDepth
 // issue's room keyed by its tree (`<KEY>/tree#<id>`) as much as one of a document - whose issue
 // is the first one its chain in the tree reaches, whatever its address spells: up its part_of,
 // and from the issue's conversation up the item it stands in, a block to its ask, comment or
-// message, and an item to the item it answers or to its issue (planHangs). A plan node waits on
-// its issue's start, and its issue's done waits on it; a needs tuple out of a plan node waits on
-// the plan node it names, or on the done half of the issue it names. A node the tree does not
-// hold is a fixed node. An issue the reader may not see, and every node under it, is no node of
-// the tree, and a node that waits on one waits on nothing there; an issueKey the reader may not
-// see answers nothing.
+// message, and an item to the item it answers, to the node its part_of names or to its issue
+// (planHangs). A plan node waits on its issue's start, and its issue's done waits on it; a needs
+// tuple out of a plan node waits on the plan node it names, or on the done half of the issue it
+// names. A node the tree does not hold is a fixed node. An issue the reader may not see, and every
+// node under it, is no node of the tree, and a node that waits on one waits on nothing there; an
+// issueKey the reader may not see answers nothing.
 //
 // It reads the tree in three statements beside IssueDescendants', however large: whether a mark
 // names each issue of the tree whole; one walk (readPlanTree) down the tree from each issue's
@@ -306,27 +306,38 @@ type planNode struct {
 	needs        []Target
 }
 
-// planHang is one way the tree hangs a conversation item that no part_of places (docs'
+// planHang is one way the tree hangs a conversation item, as docs.WalkIssueTree hangs it (docs'
 // placeItems, commentReplyParent, loadMessageNodes): an item of kind item, a row of table, stands
-// under the node of kind parent its column names - an id, or an issue's key - where each of unset
-// is null. So a comment stands under the comment it answers, else the comment its reply_to names,
-// else the ask it answers, else its issue; a message under the message it answers, else its
-// issue; an ask under its issue.
+// under the node of kind parent its column names - an id, or an issue's key - where each column of
+// unset is null; or, for the hang that names no column, the item's part_of hang, under the far end
+// of its own current part_of where each column of unset is null. So a comment stands under the
+// comment it answers, else the comment its reply_to names, else the ask it answers, else the node
+// its part_of names, the one its anchor states (R31), else its issue; a message under the message
+// it answers, else its issue; an ask under its issue, whatever its part_of names, the document that
+// holds its block. An item of a kind with no part_of hang is never placed by its part_of, and a
+// hang after its item's part_of hang takes it only where it holds no current part_of.
 type planHang struct {
 	item, parent  ItemKind
 	table, column string
 	unset         []string
 }
 
-// planHangs is every planHang, each item's in the order its parent is taken.
+// planHangs is every planHang, each item's in the order its parent is taken: the one order the
+// tree hangs an item in, which TreeParentSQL reads up the tree and planWalkChildren down it.
 var planHangs = []planHang{
 	{item: ItemComment, parent: ItemComment, table: "comments", column: "answers"},
 	{item: ItemComment, parent: ItemComment, table: "comments", column: "reply_to", unset: []string{"answers"}},
 	{item: ItemComment, parent: ItemAsk, table: "comments", column: "ask_id", unset: []string{"answers", "reply_to"}},
+	{item: ItemComment, table: "comments", unset: []string{"answers", "reply_to", "ask_id"}},
 	{item: ItemComment, parent: graphstore.KindIssue, table: "comments", column: "issue_key", unset: []string{"answers", "reply_to", "ask_id"}},
 	{item: ItemMessage, parent: ItemMessage, table: "messages", column: "in_reply_to"},
 	{item: ItemMessage, parent: graphstore.KindIssue, table: "messages", column: "issue_key", unset: []string{"in_reply_to"}},
 	{item: ItemAsk, parent: graphstore.KindIssue, table: "asks", column: "issue_key"},
+}
+
+// placesByPartOf is whether the hang is its item's part_of hang.
+func (hang planHang) placesByPartOf() bool {
+	return hang.column == ""
 }
 
 // named is the hang's column of the row item as text, as a node's id spells it.
@@ -346,14 +357,92 @@ func (hang planHang) unsetSQL() string {
 	return strings.Join(tests, "")
 }
 
+// rowSQL is the test that the row item of the hang's table is the item of kind kind and id id, SQL
+// of text, read off the table's key: the id is cast only where the kind is the hang's item's.
+func (hang planHang) rowSQL(kind, id string) string {
+	return kind + ` = '` + string(hang.item) + `' and item.id = case when ` + kind + ` = '` + string(hang.item) + `' then (` + id + `)::uuid end`
+}
+
+// itemBlockKindsSQL is the kind of a block of each item kind, as a list of SQL literals.
+func itemBlockKindsSQL() string {
+	kinds := make([]string, 0, len(itemKinds))
+	for _, item := range itemKinds {
+		kinds = append(kinds, `'`+item.BlockKind()+`'`)
+	}
+	return strings.Join(kinds, ", ")
+}
+
+// TreeParentSQL is the body of a lateral read of the node the node of kind kind and id id, each SQL
+// of text, stands under in its issue's tree, as docs.WalkIssueTree hangs it, a row (kind, id,
+// conversed) each: for a conversation item, the hang of planHangs its row takes, in their order -
+// the node a column of its row names, as the conversation places it (conversed), or for its part_of
+// hang the far end of its current part_of, named as anchor names it - and for every other node but
+// a block of an item, which its item holds and the caller reads, the far end of each current
+// part_of it holds. partOf is a select of the to_kind and to_id of each current part_of out of the
+// node of the kind and id it is given; anchor is the id an item's part_of to the node of kind toKind
+// and id toID hangs it under. It is the one rule of where a node hangs, which api's climb up the
+// tree of an issue above (closedAboveStatement) and the plan walk's climb (planHeadParents) read,
+// and the plan walk down the tree (planWalkChildren) reads the other way.
+func TreeParentSQL(kind, id string, partOf func(kind, id string) string, anchor func(toKind, toID string) string) string {
+	var arms []string
+	placed := map[ItemKind]bool{}
+	for _, hang := range planHangs {
+		item := `'` + string(hang.item) + `'`
+		if hang.placesByPartOf() {
+			placed[hang.item] = true
+			arms = append(arms, `select stated.to_kind, `+anchor(`stated.to_kind`, `stated.to_id`)+`, false
+				from `+hang.table+` item
+				cross join lateral (`+partOf(item, `item.id::text`)+`) stated (to_kind, to_id)
+				where `+hang.rowSQL(kind, id)+hang.unsetSQL())
+			continue
+		}
+		unplaced := ""
+		if placed[hang.item] {
+			unplaced = ` and not exists (` + partOf(item, `item.id::text`) + `)`
+		}
+		arms = append(arms, `select '`+string(hang.parent)+`'::text, `+hang.named()+`, true
+				from `+hang.table+` item
+				where `+hang.rowSQL(kind, id)+` and item.`+hang.column+` is not null`+hang.unsetSQL()+unplaced)
+	}
+	items := make([]string, 0, len(itemKinds))
+	for _, item := range itemKinds {
+		items = append(items, `'`+string(item)+`'`)
+	}
+	arms = append(arms, `select stated.to_kind, stated.to_id, false
+				from (`+partOf(kind, id)+`) stated (to_kind, to_id)
+				where `+kind+` not in (`+strings.Join(items, ", ")+`, `+itemBlockKindsSQL()+`)`)
+	return strings.Join(arms, `
+				union all
+				`)
+}
+
+// treePlacedByPartOfSQL is the test that a part_of of the node of kind kind and id id, each SQL of
+// text, places it, as TreeParentSQL places a node: a node that is no item and no block of one, and
+// an item of a kind whose part_of hang its row takes, where each column that hang's unset names is
+// null; an item of a kind with no part_of hang never.
+func treePlacedByPartOfSQL(kind, id string) string {
+	tests := []string{kind + ` not in (` + itemBlockKindsSQL() + `)`}
+	for _, item := range itemKinds {
+		at := slices.IndexFunc(planHangs, func(hang planHang) bool { return hang.item == item && hang.placesByPartOf() })
+		if at < 0 {
+			tests = append(tests, kind+` <> '`+string(item)+`'`)
+			continue
+		}
+		hang := planHangs[at]
+		tests = append(tests, `(`+kind+` <> '`+string(item)+`' or exists (select 1 from `+hang.table+` item where `+hang.rowSQL(kind, id)+hang.unsetSQL()+`))`)
+	}
+	return strings.Join(tests, ` and `)
+}
+
 // planWalkChildren is the body of readPlanTree's lateral read of the children the tree holds under
 // the node below of its walk of the tuples, each with whether it is a conversation node the
 // conversation places (conversed), which the reader's predicate does not test (every reader sees
-// each ask, comment and message: graphstore.AdmitAuthorOnly): each node whose current part_of
-// names below - of its part_of tuples into below, the newest by time and then seq, kept while it
-// asserts, as the head projection holds a node's relations (graphstore.HeadRowsSQL) - and, of the
-// conversation, each current block (itemBlockCurrent) of an item, and each item that hangs under
-// below (planHangs) and holds no current part_of of its own, which places it there instead.
+// each ask, comment and message: graphstore.AdmitAuthorOnly), as TreeParentSQL places each read up
+// the tree: each node whose current part_of names below and places it (treePlacedByPartOfSQL) - of
+// its part_of tuples into below, the newest by time and then seq, kept while it asserts, as the head
+// projection holds a node's relations (graphstore.HeadRowsSQL) - and, of the conversation, each
+// current block (itemBlockCurrent) of an item, and each item that hangs under below by a column of
+// its row (planHangs), one after its part_of hang only where it holds no current part_of.
 func planWalkChildren() string {
 	arms := []string{`select placed.from_kind, placed.from_id, false as conversed from (
 				select distinct on (t.from_kind, t.from_id) t.from_kind, t.from_id, t.asserted
@@ -362,24 +451,33 @@ func planWalkChildren() string {
 				  and t.to_kind <> '` + graphstore.KindValue + `'
 				order by t.from_kind, t.from_id, t.at desc, t.seq desc
 			) placed
-			where placed.asserted`}
+			where placed.asserted and ` + treePlacedByPartOfSQL(`placed.from_kind`, `placed.from_id`)}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		arms = append(arms, `select '`+item.BlockKind()+`'::text, b.node_id, true from `+tables.blocks+` b
 			where below.kind = '`+string(item)+`' and b.`+tables.item+`::text = below.id and `+itemBlockCurrent)
 	}
+	placed := map[ItemKind]bool{}
 	for _, hang := range planHangs {
-		arms = append(arms, `select '`+string(hang.item)+`'::text, item.id::text, true from `+hang.table+` item
-			where below.kind = '`+string(hang.parent)+`' and `+hang.named()+` = below.id`+hang.unsetSQL()+`
+		if hang.placesByPartOf() {
+			placed[hang.item] = true
+			continue
+		}
+		unplaced := ""
+		if placed[hang.item] {
+			unplaced = `
 			  and not exists (
 				select 1 from (
 					select distinct on (t.to_kind, t.to_id) t.asserted
 					from graph_tuples t
-					where t.from_kind = '`+string(hang.item)+`' and t.from_id = item.id::text and t.kind = '`+graphstore.TuplePartOf+`'
-					  and t.to_kind <> '`+graphstore.KindValue+`'
+					where t.from_kind = '` + string(hang.item) + `' and t.from_id = item.id::text and t.kind = '` + graphstore.TuplePartOf + `'
+					  and t.to_kind <> '` + graphstore.KindValue + `'
 					order by t.to_kind, t.to_id, t.at desc, t.seq desc
 				) placed
-				where placed.asserted)`)
+				where placed.asserted)`
+		}
+		arms = append(arms, `select '`+string(hang.item)+`'::text, item.id::text, true from `+hang.table+` item
+			where below.kind = '`+string(hang.parent)+`' and `+hang.named()+` = below.id`+hang.unsetSQL()+unplaced)
 	}
 	return strings.Join(arms, `
 			union all
@@ -388,28 +486,22 @@ func planWalkChildren() string {
 
 // planHeadParents is the body of readPlanTree's lateral read, over the head projection, of each
 // node the node of kind kind and id id stands under in the tree, with whether it is a conversation
-// node the conversation places (conversed), as planWalkChildren finds it there: the far end of each
-// part_of its head row, row, states now (graphstore.HeadRowsSQL); for a current block of an item,
-// the item; and for an item whose row states no part_of, the node it hangs under (planHangs). A
-// node that holds no head row (row null) states no part_of.
+// node the conversation places (conversed), as planWalkChildren finds it there: where the tree
+// hangs it (TreeParentSQL), each part_of read off the relations its head row, row, states now
+// (graphstore.HeadRowsSQL), and for a current block of an item, the item. A node that holds no head
+// row (row null) states no part_of.
 func planHeadParents(kind, id, row string) string {
 	stored := id + ` collate "default"`
-	// placed is the part_of relations a head row's relation arrays, columns, name (names).
-	placed := func(columns, names string) string {
-		return `from unnest(` + columns + `) stated (` + names + `)
-				where stated.kind = '` + graphstore.TuplePartOf + `' and stated.to_kind <> '` + graphstore.KindValue + `'`
+	partOf := func(string, string) string {
+		return `select relation.to_kind, relation.to_id
+				from unnest(` + row + `.relation_kinds, ` + row + `.relation_to_kinds, ` + row + `.relation_to_ids) relation (kind, to_kind, to_id)
+				where relation.kind = '` + graphstore.TuplePartOf + `' and relation.to_kind <> '` + graphstore.KindValue + `'`
 	}
-	arms := []string{`select stated.to_kind, stated.to_id, false as conversed
-				` + placed(row+`.relation_kinds, `+row+`.relation_to_kinds, `+row+`.relation_to_ids`, `kind, to_kind, to_id`)}
+	arms := []string{TreeParentSQL(kind, id, partOf, func(_, toID string) string { return toID })}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		arms = append(arms, `select '`+string(item)+`'::text, b.`+tables.item+`::text, true from `+tables.blocks+` b
 				where `+kind+` = '`+item.BlockKind()+`' and b.node_id = `+stored+` and `+itemBlockCurrent)
-	}
-	for _, hang := range planHangs {
-		arms = append(arms, `select '`+string(hang.parent)+`'::text, `+hang.named()+`, true from `+hang.table+` item
-				where `+kind+` = '`+string(hang.item)+`' and item.id::text = `+stored+` and item.`+hang.column+` is not null`+hang.unsetSQL()+`
-				  and not exists (select 1 `+placed(row+`.relation_kinds, `+row+`.relation_to_kinds`, `kind, to_kind`)+`)`)
 	}
 	return strings.Join(arms, `
 				union all
@@ -506,15 +598,14 @@ func planTreeWalk() string {
 // test as a step of the walk down - the node it climbs from passes who's predicate over its row
 // (VisibleNodeOfRow) unless the conversation places it, and its state joins the path's overtaken -
 // the same bound of $2 levels, and reaches the same depth under the same issue (below), and the
-// read costs the plan's nodes and the nodes above them alone, so a tree of 45,000 blocks of other
-// documents or of 9,252 comments reads its plan's few. Each node's state, its graph_nodes row's
-// columns who's predicate reads (its kind and id as graph_nodes keys them, its visibility and its
-// maker) and its relations, and a plan node's values, are its head row's. A path carries the head
-// row of the node it stands at (node_row), read once: a start's by its seed, every other node's
-// by the step that climbs to it, under any issue of the tree (a node's row says the same under
-// each issue that holds it), and none for an issue's node, where a path ends. A step that read the
-// row of the node it climbs from read each start's row twice, the 1,393 of an issue of the largest
-// plan (4.6 of its 23 ms).
+// read costs the plan's nodes and the nodes above them alone, however many blocks of other
+// documents or comments the tree holds. Each node's state, its graph_nodes row's columns who's
+// predicate reads (its kind and id as graph_nodes keys them, its visibility and its maker) and its
+// relations, and a plan node's values, are its head row's. A path carries the head row of the node
+// it stands at (node_row), read once: a start's by its seed, every other node's by the step that
+// climbs to it, under any issue of the tree (a node's row says the same under each issue that holds
+// it), and none for an issue's node, where a path ends; a step that read the row of the node it
+// climbs from would read each start's row twice.
 //
 // The plan nodes the climb starts from (seeds, planSeeds or planSeedsOfRows) are the plan_task rows
 // of the documents of the tree's issues, each whose head row, under its own issue, names it a
@@ -522,9 +613,9 @@ func planTreeWalk() string {
 // of that issue or of an issue above it (R7: a move refuses a parent outside the issue's tree and a
 // node of an issue above under a node of an issue below), and the tree's issues are an issue and
 // every issue under it. The rows of the issues themselves are no index of a block's type: a filter
-// of them by block_type reads every row of the issue, 45,000 for an issue of the most blocks, and
-// the planner, which takes an issue's rows for its share of the table, read the whole table for an
-// issue of 9,252 comments and three plan tasks.
+// of them by block_type reads every row of the issue, and the planner, which takes an issue's rows
+// for its share of the table, may read the whole table for an issue of many comments and few plan
+// tasks.
 func planTreeHeads(seeds string) string {
 	value := func(attribute string) string {
 		return `path.value_texts[array_position(path.value_kinds, '` + attribute + `'::text)]`

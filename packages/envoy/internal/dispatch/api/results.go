@@ -650,7 +650,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	checks, err := verificationChecksOverTuples(r.Context(), pool, issueKey, body.VerificationArtifactID, trees)
+	checks, err := verificationChecks(r.Context(), pool, issueKey, body.VerificationArtifactID, trees)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return

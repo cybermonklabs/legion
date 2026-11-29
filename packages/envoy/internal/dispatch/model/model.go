@@ -2351,7 +2351,7 @@ type OwedDocument struct {
 // requirement r-proposed). A server of the release before answers no State during a roll, so the
 // OpenAPI document marks it optional (`required:"false"`) and a reader takes a requirement that
 // carries none as live. Coverage and Proof are the coverage read over the tuples' own answer
-// (api's issueCoverageOverTuples), and absent from the read that walks the spec's markdown:
+// (api's issueCoverage), and absent from the read that walks the spec's markdown:
 // Coverage is `gap` for a requirement no check serves, `unproven` for one no check of which holds
 // a passing result against the words it holds now, `proved` for one a check of which does,
 // `proposed` for a requirement still a question, which raises no gap, and `closed` for one whose
