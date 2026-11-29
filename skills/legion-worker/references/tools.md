@@ -13,7 +13,7 @@ Read it before you run a build or tests in your pod, read a shared database, rea
 - One volume at `/legion` holds the clone, every workspace, `$TMPDIR` and the caches, shared by the issue's roles. Your home and `/tmp` are on the node's small disk, whose limit evicts the pod. Read free space with `df -h /legion`.
 - A cache trimmer sweeps at 85 per cent used toward 70 (the defaults), oldest first. It deletes only `$TMPDIR/go-build<digits>` directories, `-a` and `-d` entries of `/legion/go/build`, directories directly under `/legion/scratch/cache` but `ms-playwright` and `legion-claude-code`, and directories directly under `/legion/scratch/bun/install/cache`. It skips anything open or changed in the last fifteen minutes, and deletes nothing a role put anywhere else.
 - `$TMPDIR` is yours to clean while the pod lives: it fills the volume for every role.
-  The cache trimmer deletes only what the line above names, but a pod's release or replacement deletes all of `$TMPDIR`, unless the deployment keeps the volume, so keep nothing there that must outlive the pod.
+  A pod's release or replacement deletes all of `$TMPDIR`, unless the deployment keeps the volume, so keep nothing there that must outlive the pod.
 - Chain a command that enters a scratch directory with `&&`: after a failed `cd`, `;` runs the command where the shell last stood, often the shared workspace.
 
 ## The database your tests use
