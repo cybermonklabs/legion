@@ -274,9 +274,10 @@ export function useIssueKeymap(issueKey: string): void {
       },
     },
   ]);
-  // `t e`, today's Steps tab, opens `/steps`, which opens Details at the issue's steps and puts
-  // the focus there (`stage-landing.tsx`): each press is a new arrival at it, so it opens them
-  // again after the reader closed Details (part N's R6).
+  // `t e`, today's Steps tab, opens `/steps`, which opens Details at the issue's steps - the runs
+  // in its history, brought into view at the newest (`details-more.tsx`'s `DetailsHistory`) - and
+  // puts the focus on that run (`stage-landing.tsx`'s `useStepsAddress`): each press is a new
+  // arrival at it, so it opens them again after the reader closed Details (part N's R6).
   useKeymap("issue", [
     {
       id: "tab-steps",

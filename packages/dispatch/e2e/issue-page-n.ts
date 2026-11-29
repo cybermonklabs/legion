@@ -488,7 +488,8 @@ export async function assertInventoryCarried(
  * as the `role "name"` a failure prints it as, mapped to what the new page offers in its place,
  * from the Design's table "Where each thing goes" and ruling 5, and with root version 183's
  * renames: tab Artifacts to Documents (R2); part M's four, the Activity tab to History, the
- * Collaborators tab, the Steps tab to the steps in Details and a block's "Referenced by" to
+ * Collaborators tab, the Steps tab to the runs in Details' History (`main`'s #5759, which drew
+ * each run as an entry of the history in place of a Steps section) and a block's "Referenced by" to
  * "What references this row"; the margin's Comments to the margin beside their node; part L's,
  * today's composer's form to the box at the foot's, Draft; and Dashboard's (#5545), today's
  * Dashboard tab to the view row's Dashboard control, its first. Each rename's reason is in
@@ -508,8 +509,8 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'tab "Verification"':
     'button "Verification" | menuitem "Verification" | menuitemradio "Verification"',
   'tab "Plan"': 'button "Plan" | menuitem "Plan" | menuitemradio "Plan"',
-  'tab "Steps"': 'region "Steps"',
-  'region "Steps empty state"': 'region "Steps"',
+  'tab "Steps"': 'region "History"',
+  'region "Steps empty state"': 'region "History"',
   'tab "Conversation"': 'button "Conversation" | menuitem "Conversation"',
   'region "Conversation"': 'button "Conversation" | menuitem "Conversation"',
   'tab "Artifacts 7"': 'button "Documents" | menuitem "Documents"',
@@ -583,9 +584,9 @@ export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'tab "Verification"': "The Verification tab is the Verification view of the view row (R2).",
   'tab "Plan"': "The Plan tab is the Plan view of the view row (R2).",
   'tab "Steps"':
-    "The Steps tab is the Steps section of Details, under the history (part M, root version 183).",
+    "The Steps tab is the runs of the issue's steps, each an entry of Details' History, which `/steps` and `t e` open at the newest run (`main`'s #5759, `IssueHistory.tsx`).",
   'region "Steps empty state"':
-    "The Steps tab's empty line is the Steps section's own, in Details (part M).",
+    "The Steps tab's empty line is Details' History with no run among its entries, which `/steps` opens at its heading (`main`'s #5759).",
   'tab "Conversation"':
     "The Conversation tab is Conversation, the control of the view row that turns every view off (R2).",
   'region "Conversation"':

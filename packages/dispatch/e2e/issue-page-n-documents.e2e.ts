@@ -120,6 +120,7 @@ import {
   childrenSection,
   FALLBACK_LINES,
   focusedNodeId,
+  focusInside,
   GONE_COMMENT,
   nodeBodies,
   onScreen,
@@ -127,7 +128,14 @@ import {
   pickPreset,
 } from "./issue-page-i";
 import { drawnContentsEntries } from "./issue-page-j";
-import { daemonOf, historyItem, historyPanel, rowFacts, stepsSection } from "./issue-page-m";
+import {
+  daemonOf,
+  historyItem,
+  historyPanel,
+  rowFacts,
+  stepRun,
+  whollyInHistoryView,
+} from "./issue-page-m";
 import {
   type AddressContent,
   type AddressSeed,
@@ -162,6 +170,7 @@ import {
   openPageState,
   openVersionControl,
   PART_ADDRESSES,
+  putNewestRun,
   REFLOW_STATES,
   type RowTool,
   rowSelector,
@@ -2210,7 +2219,8 @@ const TASKS_BEFORE_THE_BLOCK = 60;
 
 /** The records INV-1's addresses are written with (`AddressSeed`): the whole issue's, and an
  *  agents' comment, a twin comment, a comment of another issue, an approval request, a document
- *  of tasks, a message of the Legion daemon and a handoff, written here beside it. */
+ *  of tasks, a message of the Legion daemon, a handoff and a run of the issue's steps, which the
+ *  whole issue records none of, written here beside it. */
 async function addressSeed(seeded: WholeIssueSeed): Promise<AddressSeed> {
   const issue = await getIssue(seeded.key);
   const artifacts = issue.artifacts ?? [];
@@ -2270,6 +2280,8 @@ async function addressSeed(seeded: WholeIssueSeed): Promise<AddressSeed> {
     { phase: "plan", schemaVersion: 1 },
     plannerActor
   );
+  // The run `/steps` and `t e` open Details at: the issue's steps are the runs in its history.
+  const newestRun = await putNewestRun(seeded.key);
   return {
     agentsOnly: agentsOnly.id,
     approval: { artifactId: seeded.specArtifactId, askId: approval.ask.id },
@@ -2283,6 +2295,7 @@ async function addressSeed(seeded: WholeIssueSeed): Promise<AddressSeed> {
     handoff: handoff.id,
     key: seeded.key,
     message: { id: seeded.messages.root, words: "The tree is folded to the frontier." },
+    newestRun,
     notes: { paragraph: paragraph.id, slug: notes.slug, words: notesWords },
     openQuestion: {
       askId: seeded.openQuestion.askId,
@@ -2434,14 +2447,20 @@ async function expectAddressOpens(
           `${form} does not open Details at the collaborators`
         ).toBeFocused();
       } else {
-        await expect(
-          stepsSection(page),
-          `${form} does not open Details at its steps`
-        ).toBeInViewport();
-        await expect(
-          stepsSection(page).getByRole("heading", { level: 2 }),
-          `${form} does not put the focus on the steps`
-        ).toBeFocused();
+        // The steps are the runs in the history (`history-runs.ts`): Details opens at the newest,
+        // its head wholly in Details' view, with the focus on it.
+        const newestHead = stepRun(page, content.run).locator('[data-step-field="task"]');
+        await expect(newestHead, `${form} does not draw the newest run`).toHaveCount(1);
+        await expect
+          .poll(() => whollyInHistoryView(newestHead), {
+            message: `${form} does not open Details at its steps`,
+          })
+          .toBe(true);
+        await expect
+          .poll(() => focusInside(stepRun(page, content.run)), {
+            message: `${form} does not put the focus on the steps`,
+          })
+          .toBe(true);
       }
       return;
     }
@@ -2504,6 +2523,11 @@ async function expectAddressOpens(
         page.getByRole("heading", { name: /not found/iu }),
         `${form} refuses the handoff`
       ).toHaveCount(0);
+      await expect(marginShell(page), `${form} does not open Details`).toBeVisible();
+      await expect(
+        historyPanel(page).locator(`[data-history-entry="handoff:${content.id}"]`),
+        `${form} does not open Details at the entry that holds the handoff`
+      ).toHaveAttribute("aria-current", "true");
       return;
     }
     case "replaced": {
@@ -2573,6 +2597,7 @@ test("every address of the old page still resolves and each new one opens its vi
       await expectAddressOpens(page, `/issues/${seed.key}/steps`, "t e", {
         kind: "details",
         part: "steps",
+        run: seed.newestRun,
       });
     });
     expect(unresolved, `these addresses do not resolve:\n${unresolved.join("\n")}`).toEqual([]);

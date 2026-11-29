@@ -14,7 +14,7 @@ import { Navigate, useLocation, useNavigate, useNavigationType } from "react-rou
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
 import { buildIssuePath, type IssueRoute } from "../refs/routes";
-import { claimBox, rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { ENTRY_CONTROLS } from "./details-leaves";
 import {
   useOpenedDocument,
   useOpenedFromDocuments,
@@ -24,12 +24,11 @@ import {
 import { OUTLINE_TREE, useEscapeOrder } from "./escape-order";
 import { useFocusedNode } from "./focused-node";
 import { type AddressTarget, issueAddress, presetPath } from "./issue-address";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { OpenedDocument } from "./OpenedDocument";
 import { screenBand, wholeIn } from "./on-screen";
 import { useAskOutline, useFocusBranch } from "./outline-request";
+import { CONTROL_LABELS } from "./page-words";
 import { isFilter } from "./presets";
-import { abortOnReaderAct } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import type { SlotProps } from "./slot-props";
 import { useFollowing } from "./slots/following";
@@ -57,7 +56,7 @@ import { type ItemLanding, isItemRoute, useItemLanding } from "./useItemLanding"
  * `escape-order.ts`), puts the focus where an opened document's way back says once the page draws
  * it (`useReturnFocus`), keeps the outline's scroll place across a round trip through a view or a
  * document, puts the focus on an approval request's entry in the header when the address names
- * one, and opens Details at the issue's steps on `/steps`.
+ * one, and on `/steps` puts it where Details' history lands that address (`useStepsAddress`).
  */
 export function useStageLanding({ issue, route }: SlotProps): {
   readonly document?: ReactNode;
@@ -460,107 +459,91 @@ function useAnsweredOnce(answered: boolean): boolean {
   return answered || answeredIn === following;
 }
 
-/** How many frames `/steps` waits for Details to draw the steps and the history above them once
- *  it has opened Details: about two seconds, the history's first read on a cold load. */
+/** How many frames `/steps` waits, once Details has had two to open, for the history to bring
+ *  where it lands that address into Details' view: about two seconds, the history's first reads
+ *  on a cold load. */
 const STEPS_FRAMES = 120;
 
-/** The heading of the steps inside Details (`DetailsSteps.tsx`), which takes the focus. */
-const STEPS_HEADING = `aside[${DETAILS_ATTRIBUTE}] [data-testid="issue-steps"] h2`;
+/** The history, which Details alone draws (`IssueHistory.tsx`). */
+const HISTORY = '[data-testid="issue-history"]';
 
-/** The history above the steps in Details, drawn: its list, or the line that it failed
- *  (`IssueHistory.tsx`). Its entries arriving after the steps took the focus would push them out
- *  of Details' view, which the hold of the heading (`holdSteps`) then brings back. */
-const HISTORY_DRAWN = `aside[${DETAILS_ATTRIBUTE}] [data-testid="issue-history"] :is(ol, [role="alert"])`;
+/** The history's list of entries, which it draws once the runs of the issue's steps have
+ *  answered (`IssueHistory.tsx`'s `listDrawn`). */
+const HISTORY_LIST = `${HISTORY} ol[aria-label="${CONTROL_LABELS.history_list}"]`;
 
-/**
- * Keeps the steps' heading at the top of Details' view after `reachSteps` brought it there, until
- * the reader acts or `landing` ends. Content above the steps that draws after the landing - the
- * history's entries, the pinned entries and what each of them reads - moves the heading down,
- * and where the box was clamped at its end when the heading was brought up, it moves it out of the
- * view: the box is scrolled again at each change of height around the heading (`watchedIn`).
- * The hold claims the box (`claimBox`), so the history's anchor keeps no place in it meanwhile,
- * as Details' hold of a landed place does (`details-more.tsx`), and it ends with the claim, at the
- * reader's first act (`abortOnReaderAct`), where Details closes and where `landing` ends.
- */
-function holdSteps(heading: HTMLElement, landing: AbortSignal): void {
-  const box = scrollingAncestor(heading);
-  if (box === null) return;
-  const acts = abortOnReaderAct(release);
-  let watched: ReadonlySet<Element> = new Set();
-  const watch = () => {
-    const now = watchedIn(heading, box);
-    rewatch(sizes, watched, now);
-    watched = now;
-  };
-  const sizes = new ResizeObserver(() => {
-    if (!heading.isConnected || heading.closest("[hidden]") !== null) {
-      release();
-      return;
-    }
-    watch();
-    heading.scrollIntoView({ block: "start" });
-  });
-  const unclaim = claimBox(box, release);
-  function release(): void {
-    landing.removeEventListener("abort", release);
-    acts.abort();
-    sizes.disconnect();
-    unclaim();
-  }
-  landing.addEventListener("abort", release, { once: true });
-  watch();
+/** The entry of the newest run of the issue's steps, which `/steps` names (`history-runs.ts`'
+ *  `addressedEntry`): the first run's entry of the history's list, which draws its entries newest
+ *  first, each run's under its record's id (`history-entries.tsx`' `Entry`). */
+const NEWEST_RUN = `${HISTORY_LIST} [data-history-day] > ol > [data-step-run]`;
+
+/** The history's heading, where the history lands `/steps` where no run is read. */
+const HISTORY_HEADING = `${HISTORY} > h2`;
+
+/** Whether `element` is drawn with its top in the view of the box it scrolls in, or of the window
+ *  where no box scrolls it: where the history's landing brings it (`history-landing.ts`'
+ *  `landEntry`, `landHeading`). */
+function topInView(element: HTMLElement): boolean {
+  const box = scrollingAncestor(element);
+  const view = box === null ? { bottom: window.innerHeight, top: 0 } : box.getBoundingClientRect();
+  const { top } = element.getBoundingClientRect();
+  return element.getClientRects().length > 0 && top >= view.top - 1 && top < view.bottom;
 }
 
-/** Puts the focus on the steps' heading inside Details and brings it to the top of Details' view,
- *  once Details has drawn it and the history above it; `left` frames are waited for that, and
- *  then the heading is reached as it stands, and held there (`holdSteps`). A page that never
- *  draws it leaves the focus where it was. */
+/**
+ * Puts the focus, with no scroll, where the history in Details lands `/steps`
+ * (`history-landing.ts`' `useHistoryLandings`), once it has brought it into Details' view: on the
+ * newest run's entry - its first control, or the entry itself where it holds none, which takes a
+ * focus and names its run, as Show more hands the focus to an entry (`IssueHistory.tsx`) - or, where
+ * the list the history draws once the runs have answered holds no run, on its heading. `left`
+ * frames are waited for that, and no more once `landing` ends; a page that never brings either
+ * there leaves the focus where it was.
+ */
 function reachSteps(left: number, landing: AbortSignal): void {
   if (landing.aborted) return;
-  const heading = document.querySelector<HTMLElement>(STEPS_HEADING);
-  const drawn = heading !== null && heading.closest("[hidden]") === null;
-  if (!(drawn && document.querySelector(HISTORY_DRAWN) !== null) && left > 0) {
-    requestAnimationFrame(() => reachSteps(left - 1, landing));
+  const run = document.querySelector<HTMLElement>(NEWEST_RUN);
+  const target =
+    run ??
+    (document.querySelector(HISTORY_LIST) === null
+      ? null
+      : document.querySelector<HTMLElement>(HISTORY_HEADING));
+  if (target === null || !topInView(target)) {
+    if (left > 0) requestAnimationFrame(() => reachSteps(left - 1, landing));
     return;
   }
-  if (!drawn) return;
-  heading.focus({ preventScroll: true });
-  heading.scrollIntoView({ block: "start" });
-  holdSteps(heading, landing);
+  (run?.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? target).focus({ preventScroll: true });
 }
 
 /**
- * `/steps`, the address of today's Steps tab, opens Details at the issue's steps, which part M
- * draws under the history there (part N's R6): Details opens, as `/activity` opens it at the
- * history, and the steps' heading takes the focus once Details draws it, as `/collaborators`
- * puts it on that row's control. It opens once per arrival at the address, which is one following
- * of it (`useFollowing`), so the reader's Close stands until they arrive again - by `t e`, which
- * opens that address (`useIssueKeymap.ts`), or by Back to it from another address, as
- * `/activity` opens again (`details-more.tsx`'s `DetailsHistory`). The search waits two frames
- * first, as `useOpenDetailsAt` does, for the drawer gives the focus to its own Close as it opens.
- * The landing and the hold of the heading at the top of Details' view (`holdSteps`) end where
- * the following does, and with the page.
+ * `/steps`, the address of today's Steps tab, opens Details at the issue's steps (part N's R6),
+ * which are the runs in its history (`history-runs.ts`): Details opens and its history brings
+ * the newest run into Details' view, or its heading where no run is read (`details-more.tsx`'s
+ * `DetailsHistory`), and this puts the focus there once it has, as `/collaborators` puts it on
+ * that row's control (`reachSteps`). It scrolls and holds nothing of its own: the history's
+ * landing and its anchor do. The focus is put once per arrival at the address, which is one
+ * following of it (`useFollowing`), so a focus the reader moves stays where they put it until they
+ * arrive again - by `t e`, which opens that address (`useIssueKeymap.ts`), or by Back to it from
+ * another address. The wait starts two frames on, as `useOpenDetailsAt` waits, for the drawer
+ * gives the focus to its own Close as it opens, and it ends where the following does, and with
+ * the page.
  */
-function useStepsAddress(route: IssueRoute): void {
+export function useStepsAddress(route: IssueRoute): void {
   const following = useFollowing();
-  const openDetails = useMarginDrawer()?.setOpen;
   const steps = route.kind === "steps";
-  const openedFor = useRef<string | undefined>(undefined);
+  const reachedFor = useRef<string | undefined>(undefined);
   const landing = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     if (!steps) {
-      if (openedFor.current !== following) openedFor.current = undefined;
+      if (reachedFor.current !== following) reachedFor.current = undefined;
       landing.current?.abort();
       return;
     }
-    if (openedFor.current === following) return;
-    openedFor.current = following;
+    if (reachedFor.current === following) return;
+    reachedFor.current = following;
     landing.current?.abort();
     const own = new AbortController();
     landing.current = own;
-    openDetails?.(true);
     requestAnimationFrame(() => requestAnimationFrame(() => reachSteps(STEPS_FRAMES, own.signal)));
-  }, [following, openDetails, steps]);
+  }, [following, steps]);
   useEffect(() => () => landing.current?.abort(), []);
 }
 

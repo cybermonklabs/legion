@@ -18,10 +18,10 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
-import { type IssueRoute, parseIssuePath } from "../web/src/features/refs/routes";
+import type { IssueRoute } from "../web/src/features/refs/routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
-import { getIssue } from "./api";
+import { getIssue, putStep } from "./api";
 import { nextFrames } from "./frames";
 import {
   contentsPane,
@@ -785,11 +785,13 @@ export interface AddressSeed {
   readonly daemon: { readonly id: string; readonly words: string };
   /** The id of no ask at all. */
   readonly goneAsk: string;
-  /** A handoff the issue holds (the Handoffs part's view of it). */
+  /** A handoff the issue holds, which no run reports: an entry of the history of its own. */
   readonly handoff: string;
   readonly key: string;
   /** The root message of the issue's conversation and its words. */
   readonly message: { readonly id: string; readonly words: string };
+  /** The issue's newest run of its steps, by its record's id (`putNewestRun`). */
+  readonly newestRun: string;
   /** The document a requirement of the spec cites, which no view opens: its slug, the words of
    *  its one paragraph, and that paragraph's block, which no node of the outline holds. */
   readonly notes: { readonly paragraph: string; readonly slug: string; readonly words: string };
@@ -815,6 +817,27 @@ export interface AddressSeed {
   readonly twins: { readonly ids: readonly string[]; readonly prefix: string };
 }
 
+/** Records one run of the steps of the issue `key` - its implementation, started a minute ago and
+ *  not ended - as the Legion daemon of its project records one (`putStep`), and returns its
+ *  record's id: the issue's newest run, which `/steps` and `t e` open Details at, as `main`'s row
+ *  of `/steps` seeds one (`issue-page-m.e2e.ts`' `seedAddresses`). The whole issue records no
+ *  run of its own (`seedWholeIssue`). */
+export async function putNewestRun(key: string): Promise<string> {
+  const id = crypto.randomUUID();
+  const project = key.slice(0, key.indexOf("-")).toLowerCase();
+  await putStep(key, id, {
+    agent: `legion-${project}-${key.toLowerCase()}-implementer`,
+    generation: 1,
+    kind: "step",
+    role: "implementer",
+    started_at: new Date(Date.now() - 60_000).toISOString(),
+    step: 2,
+    task: "default",
+    type: "implementation",
+  });
+  return id;
+}
+
 /** What an address of today's page opens on the new page (INV-1), as the row reads it. */
 export type AddressContent =
   /** That view on, with no document open in place of the outline. */
@@ -837,8 +860,13 @@ export type AddressContent =
   | { readonly kind: "node"; readonly node: string; readonly words?: string }
   /** The outline, with the first row of the issue's children focused, on screen. */
   | { readonly kind: "children" }
-  /** Details, open at its history, at the issue's collaborators, or at its steps. */
-  | { readonly kind: "details"; readonly part: "collaborators" | "history" | "steps" }
+  /** Details, open at its history. */
+  | { readonly kind: "details"; readonly part: "history" }
+  /** Details, open at the issue's collaborators. */
+  | { readonly kind: "details"; readonly part: "collaborators" }
+  /** Details, open at its steps, which are the runs in its history (`history-runs.ts`): the
+   *  newest, `run`, its head wholly in Details' view, with the focus on it. */
+  | { readonly kind: "details"; readonly part: "steps"; readonly run: string }
   /** Details' history, the turn `id` marked in it, drawing `words`; no row of the outline. */
   | { readonly kind: "history-turn"; readonly id: string; readonly words: string }
   /** The header's approval of the document `artifact`, focused. */
@@ -852,15 +880,16 @@ export type AddressContent =
   /** The view row's control `name` is the one that is on: the view of a part this branch may not
    *  hold (`PART_ADDRESSES`). */
   | { readonly kind: "control"; readonly name: string }
-  /** The handoff's own view, drawn at its address with no refusal. */
-  | { readonly kind: "handoff" }
+  /** Details, open at the history's entry that holds handoff `id`, marked, at the handoff's own
+   *  address, with no refusal. */
+  | { readonly kind: "handoff"; readonly id: string }
   /** The address replaced by `to`, which then opens `lands`: an id written short replaced by the
    *  whole id, and another issue's item at that issue's address. */
   | { readonly kind: "replaced"; readonly lands: AddressContent; readonly to: string };
 
 /** The parts that build a view an address of INV-1 opens, none of which this part builds: each
  *  by its name or its letter in the plan. */
-export type AddressPart = "Handoffs" | "Threads" | "T";
+export type AddressPart = "Threads" | "T";
 
 /** One address of today's page, and what it opens on the new page. */
 export interface AddressCase {
@@ -1045,6 +1074,14 @@ export const OLD_PAGE_ADDRESSES: Readonly<Record<IssueRoute["kind"], readonly Ad
       opens: () => ({ kind: "view", preset: "decisions" }),
     },
   ],
+  // A handoff's page address, a route kind of `IssueRoute` since `main`'s history drew each
+  // handoff as an entry: Details opens at the entry that holds the handoff.
+  handoff: [
+    {
+      address: (seed) => issuePath(seed, `/handoffs/${seed.handoff}`),
+      opens: (seed) => ({ id: seed.handoff, kind: "handoff" }),
+    },
+  ],
   issue: [
     {
       address: (seed) => issuePath(seed, `?q=${encodeURIComponent("Requirement 2")}`),
@@ -1119,7 +1156,7 @@ export const OLD_PAGE_ADDRESSES: Readonly<Record<IssueRoute["kind"], readonly Ad
   steps: [
     {
       address: (seed) => issuePath(seed, "/steps"),
-      opens: () => ({ kind: "details", part: "steps" }),
+      opens: (seed) => ({ kind: "details", part: "steps", run: seed.newestRun }),
     },
   ],
   // Threads' list and a record's own address, a route kind of `IssueRoute` since that part
@@ -1147,13 +1184,13 @@ export const OLD_PAGE_ADDRESSES: Readonly<Record<IssueRoute["kind"], readonly Ad
 
 /**
  * The addresses of the views that parts other than this one build (R6): Dashboard's bare
- * address, whose route kind is the issue's own, Graph's (part T) and a handoff's. None but
- * Dashboard's has a route kind of `IssueRoute` on this branch, so none is a case of
- * `OLD_PAGE_ADDRESSES`, where Dashboard's own `/dashboard` is. Dashboard is under this branch's
- * head and its address is read; each other is marked with the part that builds it, and the row
- * reads it only where the page draws that part (`drawsPart`). Where it does not, the row names
- * the address as not read, and the pull request names it. When a part lands, its kind joins
- * `OLD_PAGE_ADDRESSES` with its cases, as Threads' has.
+ * address, whose route kind is the issue's own, and Graph's (part T), which has no route kind of
+ * `IssueRoute` on this branch; so neither is a case of `OLD_PAGE_ADDRESSES`, where Dashboard's
+ * own `/dashboard` is. Dashboard is under this branch's head and its address is read; Graph's is
+ * marked with the part that builds it, and the row reads it only where the page draws that part
+ * (`drawsPart`). Where it does not, the row names the address as not read, and the pull request
+ * names it. When a part lands, its kind joins `OLD_PAGE_ADDRESSES` with its cases, as Threads'
+ * and a handoff's have.
  */
 export const PART_ADDRESSES: readonly AddressCase[] = [
   {
@@ -1170,23 +1207,15 @@ export const PART_ADDRESSES: readonly AddressCase[] = [
     builtBy: "T",
     opens: () => ({ kind: "control", name: "Graph" }),
   },
-  {
-    address: (seed) => issuePath(seed, `/handoffs/${seed.handoff}`),
-    builtBy: "Handoffs",
-    opens: () => ({ kind: "handoff" }),
-  },
 ];
 
 /**
  * Whether this branch's page draws the view `part` builds, which is what lets the row read that
- * part's addresses (`PART_ADDRESSES`): the part's control stands in the view row, or, for the
- * handoff's view, which has no control, the page parses its route.
+ * part's addresses (`PART_ADDRESSES`): the part's control stands in the view row.
  */
 export function drawsPart(part: AddressPart): boolean {
   const controls: readonly string[] = PRESET_ORDER;
   switch (part) {
-    case "Handoffs":
-      return parseIssuePath("/issues/KEY-1/handoffs/handoff-1") !== undefined;
     case "Threads":
       return controls.includes("threads");
     case "T":

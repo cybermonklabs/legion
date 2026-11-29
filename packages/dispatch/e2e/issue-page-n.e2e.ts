@@ -122,7 +122,8 @@ import {
   historyItem,
   historyPanel,
   rowFacts,
-  stepsSection,
+  stepRun,
+  whollyInHistoryView,
 } from "./issue-page-m";
 import {
   COLOUR_STATES,
@@ -149,6 +150,7 @@ import {
   openedArtifact,
   openedEditor,
   openPageState,
+  putNewestRun,
   specAddress,
   uploadInDocuments,
 } from "./issue-page-n-documents";
@@ -1035,8 +1037,16 @@ async function focusedRow(page: Page): Promise<string | null> {
 test("every chord the page bound before the redesign brings a target on screen with the focus in it", async ({
   browser,
 }) => {
-  const { context, page } = await openTree(browser);
+  const { context, page, seeded } = await seedTreeContext(browser);
   try {
+    // The run `t e` opens Details at, recorded before the page's first load: the issue's steps
+    // are the runs in its history, and the whole issue records none. Then the page is opened as
+    // `openTree` opens it.
+    const newestRun = await putNewestRun(seeded.key);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await focusThePage(page);
+
     // The filter chords of the key table: `t d`, `t k`, `t s` and `t p`, each turning its filter
     // on from the one before it, and `t c`, which turns every filter off. Each leaves the focus
     // in the outline.
@@ -1096,22 +1106,25 @@ test("every chord the page bound before the redesign brings a target on screen w
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape does not close Details").toBeHidden();
 
-    // The steps, in Details: `t e`, the Steps tab's chord on today's page (answer A),
-    // opens Details at the issue's steps under the history and puts the focus on their heading,
-    // which it brings to the top of Details' view.
+    // The steps, in Details: `t e`, the Steps tab's chord on today's page (answer A), opens
+    // Details at the issue's steps, the runs in its history, at the newest, which the history
+    // brings wholly into Details' view, and puts the focus on it.
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("e");
-    await expect(stepsSection(page)).toBeVisible();
+    await expect(marginShell(page), "t e does not open Details").toBeVisible();
+    const newestHead = stepRun(page, newestRun).locator('[data-step-field="task"]');
+    await expect(newestHead, "t e does not draw the newest run").toHaveCount(1);
     await expect
-      .poll(() => focusInside(stepsSection(page)), {
+      .poll(() => focusInside(stepRun(page, newestRun)), {
         message: "t e does not put the focus in the steps",
       })
       .toBe(true);
-    expect(
-      await onScreen(stepsSection(page).getByRole("heading", { level: 2 })),
-      "t e leaves the steps off screen"
-    ).toBe(true);
+    await expect
+      .poll(() => whollyInHistoryView(newestHead), {
+        message: "t e leaves the steps off screen",
+      })
+      .toBe(true);
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape does not close Details").toBeHidden();
 
@@ -1615,14 +1628,15 @@ function trackDocumentLoads(page: Page): string[] {
 // invalidates, while the rotating page made those reads long before its own window opened. So
 // both windows open only once that page's own first reads have gone out and settled, and the two
 // lists are compared read for read.
-// Neither window holds the Steps section's catch-up reads either. Details is open at `/activity`,
-// and its Steps section reads the issue's `/steps` at once and again at each of
-// `CATCH_UP_READS_MS` after that start, on a clock of its own: one of those reads lands inside one
-// page's window and outside the other's as the two pages' timing falls, and it is a read the page
-// would have made anyway. So each window leaves out each `/steps` read that goes out within 300 ms
-// of one of those times after that page's first `/steps` read (`withoutCatchUpReads`), the times
-// read from `main`'s one source (`StepsTab.tsx`) rather than copied. A `/steps` read that a
-// rotation or an event starts goes out at once, at no catch-up time, so the row still fails on it.
+// Neither window holds the catch-up reads of the history's runs either. Details is open at
+// `/activity`, and its history reads the issue's `/steps` at once and again at each of
+// `CATCH_UP_READS_MS` after that start, on a clock of its own (`IssueHistory.tsx`'s
+// `useCatchUp`): one of those reads lands inside one page's window and outside the other's as
+// the two pages' timing falls, and it is a read the page would have made anyway. So each window
+// leaves out each `/steps` read that goes out within 300 ms of one of those times after that
+// page's first `/steps` read (`withoutCatchUpReads`), the times read from `main`'s one source
+// (`StepsTab.tsx`) rather than copied. A `/steps` read that a rotation or an event starts goes
+// out at once, at no catch-up time, so the row still fails on it.
 // SLOW(>=2s): the two quiet windows below, one on the control page and one on the rotating
 // page, are what "no extra read of the issue" is counted over. A count of what a page did not
 // do over a window is that window's own real time, and the two must stay equal for the counts
