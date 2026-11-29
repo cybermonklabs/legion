@@ -898,7 +898,7 @@ test that asserts which deadline a wait meets sets a `clocktest.Fake` as the run
 ## The kind tests of the Sandbox runtime
 
 The tests that run the Sandbox runtime on a real cluster run in ci.yaml's `kind` job alone, each on a kind cluster on the runner (`.github/ci-notes/ci.md`, "The kind job and its legs").
-They are `TestStage4aSandboxRuntimeLive` (`packages/daemon/internal/runtime/sandbox/live_test.go`) and the three Stage 4b tests of `packages/daemon/internal/daemon/stage4b_kind_live_test.go` (`TestStage4bSandboxTreeOnTheKindRigLive`, `TestStage4bDaemonRestartsOnTheKindRigLive` and `TestStage4bControllerRestartOnTheKindRigLive`, under `-tags e2e`); the same job runs the leak guard's probe of the worker image, which needs no cluster.
+They are `TestStage4aSandboxRuntimeLive` (`packages/daemon/internal/runtime/sandbox/live_test.go`) and the three Stage 4b tests of `packages/daemon/internal/daemon/stage4b_kind_live_test.go` (`TestStage4bSandboxTreeOnTheKindRigLive`, `TestStage4bDaemonRestartsOnTheKindRigLive` and `TestStage4bControllerRestartOnTheKindRigLive`); the same job runs the leak guard's probe of the worker image, which needs no cluster.
 The job runs in each merge group whose diff its filter selects, and on no pull request, whatever its labels.
 To run them at a branch's head, which no pull request does, dispatch `ci.yaml` on the branch with the input `kind`:
 
@@ -1089,8 +1089,16 @@ under the race detector, once per run, split by test name over the three race le
 `.github/go-legs/packages/daemon/internal/daemon.yaml` each, whose step
 is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`,
 job `daemon-go-race-legs`), beside the plain legs; the plain step ("Test the Go daemon") leaves it
-out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector. A
-test you add, rename or delete needs no edit of that file to keep CI green: a test no group names
+out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector.
+The race step skips by name the tests `.github/scripts/ci_job_reads.py`'s `PLUGIN_PACK_TESTS` and
+`DAEMON_LIVE_TESTS` name, which ci.yaml's `plugin-pack` and `daemon-live` jobs run by name on
+inputs of their own: a whole-daemon live test that needs the Bun install, as one that runs the
+`dispatch` CLI does, goes in a `*_live_test.go` file of its own and in `DAEMON_LIVE_TESTS`, and
+what it reads beyond the package's build goes on `.github/ci-gates/daemon-live.py`. It also skips
+the kind job's three Stage 4b tests, which `KIND_TESTS` names beside internal/runtime/sandbox's
+`TestStage4aSandboxRuntimeLive` and which the `kind` job runs on kind rigs
+([The kind tests of the Sandbox runtime](#the-kind-tests-of-the-sandbox-runtime)). A
+test you add, rename or delete needs no edit of the groups file to keep CI green: a test no group names
 runs in the group `.github/scripts/go_legs.py` places it in, the same in every leg, and a name the
 package no longer declares matches nothing, each with a warning on the legs' logs for the next
 rebalance. The

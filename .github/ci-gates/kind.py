@@ -3,19 +3,19 @@
 # .github/actions/kind and the report), so the gate names ci.yaml as the file they are in and
 # reads it itself. Each leg runs one go test step of .github/actions/kind, and rule 4 of
 # check-ci-filters.sh reads no go command of a composite action, so each is a Run pinned to its
-# line there (script_run), with the packages, tags and mode that line runs: a runtime leg one
-# group of TestStage4aSandboxRuntimeLive in internal/runtime/sandbox, a tree leg one Stage 4b test
-# of internal/daemon under -tags e2e. The go test -c of .github/actions/kind/build compiles that
-# line's package with its tags, a closure those Runs hold already. What the tests read outside
-# their packages is declared where they are, in the //ci: lines of internal/kindtest,
-# internal/runtime/sandbox and internal/daemon. The go builds the rig starts from packages/envoy
-# that no //ci: line declares are Runs of the lines that start them: natsd and the Envoy listener
-# the tree rig runs, and the agent-secrets the secrets group builds; Dispatch is
-# internal/daemon's own //ci:builds line. The rest is what the leg's steps read: the two actions,
-# the cluster's set-up script, Go and gotestsum, the Bun install the roles group packs the
-# plugins over, the rig's library, the fence, the leak guard's test and the image rows the rig
-# names. The worker image the legs test is kind-image's build, whose inputs are the other gate of
-# this filter (.github/ci-gates/kind-image.py).
+# line there (script_run), with the packages and mode that line runs: a runtime leg one group of
+# TestStage4aSandboxRuntimeLive in internal/runtime/sandbox, a tree leg one Stage 4b test of
+# internal/daemon, each a name of .github/scripts/ci_job_reads.py's KIND_TESTS, which the daemon-go
+# steps skip. The go test -c of .github/actions/kind/build compiles that line's package, a closure
+# those Runs hold already. What the tests read outside their packages is declared where they are,
+# in the //ci: lines of internal/kindtest, internal/runtime/sandbox and internal/daemon. The go
+# builds the rig starts from packages/envoy that no //ci: line declares are Runs of the lines that
+# start them: natsd and the Envoy listener the tree rig runs, and the agent-secrets the secrets
+# group builds; Dispatch is internal/daemon's own //ci:builds line. The rest is what the leg's
+# steps read: the two actions, the cluster's set-up script, Go and gotestsum, the Bun install the
+# roles group packs the plugins over, the rig's library, the fence, the leak guard's test and the
+# image rows the rig names. The worker image the legs test is kind-image's build, whose inputs are
+# the other gate of this filter (.github/ci-gates/kind-image.py).
 KIND_ACTION = ".github/actions/kind/action.yml"
 KIND_LEG = at("kind", "./.github/actions/kind", CI)
 KIND_BUILD = at("kind", "./.github/actions/kind/build", CI)
@@ -31,11 +31,10 @@ def kind_leg_test(flags, run, package, **options):
 
 
 GATE = gate("kind", "kind", workflow=CI, runs=[
-    *[kind_leg_test("-count=1 -timeout 30m", f"^TestStage4aSandboxRuntimeLive$/^{group}$", KIND_RUNTIME)
+    *[kind_leg_test("-count=1 -timeout 30m", f"^{test}$/^{group}$", KIND_RUNTIME)
+      for test in KIND_TESTS["internal/runtime/sandbox"]
       for group in ("root", "secrets", "(roles|image)", "adopt", "issues", "pod-update-fleet")],
-    *[kind_leg_test("-tags e2e -count=1 -timeout 25m", f"^({test})$", KIND_TREE, tags="e2e")
-      for test in ("TestStage4bSandboxTreeOnTheKindRigLive", "TestStage4bDaemonRestartsOnTheKindRigLive",
-                   "TestStage4bControllerRestartOnTheKindRigLive")],
+    *[kind_leg_test("-count=1 -timeout 25m", f"^({test})$", KIND_TREE) for test in KIND_TESTS["internal/daemon"]],
     script_run(f"{DAEMON}/internal/daemon/kind_tree_rig_live_test.go",
                'binary := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/natsd")', KIND_LEG, ENVOY,
                ["./internal/testnats/cmd/natsd"], mode="build"),

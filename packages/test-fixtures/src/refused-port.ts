@@ -10,9 +10,8 @@ import { onTestFinished } from "bun:test";
  * a server the test stopped: any other process may bind it once it is free.
  *
  * The socket is opened through the C library in the test's own process (`bun:ffi`), so the hold
- * needs no other program: `scripts/e2e/dispatch-session-settings.sh` holds its broken provider's
- * port the same way from a `python3`, and a test that ran the first `python3` on PATH would depend
- * on what that is (a version manager's shim fails under a test's reduced environment). Bun itself
+ * needs no other program: a hold made from a `python3` would depend on the first `python3` on
+ * PATH (a version manager's shim fails under a test's reduced environment). Bun itself
  * cannot bind a TCP socket without listening on it. The C library is opened for the platform the
  * test runs on: glibc Linux, musl Linux or macOS, the platforms this repository's tests run on.
  */

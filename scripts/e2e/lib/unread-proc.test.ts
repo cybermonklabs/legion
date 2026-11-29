@@ -554,17 +554,14 @@ echo "cleanup, the helper itself: $(state ${stranger.pid})"`);
   }
 );
 
-// stop_agent (envoy-session-states.sh and clean-session-stop-tmux.sh) ends an agent by its group's
-// TERM and its own stop_pid; a member of the group that outlives the TERM cannot be reached
-// through the group once its leader has gone. The Envoy session-states stop_agent, which Claude
-// Code's mid-run stop calls before a `--resume` of the same session id, reads the agent's
-// descendants while it holds the agent stopped and ends each that outlives the TERM by its start.
-// The clean-session-stop one runs only in its cleanup, whose sweep ends that member: it carries the
-// run's mark, as every agent does. Both cleanups run the sweep. The sweep reads a proc root of the
-// row's two processes (proc-root.ts's, made in the shell), so its time is the row's and not the
-// host's process count.
+// stop_agent (envoy-session-states.sh) ends an agent by its group's TERM and its own stop_pid; a
+// member of the group that outlives the TERM cannot be reached through the group once its leader
+// has gone. The Envoy session-states stop_agent, which Claude Code's mid-run stop calls before a
+// `--resume` of the same session id, reads the agent's descendants while it holds the agent
+// stopped and ends each that outlives the TERM by its start, and its cleanup runs the sweep too.
+// The sweep reads a proc root of the row's two processes (proc-root.ts's, made in the shell), so
+// its time is the row's and not the host's process count.
 const states = scriptFunctions(join(e2e, "envoy-session-states.sh"));
-const cleanStop = scriptFunctions(join(e2e, "clean-session-stop-tmux.sh"));
 // memberRig starts an agent as the rigs do (own_session, agent_pid) whose child ignores TERM, gives
 // the walks a proc root of the two, runs STOP_AGENT's stop_agent, and then THEN.
 const memberRig = (stopAgent: string, then: string) => `${goneOrRunning}
@@ -596,27 +593,6 @@ echo "after stop_agent: member $(state "$member")"`
   killed.push(...pidsIn(/^pids (.*)$/m.exec(r.out)?.[1] ?? ""));
   expect(r.err).toBe("");
   expect(r.out.replace(/^pids .*\n/m, "")).toBe("after stop_agent: member gone\n");
-});
-test("the clean-session-stop stop_agent leaves an agent's member that outlives its TERM to the cleanup sweep, and both agents' cleanups run the sweep", () => {
-  const r = run(
-    memberRig(
-      cleanStop("stop_agent"),
-      `echo "after stop_agent: member $(state "$member")"
-stop_marked_processes "$work"
-echo "sweep $?"
-until_true 10 "the member to end" gone "$member"
-echo "after the sweep: member $(state "$member")"`
-    )
-  );
-  killed.push(...pidsIn(/^pids (.*)$/m.exec(r.out)?.[1] ?? ""));
-  expect(r.err).toBe("");
-  expect(r.out.replace(/^pids .*\n/m, "")).toBe(
-    "after stop_agent: member running\nsweep 0\nafter the sweep: member gone\n"
-  );
-  for (const cleanup of [states("cleanup"), cleanStop("cleanup")]) {
-    expect(cleanup).toMatch(/^\s+stop_marked_processes "\$work"/m);
-  }
-  for (const stopAgent of [states("stop_agent"), cleanStop("stop_agent")]) {
-    expect(stopAgent).not.toMatch(/stop_pid "\$1"\n\s+signal_group/);
-  }
+  expect(states("cleanup")).toMatch(/^\s+stop_marked_processes "\$work"/m);
+  expect(states("stop_agent")).not.toMatch(/stop_pid "\$1"\n\s+signal_group/);
 });

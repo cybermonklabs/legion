@@ -1,5 +1,3 @@
-//go:build e2e
-
 // Stage 4b's tree on the kind rig (kind_tree_rig_live_test.go), which the kind job of ci.yaml runs:
 // the whole daemon drives an issue tree on the Agent Sandbox runtime, its roles real Oh My Pi
 // agents of the worker image under test in issue pods under gVisor, each pod's launcher dialling

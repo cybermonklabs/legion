@@ -608,24 +608,3 @@ native_program() {
   fi
   printf '%s\n' "$path"
 }
-
-# first_native NAME prints the real path of the first NAME on PATH that is the program itself
-# (native_program), past every wrapper script and mise shim, as a devbox's dotfiles wrappers find
-# the binary they hand a call to; each entry of `type -ap` is one path, spaces and all. It fails,
-# naming each candidate it passed, when no NAME on PATH is one.
-first_native() {
-  local native_candidate native_found
-  local -a native_candidates=() native_refusals=()
-  mapfile -t native_candidates < <(type -ap -- "$1")
-  for native_candidate in ${native_candidates[@]+"${native_candidates[@]}"}; do
-    if native_found=$(native_program "$native_candidate"); then
-      printf '%s\n' "$native_found"
-      return 0
-    fi
-    native_refusals+=("$native_found")
-  done
-  printf 'no %s on PATH is the program itself' "$1"
-  [ "${#native_refusals[@]}" = 0 ] || printf ': %s' "$(IFS=';'; printf '%s' "${native_refusals[*]}")"
-  printf '\n'
-  return 1
-}

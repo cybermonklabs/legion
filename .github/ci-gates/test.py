@@ -26,13 +26,13 @@ GATE = gate("test", "test", runs=[
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)} (its tests read the scripts and libraries of scripts/e2e they test, `scripts/e2e/lib/kind-sandbox.test.ts#kind-sandbox.sh` among them)"),
-    (CONTRACTS_SRC, "`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject`; `scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
+    (CONTRACTS_SRC, "`scripts/e2e/lib/dispatch-live-events.ts#LIVE_SOCKET_MAX_AGE_CLOSE`; `scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
                     f"which {at('test', 'Test the Dispatch census script')} loads"),
     (TEST_FIXTURES_SRC, f"{at('test', E2E_LIB_TESTS)} and the other bun test steps import @legion/test-fixtures"),
     # The envoy-client sources, and cipher-client's with them, are the shared read below:
     # `scripts/e2e/lib/nats-stream.ts#natsAuthOptions` and `scripts/dispatch/ask-census.ts#DispatchClient`
     # import @legion/envoy-client/*.
-    ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path"),
+    ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/step-records-read.test.ts#fakeDispatchFetch` imports it by path"),
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
                                                     "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import it by path"),
     ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` and "
@@ -49,12 +49,6 @@ GATE = gate("test", "test", runs=[
      "it, through `scripts/approval-eval/refusals.ts#refusalRun`, which `scripts/approval-eval/__tests__/refusals.test.ts#the refusal run` runs"),
     (f"{DAEMON}/internal/daemon/approved_version_news_sessions_live_test.go",
      "`scripts/e2e/lib/approved-version-news-runs.test.ts#newsMarks` reads its news marks, and `scripts/e2e/lib/approved-version-news-runs.test.ts#sessionsFile` names it among the files the test copies into the scratch checkout"),
-    (f"{DAEMON}/internal/daemon/approved_version_news_live_test.go",
-     "`scripts/e2e/lib/approved-version-news-runs.test.ts#partOneDriverFiles` names it among the files the test copies into the scratch checkout"),
-    (f"{DAEMON}/internal/daemon/approved_version_news_part_one_steps_live_test.go",
-     "`scripts/e2e/lib/approved-version-news-runs.test.ts#partOneDriverFiles` names it among the files the test copies into the scratch checkout"),
-    (f"{DAEMON}/internal/daemon/approved_version_news_seed_live_test.go",
-     "`scripts/e2e/lib/approved-version-news-runs.test.ts#partOneDriverFiles` names it among the files the test copies into the scratch checkout"),
     (".github/actions/install-changie/**", f"{at('test', './.github/actions/install-changie')}, which "
                                            "release-push.test.sh's fold-notes cases render with"),
     (".github/ci-tools.yaml", "`.github/actions/install-changie/action.yml#ci_tools_field` and `.github/actions/install-changie/action.yml#ci_tools_fetch` installs the tarball of the changie row, "

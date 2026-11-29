@@ -16,10 +16,9 @@ description: >-
   reader of the file sees which tests each leg runs: runtime-<group> one group of
   TestStage4aSandboxRuntimeLive (live_test.go's liveGroups; the image group runs in runtime-roles),
   each group in exactly one leg's -run; tree-stage4b, tree-stage4b-restart and
-  tree-stage4b-controller one Stage 4b test of internal/daemon each, under -tags e2e, which the
-  live-proof harness they share carries; and leak-guard the leak guard's test of the image. The
-  daemon-go job's plain step skips TestStage4aSandboxRuntimeLive by name, its race step runs no
-  package that holds it, and neither compiles an e2e-tagged test, so each kind test runs once per
+  tree-stage4b-controller one Stage 4b test of internal/daemon each; and leak-guard the leak
+  guard's test of the image. The daemon-go job's plain and race steps each skip every one of these
+  tests by name (.github/scripts/ci_job_reads.py's KIND_TESTS), so each kind test runs once per
   run of the router, here. Each step runs through .github/scripts/go-test.sh, whose retry reruns a
   failed root test once on a merge group; the runtime legs turn it off (GO_TEST_RETRY=off), since a
   rerun of the root test would drop the group the leg's -run selects and run every group. A failed
@@ -239,10 +238,9 @@ runs:
 
     # Stage 4b's tests of internal/daemon, which boot the whole daemon on the rig with agents in
     # issue pods, each on a rig of its own (stage4b_kind_live_test.go says which checkpoints each
-    # holds). They carry the e2e build tag with the live-proof harness they use, so each step
-    # passes -tags e2e and runs its one test by -run; the package's untagged tests are the
-    # daemon-go race step's. -timeout 25m is more than half again over each test's time, its rig
-    # included.
+    # holds). Each step runs its one test by -run, and the daemon-go steps skip the three by name
+    # (ci_job_reads.py's KIND_TESTS). -timeout 25m is more than half again over each test's time,
+    # its rig included.
     - name: Run Stage 4b's tree test
       if: inputs.leg == 'tree-stage4b'
       shell: legion-test-shell {0}
@@ -253,7 +251,7 @@ runs:
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
-        ../../.github/scripts/go-test.sh go test -tags e2e -count=1 -timeout 25m -run '^(TestStage4bSandboxTreeOnTheKindRigLive)$' ./internal/daemon/
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bSandboxTreeOnTheKindRigLive)$' ./internal/daemon/
 
     - name: Run Stage 4b's restart test
       if: inputs.leg == 'tree-stage4b-restart'
@@ -265,7 +263,7 @@ runs:
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
-        ../../.github/scripts/go-test.sh go test -tags e2e -count=1 -timeout 25m -run '^(TestStage4bDaemonRestartsOnTheKindRigLive)$' ./internal/daemon/
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bDaemonRestartsOnTheKindRigLive)$' ./internal/daemon/
 
     - name: Run Stage 4b's controller restart test
       if: inputs.leg == 'tree-stage4b-controller'
@@ -277,7 +275,7 @@ runs:
         LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
-        ../../.github/scripts/go-test.sh go test -tags e2e -count=1 -timeout 25m -run '^(TestStage4bControllerRestartOnTheKindRigLive)$' ./internal/daemon/
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bControllerRestartOnTheKindRigLive)$' ./internal/daemon/
 
     # The prepared cluster's state, read whether or not the test process ended cleanly: a test
     # that ended ran its teardown, which kept the state where the test failed and deleted the

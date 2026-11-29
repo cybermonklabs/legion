@@ -39,7 +39,7 @@ import {
 // to across a provider's refusal — the refusals the host walks its own chain for, the ones it
 // leaves where they are, the return when the wait ends, inside a turn already running and before
 // a run a card or a job's result starts, and that the transcript keeps the arming a relaunched
-// worker restores.
+// worker restores — and across a rate limit, whose return waits for the host's own suppression.
 // LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which
 // CI's pi-legion job installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
 // names the NATS server the pane's Envoy extension connects to: a session is given no consumer
@@ -65,13 +65,16 @@ const PROVIDERS: readonly StandinProvider[] = [
  * The pane's overlay, in the shape INFRA's own operator overlay carries
  * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes.md "Operator configuration"):
  * the model fallback on, the chain the case runs under, and no revert of the host's own — the
- * return is the plugin's.
+ * return is the plugin's. `rateLimitWalksChain` admits a rate limit the transport hands the host
+ * to the chain the host walks (`retry.rateLimitWalksChain`, which Oh My Pi has off), for a context
+ * no larger than `retry.rateLimitFallbackMaxContextTokens` (100,000 tokens by default).
  */
-function overlay(chains: readonly string[]): readonly string[] {
+function overlay(chains: readonly string[], rateLimitWalksChain = false): readonly string[] {
   return [
     "retry:",
     "  modelFallback: true",
     "  fallbackRevertPolicy: never",
+    ...(rateLimitWalksChain ? ["  rateLimitWalksChain: true"] : []),
     "  fallbackChains:",
     ...chains,
   ];
@@ -113,6 +116,14 @@ const COOLDOWN_MS = 4_000;
  * case, however slow, can let the return come before the turn the case reads.
  */
 const UNREACHED_COOLDOWN_MS = 400_000;
+
+/**
+ * The wait a terminal rate limit asks for (`retry-after`), which the host suppresses the model it
+ * limited for: several of the weaker model's turns, each a one-second shell sleep, so a return
+ * that does not wait for the suppression sends a request to the stronger model well before it
+ * ends.
+ */
+const RETRY_AFTER_SECONDS = 6;
 
 // Each case starts a cold Oh My Pi pane (a pinned binary spawning and registering over NATS, which
 // reads 5-6 s) and watches its cooldowns run out, so it needs more than Bun's 5000 ms default in
@@ -178,6 +189,19 @@ function refuses(id: string, refusal: Refusal = {}): Response {
   return new Response(refusalStream(id, refusal), {
     headers: { "content-type": "text/event-stream" },
   });
+}
+
+/** The gateway's answer to one turn: a rate limit, HTTP 429 with the wait it asks for and
+ * `x-should-retry: false`, which tells the client not to send the request again, so the transport
+ * hands the 429 to the host at once rather than retrying it. */
+function rateLimited(): Response {
+  return Response.json(
+    { type: "error", error: { type: "rate_limit_error", message: "Rate limit reached" } },
+    {
+      status: 429,
+      headers: { "retry-after": String(RETRY_AFTER_SECONDS), "x-should-retry": "false" },
+    }
+  );
 }
 
 /** The text of every user message in a Messages request, joined: which assignment the turn that
@@ -303,6 +327,8 @@ async function fallbackPane(options: {
   readonly cooldownMs?: number;
   /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
   readonly chains?: readonly string[];
+  /** Whether the host walks the chain for a rate limit too (`overlay`); off by default. */
+  readonly rateLimitWalksChain?: boolean;
   readonly whileUp?: (life: IdleLife) => Promise<void>;
   /** The pane's fallback clock, where the case holds it (`heldClock`); the pane's own clock,
    *  unset. */
@@ -395,7 +421,7 @@ async function fallbackPane(options: {
       issue: "FALL-1",
       nats,
       prompt: options.prompt,
-      config: overlay(options.chains ?? ONE_STEP),
+      config: overlay(options.chains ?? ONE_STEP, options.rateLimitWalksChain),
       providers: PROVIDERS,
       env: {
         LEGION_REFUSAL_COOLDOWN_MS: String(options.cooldownMs ?? COOLDOWN_MS),
@@ -1137,6 +1163,56 @@ test.skipIf(skip)(
       arming: { restoreTo: STRONG, cause: "refusal" },
       levels: { [STRONG]: 2 },
     });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// A rate limit is not the model refusing: the arming it leaves is due at once, and the return
+// waits for the host to stop suppressing the model instead (`restoreIfDue`, which asks the host's
+// `modelRegistry.isSelectorSuppressed`). Only the real host holds that suppression, and the
+// plugin's type declares the method optional, so a host that renamed it would read as suppressing
+// nothing, with no error. A terminal 429 is the path that times it: the transport hands it to the
+// host at once, the host walks its chain and suppresses the stronger model for the wait the 429
+// asked for. The weaker model's turns ask the gateway a second apart, so a return that did not
+// wait for the suppression sends a request to the stronger model before the wait is over.
+test.skipIf(skip)(
+  "a terminal 429 moves the session down at once, and it comes back no earlier than the wait the 429 asked for",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    /** When the gateway served each turn, by the test's clock, in order. */
+    const servedAt: number[] = [];
+    const pane = await fallbackPane({
+      // One assignment, one run, which ends at its first request to the stronger model after the
+      // rate limit: it ends on the return, whenever that comes.
+      prompt: ["Start FALL-1."],
+      rateLimitWalksChain: true,
+      answer: (model, nth) => {
+        servedAt.push(Date.now());
+        if (nth === 1) return rateLimited();
+        return model === "weak-model"
+          ? replies([sleeps(1)], `ping_${nth}`)
+          : replies([{ type: "text", text: "Done." }], `msg_${nth}`);
+      },
+    });
+
+    // The host sent the limited request to no model again before it walked: the next request is
+    // the same turn on the weaker model.
+    expect(pane.models().slice(0, 2)).toEqual(["strong-model", "weak-model"]);
+    expect(userText(pane.turns()[1] as Request)).toContain("Start FALL-1.");
+    // The arming is a rate limit's, which waits on the host rather than on a cooldown, and the
+    // limit raised no refusal's wait.
+    expect((await pane.cooldowns())[0]).toMatchObject({
+      arming: { restoreTo: STRONG, cause: "other" },
+      levels: {},
+    });
+    // The host's suppression starts once it has read the 429, after the gateway sent it, so the
+    // first request back on the stronger model is no earlier than the wait after the 429.
+    const waited = pane.beforeReturn(0);
+    const back = servedAt[waited.length + 1] ?? Number.NaN;
+    expect(back - (servedAt[0] ?? Number.NaN)).toBeGreaterThanOrEqual(RETRY_AFTER_SECONDS * 1_000);
+    // And several turns asked the gateway on the weaker model in that wait, each a check a return
+    // that did not wait for the suppression would have come back at.
+    expect(waited.length).toBeGreaterThanOrEqual(3);
   },
   COLD_PANE_GUARD_MS
 );

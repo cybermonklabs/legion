@@ -8,10 +8,15 @@
 # daemon_go_tests, the list that already stood for exactly this closure while it was aliased
 # into the test filter and gated nothing of its own. The tests
 # the race step does not run are the plugin-pack job's (PLUGIN_PACK_TESTS), whose gate is
-# plugin-pack.py: with them goes the Bun install, which no other test of this module needs, and with
-# that the lockfile and the workspace manifests, and with them skills/ and the prepack script
-# that stages each plugin's partition of it, which no other test of this module reads.
-# The plain step leaves four tests out as well. Two are internal/supervise's table pins
+# plugin-pack.py: with them goes the Bun install, which no other test of this module needs but
+# daemon-live's, and with that the lockfile and the workspace manifests, and with them skills/ and
+# the prepack script that stages each plugin's partition of it, which no other test of this module
+# reads; the daemon-live job's (DAEMON_LIVE_TESTS), whose gate is daemon-live.py: with them go
+# the dispatch CLI they run under bun and the modules it loads, and the scripts they run; and the
+# agent-harness job's pane drivers (AGENT_HARNESS_PANE_TESTS): with them go the pinned Oh My Pi,
+# the `legion` they build and the two plugins they pack; and the kind job's tests (KIND_TESTS),
+# which the plain step skips too, as the next lines say.
+# The plain step leaves seven tests out as well. Two are internal/supervise's table pins
 # (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
 # source and the source of everything it imports, which their type-checker reads from source
 # too (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`) and which of this repository
@@ -20,10 +25,11 @@
 # plain leg 2 runs by name, so that its summary line stands in that step's log: the step runs the
 # package the plain step runs there, and starts its servers from PgBouncer, which the plain legs'
 # pull step pulls, and PostgreSQL 16, which a pull step of leg 2 alone pulls, so no read leaves
-# this gate with it. The fourth is internal/runtime/sandbox's TestStage4aSandboxRuntimeLive
-# (KIND_TESTS), which ci.yaml's kind job runs, one group of its checks in each runtime leg, on a
-# kind rig; what it reads is the kind gates' (.github/ci-gates/kind.py), and this job compiles its
-# file all the same, so no read leaves this gate with it either.
+# this gate with it. The other four are the kind job's (KIND_TESTS): internal/runtime/sandbox's
+# TestStage4aSandboxRuntimeLive and internal/daemon's three Stage 4b tests, which ci.yaml's kind job
+# runs on kind rigs, and which the race step skips as well, so each runs there alone whichever of
+# the two steps runs its package; what they read is the kind gates' (.github/ci-gates/kind.py), and
+# both steps compile their files all the same, so no read leaves this gate with them either.
 # Every step here is in a job of the file daemon-go calls whose id is not ci.yaml's, so each
 # citation names that file (DAEMON_FILE).
 DAEMON_FILE = job_file("daemon-go")
@@ -60,13 +66,14 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
     # way_back_doc_test.go holds those copies to the guide.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON, DAEMON_PLAIN_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_PLAIN_PACKAGES],
-         f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins and the "
-         f"session client's left-setting test skipped by name",
+         f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins, the "
+         f"session client's left-setting test and the kind job's tests skipped by name",
          {}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests skipped by name",
+         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack, daemon-live and agent-harness "
+         f"pane tests and the kind job's tests skipped by name",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [

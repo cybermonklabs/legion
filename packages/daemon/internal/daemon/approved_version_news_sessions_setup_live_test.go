@@ -1,5 +1,3 @@
-//go:build e2e
-
 package daemon
 
 // approved_version_news_sessions_setup_live_test.go holds part two's setup of the
@@ -103,12 +101,12 @@ func startSessionsNATS(t *testing.T, logs string) string {
 
 // seed records every member as the daemon holds it mid-run and starts each role the run seeds
 // through the daemon's own start path, in one transaction whose commit runs the hooks its writes
-// register (store.Transact), as a fact the daemon applies writes them, as part one's seed does. Each
+// register (store.Transact), as a fact the daemon applies writes them. Each
 // member is recorded in its tree, in its phase, holding an admission slot, on an open pull request
 // unless it stands in admitted, and its tree's lifecycle is opened under the workflow. A root whose
 // deployment gates spec holds its gate open at version 1, which the person approved on Dispatch
 // too, and its architect's row of the told record says so (seedArchitectTold). Each role is then
-// started by part one's startRoles, which raises its entry and, for a phase worker, writes its
+// started by startRoles, which raises its entry and, for a phase worker, writes its
 // issue's holder row from that gate; a child's own architect is started by the child's first
 // phase start, as every started child's is, which raises no entry. The start's row is taken off
 // the outbox (takeStart), and so are the other rows a child's first phase start queued
@@ -433,12 +431,12 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	}
 }
 
-// standAtTheirEntries is the seed's SETUP check, part one's (versionNewsLive.standAtTheirEntries)
-// by the same rule (claimEntries, entryRefusal): each claim the seed wrote stands at an entry of 1
+// standAtTheirEntries is the seed's SETUP check, by the rule the daemon's start path leaves each
+// claim at (claimEntries, entryRefusal): each claim the seed wrote stands at an entry of 1
 // or more of its role's phases row, given that entry, and a claim that holds a task holds it at
 // that entry. A child's own architect is held to its plain start's rule instead
-// (plainStartRefusal): no entry, given none, holding no task. It runs before the boot, where part
-// one's runs after it, because part two's claims are written before the boot rather than by it: a
+// (plainStartRefusal): no entry, given none, holding no task. It runs before the boot, because
+// part two's claims are written before the boot rather than by it: a
 // run whose seed differs stops before any pane starts or spends a model call. A claim that stands
 // anywhere else fails the run's harness, and the failure names the claim and both numbers. Each
 // tree's claims are noted with their entries, which is the run's evidence of them.

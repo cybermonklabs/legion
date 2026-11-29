@@ -1,14 +1,9 @@
-//go:build e2e
-
 // The rig the daemon's whole-tree kind tests share: TestStage4bSandboxTreeOnTheKindRigLive,
 // TestStage4bDaemonRestartsOnTheKindRigLive and TestStage4bControllerRestartOnTheKindRigLive of
 // stage4b_kind_live_test.go. The kind job of ci.yaml runs each on the rig of internal/kindtest:
 // the whole daemon, booted in this process from a legion.yaml its own loader reads, with the Agent
 // Sandbox runtime it configures launching real issue pods in the kind cluster under gVisor, every
 // role of them a real agent of the worker image under test.
-//
-// The file is under the e2e tag only while the live-proof harness it builds on
-// (live_agent_proof_test.go) is: it leaves the tag when that harness does.
 //
 // Where each part comes from:
 //

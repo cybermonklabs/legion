@@ -1782,6 +1782,8 @@ is a standard runner of a public repository and bills nothing. Its timeout is 10
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
 
+Runs on every non-draft run, also when `changes` failed, as lint does.
+
 ## What the priority-conflicts job's scopes are for
 
 `pull-requests: read` is the script's one read: the open pull requests labelled priority,
@@ -1789,6 +1791,10 @@ through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: wri
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
+
+## What the priority-conflicts job checks out
+
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and the ci-ok-report action, so the .github cone is the whole checkout it needs.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -1814,6 +1820,10 @@ therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` 
 and each concludes the failure such an attempt must get in a step instead
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step and
 .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own say why).
+
+## The changes job's timeout
+
+Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope and the statement of what decided each slow suite.
 
 ## Why the docs output is selected like any other
 
@@ -1848,8 +1858,7 @@ suite (dispatch://INFRA-1413, A4).
 ## Why the step-models chain is a job of its own
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
-own. It and the kind job's three `tree-stage4b` legs are what ci.yaml runs under the daemon's
-`e2e` build tag (.github/ci-notes/ci.md#the-kind-job-and-its-legs). Its two tests need Oh My
+own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
 Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
@@ -1946,12 +1955,18 @@ filter matched alone, the steps that run are exactly the steps naming that filte
 branch hands on its filter step's list and runs the steps it names, and every one runs on a run
 that selects every job, on a fall-open run and when changes did not succeed.
 
+The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list of the filters that matched, out of which each harness step and the guides' layout step read their own; `all` on a run that selects every job and when the filters fell open.
+
 ## Why the browser image's build carries no full-ci term
 
 The browser image's build. No `full-ci` term, and none is wanted: the image is what the
 shard and alone jobs of .github/workflows/dispatch-browser.yaml pin, so gating its build behind a label would leave a pull request that edits
 the Dockerfile writing a row whose digest the package does not hold, which the
 ci-images job then refuses.
+
+## Why dispatch_ui comes back on every push
+
+The dashboard's and the proof editor's fast checks: no `full-ci` term, only the every-job one above, so they come back on every push.
 
 ## The browser suite's two outputs, one per lane
 
@@ -2002,8 +2017,9 @@ What that gives, with each job's 90th percentile in minutes:
   envoy-go-claim-model 21.1, dispatch-multiprocess 18.7, envoy-go-checks (24.0 as the one job
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
-  envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes);
+  envoy-smoke 11.4, step-models-chain (unmeasured when it joined; its step's own -timeout is
+  40 minutes) and daemon-live (10.0 at most over four runs, held for its filter's reach:
+  #the-daemon-live-job);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -2104,28 +2120,6 @@ writes one `::error::` for an output it cannot evaluate, for a line that would c
 output, and for a filters file whose widening it cannot read. A failure of the step is its own red
 mark and fails no job (`continue-on-error`): it only reads.
 
-## The timeout of the changes job
-
-Its 40 minutes are above the sum of its steps' own timeouts, 39 minutes: the filter generation's
-9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
-base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two cache
-restores, the checkout, the Go install, Bun's setup and install, the merge base, the upload and
-the paths filter, and 1 each for the ref, the scope and the statement of what decided each slow
-suite.
-
-## The test-reach job
-
-The test-reach search of dispatch://INFRA-3411/spec#b-r3: each test runs in a job ci-ok needs, or
-.github/test-reach-unhomed.yaml names it. It reads the tree and the workflows and runs no go, bun
-or build command, so it has no filter: it runs on every non-draft run, also when `changes` failed,
-in a job of its own so that lint, which an unlabelled pull request waits for, stays short.
-
-## The timeout of the ci-ok job
-
-Its 188 minutes are the verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs
-only when the hold does not), with three over for the checkout, the two refusals and the step that
-names each Go test that passed only on its retry, which has no timeout-minutes of its own.
-
 ## A citation names a symbol, never a line
 
 A line number names whatever line a later edit moves there, and nothing reads a citation of a
@@ -2209,10 +2203,10 @@ cache, at the version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite, as `full-ci` turns on all of
-them. `<output>` is one of the sixteen outputs the `full-ci` term gates. The label turns that
-output on where its paths matched. The sixteen are `daemon_go_tests`, `dispatch_browser`,
-`dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
-`envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
+them. `<output>` is one of the seventeen outputs the `full-ci` term gates. The label turns that
+output on where its paths matched. The seventeen are `daemon_go_tests`, `daemon_live`,
+`dispatch_browser`, `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`,
+`envoy_go`, `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
 `test`. The label is for a pull request that needs one slow suite's result at its head, without
 running the others. The result it needs is that of a test that only that suite runs, or of a
@@ -2238,7 +2232,7 @@ to start a run at a head that must not move, and when to take it off are the lab
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output and leaves every other one as an unlabelled pull request has it. `full-ci` still
-turns all sixteen on, and the paths term still holds under both. A label naming no such output
+turns all seventeen on, and the paths term still holds under both. A label naming no such output
 turns on nothing.
 
 ## A large pull request runs its slow suites once, at the approved head
@@ -2448,6 +2442,10 @@ the migration check and the build and pack of the envoy commands), split out so 
 on every push: no `full-ci` term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
 
+## Why text_checks comes back on every push
+
+The checks whose subject is text, in a job with no database: no `full-ci` term, only the every-job one above, since it is one of the cheapest jobs of the file.
+
 ## The two-build job builds the previous release and runs both halves against
 
 The two-build job builds the previous release and runs both halves against it (the Go
@@ -2459,6 +2457,10 @@ gated like the other slow suites.
 The two-build job's Go step alone, behind a gate of its own (ci-job-dispatch-two-builds.yaml
 says why). The dispatch_two_builds output decides whether the job runs at all, the `full-ci` term with
 it, so this one carries only the every-job term.
+
+## Why airlock_lean comes back on every push
+
+The Lean model's own job, which is minutes rather than tens of them: no `full-ci` term, so it comes back on every push that selects it, as the two suites above do.
 
 ## Why the tool fallback proof carries no full-ci term
 
@@ -2521,6 +2523,10 @@ request's files come from the API and a merge group's from its own base_sha..hea
 non-empty `base` would override the merge group's. On a run that selects every job the step is
 skipped, since the outputs take 'true' without it, and a run of main has no merge base to diff
 with but its own tip.
+
+## Why the lint job runs on every non-draft run
+
+Reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
 
 ## Why the lint job holds each of its scopes
 
@@ -2593,6 +2599,11 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 
 A change of the pin runs `biome migrate --write` and `biome format --write .` over the tree, and
 names the open pull requests whose own lines the new formatter rewrites.
+
+## Why test-reach is a job of its own
+
+The test-reach search of dispatch://INFRA-3411/spec#b-r3: each test runs in a job ci-ok needs, or .github/test-reach-unhomed.yaml names it.
+It reads the tree and the workflows and runs no go, bun or build command, so it has no filter: it runs on every non-draft run, also when `changes` failed, in a job of its own so that lint, which an unlabelled pull request waits for, stays short.
 
 ## What the ci-images job copies, and why the order is the point
 
@@ -2961,6 +2972,73 @@ to either ran the daemon's whole Go suite. Here they run on their own inputs, an
 daemon-go race step skips them by name (.github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS
 builds both steps' text).
 
+## The daemon-live job
+
+The ten whole-daemon live tests of the daemon's Go suite that .github/scripts/ci_job_reads.py's
+DAEMON_LIVE_TESTS names, one to a `*_live_test.go` file of internal/daemon. Each boots the whole
+daemon (run, the function `legion start` calls) over this job's PostgreSQL and the package's test
+NATS server and drives it through GitHub and Dispatch envelopes, its own routes and its worker
+stream, with no agent. They were scripts under scripts/e2e, or tests behind the `e2e` build tag,
+which no job of this router ran (dispatch://INFRA-5797). They run here by name, in one `go test`
+under .github/scripts/go-test.sh, and the daemon-go race step, which runs their package, skips
+them by name: ci_job_reads.py builds the run and the skip from the one list, holds each step to
+the text it builds, and refuses at import a name the package no longer declares and a second test
+in one of their files (hold_daemon_live_tests), so a rename cannot move a test back into
+daemon-go. The job is written in ci.yaml itself, as test-reach is, since ci.yaml calls as many
+reusable workflows as .github/scripts/check-workflow-files.sh allows
+(#two-jobs-that-call-one-file): its checkout, .github/actions/ci-postgres, which starts its
+Postgres and reads its settings back as check-workflow-files.sh asks of every Postgres a job
+starts, the composite action .github/actions/daemon-live, which holds every other step and says
+why each is there, and its ci-ok report.
+
+What the tests need, each of which a test that lacks it fails on GitHub Actions naming this job
+(testprereq.Require, and testdb.DSNFor for the store) and skips elsewhere: the job's Postgres,
+the pgvector copy daemon-go's legs run, at LEGION_TEST_PG_DSN, the store of every daemon
+the tests boot and the server each Dispatch they start makes a database of its own on; the NATS
+image of internal/testnats, pulled first; git and gh, the runner image's, and jj 0.38 or later
+(.github/actions/install-jj), which the daemon resolves at boot and refuses to start without; Bun
+and the frozen install, for the dispatch CLI five of them run and for
+scripts/e2e/completion-head.ts; and gotestsum. No tmux, no Oh My Pi and no uv: the package's fake
+runtime launches every claim, so no agent and no pane runs.
+
+Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
+Dispatch server and the Envoy listener internal/testbuild builds among them, and what the ten
+read beyond it, declared on .github/ci-gates/daemon-live.py and keyed on their names: the frozen
+install, packages/envoy-client/bin/dispatch.ts and the sources it loads,
+scripts/e2e/completion-head.ts and the two pi-shared modules it loads,
+scripts/e2e/plan-ratings-read.sh and the scripts/e2e/lib/dispatch-read.sh it sources. They are
+not //ci:reads lines of the test files, which would apply to the daemon-go race step too, since it
+compiles those files: a change to the lockfile or to the CLI would then run the daemon's whole Go
+suite. The contracts modules the two bun entries load are the filter's listed block
+(.github/scripts/ci_ts_programs.py), and check-ts-filters.sh holds the filter to every file either
+entry's bundle loads. So a change to .bun-version, packages/daemon, packages/envoy (which
+packages/daemon/go.mod requires), packages/envoy-client, packages/cipher-client,
+packages/pi-shared, packages/contracts or one of those three scripts selects it, where the job
+reads the file changed.
+
+It is held to the merge queue as a slow suite is
+(#how-a-slow-suite-is-held-back-on-a-pull-request): `daemon_live` is true in a merge group whose
+diff its filter selects, and on a pull request only under `full-ci` or `lane:daemon_live`, which
+.github/scripts/ci-router-outputs.test.sh holds. The job took 9.0 to 10.0 minutes in runs
+45523492636, 45526878403 and 45535250902 at cybermonklabs/legion#4397's heads and in run
+45535273258 of cybermonklabs/legion#5387, the stand-in pull request at #4397's head: at the
+10-minute line of #which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue. It is held
+anyway, because its filter takes packages/envoy, so it would run on most pull requests and set
+their time, past dispatch://INFRA-3411/spec#b-r10's 9-minute median for an unlabelled run. It
+is not fail-open: its tests were in no job that `changes` failing runs, so its `if:` is its output
+and the re-run term alone.
+
+Its bounds: a step's worst case is its longest green run plus its own `-timeout`, as daemon-go's
+says, so the go test's `-timeout 25m` and the longest of those four runs, 10.0 minutes, come to
+35 of the job's 40, the rest for the uploads. A test that hangs panics at the `-timeout` and
+prints the goroutine dump that names it, and gotestsum reruns nothing after that; a merge group's
+rerun of a failed test
+(#why-a-go-test-step-runs-its-go-test-under-gotestsum-and-a-merge-group-runs-a-failed-test-once-more)
+takes that test's own time again. A failed or cancelled run uploads LEGION_TEST_DAEMON_LOG_DIR as
+the artifact daemon-live-daemon-live-logs: a directory per test, with the daemon's log at debug and
+Dispatch's and the listener's where the test starts them (internal/daemon's liveLogDir). Its go
+test events are the artifact every Go job keeps (docs/testing.md#which-tests-a-ci-job-ran).
+
 ## The private-names-port job, and the closure it took off the test filter
 
 The harness that holds this repository's four private-name rules, as the `legion` binary of
@@ -2995,12 +3073,21 @@ GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow refe
 needs are declared here. `contents: read` is its checkout's; `actions: read` and
 `checks: write` are its last step's, the ci-ok report this call turns on.
 
+## The test-fixtures job
+
+The shared test fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
+
 ## Why the session message-wait suite carries a database of its own
 
 The session message-wait suite, which creates a session-store database of its own and
 refuses without one. It was a step of the test job until dispatch://INFRA-1413: the one step
 of that job that needs a database, which is why it has one here instead of a Postgres
 service on a job whose other steps would start it for nothing.
+
+## The broker-client job
+
+The secrets broker's TypeScript client, which packages/envoy-client's broker credential imports.
+It has no build: its consumers read its sources through the workspace.
 
 ## The pi-legion plugin's suite and its build
 
@@ -3923,6 +4010,11 @@ the network: a frozen install runs behind a proxy that answers HTTP 504 for the 
 old `github:sjawhar/proof-sdk` route, pinned to a commit, and the job fails when the proxy's log holds a
 single refusal. The steps, and why those hosts, are in the called file.
 
+## The worker-image job's pull-request build
+
+The worker image's pull-request build: worker-image.yaml builds the head and publishes its sha- tag only.
+Main's image builds are release.yaml's call of the same workflow.
+
 ## Why the worker-image job grants every scope the called workflow declares
 
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
@@ -3996,13 +4088,13 @@ test step of .github/actions/kind, which says what each leg runs. runtime-root, 
 runtime-roles, runtime-adopt, runtime-issues and runtime-pod-update-fleet run the groups of
 TestStage4aSandboxRuntimeLive (live_test.go's liveGroups), each group in exactly one leg's -run,
 the image group in runtime-roles' beside roles. tree-stage4b, tree-stage4b-restart and
-tree-stage4b-controller run one Stage 4b test of internal/daemon each, under `-tags e2e`, which
-the live-proof harness they use carries; the restart and controller checkpoints keep a leg each,
-since the two tests one after the other took 1,062.89 s in run 45523492636. leak-guard runs the
-leak guard's test of the image. The daemon-go plain step skips TestStage4aSandboxRuntimeLive by
-name (.github/scripts/ci_job_reads.py's KIND_TESTS), and no daemon-go step passes `-tags e2e`, so
-each kind test runs once per run of the router, here; the fake GitHub's own tests and
-internal/kindtest's TLS stand-in test run in daemon-go's plain legs.
+tree-stage4b-controller run one Stage 4b test of internal/daemon each; the restart and controller
+checkpoints keep a leg each, since the two tests one after the other took 1,062.89 s in run
+45523492636. leak-guard runs the leak guard's test of the image. None of these tests carries a
+build tag, and the daemon-go plain and race steps each skip all four by name
+(.github/scripts/ci_job_reads.py's KIND_TESTS), so each kind test runs once per run of the
+router, here; the fake GitHub's own tests and internal/kindtest's TLS stand-in test run in
+daemon-go's plain legs.
 
 When it runs: `changes`' output kind is `${{ steps.scope.outputs.every_job && 'true' ||
 github.event_name == 'workflow_dispatch' && inputs.kind && 'true' || github.event_name !=
@@ -4283,6 +4375,10 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 `contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
+
+## The ci-ok job's timeout
+
+The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not), with three over for the checkout, the two refusals and the step that names each Go test that passed only on its retry, which has no timeout-minutes of its own.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-reconcile.sh and
 

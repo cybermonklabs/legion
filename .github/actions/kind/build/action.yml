@@ -63,10 +63,10 @@ runs:
         key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
         restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-    # The package each leg's test step of .github/actions/kind runs, built with that step's build
-    # flags (a tree leg's -tags e2e; -count, -timeout and -run choose only the run): `go test -c`
-    # compiles and vets what that step's `go test` does and writes no binary (-o /dev/null). First
-    # every module the tests' builds read, through go.work, with kind_retry's tries. The step moves
+    # The package each leg's test step of .github/actions/kind runs, built as that step builds it
+    # (no build flags; -count, -timeout and -run choose only the run): `go test -c` compiles and
+    # vets what that step's `go test` does and writes no binary (-o /dev/null). First every module
+    # the tests' builds read, through go.work, with kind_retry's tries. The step moves
     # into packages/daemon itself, since a step whose working-directory is a module is read as a
     # run of its package's tests (.github/scripts/go_test_steps.py), and this one runs none.
     - name: Start building the leg's test binary
@@ -77,8 +77,8 @@ runs:
         BUILD: ${{ runner.temp }}/kind-test-build
       run: |
         case "$LEG" in
-          runtime-*) flags=() package=./internal/runtime/sandbox/ ;;
-          tree-*) flags=(-tags e2e) package=./internal/daemon/ ;;
+          runtime-*) package=./internal/runtime/sandbox/ ;;
+          tree-*) package=./internal/daemon/ ;;
           *) echo "::error::.github/actions/kind/build names no package for the leg $LEG"; exit 1 ;;
         esac
         note() { printf '   %s\n' "$*"; }
@@ -86,7 +86,7 @@ runs:
         mkdir -p "$BUILD"
         (
           status=0
-          cd packages/daemon && kind_retry go mod download && go test -c -o /dev/null "${flags[@]}" "$package" || status=$?
+          cd packages/daemon && kind_retry go mod download && go test -c -o /dev/null "$package" || status=$?
           echo "$status" >"$BUILD/status.part"
           mv "$BUILD/status.part" "$BUILD/status"
         ) >"$BUILD/log" 2>&1 </dev/null &

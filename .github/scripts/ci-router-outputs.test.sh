@@ -15,19 +15,21 @@
 # nothing. Two copies of ci.yaml, each with one label literal broken, show that a broken term
 # fails its case rather than leaving the set.
 #
-# It fixes the terms of three outputs the sibling children add, each with the job it gates
-# (dispatch://INFRA-5794/spec#b-r8): daemon_live and agent_harness held, lifted on a pull
-# request by full-ci or lane:<own name> alone, and named as that label names them, with an
-# underscore; kind on no pull request whatever the labels, and on a merge group or a dispatch its
-# filter selects, or on every-job. A copy of ci.yaml with the three written so passes; a kind
-# written as a held output, an agent_harness lifted by lane:agent-harness, a daemon_live lifted by
-# lane:agent_harness and an agent_harness written agent-harness, with a dash, each fail, naming
-# the output; and this ci.yaml is held to the same terms for each of the three it has. This
-# ci.yaml's kind carries the dispatch input's term beside them (dispatch://INFRA-5795/spec#b-r2):
-# a dispatch of a branch given kind=true runs it whatever its filter says, one not given it runs
-# it by its filter, and no other event reads the input; a copy whose kind is true on every merge
-# group fails the case of a group its filter does not select, and one without the input's term
-# leaves a dispatch that asks for kind off.
+# It fixes the terms of three outputs, each with the job it gates (dispatch://INFRA-5794/spec#b-r8):
+# daemon_live and agent_harness held, lifted on a pull request by full-ci or lane:<own name> alone,
+# and named as that label names them, with an underscore; kind on no pull request whatever the
+# labels, and on a merge group or a dispatch its filter selects, or on every-job. The changes job
+# has daemon_live, with the daemon-live job, and kind, with the kind job; agent_harness comes with
+# the job it gates. A copy of ci.yaml with agent_harness and kind written so passes; a kind written
+# as a held output, an agent_harness lifted by lane:agent-harness, a daemon_live lifted by
+# lane:agent_harness or on every merge group, and an agent_harness written agent-harness, with a
+# dash, each fail, naming the output; and this ci.yaml is held to the same terms for each of the
+# three it has, daemon_live's rows each a check of its own. This ci.yaml's kind carries the
+# dispatch input's term beside them (dispatch://INFRA-5795/spec#b-r2): a dispatch of a branch given
+# kind=true runs it whatever its filter says, one not given it runs it by its filter, and no other
+# event reads the input; a copy whose kind is true on every merge group fails the case of a group
+# its filter does not select, and one without the input's term leaves a dispatch that asks for
+# kind off.
 #
 # It holds a dispatched run's selection and the workflow's cancel key the same way, through the
 # changes job's own steps and the workflow's own `concurrency:`
@@ -131,16 +133,14 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
-echo "case: exactly the sixteen gated outputs, and the siblings' held ones, read the pull request's labels"
+echo "case: exactly the seventeen gated outputs, and the sibling's held one, read the pull request's labels"
 # A count and the names, so an output whose label term is deleted outright fails here by name
-# rather than leaving the set. A seventeenth gated suite adds its name to this list. The two held
-# outputs dispatch://INFRA-5794/spec#b-r8 fixes for the sibling children, daemon_live and
-# agent_harness, join the set where the changes job writes them, so a sibling that adds its
-# output with those terms passes here, and the sibling cases below hold each one's terms.
-gated='daemon_go_tests dispatch_browser dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_go envoy_go_checks envoy_go_claim_model envoy_go_race envoy_go_race_api envoy_go_race_docs envoy_infra_go envoy_smoke pi_legion step_models_chain test'
-for sibling in agent_harness daemon_live; do
-  ! grep -qE "^      $sibling: " "$repo/.github/workflows/ci.yaml" || gated="$gated $sibling"
-done
+# rather than leaving the set. An eighteenth gated suite adds its name to this list. The held
+# output dispatch://INFRA-5794/spec#b-r8 fixes for the sibling child that has not added it yet,
+# agent_harness, joins the set where the changes job writes it, so a sibling that adds its output
+# with those terms passes here, and the sibling cases below hold its terms.
+gated='daemon_go_tests daemon_live dispatch_browser dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_go envoy_go_checks envoy_go_claim_model envoy_go_race envoy_go_race_api envoy_go_race_docs envoy_infra_go envoy_smoke pi_legion step_models_chain test'
+! grep -qE "^      agent_harness: " "$repo/.github/workflows/ci.yaml" || gated="$gated agent_harness"
 gated=$(tr ' ' '\n' <<<"$gated" | sort | tr '\n' ' ')
 check "the reader finds ${#held[@]}: ${held[*]}" "$(is "${#held[@]}" "$(wc -w <<<"$gated" | tr -d ' ')")"
 check "and they are the gated ones" "$(is "$(printf '%s\n' "${held[@]}" | sort | tr '\n' ' ')" "$gated")"
@@ -230,10 +230,10 @@ PY
 # for each of them the workflow's changes job does not have yet, since each comes with the job it
 # gates. daemon_live and agent_harness are held: on a pull request each is true only where its
 # filter says yes and the pull request carries full-ci or lane:<its own name>, so the other's
-# label alone leaves it off. That label names each with an underscore, so an output the changes
-# job writes daemon-live or agent-harness, with a dash, is a fault, not an absent output. kind runs
-# on no pull request whatever the labels, and in a merge group and a dispatch of a branch where
-# its filter says yes, or on every-job.
+# label alone leaves it off, and neither label turns it on where its filter says no. That label
+# names each with an underscore, so an output the changes job writes daemon-live or agent-harness,
+# with a dash, is a fault, not an absent output. kind runs on no pull request whatever the labels,
+# and in a merge group and a dispatch of a branch where its filter says yes, or on every-job.
 sibling_terms() {
   local workflow=$1 filters=$2 name dashed listed other verdicts
   verdict_of() { value "$(outputs_of "$workflow" "$@")" "$name"; }
@@ -270,6 +270,8 @@ sibling_terms() {
     [ "$(verdict_of --event pull_request "${verdicts[@]}" --label "lane:$name")" = true ] || echo "$name: lane:$name leaves it off"
     [ "$(verdict_of --event pull_request --verdicts false --label "lane:$name")" = false ] \
       || echo "$name: lane:$name turns it on where its filter says no"
+    [ "$(verdict_of --event pull_request --verdicts false --label full-ci)" = false ] \
+      || echo "$name: full-ci turns it on where its filter says no"
     [ "$(verdict_of --event pull_request "${verdicts[@]}" --label lane:envoy_go)" = false ] \
       || echo "$name: another held output's label, lane:envoy_go, turns it on"
     other=daemon_live
@@ -279,11 +281,14 @@ sibling_terms() {
   done
 }
 
-# The three outputs as dispatch://INFRA-5794/spec#b-r8 has them written, in main's form, each on
-# a filter of its own name added to a copy of the computed filters.
+# agent_harness and kind as dispatch://INFRA-5794/spec#b-r8 has them written, in main's form, each
+# on a filter of its own name added to a copy of the computed filters. daemon_live is ci.yaml's
+# own, on the filter the generation computes for the daemon-live job. ci.yaml has a kind output and
+# the computed filters a kind filter of their own; the copy writes main's kind after both, and the
+# YAML reader takes the last of two equal keys, so the copy's kind is the one these cases read.
 sibling_filters=$work/sibling-filters.yaml
 cp "$filters" "$sibling_filters"
-printf 'daemon_live:\n  - packages/daemon/**\nagent_harness:\n  - packages/daemon/**\nkind:\n  - packages/envoy/infra/**\n' >> "$sibling_filters"
+printf 'agent_harness:\n  - packages/daemon/**\nkind:\n  - packages/envoy/infra/**\n' >> "$sibling_filters"
 # held_term <output> <label>: an output line of the changes job, held as main's held outputs are.
 held_term() {
   printf "      %s: \${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, '%s')) && steps.filter.outputs.%s || 'false' }}" "$1" "$2" "$1"
@@ -291,13 +296,35 @@ held_term() {
 kind_term="      kind: \${{ steps.scope.outputs.every_job && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.kind || 'false' }}"
 ref_line="      ref_is_main: \${{ steps.ref.outputs.is_main }}"
 siblings=$(copy_with "$work/siblings" ci.yaml "$ref_line" \
-  "$(held_term daemon_live lane:daemon_live)"$'\n'"$(held_term agent_harness lane:agent_harness)"$'\n'"$kind_term"$'\n'"$ref_line")
+  "$(held_term agent_harness lane:agent_harness)"$'\n'"$kind_term"$'\n'"$ref_line")
 
 echo "case: the outputs the sibling children add keep the terms their base fixes"
-check "written as the base has them, all three hold" "$(is "$(sibling_terms "$siblings" "$sibling_filters")" "")"
+check "written as the base has them, beside this ci.yaml's daemon_live, all three hold" \
+  "$(is "$(sibling_terms "$siblings" "$sibling_filters")" "")"
 got=$(sibling_terms "$repo/.github/workflows/ci.yaml" "$filters")
 check "this ci.yaml breaks none of them (absent here: $(grep '^absent: ' <<<"$got" | cut -d' ' -f2 | tr '\n' ' '))" \
   "$(is "$(grep -v '^absent: ' <<<"$got")" "")"
+check "and daemon_live is not absent from it" "$(is "$(grep -c '^absent: daemon_live$' <<<"$got" || true)" 0)"
+
+# Each row of daemon_live's terms on this ci.yaml, one check each, from the outputs as GitHub would
+# evaluate them: the filter's verdict is the one --verdict gives, every other filter's no.
+echo "case: this ci.yaml's daemon_live runs in a merge group its filter selects, and on a pull request only under full-ci or lane:daemon_live"
+live_on=(--verdicts false --verdict daemon_live=true)
+live_of() { value "$(outputs "$@")" daemon_live; }
+check "a merge group whose diff its filter selects turns it on" "$(is "$(live_of --event merge_group "${live_on[@]}")" true)"
+check "a merge group whose diff its filter does not select leaves it off" "$(is "$(live_of --event merge_group --verdicts false)" false)"
+check "a pull request with full-ci whose files its filter selects turns it on" \
+  "$(is "$(live_of --event pull_request "${live_on[@]}" --label full-ci)" true)"
+check "a pull request with lane:daemon_live whose files its filter selects turns it on" \
+  "$(is "$(live_of --event pull_request "${live_on[@]}" --label lane:daemon_live)" true)"
+check "an unlabelled pull request whose files its filter selects leaves it off" \
+  "$(is "$(live_of --event pull_request "${live_on[@]}")" false)"
+check "a pull request with lane:agent_harness alone leaves it off" \
+  "$(is "$(live_of --event pull_request "${live_on[@]}" --label lane:agent_harness)" false)"
+check "a pull request with full-ci whose one file its filter does not select leaves it off" \
+  "$(is "$(live_of --event pull_request --verdicts false --label full-ci)" false)"
+check "a pull request with lane:daemon_live whose one file its filter does not select leaves it off" \
+  "$(is "$(live_of --event pull_request --verdicts false --label lane:daemon_live)" false)"
 
 echo "case: a kind output written as a held one fails its pull-request rows"
 broken=$(copy_with "$work/siblings-kind-held" ci.yaml "$ref_line" "$(held_term kind lane:kind)"$'\n'"$ref_line")
@@ -391,10 +418,18 @@ got=$(sibling_terms "$broken" "$sibling_filters")
 check "lane:agent_harness leaves it off, and says so" "$(is "$(grep '^agent_harness: ' <<<"$got")" "agent_harness: lane:agent_harness leaves it off")"
 
 echo "case: a daemon_live lifted by lane:agent_harness, the other sibling's label, fails naming daemon_live"
-broken=$(copy_with "$work/siblings-crossed" ci.yaml "$ref_line" "$(held_term daemon_live lane:agent_harness)"$'\n'"$ref_line")
+broken=$(copy_with "$work/siblings-crossed" ci.yaml "'lane:daemon_live'" "'lane:agent_harness'")
 got=$(sibling_terms "$broken" "$sibling_filters")
 check "lane:daemon_live leaves it off and lane:agent_harness turns it on, and it says so" \
   "$(is "$(grep '^daemon_live: ' <<<"$got" | tr '\n' '|')" "daemon_live: lane:daemon_live leaves it off|daemon_live: the other sibling's label, lane:agent_harness, turns it on|")"
+
+echo "case: a daemon_live turned on for every merge group fails naming daemon_live"
+broken=$(copy_with "$work/live-every-group" ci.yaml \
+  "daemon_live: \${{ steps.scope.outputs.every_job && 'true' || (" \
+  "daemon_live: \${{ steps.scope.outputs.every_job && 'true' || github.event_name == 'merge_group' && 'true' || (")
+got=$(sibling_terms "$broken" "$sibling_filters")
+check "a merge group its filter does not select turns it on, and it says so" \
+  "$(is "$(grep '^daemon_live: ' <<<"$got")" "daemon_live: a merge group its filter does not select turns it on")"
 
 echo "case: an agent_harness written agent-harness, as 97c620377c names it, lifted by lane:agent_harness, fails naming both names"
 broken=$(copy_with "$work/siblings-dashed-name" ci.yaml "$ref_line" "$(held_term agent-harness lane:agent_harness)"$'\n'"$ref_line")
