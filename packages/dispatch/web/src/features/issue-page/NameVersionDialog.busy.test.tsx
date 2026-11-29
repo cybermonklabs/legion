@@ -6,6 +6,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { openList } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -285,12 +286,15 @@ test("once the re-read is drawn the dialog closes and the focus goes once to Nam
     await waitFor(() => expect(naming.dialog).not.toBeInTheDocument());
     expect(naming.opener).toHaveFocus();
     expect(moves).toEqual([naming.opener]);
-    expect(
-      await screen.findByRole("option", { name: "Version 1 — Settled the rollout" })
-    ).toBeInTheDocument();
     expect(naming.opened).toEqual([1]);
     expect(naming.writes).toHaveBeenCalledTimes(1);
     expect(naming.opener).toHaveFocus();
+    // The versions list the one just made: the picker draws its rows once it is opened, which
+    // takes the focus into its text box, so it is read after the focus's one move.
+    const list = await openList(naming.user, "Version");
+    expect(
+      await within(list).findByRole("option", { name: /^Version 1 — Settled the rollout · / })
+    ).toBeInTheDocument();
   } finally {
     document.removeEventListener("focusin", noteMove, true);
     naming.done();

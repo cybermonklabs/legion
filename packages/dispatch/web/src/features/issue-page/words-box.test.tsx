@@ -8,6 +8,7 @@ import { Link, MemoryRouter, useLocation, useNavigate, useNavigationType } from 
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -555,7 +556,7 @@ test("a view on, below 1024 px, Filter and the version control stand in the Outl
       await user.click(outline);
       const sheet = await screen.findByRole("dialog");
       expect(within(sheet).getByRole("searchbox", { name: "Filter" })).toBeVisible();
-      expect(within(sheet).getByRole("combobox", { name: "Version" })).toBeVisible();
+      expect(within(sheet).getByRole("button", { name: pickNamed("Version") })).toBeVisible();
     } finally {
       view.unmount();
     }

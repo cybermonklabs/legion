@@ -2,7 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { Artifact, Version } from "../../api/types";
+import { MultiSelect } from "../../components/MultiSelect";
 import {
   dangerText,
   focusVisibleRing,
@@ -19,12 +20,29 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { documentRoute } from "../refs/routes";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { shortDay } from "./node-time";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /** The control's buttons: the page's small control, as the row's other controls are, refused
  *  alike whether `disabled` (a closed issue) or `aria-disabled` (a write of theirs still out). */
 const toolbarButton = `refused:cursor-not-allowed refused:opacity-50 ${pageHeaderControl}`;
+
+/** The picker's row for the document as it stands, which the address pins no version of. */
+const CURRENT_VERSION = "Current version";
+
+/**
+ * A version as the picker's row names it, which its text box narrows the versions by: "Version",
+ * its number, its summary where its writer named it, and the day it was made in the page's short
+ * form, "Version 2 — Settled the scope · 2 Nov" (part N's R3). So the reader finds a version by
+ * its number, its name or its day.
+ */
+function versionRow(item: Version): string {
+  // A version's summary, as its writer gave it: `issue-page-version-summary`.
+  const named = item.named && item.summary !== null ? ` — ${item.summary}` : "";
+  const day = shortDay(item.created_at);
+  return `${CONTROL_LABELS.version} ${item.number}${named}${day === "" ? "" : ` · ${day}`}`;
+}
 
 /**
  * The version control beside the filters (the root spec's R2, R3, and the Design's "Where each
@@ -64,7 +82,12 @@ export function VersionControl({
   version: number | undefined;
 }): ReactNode {
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const versions = toolbar?.versions ?? versionsNewestFirst(artifact.versions);
+  const versionRows = new Map(versions.map((item) => [String(item.number), versionRow(item)]));
+  // The list's value for the version shown: `""` is the document as it stands, as the address
+  // says.
+  const shown = version === undefined ? "" : String(version);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="issue-version-control">
       {version === undefined ? null : (
@@ -72,25 +95,32 @@ export function VersionControl({
           {CONTROL_LABELS.version} <span {...authorText}>{version}</span>
         </span>
       )}
-      {/* The control names itself rather than carrying a separate label element: every option
-          says "version", so the closed select reads as a version picker. */}
-      <select
-        aria-label={CONTROL_LABELS.version}
-        className={`min-h-6 min-w-0 max-w-48 truncate rounded-[7px] border px-2 text-xs leading-5 outline-none md:min-h-0 md:py-px ${pageField} ${focusVisibleRing}`}
-        onChange={(event) =>
-          onVersionChange(event.target.value === "" ? null : Number(event.target.value))
+      {/* `main`'s one searchable list, in its single pick (part N's R3): its trigger is named
+          for the list, "Version", and then for the row it shows, and keeps the field's look
+          the select had on the row, its words ending in an ellipsis where they are too long. */}
+      <MultiSelect
+        emptyMessage={ANSWER_LINES.versions_unmatched}
+        label={CONTROL_LABELS.version}
+        mode="single"
+        onOpenChange={setVersionsOpen}
+        onPick={(value) => {
+          // The version shown already is no move, as a `<select>` set to the value it holds
+          // fires nothing.
+          if (value === shown) return;
+          onVersionChange(value === "" ? null : Number(value));
+        }}
+        open={versionsOpen}
+        optionLabel={(value) =>
+          value === ""
+            ? CURRENT_VERSION
+            : (versionRows.get(value) ?? `${CONTROL_LABELS.version} ${value}`)
         }
-        value={version ?? ""}
-      >
-        <option value="">Current version</option>
-        {versions.map((item) => (
-          <option key={item.number} value={item.number}>
-            Version {item.number}
-            {/* A version's summary, as its writer gave it: `issue-page-version-summary`. */}
-            {item.named && item.summary !== null ? ` — ${item.summary}` : ""}
-          </option>
-        ))}
-      </select>
+        options={["", ...versions.map((item) => String(item.number))]}
+        searchLabel={CONTROL_LABELS.search_versions}
+        triggerClassName={`min-h-6 min-w-0 max-w-48 truncate rounded-[7px] border px-2 text-left text-xs leading-5 outline-none md:min-h-0 md:py-px ${pageField} ${focusVisibleRing}`}
+        triggerTextClassName="truncate"
+        value={shown}
+      />
       {toolbar === undefined ? (
         <NameVersion artifact={artifact} isClosed={isClosed} />
       ) : (

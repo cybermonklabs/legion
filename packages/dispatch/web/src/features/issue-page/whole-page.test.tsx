@@ -633,6 +633,11 @@ test("IssuePage reads no document's text on the Spec filter, nor an image's when
   }
 });
 
+/** The version control's picker, by its trigger's name: the list's name and then the row it
+ *  shows (`MultiSelect`), "Version Current version". It is `pickNamed("Version")` less the bare
+ *  "Version", which names the row's small control that opens the version control. */
+const VERSION_PICKER = /^Version \S/u;
+
 test("IssuePage opens a non-spec document at its version route", async () => {
   const user = userEvent.setup();
   const documentArtifact = {
@@ -676,8 +681,9 @@ test("IssuePage opens a non-spec document at its version route", async () => {
     expect(screen.getByRole("heading", { name: "design.md" })).not.toBeNull();
     // The version control is behind its own small control at the filter row's right end.
     await user.click(screen.getByRole("button", { name: "Version" }));
-    expect(screen.getAllByRole("combobox", { name: "Version" })).toHaveLength(1);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version" }), "1");
+    expect(screen.getAllByRole("button", { name: VERSION_PICKER })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: VERSION_PICKER }));
+    await user.click(await screen.findByRole("option", { name: /^Version 1 — Initial design · / }));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe(
         "/issues/CORE-1/artifacts/design?v=1"
@@ -854,8 +860,9 @@ test("IssuePage pins a version picked beside the Spec filter on the filter's own
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
-    await screen.findByLabelText("Version");
-    await user.selectOptions(screen.getByLabelText("Version"), "1");
+    await user.click(await screen.findByRole("button", { name: "Version" }));
+    await user.click(screen.getByRole("button", { name: VERSION_PICKER }));
+    await user.click(await screen.findByRole("option", { name: /^Version 1 — Initial spec · / }));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/spec?v=1")
     );
@@ -885,8 +892,8 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
 
   try {
     // Drawn once, shut behind its small control until the reader opens it.
-    await screen.findByRole("combobox", { hidden: true, name: "Version" });
-    expect(screen.getAllByRole("combobox", { hidden: true, name: "Version" })).toHaveLength(1);
+    await screen.findByRole("button", { hidden: true, name: VERSION_PICKER });
+    expect(screen.getAllByRole("button", { hidden: true, name: VERSION_PICKER })).toHaveLength(1);
     expect(screen.queryByTestId("artifact-header")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -915,7 +922,9 @@ test("IssuePage draws the version control beside the filters, with no approval",
       "aria-expanded",
       "false"
     );
-    expect(within(control).getByRole("combobox", { hidden: true, name: "Version" })).not.toBeNull();
+    expect(
+      within(control).getByRole("button", { hidden: true, name: VERSION_PICKER })
+    ).not.toBeNull();
     expect(
       within(control).getByRole("button", { hidden: true, name: "Name version" })
     ).not.toBeNull();
@@ -927,10 +936,10 @@ test("IssuePage draws the version control beside the filters, with no approval",
     // document of its role, so it draws none either.
     await openPreset("Conversation");
     expect(screen.queryByTestId("issue-version-control")).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Version" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: VERSION_PICKER })).not.toBeInTheDocument();
     await openPreset("Decisions");
     expect(screen.queryByTestId("issue-version-control")).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Version" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: VERSION_PICKER })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     getArtifact.mockRestore();

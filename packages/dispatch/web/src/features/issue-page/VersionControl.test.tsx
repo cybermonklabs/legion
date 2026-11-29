@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { openList, pick, pickNamed, rows } from "../../__tests__/list-picks";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, Version } from "../../api/types";
@@ -13,6 +14,7 @@ import { parseIssuePath } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { NoTooltips } from "./NoTooltips";
+import { shortDay } from "./node-time";
 import type { SlotProps } from "./slot-props";
 import {
   DocumentToolbarsProvider,
@@ -185,6 +187,14 @@ function version(number: number, summary?: string): Version {
   };
 }
 
+/** The picker's row for version `number` of `version`'s documents: its number, its summary where
+ *  one is given, and the day `version` dates it, in the page's short form, which is read through
+ *  the page's own `shortDay` so the row reads as the reader's clock and time zone draw it. */
+function listed(number: number, summary?: string): string {
+  const named = summary === undefined ? "" : ` — ${summary}`;
+  return `Version ${number}${named} · ${shortDay(version(number).created_at)}`;
+}
+
 /** The issue's spec, with an approval requested of it, and the documents of the checks' and the
  *  plan's roles, and a document of no role, each with versions of its own. */
 const SPEC = {
@@ -258,12 +268,17 @@ function AddressedTools({ issue }: { issue: IssueDetails }): ReactNode {
  *  draw their changes against the current text: the page's toolbars' `diffs`, from which the
  *  stage draws an opened document's change view (`stage-landing.tsx`'s `showDiff`). */
 function Where(): ReactNode {
-  const { pathname, search, state } = useLocation();
+  const { key, pathname, search, state } = useLocation();
   const { diffs } = useDocumentToolbars();
   const outline =
     typeof state === "object" && state !== null && "outline" in state ? String(state.outline) : "";
   return (
-    <output data-diffs={[...diffs].join(" ")} data-outline={outline} data-testid="where">
+    <output
+      data-diffs={[...diffs].join(" ")}
+      data-key={key}
+      data-outline={outline}
+      data-testid="where"
+    >
       {`${pathname}${search}`}
     </output>
   );
@@ -307,7 +322,7 @@ test("with no view on and no document open the version control is not drawn", as
     try {
       await screen.findByTestId("where");
       expect(screen.queryByTestId("issue-version-control"), address).toBeNull();
-      expect(screen.queryByRole("combobox", { name: "Version" }), address).toBeNull();
+      expect(screen.queryByRole("button", { name: pickNamed("Version") }), address).toBeNull();
     } finally {
       view.unmount();
     }
@@ -325,6 +340,7 @@ test("with no view on and no document open the version control is not drawn", as
 // document open the document's; where the document's editor is on the page they are the ones it
 // read, which a version just named makes newer than the issue's own read.
 test("under the Spec view it lists the spec's versions, and under a document the document's", async () => {
+  const user = userEvent.setup();
   const notesEditor = {
     artifactId: NOTES.id,
     toolbar: editorToolbar([
@@ -333,51 +349,168 @@ test("under the Spec view it lists the spec's versions, and under a document the
       version(1, "First notes"),
     ]),
   };
+  // Each list as its rows read, the tick of the picked one first: the document as it stands,
+  // since no address below pins a version.
+  const current = "✓Current version";
   const cases: readonly [string, typeof notesEditor | undefined, readonly string[]][] = [
-    [
-      "/issues/CORE-1/spec",
-      undefined,
-      ["Current version", "Version 2 — Settled the scope", "Version 1"],
-    ],
-    ["/issues/CORE-1/verification", undefined, ["Current version", "Version 1"]],
+    ["/issues/CORE-1/spec", undefined, [current, listed(2, "Settled the scope"), listed(1)]],
+    ["/issues/CORE-1/verification", undefined, [current, listed(1)]],
     [
       "/issues/CORE-1/plan",
       undefined,
-      ["Current version", "Version 3 — Split the work", "Version 2", "Version 1"],
+      [current, listed(3, "Split the work"), listed(2), listed(1)],
     ],
     [
       "/issues/CORE-1/artifacts/notes-md",
       undefined,
-      ["Current version", "Version 2", "Version 1 — First notes"],
+      [current, listed(2), listed(1, "First notes")],
     ],
     [
       "/issues/CORE-1/artifacts/spec",
       undefined,
-      ["Current version", "Version 2 — Settled the scope", "Version 1"],
+      [current, listed(2, "Settled the scope"), listed(1)],
     ],
     [
       "/issues/CORE-1/artifacts/notes-md",
       notesEditor,
-      [
-        "Current version",
-        "Version 3 — Named in the editor",
-        "Version 2",
-        "Version 1 — First notes",
-      ],
+      [current, listed(3, "Named in the editor"), listed(2), listed(1, "First notes")],
     ],
   ];
   for (const [address, editor, options] of cases) {
     const view = drawRowTools(address, editor);
     try {
-      const control = await screen.findByTestId("issue-version-control");
+      await screen.findByTestId("issue-version-control");
+      const list = await openList(user, "Version");
       await waitFor(() =>
-        expect(
-          within(control)
-            .getAllByRole("option")
-            .map((option) => option.textContent),
-          `${address} with ${editor === undefined ? "no" : "its"} editor`
-        ).toEqual([...options])
+        expect(rows(list), `${address} with ${editor === undefined ? "no" : "its"} editor`).toEqual(
+          [...options]
+        )
       );
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// R3: the picker's text box narrows the versions by what each row says of its version: its
+// number, the name its writer gave it, and the day it was made. Here the editor's versions, whose
+// numbers, names and days share no word, so each word typed leaves one version; words no version
+// holds leave none, and the list says so.
+test("the picker narrows the versions by number, by name and by date", async () => {
+  const user = userEvent.setup();
+  const dated = (number: number, created_at: string, summary: string | null = null): Version => ({
+    authors: [{ id: "alice", kind: "user" }],
+    created_at,
+    named: summary !== null,
+    number,
+    summary,
+  });
+  const versions = [
+    dated(12, "2026-03-05T12:00:00Z", "Settled the scope"),
+    dated(7, "2026-02-14T12:00:00Z"),
+    dated(3, "2026-01-20T12:00:00Z", "First draft"),
+  ];
+  const [twelve = "", seven = "", three = ""] = versions.map((one) => shortDay(one.created_at));
+  const view = drawRowTools("/issues/CORE-1/artifacts/notes-md", {
+    artifactId: NOTES.id,
+    toolbar: editorToolbar(versions),
+  });
+  try {
+    const control = await screen.findByTestId("issue-version-control");
+    await within(control).findByRole("status", { name: "connected" });
+    const list = await openList(user, "Version");
+    expect(rows(list)).toEqual([
+      "✓Current version",
+      `Version 12 — Settled the scope · ${twelve}`,
+      `Version 7 · ${seven}`,
+      `Version 3 — First draft · ${three}`,
+    ]);
+    const search = screen.getByRole("combobox", { name: "Search versions" });
+    for (const [words, left] of [
+      ["12", `Version 12 — Settled the scope · ${twelve}`],
+      ["draft", `Version 3 — First draft · ${three}`],
+      [seven, `Version 7 · ${seven}`],
+    ] as const) {
+      await user.clear(search);
+      await user.type(search, words);
+      expect(rows(list), `"${words}" typed`).toEqual([left]);
+    }
+    await user.clear(search);
+    await user.type(search, "no such words");
+    expect(within(list).queryAllByRole("option")).toEqual([]);
+    expect(within(list).getByText("No version matches these words.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// R3: a version picked opens that version: under a view its own address pins it (`?v=`), and
+// with a document open the document's address does, and the control then reads that version and
+// offers its comparison. A pick of the version shown moves nowhere, as a `<select>` set to the
+// value it holds fires nothing, and "Current version" takes the pin out.
+test("a pick opens that version and the address keeps it", async () => {
+  const user = userEvent.setup();
+  for (const [address, row] of [
+    ["/issues/CORE-1/spec", listed(1)],
+    ["/issues/CORE-1/artifacts/notes-md", listed(1, "First notes")],
+  ] as const) {
+    const view = drawRowTools(address);
+    try {
+      await screen.findByTestId("issue-version-control");
+      const where = screen.getByTestId("where");
+      await pick(user, "Version", row);
+      await waitFor(() => expect(where.textContent, address).toBe(`${address}?v=1`));
+      const control = screen.getByTestId("issue-version-control");
+      expect(
+        within(control).getByRole("button", { name: `Version ${row}` }),
+        address
+      ).toHaveFocus();
+      expect(
+        within(control).getByRole("button", { name: "Diff vs current" }),
+        address
+      ).toBeInTheDocument();
+
+      const at = where.getAttribute("data-key");
+      await pick(user, "Version", row);
+      expect(where.textContent, address).toBe(`${address}?v=1`);
+      expect(where.getAttribute("data-key"), `${address}: the version shown moved`).toBe(at);
+
+      await pick(user, "Version", "Current version");
+      await waitFor(() => expect(where.textContent, address).toBe(address));
+      expect(
+        within(screen.getByTestId("issue-version-control")).queryByRole("button", {
+          name: "Diff vs current",
+        }),
+        address
+      ).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// R3: a version the address pins (`?v=<n>`) is the one the control reads, under a view and with
+// a document open: its trigger shows that version and its list opens on it, and the address is
+// left as it was.
+test("`?v=<n>` opens that version under a view and in a document, and the address keeps it", async () => {
+  const user = userEvent.setup();
+  for (const [address, row] of [
+    ["/issues/CORE-1/spec?v=2", listed(2, "Settled the scope")],
+    ["/issues/CORE-1/artifacts/notes-md?v=1", listed(1, "First notes")],
+  ] as const) {
+    const view = drawRowTools(address);
+    try {
+      const control = await screen.findByTestId("issue-version-control");
+      expect(
+        within(control).getByRole("button", { name: `Version ${row}` }),
+        address
+      ).toBeInTheDocument();
+      const list = await openList(user, "Version");
+      expect(
+        rows(list).filter((one) => one.startsWith("✓")),
+        address
+      ).toEqual([`✓${row}`]);
+      expect(screen.getByTestId("where").textContent, address).toBe(address);
     } finally {
       view.unmount();
     }

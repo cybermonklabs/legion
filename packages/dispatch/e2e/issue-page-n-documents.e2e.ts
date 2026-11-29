@@ -1092,10 +1092,7 @@ test("documents open from Documents and are never rows of the outline @phone", a
     // draws its picture at its own address.
     await gotoIssue(page, `/issues/${seeded.key}/artifacts/${seeded.documents.cited}`);
     await openVersionControl(page);
-    await expect(
-      page.getByRole("combobox", { exact: true, name: CONTROL_LABELS.version }),
-      "the document's versions are not reachable"
-    ).toHaveCount(1);
+    await expect(versionPicker(page), "the document's versions are not reachable").toHaveCount(1);
     // The panel shuts by its own control, as a reader shuts it.
     await versionControlButton(page).click();
     await expect(versionControl(page)).toBeHidden();
@@ -1526,10 +1523,10 @@ async function expectAddressOpens(
     case "version": {
       await expectIssuePageDrawn(page);
       await openVersionControl(page);
-      // The picker's value, not the toolbar's text: a `select`'s option texts are part of its
-      // container's `innerText`, so "Version 1" is in that text whichever version is drawn.
-      await expect(versionPicker(page), `${form} does not open that version`).toHaveValue(
-        String(content.version)
+      // The picker's trigger shows the row of the version it holds, "Version 2 · 5 Nov", and
+      // "Current version" where none is pinned.
+      await expect(versionPicker(page), `${form} does not open that version`).toHaveText(
+        new RegExp(`^${CONTROL_LABELS.version} ${content.version}(?: |$)`, "u")
       );
       return;
     }

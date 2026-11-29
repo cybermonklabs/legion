@@ -85,6 +85,9 @@ export default {
       /** What Documents' list's Remove says while its removal is out, which today's control draws
        *  (`DocumentWayBack.tsx`) and the list marks as the page's own words (part N's R9). */
       saving_remove: "Removing…",
+      /** What the version control's picker beside the views says where the words typed in its
+       *  text box match no version's number, name or day (part N's R3). */
+      versions_unmatched: "No version matches these words.",
     },
     CONTROL_LABELS: {
       /** What the list of keys says of `t e`, which opens `/steps`, Details at the issue's steps
@@ -115,6 +118,9 @@ export default {
       compare: "Compare",
       compare_from: "From",
       compare_to: "To",
+      /** The text box of the version control's picker beside the views, which narrows its
+       *  versions by number, name or day (part N's R3): its name, and the words it shows empty. */
+      search_versions: "Search versions",
     },
     FILE_WORDS: {
       /** What the head of a document or file opened in place of the outline says of the version it

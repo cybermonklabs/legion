@@ -303,12 +303,16 @@ export async function openFilterBox(page: Page): Promise<void> {
   await expect(filterBox(page), "the Outline sheet draws no filter by words").toBeVisible();
 }
 
-/** Which version the version control is showing, as the picker's own value: the empty string
- *  for the current version and the number of a pinned one. The control's text cannot say it - a
- *  `select`'s option texts are part of its container's `innerText`, so "Version 1" is in that
- *  text whichever version is shown - so the value is what is read, open or shut. */
+/** The version control's picker, by its trigger: named for the list, "Version", and then for the
+ *  row it shows (`MultiSelect`), which the row's small control, named "Version" alone, is not. Its
+ *  text is that row alone, so it says which version the control shows: "Current version", or the
+ *  pinned version's row, "Version 2 · 5 Nov". It is found while the control is shut too, behind
+ *  its small control. */
 export function versionPicker(page: Page): Locator {
-  return versionControl(page).locator(`select[aria-label="${CONTROL_LABELS.version}"]`);
+  return versionControl(page).getByRole("button", {
+    includeHidden: true,
+    name: new RegExp(`^${CONTROL_LABELS.version} \\S`, "u"),
+  });
 }
 
 /** The document or file opened in place of the outline (`ArtifactRoutePanel.tsx`). */
