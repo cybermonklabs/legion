@@ -49,6 +49,10 @@ function FootBox({
   );
 }
 
+/** The float's own element, held as it renders: the page layer publishes its property there, on
+ *  each float that reads it (`useFootInset`), so a case reads it once the float has gone too. */
+let floatElement: HTMLElement | null = null;
+
 /** A float of the banner layer, fixed and with no floor, as the update banner is
  *  (`DeploymentResilience`). With no float the page layer publishes nothing, so each case shows
  *  this one and reads where the page layer puts it. */
@@ -60,6 +64,7 @@ function Float(): ReactNode {
       ref={(node) => {
         float.current = node;
         if (node === null) return;
+        floatElement = node;
         node.getBoundingClientRect = () =>
           new DOMRect(600, window.innerHeight - FLOAT_HEIGHT, 300, FLOAT_HEIGHT);
       }}
@@ -69,9 +74,10 @@ function Float(): ReactNode {
   );
 }
 
-/** What the document element publishes for the floats above the page layer. */
+/** What the page layer publishes for the float above it: the property on the float's own
+ *  element, which is where the hook writes each layer's inset. */
 function published(): string {
-  return document.documentElement.style.getPropertyValue(PAGE_INSET);
+  return floatElement?.style.getPropertyValue(PAGE_INSET) ?? "";
 }
 
 /** The issue page's box: `sticky bottom-0`, which holds it at the foot of its column. */

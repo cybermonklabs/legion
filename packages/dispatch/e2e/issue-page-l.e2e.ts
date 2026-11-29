@@ -911,8 +911,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
       // Standing there, it is an element of the foot's page layer, which publishes how far up from
-      // the screen's foot it reaches for the update banner to ride above (`--foot-page-inset`,
-      // `useFootInset`): the reach of its wrapper, the box's parent.
+      // the screen's foot it reaches on the update banner that rides above it (`--foot-page-inset`
+      // on the banner's own element, `useFootInset`): the reach of its wrapper, the box's parent.
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
       const wrapper = await composer(page).locator("..").boundingBox();
@@ -921,8 +921,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         .poll(
           async () =>
             Number.parseFloat(
-              await page.evaluate(() =>
-                getComputedStyle(document.documentElement).getPropertyValue("--foot-page-inset")
+              await updateBanner(page).evaluate((banner) =>
+                banner.style.getPropertyValue("--foot-page-inset")
               )
             ),
           { message: `the box does not publish its reach of ${reach.toFixed(1)} px at ${at}` }
@@ -1978,9 +1978,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
       "the window's foot never met the docked composer's bottom edge"
     ).toBeLessThanOrEqual(1);
     const inset = () =>
-      page.evaluate(() =>
-        getComputedStyle(document.documentElement).getPropertyValue("--foot-page-inset")
-      );
+      updateBanner(page).evaluate((banner) => banner.style.getPropertyValue("--foot-page-inset"));
     // Two frames after the window met it: the resize and the composer's size observer have both
     // run by then, so the inset read is the one the shell draws its update banner by.
     await page.evaluate(
