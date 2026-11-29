@@ -5,8 +5,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -254,7 +257,10 @@ func renderStepDeferred(t *testing.T, rig *renderRig, service *Service) {
 // behind the observer. The test waits until the waiting count reads 2 or the tick ends, and then
 // releases the replica's lock: the drain classifies the update, the room counts its durable
 // append, which waits behind the room's lock, and the tick states nothing of what it read. It
-// returns once the tick has ended, and the function that releases the room's lock.
+// returns once the tick has ended, and the function that releases the room's lock. It fails
+// unless the tick's drain waited for the replica's lock, and unless by then the tick's live read
+// had taken a copy of the room (afterReadCopy, which hands the test each copy a read of the room
+// takes, on the reading goroutine and before the read walks it) whose fragment holds the paragraph.
 func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, document, room, fragment string) (releaseRoom func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -289,7 +295,7 @@ func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, doc
 	}
 	testcleanup.Add(t, releaseReplica)
 
-	if _, err := browser.Send(writeParagraph(browser.Doc, fragment, "The browser's words.")); err != nil {
+	if _, err := browser.Send(writeParagraph(browser.Doc, fragment, raceWords)); err != nil {
 		t.Fatalf("type the browser's paragraph into the room %s: %v", room, err)
 	}
 	waitFor(t, roomWait(t), "the room's update observer to wait for the replica's lock", func() bool { return replica.waiting.Load() == 1 })
@@ -300,6 +306,22 @@ func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, doc
 		t.Fatalf("the room %s counts a pending update or a durable append before its observer classified the browser's update, want neither", room)
 	}
 
+	// Each copy a read of the room takes, and how many of them hold the browser's paragraph in
+	// fragment. holding is counted before copies, so a reader that sees a copy counted sees whether
+	// it holds the paragraph.
+	var copies, holding atomic.Int32
+	service.afterReadCopy = func(copiedRoom string, copied *crdt.Doc) {
+		if copiedRoom != room {
+			return
+		}
+		if tree, _, err := treeOfFragments(copied, []string{fragment}); err == nil {
+			if markdown, err := documentMarkdown(tree); err == nil && strings.Contains(markdown, raceWords) {
+				holding.Add(1)
+			}
+		}
+		copies.Add(1)
+	}
+	testcleanup.Add(t, func() { service.afterReadCopy = nil })
 	done := make(chan error, 1)
 	go func() {
 		_, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
@@ -307,8 +329,11 @@ func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, doc
 	}()
 	var tickErr error
 	ended := false
+	var copiedBeforeDrain, holdingBeforeDrain int32
 	waitFor(t, roomWait(t), "the tick's drain to wait for the replica's lock, or the tick to end", func() bool {
 		if replica.waiting.Load() >= 2 {
+			copiedBeforeDrain = copies.Load()
+			holdingBeforeDrain = holding.Load()
 			return true
 		}
 		select {
@@ -327,11 +352,25 @@ func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, doc
 			t.Fatalf("the tick did not end within roomWait of the release of the replica's lock")
 		}
 	}
+	service.afterReadCopy = nil
 	if tickErr != nil {
 		t.Fatalf("the tick of the block-index reconciliation: %v", tickErr)
 	}
+	switch {
+	case ended:
+		t.Errorf("the tick ended before its drain of the update log of the room %s waited for the replica's lock: the replica's waiting count never read 2, want the drain waiting behind the room's update observer (its live read took %d copies of the room)", room, copies.Load())
+	case copiedBeforeDrain == 0:
+		t.Errorf("the tick's drain of the update log of the room %s waited for the replica's lock before its live read took a copy of the room, want the live read's copy first", room)
+	case holdingBeforeDrain == 0:
+		t.Errorf("the tick's live read took %d copies of the room %s before its drain waited for the replica's lock, and none holds the browser's paragraph in %s", copiedBeforeDrain, room, fragment)
+	default:
+		t.Logf("the tick's live read took %d copies of the room %s, %d of them holding the browser's paragraph in %s, before its drain waited for the replica's lock", copiedBeforeDrain, room, holdingBeforeDrain, fragment)
+	}
 	return releaseRoom
 }
+
+// raceWords is the paragraph the browser of a race case types (raceWithAnUnclassifiedUpdate).
+const raceWords = "The browser's words."
 
 // requireTheRaceLeftTheCensusAlone fails unless the census of the rendered versions reads, after
 // a race (raceWithAnUnclassifiedUpdate) and its settlement, the tree_mismatch and
@@ -395,7 +434,7 @@ func renderStepRaceOfADocument(t *testing.T, rig *renderRig, service *Service, s
 	}
 	if number := savedVersion(t, database, spec); number != 3 {
 		t.Errorf("the settlement of %s wrote version %d, want version 3 with the browser's paragraph", refKey, number)
-	} else if third := storedVersionMarkdown(t, database, spec, 3); !strings.Contains(third, "The browser's words.") {
+	} else if third := storedVersionMarkdown(t, database, spec, 3); !strings.Contains(third, raceWords) {
 		t.Errorf("the settlement of %s wrote version 3 storing %q, want version 3 with the browser's paragraph", refKey, third)
 	}
 	drainOwed(t, database, service)
@@ -462,7 +501,7 @@ func renderStepRaceOfARoom(t *testing.T, rig *renderRig, service *Service, serve
 	}
 	if number := savedVersion(t, database, room.spec); number != 4 {
 		t.Errorf("the settlement of the room of %s wrote version %d of its spec, want version 4 with the browser's paragraph", room.issue, number)
-	} else if fourth := storedVersionMarkdown(t, database, room.spec, 4); !strings.Contains(fourth, "The browser's words.") {
+	} else if fourth := storedVersionMarkdown(t, database, room.spec, 4); !strings.Contains(fourth, raceWords) {
 		t.Errorf("the settlement of the room of %s wrote version 4 of its spec storing %d bytes without the browser's paragraph, want version 4 with the browser's paragraph", room.issue, len(fourth))
 	}
 	drainOwed(t, database, service)

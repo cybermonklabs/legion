@@ -262,10 +262,11 @@ type Service struct {
 	// through the update's wake.
 	afterMarkMiss func(room string)
 	// afterReadCopy runs once a read of a room has copied the room's document (holdLive) and
-	// before that copy is offered to the room's replica (startFromRead). Nil outside tests;
-	// tests use it to commit into the room, and to leave the room's replica recovered, in the
-	// one window where the copy no longer stands for the room.
-	afterReadCopy func(room string)
+	// before that copy is offered to the room's replica (startFromRead), with the copy, which the
+	// hook only reads. Nil outside tests; tests use it to commit into the room, and to leave the
+	// room's replica recovered, in the one window where the copy no longer stands for the room,
+	// and to read what a reconciliation's live read copied.
+	afterReadCopy func(room string, copied *crdt.Doc)
 	// afterCaptureAuthorsTake runs after a room-backed version capture has bounded the in-flight
 	// credits it lists and before it reads the room. Nil outside tests; tests use it to edit the
 	// room in that window.

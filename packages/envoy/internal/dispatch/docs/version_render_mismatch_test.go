@@ -193,11 +193,13 @@ func writeFirstVersion(t *testing.T, database *store.Store, service *Service, id
 // stored bytes, and the census refuses on it, until a later quiet tick repairs it; and a mark a
 // later version's pass has moved past is closed (R14, R15, R16).
 //
-// MISS-1's spec stores version 1 as mismatchedMarkdown over a tree seeded with mismatchSeed
+// The case starts from a store that owes no block index (drainOwed). MISS-1's spec stores version
+// 1 as mismatchedMarkdown over a tree seeded with mismatchSeed
 // (writeMismatchedSpec). alice approves version 1, pinning its stored markdown's digest. The seed's
 // pending row is settled as the product settles it (settleOwedNow): no content changed since
-// version 1, so no version is written and the row goes. One tick then states the document's tree
-// at version 1 and marks the row tree_mismatch: no time, no digest, no seq. The digest fill, as a
+// version 1, so no version is written and the row goes. The reconciliation then runs until no
+// document owes its index (drainOwed): its tick states the document's tree at version 1 and marks
+// the row tree_mismatch: no time, no digest, no seq. The digest fill, as a
 // write's caller runs it for the issue (fillOwedDigests) and as the tick repairs the fills requests
 // lost (fillLostDigests), leaves that row with no time and its mark: the fill consumes no row with
 // no time. The version answers
@@ -213,7 +215,8 @@ func writeFirstVersion(t *testing.T, database *store.Store, service *Service, id
 // one artifact.digest for version 1 and, beside it, one artifact.indexed on MISS-1 naming the spec,
 // whose index its pass restated (requireRepairIndexed).
 //
-// MISS-2's spec is marked the same way, then version 2 is written through the real version write,
+// MISS-2's spec is marked the same way, the reconciliation run until no document owes its index,
+// then version 2 is written through the real version write,
 // which stands the blocks at version 2; the next tick closes version 1's mark: no time, no digest
 // and no seq, the mark cleared and repaired_at set, version 1 answering its stored bytes, and the
 // census reading tree_mismatch down by 1, tree_mismatch_repaired and deferred each up by 1, with
@@ -226,6 +229,12 @@ func renderStepTreeMismatch(t *testing.T, rig *renderRig, service *Service) {
 	database := rig.database
 	seedMismatchIssues(t, database)
 	other := mismatchedMarkdown(t)
+	// The steps before leave documents of their own owing their block index. The case starts from
+	// a store that owes none (drainOwed), so the drain after its settlement runs over its own
+	// document alone: one tick, which marks the version. A drain that also had those documents to
+	// index would run a second tick, whose repair restates the version before the case reads its
+	// mark.
+	drainOwed(t, database, service)
 
 	spec, refKey := writeMismatchedSpec(t, database, service, "MISS-1", other)
 	address := "version " + refKey + "@v1"
@@ -236,7 +245,7 @@ func renderStepTreeMismatch(t *testing.T, rig *renderRig, service *Service) {
 	if err := service.settleOwedNow(ctx, spec, time.Now().Add(roomWait(t))); err != nil {
 		t.Fatalf("settle %s: %v", refKey, err)
 	}
-	reconcileBlockIndex(t, service, "")
+	drainOwed(t, database, service)
 	if row := readRenderRow(t, database, spec, 1); row.at != nil || row.digest != nil || row.readSeq != nil || !row.mismatch {
 		t.Errorf("after the tick the row of %s@v1 holds %v, %v and %v, tree_mismatch %t; want no time, no digest, no seq and tree_mismatch",
 			refKey, row.at, row.digest, row.readSeq, row.mismatch)
@@ -333,7 +342,7 @@ func renderStepTreeMismatch(t *testing.T, rig *renderRig, service *Service) {
 	if err := service.settleOwedNow(ctx, closed, time.Now().Add(roomWait(t))); err != nil {
 		t.Fatalf("settle %s: %v", closedRef, err)
 	}
-	reconcileBlockIndex(t, service, "")
+	drainOwed(t, database, service)
 	if row := readRenderRow(t, database, closed, 1); !row.mismatch {
 		t.Fatalf("after the tick the row of %s@v1 holds tree_mismatch %t, want it marked", closedRef, row.mismatch)
 	}

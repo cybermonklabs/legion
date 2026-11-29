@@ -50,6 +50,11 @@ const deferralWritesSlack = 40
 // blocks to the block-index reconciliation.
 const deferralBound = 2_000
 
+// deferralSpecBlocksAbove is how many blocks the spec above the bound holds as renderedBlocks
+// counts them: its heading, its four paragraphs, and the list of itemsOverTheBlockBound items, each
+// item and its paragraph - 1 + 4 + 1 + 2*1,000, the 2,006 c-render-at-version names.
+const deferralSpecBlocksAbove = 2_006
+
 // deferralSpec is the spec the test writes versions of: a list past the bound where above, else one
 // that stays under it, and a paragraph for each anchor and the suggestion the writes quote.
 func deferralSpec(above bool) string {
@@ -100,6 +105,8 @@ func newDeferralDocument(t *testing.T, path deferralPath, above bool) *deferralD
 		requireRoomForTheWrites(t, spec)
 	} else if blocks := renderedBlocks(t, spec); blocks <= deferralBound {
 		t.Fatalf("the spec above the bound holds %d blocks as the render records them, want more than the %d a write indexes in its own request", blocks, deferralBound)
+	} else if blocks != deferralSpecBlocksAbove {
+		t.Fatalf("the spec above the bound holds %d blocks as renderedBlocks counts them, want %d: a heading, four paragraphs and a list of %d items", blocks, deferralSpecBlocksAbove, itemsOverTheBlockBound)
 	}
 	d := &deferralDocument{above: above}
 	d.handler, d.database, d.deps = newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true,

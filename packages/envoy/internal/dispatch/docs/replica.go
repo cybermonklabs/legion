@@ -928,7 +928,7 @@ func (s *Service) holdLive(room string, live *crdt.Doc) (doc *crdt.Doc, release 
 		return nil, nil, err
 	}
 	if s.afterReadCopy != nil {
-		s.afterReadCopy(room)
+		s.afterReadCopy(room, copied)
 	}
 	if replica != nil {
 		if doc := replica.startFromRead(copied, epoch); doc != nil {

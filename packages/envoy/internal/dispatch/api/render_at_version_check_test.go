@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -330,6 +331,36 @@ func renderAtVersionAskMadeAt(t *testing.T, database *store.Store, askID string)
 	return node.MadeAt
 }
 
+// renderAtVersionWalk is the walk of the tree of the issue key at the head (docs.WalkIssueTree):
+// the tree's own order, which the rendering of a version of the decisions query does not print in.
+func renderAtVersionWalk(t *testing.T, database *store.Store, key string) docs.IssueTree {
+	t.Helper()
+	tree, err := docs.WalkIssueTree(context.Background(), database.Pool, key, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("walk the tree of %s: %v", key, err)
+	}
+	return tree
+}
+
+// renderAtVersionWalked is the index at which tree, a walk of an issue's tree, takes the node of
+// kind and id, -1 where it takes none.
+func renderAtVersionWalked(tree docs.IssueTree, kind, id string) int {
+	return slices.IndexFunc(tree.Nodes, func(node docs.TreeNode) bool { return node.Kind == kind && node.ID == id })
+}
+
+// renderAtVersionTaken is the made_at tree reads of the node of kind and id where the decisions
+// query takes that node (IssueTree.Takes), and whether it takes it: a node under another id is not
+// it.
+func renderAtVersionTaken(tree docs.IssueTree, kind, id string) (time.Time, bool) {
+	taken, _ := tree.Takes(graphstore.QueryDecisions)
+	for _, index := range taken {
+		if node := tree.Nodes[index]; node.Kind == kind && node.ID == id {
+			return node.MadeAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // renderAtVersionAtCreate and renderAtVersionOnceOpened are the words a version of the decisions
 // query of renderAtVersionDecisionsSpec stores. Version 1, the create's, stores the rendering of
 // the query's answer at the create (R15: "Each of its versions stores the readable rendering of
@@ -376,15 +407,17 @@ func requireRenderAtVersionDecisionsVersion(t *testing.T, database *store.Store,
 // the query's answer at that time does not hold it (renderAtVersionAtCreate). The opening of the
 // ask changes the query's answer, so the query takes version 2, written for the opened ask, whose
 // row time is no earlier than the ask's node and which stores the question, the two decisions and
-// renders from the tree as its stored bytes; every later version holds the question too. Alice
-// answers the ask through POST /api/v1/asks/{id}/answer, which changes the
-// query's answer, so the query takes a version written for it, of which the test reads the same.
-// She then moves the second decision's block under the
+// renders from the tree as its stored bytes; every later version holds the question too. The
+// opening writes no version but version 2. Alice answers the ask through POST
+// /api/v1/asks/{id}/answer, which changes the query's answer, so DrainOwedQueries writes version 3,
+// of which the test reads the same. She then moves the second decision's block under the
 // criterion through PATCH /api/v1/issues/{key}/nodes/{id}, with the body {parent} and an If-Match
 // naming the block's placement_seq: that changes the decision's place in the tree, before the ask
-// in the tree's order, and not its made_at or its id. The move moves the query's record, so the
-// query takes a version written for the move, whose stored bytes are the bytes of the version
-// before it, byte for byte, and whose row's record digest differs from that version's. The tree
+// in the tree's order, and not its made_at or its id - the walk of the tree takes the decision
+// after the ask's block before the move and before it after the move, and the node under the
+// decision's id, which the decisions query takes, holds one made_at throughout. The move moves the
+// query's record, so DrainOwedQueries writes version 4, whose stored bytes are the bytes of version
+// 3, byte for byte, and whose row's record digest differs from that version's. The tree
 // holds no member of the decisions query node at the head (refs.TreeMembers), and holds the
 // criterion, the ask and the two decisions among the spec's members, so a read that finds nothing
 // cannot pass. GET /api/v1/references?from=<decisions ref>&kind=mentions answers no mention, since
@@ -432,6 +465,9 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 		t.Errorf("version 2 of %s holds the row time %s, before the node of the ask a1 was made at %s, want the version written for the opened ask",
 			decisions.refKey, second.at.Format(time.RFC3339Nano), made.Format(time.RFC3339Nano))
 	}
+	if unanswered > 2 {
+		t.Errorf("the opening of the ask a1 leaves %s at version %d, want version 2, the one version the ask's opening writes", decisions.refKey, unanswered)
+	}
 	for number := 3; number <= unanswered; number++ {
 		requireRenderAtVersionDecisionsVersion(t, database, decisions, number, renderAtVersionOnceOpened)
 	}
@@ -443,6 +479,9 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	if answered <= unanswered {
 		t.Errorf("the answer of the ask a1 leaves %s at version %d, the version before it, want a version written for the changed answer", decisions.refKey, answered)
 	}
+	if answered != 3 {
+		t.Errorf("the answer of the ask a1 leaves %s at version %d, want version 3, which DrainOwedQueries writes for the changed answer", decisions.refKey, answered)
+	}
 	for number := unanswered + 1; number <= answered; number++ {
 		requireRenderAtVersionDecisionsVersion(t, database, decisions, number, renderAtVersionOnceOpened)
 	}
@@ -450,19 +489,61 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	// The move of the second decision under the criterion moves the query's record and no byte of
 	// its answer.
 	spec := readDecisionDocument(t, database, key, "spec")
-	decision, criterion := spec.address("d2"), spec.address("k1")
+	decision, criterion, ask := spec.address("d2"), spec.address("k1"), spec.address("a1")
 	_, tag := placementOf(t, database, refs.BlockNodeKind, decision)
+	// The move changes the decision's place in the tree, before the ask in the tree's order, and
+	// not its made_at or its id. Before it, the walk of the tree (the tree's own order) takes the
+	// decision after the ask's block a1, as the spec writes them, and the decisions query takes the
+	// decision's node under its id; after it, the walk takes the decision under the criterion,
+	// before the ask's block, and the node under that id holds the made_at it held before.
+	nodeBefore, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, decision)
+	if err != nil || !held {
+		t.Fatalf("read the node of %s before its move: held %t, %v", decision, held, err)
+	}
+	walkBefore := renderAtVersionWalk(t, database, key)
+	if at, of := renderAtVersionWalked(walkBefore, refs.BlockNodeKind, ask), renderAtVersionWalked(walkBefore, refs.BlockNodeKind, decision); at < 0 || of < 0 || of < at {
+		t.Errorf("before its move the tree of %s takes %s at %d and the ask's block %s at %d in its walk, want the decision after the ask, as the spec writes them", key, decision, of, ask, at)
+	}
+	if _, taken := renderAtVersionTaken(walkBefore, refs.BlockNodeKind, decision); !taken {
+		t.Errorf("before its move the decisions query of %s takes no node %s, want the decision", key, decision)
+	}
 	if moved := patchNode(t, handler, key, decision, tag, map[string]any{"parent": criterion}, "alice"); moved.Code != http.StatusOK {
 		t.Fatalf("the move of %s under %s answered %d %s, want 200", decision, criterion, moved.Code, moved.Body.String())
 	}
 	if placed, _ := placementOf(t, database, refs.BlockNodeKind, decision); placed.ToID != criterion {
 		t.Fatalf("the move of %s under %s left it under %s %s", decision, criterion, placed.ToKind, placed.ToID)
 	}
+	switch nodeAfter, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, decision); {
+	case err != nil:
+		t.Errorf("read the node of %s after its move: %v", decision, err)
+	case !held:
+		t.Errorf("after the move of %s under %s no node %s stands, want the decision under its own id", decision, criterion, decision)
+	case !nodeAfter.MadeAt.Equal(nodeBefore.MadeAt):
+		t.Errorf("the move of %s under %s changed its made_at from %s to %s, want its place changed and not its made_at or its id",
+			decision, criterion, nodeBefore.MadeAt.Format(time.RFC3339Nano), nodeAfter.MadeAt.Format(time.RFC3339Nano))
+	}
+	walkAfter := renderAtVersionWalk(t, database, key)
+	if at, of := renderAtVersionWalked(walkAfter, refs.BlockNodeKind, ask), renderAtVersionWalked(walkAfter, refs.BlockNodeKind, decision); at < 0 || of < 0 || of > at {
+		t.Errorf("after its move under %s the tree of %s takes %s at %d and the ask's block %s at %d in its walk, want the decision before the ask in the tree's order", criterion, key, decision, of, ask, at)
+	}
+	if madeAt, taken := renderAtVersionTaken(walkAfter, refs.BlockNodeKind, decision); !taken || !madeAt.Equal(nodeBefore.MadeAt) {
+		t.Errorf("after its move the decisions query of %s takes the node %s %t, made at %s, want it taken under its own id at the made_at it held before, %s",
+			key, decision, taken, madeAt.Format(time.RFC3339Nano), nodeBefore.MadeAt.Format(time.RFC3339Nano))
+	}
+	positions := func(tree docs.IssueTree) string {
+		return fmt.Sprintf("the ask's node %d, %s %d, %s %d, %s %d", renderAtVersionWalked(tree, graphstore.KindAsk, asks["a1"]),
+			ask, renderAtVersionWalked(tree, refs.BlockNodeKind, ask), spec.address("d1"), renderAtVersionWalked(tree, refs.BlockNodeKind, spec.address("d1")),
+			decision, renderAtVersionWalked(tree, refs.BlockNodeKind, decision))
+	}
+	t.Logf("the walk of the tree of %s takes, before the move of %s: %s; after it: %s", key, decision, positions(walkBefore), positions(walkAfter))
 	renderAtVersionQuiet(t, database, key, issue.PrimaryArtifactID)
 	movedTo := renderAtVersionNewest(t, database, decisions.id)
 	before, beforeRow := storedVersionMarkdown(t, database, decisions.id, answered), renderAtVersionRowOf(t, database, decisions.id, answered)
 	if movedTo <= answered {
 		t.Errorf("the move of %s leaves %s at version %d, the version before it, want a version written for the moved record", decision, decisions.refKey, movedTo)
+	}
+	if movedTo != 4 {
+		t.Errorf("the move of %s leaves %s at version %d, want version 4, which DrainOwedQueries writes for the moved record", decision, decisions.refKey, movedTo)
 	}
 	for number := answered + 1; number <= movedTo; number++ {
 		stored, row := requireRenderAtVersionDecisionsVersion(t, database, decisions, number, renderAtVersionOnceOpened)
