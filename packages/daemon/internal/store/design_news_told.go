@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -67,9 +68,9 @@ import (
 type GateRoots func(ctx context.Context, tx pgx.Tx, issues []string) (map[string]string, error)
 
 // ReadGateRootsWith wires the reader the fold of a delivery's final credit asks which gate root
-// each item's issue stands under now (settleDesignNews). Until it is called the fold takes each
-// item under the gate root it names, as the store's own tests run it; the daemon wires it before
-// any claim runs.
+// each item's issue stands under now (settleDesignNews). Until it is called a write that folds a
+// final credit fails (carriedUnder): the daemon wires it before any claim runs, and a daemon with
+// no workflow, which does not wire it, renders no news for a delivery to carry.
 func (s *Store) ReadGateRootsWith(read GateRoots) {
 	s.gateRoots.Store(&read)
 }
@@ -101,9 +102,9 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 // writes the row where there is none), and each opening it said opened (design_news_openings_under)
 // as owed no longer where the row still holds that same opening (its Seq,
 // design_news_opening_told). Each item and opening folds only where it was rendered under the gate
-// root its issue stands under now (roots, read in tx; each under the one it names where roots is
-// nil). An opening it said closed clears nothing, an item or an opening of a run the record no
-// longer holds (design_news_counts) folds nothing, and a copy that carried no news folds nothing.
+// root its issue stands under now (roots, read in tx). An opening it said closed clears nothing, an
+// item or an opening of a run the record no longer holds (design_news_counts) folds nothing, and a
+// copy that carried no news folds nothing.
 func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, carried []byte, at time.Time, roots GateRoots) error {
 	under, err := carriedUnder(ctx, tx, carried, roots)
 	if err != nil {
@@ -111,23 +112,24 @@ func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery 
 	}
 	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, jsonb_agg(credit.link), $2::timestamptz)
 		from design_news_credits_under($1::jsonb, null::text) credit
-		where $3::jsonb is null or credit.root = $3::jsonb ->> credit.issue
+		where credit.root = $3::jsonb ->> credit.issue
 		group by credit.issue, credit.audience`, carried, at, under); err != nil {
 		return fmt.Errorf("fold what the delivery %s on %s told of the approved design: %w", delivery, token, err)
 	}
 	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.seq)
 		from design_news_openings_under($1::jsonb, null::text) opened
-		where $2::jsonb is null or opened.root = $2::jsonb ->> opened.issue`, carried, under); err != nil {
+		where opened.root = $2::jsonb ->> opened.issue`, carried, under); err != nil {
 		return fmt.Errorf("clear the opening the delivery %s on %s carried: %w", delivery, token, err)
 	}
 	return nil
 }
 
 // carriedUnder is the gate root each issue carried tells of stands under now, read through roots,
-// as the JSON object the fold's SQL reads (issue to gate root); nil where roots is nil.
+// as the JSON object the fold's SQL reads (issue to gate root). A store no reader is wired into
+// (ReadGateRootsWith) cannot say, so it fails.
 func carriedUnder(ctx context.Context, tx pgx.Tx, carried []byte, roots GateRoots) ([]byte, error) {
 	if roots == nil {
-		return nil, nil
+		return nil, errors.New("no reader of the gate roots is wired (ReadGateRootsWith)")
 	}
 	var told struct {
 		Items []struct {

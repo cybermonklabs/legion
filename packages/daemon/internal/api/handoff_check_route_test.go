@@ -41,8 +41,8 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config, configure ...func(*Op
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	opts := Options{
 		Steps:      cfg.Steps,
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, facts}, Dispatch: h.handoffs, RoleFor: workflow.RoleFor,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}

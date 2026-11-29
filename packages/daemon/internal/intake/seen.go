@@ -69,7 +69,7 @@ func seeDropped(ctx context.Context, pool store.TxPool, seen seenEvent) error {
 // the daemon's own project, whose consumer decodes them. An event no handler takes — one that
 // decodes to no fact, or one the consumer would terminate as poison — changes no record; an event
 // that decodes to a fact counts once the consumer applied it (processed_events under its
-// envelope's id, `dispatch-<id>`, Applied). It is the outbox's reading of R20's wait when the
+// envelope's id, dispatchEventID, Applied). It is the outbox's reading of R20's wait when the
 // cursor (record.Issue.SeenSeq) has not reached through: the events the consumer handled before
 // the cursor was kept, and any it dropped or terminated, are read as the consumer left them
 // (decision 11 of dispatch://INFRA-4730).
@@ -91,11 +91,20 @@ func DispatchEventsSeen(ctx context.Context, pool store.TxPool, key string, even
 		if err != nil || fact == nil {
 			continue
 		}
-		ids = append(ids, fmt.Sprintf("dispatch-%d", header.ID))
+		ids = append(ids, dispatchEventID(header.ID))
 	}
 	applied, err := Applied(ctx, pool, "dispatch", ids)
 	if err != nil {
 		return false, err
 	}
 	return len(applied) == len(ids), nil
+}
+
+// dispatchEventID is the id of the envelope Envoy's publisher puts the Dispatch event of id in,
+// which the consumer applies the event's fact under: the publisher's eventID
+// (packages/envoy/internal/dispatch/outbox/publisher.go, envelope), which this module cannot
+// import, since it is internal to Envoy's. No mechanism shares the value, so the spellings change
+// together.
+func dispatchEventID(id int64) string {
+	return fmt.Sprintf("dispatch-%d", id)
 }

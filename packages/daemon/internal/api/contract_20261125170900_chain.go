@@ -48,41 +48,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // The registration (`POST /legion/v1/claims/register`) answers as `tree` the issue's gate root at
 // the claim's last launch, and `POST /legion/v1/grants` takes any `tree`: a grant acts only as the
 // chain allows. Neither answer's shape moves.
-// (This change took 215, above main's 205 and above 214, which legion/INFRA-4728 then declared and
-// this branch carries: a REST raw read of each open head's version.go at 2026-11-22 found 206, 210,
-// 212, 213, 214 (#4592, and #4596, this change's own head), 216, 217, 219 and 220 declared by open
-// heads and 215 by none. At the forward merge of legion/INFRA-4728 that brought main in at
-// c4196c824b7d, main carried 213 (dispatch://INFRA-4036, version.go's 213), below 214 and 215,
-// and this change kept 215. At the forward merge of 2026-11-23 that brought legion/INFRA-4728 in
-// at 6b3ecf1411 and main in at e96f1420b4, main carried 217 (version.go's 217) and
-// legion/INFRA-4728 declared 232. INFRA-4728's census of 01:12:49Z to 01:16:31Z, with a REST raw
-// read of each open head's version.go it had not read, made between 2026-11-23T02:11:04Z and
-// 02:11:52Z, found 218 to 231 declared by other heads, 232 by #4173 and
-// #4592, and nothing at 233 or above, so this change moved 215 → 233, the lowest number above 232
-// that no open head declares (dispatch://INFRA-4730/artifact/contract-census-2026-11-23-infra4730-md).
-// At the forward merge of 2026-11-23 that brought legion/INFRA-4728 in at 18edf7d778cf, which
-// carries main at 4a8d82bfd090, main carried 219 (the owner's plan, version.go's 219) and
-// legion/INFRA-4728 declared 239 (the gate-basis entry's number then). A count of each open head's
-// version.go, a REST raw read of each of the 510 open heads' file between 2026-11-23T23:03Z and
-// 23:05Z, found 237 declared by #5168 and #5169, 238 by #4771 and #5285, 239 by #4592, and nothing
-// above 239; this change took 240, the lowest number above 239 that no open head declares. At the
-// forward merge of 2026-11-24 that brought legion/INFRA-4728 in at 9751f6267041, which carries
-// main at
-// 8517faba31ac, main carried 220 (the experiment's plan, version.go's 220) and legion/INFRA-4728
-// declared 239. A read of `packages/daemon/internal/api/version.go` at each of the 521 open heads
-// between 2026-11-24T02:52:01Z and 02:54:10Z found 239 declared by #4592, 240 by #3831, #5271 and
-// this change, 241 by #4771 and #5307, and nothing above 241; this change took 242, the lowest
-// number above every number another open head declares. At the forward merge of 2026-11-24 that
-// brought legion/INFRA-4728 in at 98a5271d1bd6, which carries main at 25cbe2b315fb, main carried
-// 246 (#4960's pod hold, version.go's 246) and legion/INFRA-4728 declared 249 (the gate-basis
-// entry's number then). A read of `packages/daemon/internal/api/version.go` at each of the 492
-// open heads at 2026-11-24T15:54Z found 243 to 248, 250 to 252, 254, 255 and 261 declared by other
-// heads, and INFRA-4728's census of the 478 open heads, ending at 16:01Z, found 249 and 253
-// declared by none; this change moved 242 → 253, the lowest number above 249 that no other open
-// head declares.
-// At the forward merge of legion/INFRA-4728 at 6d85200c, which carries main's #5399
-// (dispatch://INFRA-1569), the change became this entry, which picks no number: each build gives
-// it one by main's merge order (entryNumber).)
+// The entry picks no number: each build gives it one by main's merge order (entryNumber).
 // dispatch://INFRA-3118 allocated #4596 the hand-picked number this entry replaces.
 //
 // chainContract is the daemon contract at which the daemon stores no tree and reads every parent

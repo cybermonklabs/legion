@@ -293,7 +293,7 @@ type Options struct {
 	// its fact commits (decision 5 of dispatch://INFRA-4730): an architect's call and a worker's
 	// completion, once the route has judged it and before its fact is applied, with the call's
 	// operation and the issues it names, on the route's own context and goroutine, so the call
-	// waits for it to return. A route judged by the ownership rule (ownsOnChain) tells it once
+	// waits for it to return. A route judged by the ownership rule (judgeOnChain) tells it once
 	// that rule allowed the call; a status call (rerun_child, release_children) once its reads of
 	// Dispatch are made; a completion (handoff_complete) once it passed the route's checks of its
 	// run and its phase entry. It is a test's seam alone, to move a Dispatch chain or stop an

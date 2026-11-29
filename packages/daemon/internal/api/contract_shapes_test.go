@@ -756,7 +756,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			Released: []string{"LEGION-209", "LEGION-211"},
 			Started:  []string{"LEGION-209"},
 			Held:     []HeldChild{{Issue: "LEGION-211", BlockedBy: []string{"LEGION-210"}}},
-			Queued:   []QueuedStatusWrite{{Issue: "LEGION-209", Status: "todo", Row: 43}},
+			Queued:   &[]QueuedStatusWrite{{Issue: "LEGION-209", Status: "todo", Row: 43}},
 		}}},
 		// The refusal has four Go shapes: claim.Refusal, one sentence under `error`, which the
 		// claim routes answer; api.Failure, which adds the stable `code` the credential and

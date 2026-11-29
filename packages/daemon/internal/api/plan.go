@@ -231,60 +231,31 @@ func (s *server) runningAt(ctx context.Context, issue string, generation uint64)
 // whatever the status of the issues between them, the rule release_children, rerun_child and
 // every other architect's call is held to. Any other caller is refused ISSUE_NOT_OWNED, naming the
 // architect claim that acts on the issue, and an issue whose chain the copy cannot show to its top
-// CHAIN_UNKNOWN. It answers the generation the plan is given at. A recorded issue is judged as
-// every architect's call on a recorded issue is (ownsOnChain), and its plan is given at its
-// generation. One the daemon has not recorded — a child before release_children records it — is
-// read from Dispatch, judged on its chain in the copy, and taken while it has not entered the
-// workflow, triage, backlog, icebox or todo; its plan is given at generation 0, where it waits for
-// the issue's first step. With no record to name its project, the chain is read under the
-// project Dispatch files the daemon's issues under, and the rule names architects by the claim
-// project token. These reads come before the fact lock, so each refusal here is an early one: the
+// CHAIN_UNKNOWN. It answers the generation the plan is given at. The grant is judged first and the
+// issue's record read once, as every architect's call on an issue is (ownsOnChain): a recorded
+// issue is judged on its chain there, and its plan is given at its generation. One the daemon has
+// not recorded — a child before release_children records it — is read from Dispatch, judged on
+// its chain in the copy, and taken while it has not entered the workflow, triage, backlog, icebox
+// or todo; its plan is given at generation 0, where it waits for the issue's first step. With no
+// record to name its project, it is judged in the project Dispatch files the daemon's issues
+// under. These reads come before the fact lock, so each refusal here is an early one: the
 // workflow judges the giver and the generation again on the record and the chain its fact reads
 // (workflow's planGiven).
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
-	if s.pool == nil || s.records == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's record and chain")
-		return credential.Grant{}, 0, false
-	}
-	recorded, err := s.recordedIssue(r.Context(), issue)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's record and chain")
+	grant, recorded, ok := s.ownsOnChain(w, r, grantID, issue, intake.PlanCall)
+	if !ok {
 		return credential.Grant{}, 0, false
 	}
 	if recorded != nil {
-		grant, owned, ok := s.ownsOnChain(w, r, grantID, issue, intake.PlanCall)
-		return grant, owned.Generation, ok
-	}
-	grant, ok := s.architectGrant(w, r, grantID)
-	if !ok {
-		return credential.Grant{}, 0, false
+		return grant, recorded.Generation, true
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return credential.Grant{}, 0, false
 	}
 	unrecorded, found := s.dispatchReads().issue(w, r, issue)
-	if !found {
+	if !found || !s.judgeOnChain(w, r, grant, s.dispatchProject, issue, intake.PlanCall) {
 		return credential.Grant{}, 0, false
-	}
-	var refusal *intake.Refusal
-	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		chains, err := record.ReadChainsOf(ctx, tx, s.records, s.dispatchProject, []string{issue})
-		if err != nil {
-			return err
-		}
-		refusal, err = intake.CallRefusal(ctx, tx, s.records, s.project, chains, grant.Claim, grant.Issue, issue, intake.PlanCall)
-		return err
-	}); err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's record and chain")
-		return credential.Grant{}, 0, false
-	}
-	if refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return credential.Grant{}, 0, false
-	}
-	if s.callJudged != nil {
-		s.callJudged(r.Context(), intake.PlanCall.Op(), []string{issue})
 	}
 	switch unrecorded.Status {
 	case "triage", "backlog", "icebox", "todo":
@@ -305,7 +276,7 @@ type TaskStopRequest struct {
 }
 
 // stopTask is stop_task: an architect that acts on an issue the daemon has recorded, on its
-// Dispatch chain (ownsOnChain with intake.StopCall), stops one task of it, answered 200 with no
+// Dispatch chain (ownsRecorded with intake.StopCall), stops one task of it, answered 200 with no
 // body. The stop is the workflow's (intake.TaskStopped), at the generation the route read: the
 // workflow judges the caller and the generation again under the fact lock, since a change of
 // parent or a new run can commit between this read and the fact, and it answers a task the plan
@@ -327,7 +298,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
-	grant, recorded, ok := s.ownsOnChain(w, r, req.GrantID, req.Issue, intake.StopCall)
+	grant, recorded, ok := s.ownsRecorded(w, r, req.GrantID, req.Issue, intake.StopCall)
 	if !ok {
 		return
 	}

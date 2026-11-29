@@ -1716,6 +1716,39 @@ func ReadingOf(key string, issue dispatch.Issue) (IssueStatus, bool) {
 		Labels: issue.Labels, Rank: issue.Rank}, true
 }
 
+// ReadChain reads key's issue from Dispatch with get, and then each issue above it by the parent
+// each answer names, up to record.MaxChainLinks links: the walk of a Dispatch chain that a status
+// call makes before the workflow decides it over the copy (api's dispatchReads.readings) and the
+// daemon's re-read of a chain the copy cannot read to its top (the daemon's rereadChain) both
+// make. Every link is read, one the copy holds included, since a stale row and a loop two late
+// moves made are rows whose values are wrong. A parent of another project ends the walk as no
+// parent does (record.InProjectParent), since it ends the chain (R19 of dispatch://INFRA-3320), so
+// the walk reads nothing of another project. It reads no key seen holds, and adds each key it asks
+// get for to seen, so walks that share seen read each issue once.
+//
+// It answers the issues it read, key's first, each named by the key it was asked for where
+// Dispatch's answer names none, and the failed read that ended the walk, naming the link it could
+// not read, nil for a walk that ended as the chain did.
+func ReadChain(ctx context.Context, key string, seen map[string]bool, get func(context.Context, string) (dispatch.Issue, error)) ([]dispatch.Issue, error) {
+	var read []dispatch.Issue
+	for next := key; next != "" && !seen[next] && len(read) <= record.MaxChainLinks; {
+		seen[next] = true
+		issue, err := get(ctx, next)
+		if err != nil {
+			return read, fmt.Errorf("read %s: %w", next, err)
+		}
+		if issue.Key == "" {
+			issue.Key = next
+		}
+		read = append(read, issue)
+		next = ""
+		if issue.Parent != nil {
+			next = record.InProjectParent(issue.Key, *issue.Parent)
+		}
+	}
+	return read, nil
+}
+
 // ClaimFailed is the supervision terminal failure observation. Reason is the persisted cause when
 // the supervisor has one, so workflow notices can say what failed after a daemon restart. Death is
 // why the claim's process was last found gone and StartFailure why its last start did not produce

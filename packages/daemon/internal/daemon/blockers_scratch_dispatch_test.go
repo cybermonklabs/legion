@@ -344,7 +344,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	want := api.WaveReleaseResponse{
 		Released: []string{child}, Started: []string{},
 		Held:   []api.HeldChild{{Issue: child, BlockedBy: []string{blocked}}},
-		Queued: []api.QueuedStatusWrite{},
+		Queued: &[]api.QueuedStatusWrite{},
 	}
 	if !reflect.DeepEqual(released, want) {
 		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
@@ -430,8 +430,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// which the outbox deletes once Dispatch has taken the write, so the rows are read from the answer
 	// alone; the api tests hold an answer's rows to the outbox (wave_release_blocked_test.go).
 	var queued []string
-	for _, write := range released.Queued {
-		queued = append(queued, write.Issue+" "+write.Status)
+	if released.Queued != nil {
+		for _, write := range *released.Queued {
+			queued = append(queued, write.Issue+" "+write.Status)
+		}
 	}
 	if wantQueued := []string{stalled + " todo", ready + " todo"}; !slices.Equal(queued, wantQueued) {
 		t.Fatalf("release_children answered %s, queuing %v; want the todo of %s and of %s, in the wave's order", answer, queued, stalled, ready)
@@ -674,7 +676,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	want = api.WaveReleaseResponse{
 		Released: []string{unlinked}, Started: []string{},
 		Held:   []api.HeldChild{{Issue: unlinked, BlockedBy: []string{elsewhere}}},
-		Queued: []api.QueuedStatusWrite{},
+		Queued: &[]api.QueuedStatusWrite{},
 	}
 	if !reflect.DeepEqual(released, want) {
 		t.Fatalf("release_children answered %s; want %s held on %s, nothing started and no status write queued", answer, unlinked, elsewhere)

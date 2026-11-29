@@ -871,7 +871,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
-	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}, Queued: []QueuedStatusWrite{{Issue: "LEGION-209", Status: "todo", Row: 43}}})
+	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}, Queued: &[]QueuedStatusWrite{{Issue: "LEGION-209", Status: "todo", Row: 43}}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "phase-retry.json", PhaseRetryResponse{})
 	golden(t, "signoff.json", SignOffResponse{})

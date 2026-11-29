@@ -99,13 +99,9 @@ func (w *workflowRuntime) rereadDue(ctx context.Context, pending map[string]*cha
 }
 
 // rereadChain reads key's chain from Dispatch and applies what it read, and says whether the copy
-// holds the chain known afterwards. It reads the issue and then each issue above it, by the parent
-// each answer names, one GetIssue each, up to record.MaxChainLinks links and never one key twice:
-// every row of the chain is read, a present row included, since a stale row and a loop that two
-// late moves made are present rows whose values are wrong. A parent of another project ends the
-// read as no parent does (record.InProjectParent), since it ends the chain (R19 of
-// dispatch://INFRA-3320): the re-read reads and writes nothing of another project. A link Dispatch
-// no longer serves (404) ends the read there and leaves the chain unknown, logged once per key
+// holds the chain known afterwards. It reads the issue and each issue above it, one GetIssue each
+// (intake.ReadChain): the re-read reads and writes nothing of another project. A link Dispatch no
+// longer serves (404) ends the read there and leaves the chain unknown, logged once per key
 // (reread.logged); any other failed read ends it too, and the chain is read again at its next turn.
 //
 // The readings are applied through the Mirror as the controller tick's re-read of Dispatch is
@@ -118,30 +114,17 @@ func (w *workflowRuntime) rereadDue(ctx context.Context, pending map[string]*cha
 // a recorded one, a reading of the copy alone (intake's settleObserved). Each reading writes only
 // what is newer than the copy holds (record.PutDispatchIssue).
 func (w *workflowRuntime) rereadChain(ctx context.Context, key string, reread *chainReread) (bool, error) {
-	var read []dispatch.Issue
-	seen := map[string]bool{}
-	for next := key; next != "" && !seen[next] && len(read) <= record.MaxChainLinks; {
-		seen[next] = true
-		issue, err := w.dispatch.GetIssue(ctx, next)
-		if err != nil {
-			if !dispatch.Missing(err) {
-				return false, w.applyChainReadings(ctx, key, read, fmt.Errorf("read %s: %w", next, err))
-			}
-			if !reread.logged[next] {
-				reread.logged[next] = true
-				w.log.Info("a link of a Dispatch chain the copy cannot read to its top is no issue Dispatch serves; the chain stays unknown and is read again",
-					"issue", key, "link", next)
-			}
-			break
+	read, err := intake.ReadChain(ctx, key, map[string]bool{}, func(ctx context.Context, link string) (dispatch.Issue, error) {
+		issue, err := w.dispatch.GetIssue(ctx, link)
+		if dispatch.Missing(err) && !reread.logged[link] {
+			reread.logged[link] = true
+			w.log.Info("a link of a Dispatch chain the copy cannot read to its top is no issue Dispatch serves; the chain stays unknown and is read again",
+				"issue", key, "link", link)
 		}
-		if issue.Key == "" {
-			issue.Key = next
-		}
-		read = append(read, issue)
-		next = ""
-		if issue.Parent != nil {
-			next = record.InProjectParent(issue.Key, *issue.Parent)
-		}
+		return issue, err
+	})
+	if err != nil && !dispatch.Missing(err) {
+		return false, w.applyChainReadings(ctx, key, read, err)
 	}
 	if err := w.applyChainReadings(ctx, key, read, nil); err != nil {
 		return false, err

@@ -78,28 +78,21 @@ type WaveReleaseRequest struct {
 //
 // queued names each status write the release queued, in the wave's order (decision 5 of
 // dispatch://INFRA-4730): each child it writes todo, which Dispatch takes when the child's row
-// runs. A caller below the contract that names the writes (chainContract) is served the answer
-// without it, as it has always read it (shapeAnswer, queuedHidden).
+// runs. The route always sets it, and a caller below the contract that names the writes
+// (chainContract) is served the answer without it, as it has always read it (shapeAnswer).
 type WaveReleaseResponse struct {
-	Released []string            `json:"released"`
-	Started  []string            `json:"started"`
-	Held     []HeldChild         `json:"held"`
-	Queued   []QueuedStatusWrite `json:"queued"`
-	// queuedHidden leaves `queued` off the wire, for a caller below chainContract.
-	queuedHidden bool
+	Released []string             `json:"released"`
+	Started  []string             `json:"started"`
+	Held     []HeldChild          `json:"held"`
+	Queued   *[]QueuedStatusWrite `json:"queued,omitempty"`
 }
 
-// MarshalJSON keeps `released`, `started`, `held` and `queued` arrays on the wire, empty rather
-// than `null`: the plugin's parse of this answer refuses a null where it reads an array. `queued`
-// is left off for a caller that does not read it (queuedHidden).
+// MarshalJSON keeps `released`, `started` and `held` arrays on the wire, empty rather than `null`:
+// the plugin's parse of this answer refuses a null where it reads an array. `queued` is one too
+// wherever it is carried, since the route sets it from queuedOf, which is never nil.
 func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
-	type wire struct {
-		Released []string             `json:"released"`
-		Started  []string             `json:"started"`
-		Held     []HeldChild          `json:"held"`
-		Queued   *[]QueuedStatusWrite `json:"queued,omitempty"`
-	}
-	out := wire{Released: wr.Released, Started: wr.Started, Held: wr.Held}
+	type wire WaveReleaseResponse
+	out := wire(wr)
 	if out.Released == nil {
 		out.Released = []string{}
 	}
@@ -108,13 +101,6 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 	}
 	if out.Held == nil {
 		out.Held = []HeldChild{}
-	}
-	if !wr.queuedHidden {
-		queued := wr.Queued
-		if queued == nil {
-			queued = []QueuedStatusWrite{}
-		}
-		out.Queued = &queued
 	}
 	return json.Marshal(out)
 }
@@ -231,52 +217,76 @@ func (s *server) recordedIssue(ctx context.Context, issue string) (*record.Issue
 	return recorded, err
 }
 
-// ownsOnChain authorizes an architect's call on issue, a recorded issue, by the ownership rule
-// over the Dispatch chain as the daemon's copy holds it (intake.CallRefusal, R18 of
-// dispatch://INFRA-3320): an architect's grant, the issue's record, and call's rule on the chains
-// read in one read-only transaction over issue's own chain (record.ReadChainsOf: the rule refuses
-// an unknown chain first, and asks the rest of the known one), whose refusal names the
-// architect that may act. No stored tree is read. It answers the grant and the record. The workflow
-// holds the call's fact to the same rule again where it commits, since a change of parent can land
-// between the two (decision 5 of dispatch://INFRA-4730).
-func (s *server) ownsOnChain(w http.ResponseWriter, r *http.Request, grantID, issue string, call intake.ArchitectCall) (credential.Grant, record.Issue, bool) {
+// ownsOnChain authorizes an architect's call on issue by the ownership rule over the Dispatch
+// chain as the daemon's copy holds it: an architect's grant, then the issue's record, read in a
+// read-only transaction of its own (recordedIssue), then call's rule over the issue's chain, in
+// the project the record names (judgeOnChain). No stored tree is read. It answers the grant and the
+// record, nil for an issue the daemon has not recorded, which it judges no further and leaves to
+// its caller to answer (ownsRecorded, planOwner). The workflow holds the call's fact to the same
+// rule again where it commits, since a change of parent can land between the two (decision 5 of
+// dispatch://INFRA-4730).
+func (s *server) ownsOnChain(w http.ResponseWriter, r *http.Request, grantID, issue string, call intake.ArchitectCall) (credential.Grant, *record.Issue, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {
-		return credential.Grant{}, record.Issue{}, false
+		return credential.Grant{}, nil, false
 	}
 	if s.pool == nil || s.records == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's record and chain")
-		return credential.Grant{}, record.Issue{}, false
+		return credential.Grant{}, nil, false
 	}
-	var recorded *record.Issue
-	var refusal *intake.Refusal
-	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
-			return err
-		}
-		chains, err := record.ReadChainsOf(ctx, tx, s.records, recorded.Project, []string{issue})
-		if err != nil {
-			return err
-		}
-		refusal, err = intake.CallRefusal(ctx, tx, s.records, recorded.Project, chains, grant.Claim, grant.Issue, issue, call)
-		return err
-	}); err != nil {
+	recorded, err := s.recordedIssue(r.Context(), issue)
+	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's record and chain")
+		return credential.Grant{}, nil, false
+	}
+	if recorded != nil && !s.judgeOnChain(w, r, grant, recorded.Project, issue, call) {
+		return credential.Grant{}, nil, false
+	}
+	return grant, recorded, true
+}
+
+// ownsRecorded is ownsOnChain for a call on an issue the daemon records: one it has not recorded
+// is refused 404 ISSUE_NOT_FOUND.
+func (s *server) ownsRecorded(w http.ResponseWriter, r *http.Request, grantID, issue string, call intake.ArchitectCall) (credential.Grant, record.Issue, bool) {
+	grant, recorded, ok := s.ownsOnChain(w, r, grantID, issue, call)
+	if !ok {
 		return credential.Grant{}, record.Issue{}, false
 	}
 	if recorded == nil {
 		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
 		return credential.Grant{}, record.Issue{}, false
 	}
+	return grant, *recorded, true
+}
+
+// judgeOnChain holds grant's call on issue to the ownership rule over the Dispatch chain as the
+// daemon's copy holds it (intake.CallRefusal, R18 of dispatch://INFRA-3320), in project, the
+// Dispatch project the issue is filed under: the chains are read in one read-only transaction over
+// issue's own chain (record.ReadChainsOf: the rule refuses an unknown chain first, and asks the
+// rest of the known one), and the rule names architects in that project. It says whether the rule
+// takes the call; otherwise it has written the refusal, which names the architect that may act, or
+// the failure of the read.
+func (s *server) judgeOnChain(w http.ResponseWriter, r *http.Request, grant credential.Grant, project, issue string, call intake.ArchitectCall) bool {
+	var refusal *intake.Refusal
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		chains, err := record.ReadChainsOf(ctx, tx, s.records, project, []string{issue})
+		if err != nil {
+			return err
+		}
+		refusal, err = intake.CallRefusal(ctx, tx, s.records, project, chains, grant.Claim, grant.Issue, issue, call)
+		return err
+	}); err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's record and chain")
+		return false
+	}
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return credential.Grant{}, record.Issue{}, false
+		return false
 	}
 	if s.callJudged != nil {
 		s.callJudged(r.Context(), call.Op(), []string{issue})
 	}
-	return grant, *recorded, true
+	return true
 }
 
 // requestFactID names one API request's fact. A grant serves every request its command makes, so
@@ -343,7 +353,7 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	// the Dispatch chain (intake.GateCall): its opening lets each issue under it start its task's
 	// first step, so a child working under another issue's gate cannot stand its document in for
 	// that gate holder's review.
-	grant, recorded, ok := s.ownsOnChain(w, r, req.GrantID, req.Issue, intake.GateCall)
+	grant, recorded, ok := s.ownsRecorded(w, r, req.GrantID, req.Issue, intake.GateCall)
 	if !ok {
 		return
 	}
@@ -916,34 +926,21 @@ func (d *dispatchReads) issue(w http.ResponseWriter, r *http.Request, key string
 	return issue, true
 }
 
-// readings is Dispatch's reading of each of keys and of each issue above it on its Dispatch chain,
-// up to the top or to record.MaxChainLinks links (intake.ReadingOf), each issue read once: what a
-// status call brings the copy of Dispatch's issues up to date with before the workflow decides it
-// over the copy (intake.StatusCall.Readings; decision 5 of dispatch://INFRA-4730). Every link is
-// read, a row the copy holds included, since a stale row and a loop two late moves made are rows
-// whose values are wrong. A parent of another project ends the walk as no parent does
-// (record.InProjectParent), since it ends the chain (R19 of dispatch://INFRA-3320), so the call
-// reads and writes nothing of another project. A link the read cannot reach ends that chain's walk
-// there: the copy decides on what it holds, and an unknown chain refuses the call (CHAIN_UNKNOWN).
+// readings is Dispatch's reading of each of keys and of each issue above it on its Dispatch chain
+// (intake.ReadChain, intake.ReadingOf), each issue read once, through the request's own reads
+// (get): what a status call brings the copy of Dispatch's issues up to date with before the
+// workflow decides it over the copy (intake.StatusCall.Readings; decision 5 of
+// dispatch://INFRA-4730). A link the read cannot reach ends that chain's walk there: the copy
+// decides on what it holds, and an unknown chain refuses the call (CHAIN_UNKNOWN).
 func (d *dispatchReads) readings(ctx context.Context, keys []string) []intake.IssueStatus {
 	var readings []intake.IssueStatus
-	taken := map[string]bool{}
+	seen := map[string]bool{}
 	for _, key := range keys {
-		next := key
-		for links := 0; next != "" && !taken[next] && links <= record.MaxChainLinks; links++ {
-			taken[next] = true
-			issue, err := d.get(ctx, next)
-			if err != nil {
-				break
-			}
-			if reading, ok := intake.ReadingOf(next, issue); ok {
+		read, _ := intake.ReadChain(ctx, key, seen, d.get)
+		for _, issue := range read {
+			if reading, ok := intake.ReadingOf(issue.Key, issue); ok {
 				readings = append(readings, reading)
 			}
-			parent := ""
-			if issue.Parent != nil {
-				parent = record.InProjectParent(next, *issue.Parent)
-			}
-			next = parent
 		}
 	}
 	return readings
@@ -1045,7 +1042,7 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		children = append(children, releasedChild{view: view, write: releaseWrites(view.Status)})
+		children = append(children, releasedChild{view: view})
 	}
 	// The records are read before anything is written, so releaseOutcome counts a child the
 	// release started as one this request started.
@@ -1069,14 +1066,16 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		call.Issues[i].View, child.prepared = s.preparedView(r.Context(), child.view)
-		if child.prepared != nil && child.write {
-			s.log.Warn("api: release_children could not ready a child it writes for its record; the write's answer records it",
-				"issue", child.view.Key, "error", child.prepared)
-		}
 	}
 	result, ok := s.applyStatusCall(w, r, "waves/release", call)
 	if !ok {
 		return
+	}
+	// The children the call wrote todo are those whose writes it queued (result.Queued), as the
+	// workflow decided each over the copy; it wrote nothing on a child Dispatch shows todo already.
+	written := make(map[string]bool, len(result.Queued))
+	for _, write := range result.Queued {
+		written[write.Issue] = true
 	}
 	// A todo child the call left unrecorded because a repository it or its parent chain resolves
 	// to is unread (Options.RepositoryUnread) ends nothing: enterTodoChild answers it as the
@@ -1092,7 +1091,11 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	pending := map[string]string{}
 	for _, child := range ordered {
-		if child.write {
+		if written[child.view.Key] {
+			if child.prepared != nil {
+				s.log.Warn("api: release_children could not ready a child it writes for its record; the write's answer records it",
+					"issue", child.view.Key, "error", child.prepared)
+			}
 			continue
 		}
 		repo, ok := s.enterTodoChild(w, r, grant, child.view, child.prepared, reads.issue, todoNow)
@@ -1104,7 +1107,7 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, child := range ordered {
-		if child.write && !s.tellWrittenUnderPending(w, r, grant, child.view, byKey, pending) {
+		if written[child.view.Key] && !s.tellWrittenUnderPending(w, r, grant, child.view, byKey, pending) {
 			return
 		}
 	}
@@ -1113,7 +1116,8 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read what the released children wait on")
 		return
 	}
-	s.writeAnswer(w, r, AnswerWaveRelease, http.StatusOK, WaveReleaseResponse{Released: req.Issues, Started: started, Held: held, Queued: queuedOf(result)})
+	queued := queuedOf(result)
+	s.writeAnswer(w, r, AnswerWaveRelease, http.StatusOK, WaveReleaseResponse{Released: req.Issues, Started: started, Held: held, Queued: &queued})
 }
 
 // tellWrittenUnderPending answers a child the release wrote todo, written, whose parent chain
@@ -1155,13 +1159,6 @@ func (s *server) tellWrittenUnderPending(w http.ResponseWriter, r *http.Request,
 	return s.tellReleaseWait(w, r, grant, written, intake.ObservedIssue(written).Parent, repo, fmt.Sprintf(
 		"%s's todo is queued, but it is not recorded: the daemon records a child only under a recorded parent, and %s, above it in this release, is todo and left unrecorded until GitHub answers for %s. Release %s again once %s is recorded.",
 		written.Key, above, repo, written.Key, above))
-}
-
-// releaseWrites says whether release_children writes todo on a child Dispatch shows at status:
-// triage, backlog and icebox are written, todo is in work already, and the workflow refuses any
-// other (ISSUE_ALREADY_RELEASED).
-func releaseWrites(status string) bool {
-	return status == "triage" || status == "backlog" || status == "icebox"
 }
 
 // preparedView is Dispatch's view of an issue the daemon does not record, readied as its event
@@ -1207,7 +1204,6 @@ func (s *server) callOwned(ctx context.Context, call intake.StatusCall, rule int
 			return err
 		}
 		for _, key := range keys {
-			// The rule reads the project only for its claim token, which s.project is.
 			refusal, err := intake.CallRefusal(ctx, tx, s.records, s.project, chains, call.Architect, "", key, rule)
 			if err != nil {
 				return err
@@ -1226,13 +1222,11 @@ func (s *server) callOwned(ctx context.Context, call intake.StatusCall, rule int
 }
 
 // releasedChild is one child of a release as its answer judges it: Dispatch's view of it as the
-// request read it, whether Dispatch shows it at a status the release writes todo over
-// (releaseWrites) or todo already, its record as it stood before any of the request's writes
+// request read it, its record as it stood before any of the request's writes
 // (readReleasedBefore), and why its view could not be readied for its record
 // (Options.PrepareRepository), nil where it could or where the daemon records it already.
 type releasedChild struct {
 	view     dispatch.Issue
-	write    bool
 	before   *record.Issue
 	prepared error
 }
@@ -1389,7 +1383,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		if !s.requireFailureFields(w, r, field{"issue", req.Issue}) {
 			return
 		}
-		architect, recorded, ok := s.ownsOnChain(w, r, req.GrantID, req.Issue, intake.BackwardCall)
+		architect, recorded, ok := s.ownsRecorded(w, r, req.GrantID, req.Issue, intake.BackwardCall)
 		if !ok {
 			return
 		}
@@ -1431,7 +1425,7 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
 		return
 	}
-	grant, recorded, ok := s.ownsOnChain(w, r, req.GrantID, req.Issue, intake.RetryCall)
+	grant, recorded, ok := s.ownsRecorded(w, r, req.GrantID, req.Issue, intake.RetryCall)
 	if !ok {
 		return
 	}
@@ -1448,7 +1442,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
-	grant, recorded, ok := s.ownsOnChain(w, r, req.GrantID, req.Issue, intake.SignOffCall)
+	grant, recorded, ok := s.ownsRecorded(w, r, req.GrantID, req.Issue, intake.SignOffCall)
 	if !ok {
 		return
 	}
@@ -1496,7 +1490,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("the reason makes a message Dispatch refuses: %s; shorten it", over))
 		return
 	}
-	grant, recorded, ok := s.ownsOnChain(w, r, req.GrantID, req.Issue, intake.CloseCall)
+	grant, recorded, ok := s.ownsRecorded(w, r, req.GrantID, req.Issue, intake.CloseCall)
 	if !ok {
 		return
 	}
@@ -1565,8 +1559,9 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
-	if req.Parent != "" && req.Parent != intake.IncludeArgument {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PARENT", "parent must be include")
+	// rerun_child's todo takes the parent argument set_status's todo takes.
+	if code, message := (IssueStatusRequest{Status: "todo", Parent: req.Parent}).Invalid(); code != "" {
+		s.writeFailure(w, r, http.StatusBadRequest, code, message)
 		return
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)

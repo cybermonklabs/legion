@@ -213,7 +213,10 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 	body := recorder.Body.String()
 	var response WaveReleaseResponse
 	decodeInto(t, recorder, &response)
-	assertQueuedRows(t, h, response.Queued)
+	if response.Queued == nil {
+		t.Fatalf("wave release answered %s, want the status writes it queued under `queued`", body)
+	}
+	assertQueuedRows(t, h, *response.Queued)
 	response.Queued = nil
 	return response, body
 }

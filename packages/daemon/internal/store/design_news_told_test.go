@@ -18,7 +18,9 @@ import (
 )
 
 // toldRig is a store holding one tree, its root and a child the root's reviewer works, the told
-// rows of both, and the reviewer's claim, whose deliveries carry news of the approved design.
+// rows of both, and the reviewer's claim, whose deliveries carry news of the approved design. Its
+// store reads the gate roots as the daemon wires them (chainGateRoots), so the fold of a final
+// credit runs the daemon's rule.
 type toldRig struct {
 	*keptRig
 	reviewer supervise.Claim
@@ -32,6 +34,7 @@ const (
 func newToldRig(t *testing.T) *toldRig {
 	t.Helper()
 	r := &toldRig{keptRig: newKeptRig(t)}
+	r.store.ReadGateRootsWith(chainGateRoots)
 	r.issue(toldRoot, "")
 	r.issue(toldChild, toldRoot)
 	token, err := claim.NewToken("legion", toldChild, claim.RoleReviewer)
@@ -44,6 +47,24 @@ func newToldRig(t *testing.T) *toldRig {
 		t.Fatalf("put the reviewer's claim: %v", err)
 	}
 	return r
+}
+
+// chainGateRoots is the gate root each of issues stands under on the Dispatch chain of the rig's
+// project, as the copy holds it (record.ReadChainsOf, record.Chains.StateTree): the reader the
+// daemon wires into its store (the daemon's workflowRuntime.gateRootsOf).
+func chainGateRoots(ctx context.Context, tx pgx.Tx, issues []string) (map[string]string, error) {
+	if len(issues) == 0 {
+		return map[string]string{}, nil
+	}
+	chains, err := record.ReadChainsOf(ctx, tx, record.NewStore(), "LEGION", issues)
+	if err != nil {
+		return nil, err
+	}
+	roots := make(map[string]string, len(issues))
+	for _, issue := range issues {
+		roots[issue] = chains.StateTree(issue)
+	}
+	return roots, nil
 }
 
 // tell writes issue's audience row as holding versions, owing the opening or not.
@@ -544,5 +565,33 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 		t.Fatalf("retire the second task: %v", err)
 	}
 	r.wantTold("after the retirement of a confirmed task whose turn's result came", toldChild, record.AudienceHolder,
+		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+}
+
+// The fold of a final credit holds each item to the gate root its issue stands under now, which
+// only the reader the daemon wires says (ReadGateRootsWith). A store with no reader cannot say, so
+// the write that would make the credit final fails and folds nothing: the delivery keeps the credit
+// its confirmation made, and its retirement gives that credit back.
+func TestAFinalCreditWithNoReaderOfTheGateRootsIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newToldRig(t)
+	r.store.ReadGateRootsWith(nil)
+	r.seedTold()
+	confirmed := r.newsTask("outbox:7")
+	confirmed.ConfirmedAt = r.at.Add(time.Minute)
+	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+		t.Fatalf("confirm the task: %v", err)
+	}
+	final := confirmed
+	final.Ran = true
+	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, final); err == nil || !strings.Contains(err.Error(), "ReadGateRootsWith") {
+		t.Fatalf("making the credit final with no reader of the gate roots answered %v, want the refusal naming ReadGateRootsWith", err)
+	}
+	if err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
+		t.Fatalf("retire the task: %v", err)
+	}
+	r.wantTold("after the refused fold and the retirement", toldChild, record.AudienceHolder,
+		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
+	r.wantTold("after the refused fold and the retirement", toldRoot, record.AudienceArchitect,
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }

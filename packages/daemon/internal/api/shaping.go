@@ -325,9 +325,10 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 		// `queued`, the status writes the release queued, arrived at chainContract, so a reader
-		// below it is served the three lists it reads and no fourth (WaveReleaseResponse's
-		// queuedHidden).
-		release.queuedHidden = strip < entryNumber(chainContract)
+		// below it is served the three lists it reads and no fourth.
+		if strip < entryNumber(chainContract) {
+			release.Queued = nil
+		}
 		return release, took
 	case AnswerStatusCall:
 		if _, isCall := body.(StatusCallResponse); !isCall {

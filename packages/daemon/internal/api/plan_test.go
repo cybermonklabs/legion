@@ -211,6 +211,45 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	}
 }
 
+// issueReadFailing is the record store whose read of an issue's record fails while fail is set,
+// as a database that refuses the read would. Every other read and write is the store's own.
+type issueReadFailing struct {
+	record.Store
+	fail bool
+}
+
+func (s *issueReadFailing) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	if s.fail {
+		return nil, errors.New("the read of the issue failed")
+	}
+	return s.Store.Issue(ctx, tx, key)
+}
+
+// register_plan judges the caller's grant before it reads anything of the issue, as every
+// architect's call does (ownsOnChain): a phase worker's grant is refused ARCHITECT_REQUIRED even
+// while the issue's record cannot be read, and only an architect's grant reaches that read, which
+// answers 500 RECORD_UNAVAILABLE. Neither registration is recorded.
+func TestRegisterPlanJudgesTheGrantBeforeItReadsTheRecord(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	records := &issueReadFailing{Store: record.NewStore()}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{facts}, Dispatch: statuses,
+	}).Handler
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	architectGrant, workerGrant := architect.grant(t), worker.grant(t)
+	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
+	records.fail = true
+
+	refused(t, registerPlan(h, workerGrant, "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")
+	refused(t, registerPlan(h, architectGrant, "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	}
+}
+
 // The reader of 219 takes every field of register_plan's answer as optional, since no plugin code
 // reads one (legion-api.ts's LEGION_ANSWER_READS: a field that set does not name is optional). So
 // the reader takes a task written without `steps`, and the daemon holds what it does not check:

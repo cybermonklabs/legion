@@ -1365,7 +1365,7 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				queued := []QueuedStatusWrite{{Issue: "LEGION-209", Status: "todo", Row: 42}}
 				var body any = StatusCallResponse{Queued: queued}
 				if answer.ID == AnswerWaveRelease {
-					body = WaveReleaseResponse{Released: []string{"LEGION-209"}, Queued: queued}
+					body = WaveReleaseResponse{Released: []string{"LEGION-209"}, Queued: &queued}
 				}
 				below, _ := shapeAnswer(answer.ID, body, ServingFloor, entryNumber(chainContract)-1)
 				if encoded, err := json.Marshal(below); err != nil || bytes.Contains(encoded, []byte(`"queued"`)) {

@@ -24,6 +24,38 @@ type IssueStatusRequest struct {
 	Parent   string `json:"parent,omitempty"`
 }
 
+// Invalid is the refusal of a word of req the route does not take, its code and its message, ""
+// for none: the status is todo, backlog or icebox (INVALID_STATUS); children is include or unlink
+// (ChildrenArgument), with a backlog or icebox (INVALID_CHILDREN); parent is include
+// (ParentArgument), with a todo (INVALID_PARENT). The route answers it 400 (issueStatus, and
+// rerunChild for its parent argument), and `legion issue status` refuses its code as a usage error,
+// in the words of its own flags, before it reaches the daemon.
+func (req IssueStatusRequest) Invalid() (code, message string) {
+	switch {
+	case req.Status != "todo" && req.Status != "backlog" && req.Status != "icebox":
+		return "INVALID_STATUS", "status must be todo, backlog, or icebox"
+	case req.Children != "" && !ChildrenArgument(req.Children):
+		return "INVALID_CHILDREN", "children must be include or unlink"
+	case req.Children != "" && req.Status == "todo":
+		return "INVALID_CHILDREN", "children goes with backlog or icebox, which move an issue out of work"
+	case req.Parent != "" && !ParentArgument(req.Parent):
+		return "INVALID_PARENT", "parent must be include"
+	case req.Parent != "" && req.Status != "todo":
+		return "INVALID_PARENT", "parent goes with todo, which moves an issue into work"
+	}
+	return "", ""
+}
+
+// ChildrenArgument says whether word is a children argument the route takes: include or unlink.
+func ChildrenArgument(word string) bool {
+	return word == intake.IncludeArgument || word == intake.UnlinkArgument
+}
+
+// ParentArgument says whether word is a parent argument the route takes: include.
+func ParentArgument(word string) bool {
+	return word == intake.IncludeArgument
+}
+
 // StatusCallResponse is the answer of a status call that writes one issue's status, the
 // controller's set_status and an architect's rerun_child, once the call's transaction has
 // committed: each status write the call queued, in the order it queued them (decision 5 of
@@ -83,21 +115,8 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
 		return
 	}
-	switch {
-	case req.Status != "todo" && req.Status != "backlog" && req.Status != "icebox":
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STATUS", "status must be todo, backlog, or icebox")
-		return
-	case req.Children != "" && req.Children != intake.IncludeArgument && req.Children != intake.UnlinkArgument:
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_CHILDREN", "children must be include or unlink")
-		return
-	case req.Children != "" && req.Status == "todo":
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_CHILDREN", "children goes with backlog or icebox, which move an issue out of work")
-		return
-	case req.Parent != "" && req.Parent != intake.IncludeArgument:
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PARENT", "parent must be include")
-		return
-	case req.Parent != "" && req.Status != "todo":
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PARENT", "parent goes with todo, which moves an issue into work")
+	if code, message := req.Invalid(); code != "" {
+		s.writeFailure(w, r, http.StatusBadRequest, code, message)
 		return
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)

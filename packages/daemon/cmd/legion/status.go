@@ -40,23 +40,14 @@ func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 // runIssueStatus sends req, its grant minted here, once its words are ones the route takes: the
-// route's own refusals of a status, a children or a parent argument (INVALID_STATUS,
-// INVALID_CHILDREN, INVALID_PARENT) are usage errors here, before the daemon is reached.
+// route's own refusal of a status, a children or a parent argument (api.IssueStatusRequest.Invalid)
+// is a usage error here, before the daemon is reached (issueStatusUsage).
 func runIssueStatus(ctx context.Context, c *operatorCall, req api.IssueStatusRequest) int {
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
-	switch {
-	case req.Status != "todo" && req.Status != "backlog" && req.Status != "icebox":
-		return refuse(c.cmd, "the status is todo, backlog or icebox, not %q", req.Status)
-	case req.Children != "" && req.Children != intake.IncludeArgument && req.Children != intake.UnlinkArgument:
-		return refuse(c.cmd, "--children is %s or %s, not %q", intake.IncludeArgument, intake.UnlinkArgument, req.Children)
-	case req.Children != "" && req.Status == "todo":
-		return refuse(c.cmd, "--children goes with backlog or icebox, which move an issue out of work")
-	case req.Parent != "" && req.Parent != intake.IncludeArgument:
-		return refuse(c.cmd, "--parent is %s, not %q", intake.IncludeArgument, req.Parent)
-	case req.Parent != "" && req.Status != "todo":
-		return refuse(c.cmd, "--parent goes with todo, which moves an issue into work")
+	if code, message := req.Invalid(); code != "" {
+		return refuse(c.cmd, "%s", issueStatusUsage(req, code, message))
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -74,6 +65,27 @@ func runIssueStatus(ctx context.Context, c *operatorCall, req api.IssueStatusReq
 	}
 	// The grant authenticates the status request; the bearer has done its one job.
 	return c.send(ctx, operator{base: op.base}, http.MethodPost, "/legion/v1/issues/status", req, writeLine)
+}
+
+// issueStatusUsage is the usage error of code, the refusal req.Invalid answered with message, in
+// the words of the command's own flags, naming the value it does not take. Each argument's code
+// names two refusals, which whether its value is a word the route takes at all
+// (api.ChildrenArgument, api.ParentArgument) tells apart: a value it takes was refused for the
+// status it came with. A code it does not know is said in the route's words.
+func issueStatusUsage(req api.IssueStatusRequest, code, message string) string {
+	switch {
+	case code == "INVALID_STATUS":
+		return fmt.Sprintf("the status is todo, backlog or icebox, not %q", req.Status)
+	case code == "INVALID_CHILDREN" && api.ChildrenArgument(req.Children):
+		return "--children goes with backlog or icebox, which move an issue out of work"
+	case code == "INVALID_CHILDREN":
+		return fmt.Sprintf("--children is %s or %s, not %q", intake.IncludeArgument, intake.UnlinkArgument, req.Children)
+	case code == "INVALID_PARENT" && api.ParentArgument(req.Parent):
+		return "--parent goes with todo, which moves an issue into work"
+	case code == "INVALID_PARENT":
+		return fmt.Sprintf("--parent is %s, not %q", intake.IncludeArgument, req.Parent)
+	}
+	return message
 }
 
 // writeLine writes a 2xx answer as the daemon served it, ending in a newline.

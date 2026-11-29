@@ -74,7 +74,7 @@ type Store struct {
 	roleHoldersQueued atomic.Pointer[func(issue string)]
 	// gateRoots is ReadGateRootsWith's reader of the gate root each issue stands under, which the
 	// fold of a delivery's final credit reads (settleDesignNews). It is nil until the daemon wires
-	// it.
+	// it, and a fold while it is nil fails.
 	gateRoots atomic.Pointer[GateRoots]
 	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
 	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads

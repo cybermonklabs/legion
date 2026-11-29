@@ -52,12 +52,14 @@ func (c ArchitectCall) Roots() bool { return c.kind == root }
 func (c ArchitectCall) Op() string { return c.op }
 
 // CallRefusal is the ownership rule an architect's call on key is held to, over chains, a read of
-// the Dispatch chains of dispatchProject that started from or reached key: the API judges a call
-// by it before it builds the fact, and the workflow again where the fact commits (workflow's
-// architectCallRefusal and statusCall), so a caller reads the same answer whichever of the two
-// refused it. architect is the caller's architect claim token, "" for a call no architect made,
-// and caller the key of the caller's own issue where the caller knows it, "" where only the token
-// is known: the refusal names the caller by it.
+// the Dispatch chains that started from or reached key: the API judges a call by it before it
+// builds the fact, and the workflow again where the fact commits (workflow's architectCallRefusal
+// and statusCall), so a caller reads the same answer whichever of the two refused it. project is
+// the project the rule names architects in, as its Dispatch key or as its claim project token:
+// the rule reads it only for that token (claim.ProjectToken), which both spellings make.
+// architect is the caller's architect claim token, "" for a call no architect made, and caller
+// the key of the caller's own issue where the caller knows it, "" where only the token is known:
+// the refusal names the caller by it.
 //
 // A chain the copy cannot show to its top is refused CHAIN_UNKNOWN first (ChainUnknown): who may
 // act on the issue is not known until the daemon has read Dispatch again. Then:
@@ -73,15 +75,15 @@ func (c ArchitectCall) Op() string { return c.op }
 //   - register_gate is taken from the architect of an issue that holds its own gate
 //     (record.Chains.HoldsOwnGate), on that issue: refused GATE_ROOT_ONLY, naming the gate root
 //     whose architect registers it.
-func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, dispatchProject string, chains *record.Chains, architect claim.Token, caller, key string, call ArchitectCall) (*Refusal, error) {
+func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, project string, chains *record.Chains, architect claim.Token, caller, key string, call ArchitectCall) (*Refusal, error) {
 	if chain := chains.Chain(key); !chain.Known() {
 		return ChainUnknown(key, chain), nil
 	}
-	project, err := claim.ProjectToken(dispatchProject)
+	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
-	own, err := claim.NewToken(project, key, claim.RoleArchitect)
+	own, err := claim.NewToken(token, key, claim.RoleArchitect)
 	if err != nil {
 		return nil, err
 	}
@@ -102,36 +104,36 @@ func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, dispatchPro
 		if !chains.HoldsOwnGate(key) {
 			holder := chains.GateRoot(key)
 			return &Refusal{Status: 403, Code: "GATE_ROOT_ONLY", Message: fmt.Sprintf("%s holds no design gate of its own on its Dispatch chain; the design gate it works under is %s's, and its architect %s registers it",
-				key, holder, architectOf(project, holder))}, nil
+				key, holder, architectOf(token, holder))}, nil
 		}
 		if architect != own {
 			return &Refusal{Status: 403, Code: "GATE_ROOT_ONLY", Message: fmt.Sprintf("the design gate of %s is its own; its own architect %s registers it, not %s", key, own, who)}, nil
 		}
 	case under:
-		if record.ArchitectAbove(project, chains, architect, key) {
+		if record.ArchitectAbove(token, chains, architect, key) {
 			return nil, nil
 		}
-		walk, err := record.OwnerWalkOver(ctx, store, tx, dispatchProject, chains, []string{key})
+		walk, err := record.OwnerWalkOver(ctx, store, tx, project, chains, []string{key})
 		if err != nil {
 			return nil, err
 		}
 		taker := "no architect takes it there, since no issue above it on that chain is in Legion's work"
 		if owner := walk.Owner(key, true); owner != "" && owner != key {
-			taker = fmt.Sprintf("the architect of %s (%s) takes it", owner, architectOf(project, owner))
+			taker = fmt.Sprintf("the architect of %s (%s) takes it", owner, architectOf(token, owner))
 		}
 		return &Refusal{Status: 403, Code: "ISSUE_NOT_OWNED", Message: fmt.Sprintf("%s of %s is refused: on its Dispatch chain %s is not under the issue of %s in Legion's work, and %s takes only an issue under its own; %s",
 			call.op, key, key, who, call.op, taker)}, nil
 	default:
-		if record.ArchitectActsOn(project, chains, architect, key) {
+		if record.ArchitectActsOn(token, chains, architect, key) {
 			return nil, nil
 		}
-		walk, err := record.OwnerWalkOver(ctx, store, tx, dispatchProject, chains, []string{key})
+		walk, err := record.OwnerWalkOver(ctx, store, tx, project, chains, []string{key})
 		if err != nil {
 			return nil, err
 		}
 		owner := walk.Owner(key, false)
 		return &Refusal{Status: 403, Code: "ISSUE_NOT_OWNED", Message: fmt.Sprintf("%s of %s is refused: on its Dispatch chain %s is neither the issue of %s nor under it in Legion's work; the architect of %s (%s) acts on it",
-			call.op, key, key, who, owner, architectOf(project, owner))}, nil
+			call.op, key, key, who, owner, architectOf(token, owner))}, nil
 	}
 	return nil, nil
 }

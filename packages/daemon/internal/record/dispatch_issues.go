@@ -308,8 +308,8 @@ const inProjectParentSQL = `case when coalesce((select p.project from dispatch_i
 // project (claim.KeyProject), and "", a parent of none, where it is of another. It is the chain
 // walk's project boundary (inProjectParentSQL) for a parent the copy holds no link to: the old
 // parent of a change of parent, whose link the copy has already replaced (workflow's reparent
-// reads), and a parent Dispatch answers while the daemon reads a chain again (the daemon's
-// rereadChain) or reads the chains a status call names (api's dispatchReads.readings). It reads
+// reads), and a parent Dispatch answers on a walk of a chain from Dispatch itself (intake's
+// ReadChain, which the daemon's re-read of a chain and a status call's reads make). It reads
 // the parent's key where the walk reads the parent's row first, and the two agree: Dispatch never
 // moves an issue to another project, so a row's project is its key's.
 func InProjectParent(key, parent string) string {
