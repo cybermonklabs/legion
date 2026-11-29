@@ -175,9 +175,8 @@ func publishRefusalsOf(client *bus.Client, subject string) <-chan error {
 // row never moves (clocktest.Held), so neither arm of its bound ends it however long the stream
 // takes, and the row waits for it to return through the shared wait (testwait.Returns), which
 // names a publish that does not. The row's read of the retained copy (GetLastMsg) goes through the
-// client's JetStream context, which keeps the bus's request wait (10 s): INFRA-3149 keeps that
-// wait for a client whose requests the row needs answered
-// (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
+// client's JetStream context, which keeps the bus's request wait (10 s), since each of the client's
+// requests must be answered and a shorter wait would end a request the row needs answered.
 func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"

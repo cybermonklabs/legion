@@ -51,8 +51,8 @@ import (
 // the row waits for it through the shared wait (testwait.Returns), which names one that does not
 // return; the control ends at the shared wait's end (testwait.Context) or at its answer. The
 // stream's reads (StreamInfo, GetLastMsg) keep the request wait of the client's JetStream context
-// (10 s, nats.go's MaxWait): INFRA-3149 keeps that wait for a client whose requests the row needs
-// answered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
+// (10 s, nats.go's MaxWait), since each must be answered and a shorter wait would end a request
+// the row needs answered.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

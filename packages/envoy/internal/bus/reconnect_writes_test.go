@@ -40,8 +40,8 @@ import (
 // that fake too. The row waits for the open and for the deadline publish through the shared wait
 // (testwait.Returns), which names a call that does not return. The bucket's requests and the KV
 // write sent once the server is back keep the request wait of the client's JetStream context
-// (10 s, nats.go's MaxWait): INFRA-3149 keeps that wait for a client whose requests the row needs
-// answered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
+// (10 s, nats.go's MaxWait), since each must be answered and a shorter wait would end a request
+// the row needs answered.
 //
 // The controls: a send on the client's own connection during the outage fails with nats.go's
 // refusal, whose text the two writes' errors must not hold; and once the server is back, the same

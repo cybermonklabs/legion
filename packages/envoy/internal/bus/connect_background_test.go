@@ -102,8 +102,8 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 // ends a publish however long the server takes, and the row waits for each to return through the
 // shared wait (testwait.Returns), which names a publish that does not. The first connection's bind
 // of the JetStream subscription keeps the request wait of the client's JetStream context (10 s,
-// nats.go's MaxWait): INFRA-3149 keeps that wait for a client whose requests the row needs
-// answered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
+// nats.go's MaxWait), since each of the client's requests must be answered and a shorter wait
+// would end a request the row needs answered.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)

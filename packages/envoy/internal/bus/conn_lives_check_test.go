@@ -19,7 +19,7 @@ import (
 // restarted server, in this file, connection_changed_test.go, publish_ended_context_test.go,
 // bounded_handshake_test.go, bounded_handshake_inbox_test.go, window_pin_handshake_test.go and
 // send_core_reconnect_test.go. Every row that sets it waits for the reconnect it needs, and no
-// verdict reads how long that took, the condition INFRA-3149 set on the option.
+// verdict reads how long a reconnect took: the shortened wait only brings the reconnect sooner.
 const shortReconnectWait = 10 * time.Millisecond
 
 // A connection life ends as soon as its status listener receives a drop report. nats.go drops a
