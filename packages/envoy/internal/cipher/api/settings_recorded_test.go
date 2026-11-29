@@ -22,6 +22,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -43,7 +45,36 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
+
+// identityFields is the providers' own fields of GET /v1/settings, built from the environment a
+// broker that lists a machine fleet sets, through the identity registry the broker itself opens.
+// They are read from the registry rather than written out here so that a provider that stopped
+// answering its field, or renamed it, drops the field from this body and fails this test, which
+// is what main's api.Deps.GoogleExchangeAudience held before the identity code moved.
+func identityFields(t *testing.T) map[string]string {
+	t.Helper()
+	env := map[string]string{
+		"BROKER_GOOGLE_OIDC_ISSUER":   "https://accounts.google.com",
+		"BROKER_GOOGLE_OIDC_AUDIENCE": "agent-secrets-vm",
+		"BROKER_VM_SERVICES":          "example-fleet=example-fleet@example-project.iam.gserviceaccount.com",
+	}
+	settings, err := boot.Load(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatalf("boot.Load: %v", err)
+	}
+	// No token is verified here, so the issuer's keys are never read: the registry asks for them
+	// once per issuer, and this answers an empty set rather than reaching Google.
+	built, err := boot.Open(t.Context(), settings, func(context.Context, string) (*oidc.Keys, error) { return &oidc.Keys{}, nil })
+	if err != nil {
+		t.Fatalf("boot.Open: %v", err)
+	}
+	if built.SettingsFields["google_exchange_audience"] == "" {
+		t.Fatal("the identity registry answers no google_exchange_audience for a broker that lists a machine fleet, so this test would compare a body the record's field is missing from")
+	}
+	return built.SettingsFields
+}
 
 // TestSettingsRecordedOnMain: GET /v1/settings for a broker on AWS Secrets Manager and for one on
 // Google Secret Manager, each configured by its registry entry from the variables a deployment
@@ -74,7 +105,7 @@ func TestSettingsRecordedOnMain(t *testing.T) {
 			}
 			mux := http.NewServeMux()
 			fields := cfg.Settings()
-			if err := settingsfields.Merge(fields, map[string]string{"google_exchange_audience": "agent-secrets-vm"}); err != nil {
+			if err := settingsfields.Merge(fields, identityFields(t)); err != nil {
 				t.Fatal(err)
 			}
 			api.Register(mux, api.Deps{SecretsStore: b.Name(), SecretsPrefix: cfg.Prefix(), SettingsFields: fields, Machine: judged})

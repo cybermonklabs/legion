@@ -96,38 +96,53 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("BROKER_NATS_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, whose projected tokens a service presents to the NATS auth service")
 	}
 	c.PodRegistrationAudience = strings.TrimSpace(getenv("BROKER_POD_REGISTRATION_AUDIENCE"))
-	if c.PodRegistrationAudience != "" {
-		if c.Issuer == "" {
-			return Config{}, fmt.Errorf("BROKER_POD_REGISTRATION_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods' tokens carry it")
+	if c.PodRegistrationAudience != "" && c.Issuer == "" {
+		return Config{}, fmt.Errorf("BROKER_POD_REGISTRATION_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods' tokens carry it")
+	}
+	if err := c.audienceClash(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+// audienceClash refuses an audience of this cluster's tokens that two settings name, naming both:
+// an audience BROKER_K8S_OIDC_AUDIENCE lists that BROKER_POD_REGISTRATION_AUDIENCE,
+// BROKER_EXCHANGE_K8S_AUDIENCE or BROKER_NATS_K8S_AUDIENCE names too, one audience listed alone
+// included, and a registration audience equal to the exchange's or the NATS auth service's, each
+// compared where it is set. A listed audience is taken at every route that reads
+// BROKER_K8S_OIDC_AUDIENCE, and each other setting's audience at its own routes alone: the
+// exchange's at the token exchange, the NATS auth service's at that service and the NATS writer
+// hold, and the registration audience at POST /v1/oauth/exchange/pod-sessions. So a token of an
+// audience two settings name would be spendable on both settings' routes. A refusal of the
+// registration audience quotes it; the others name the settings alone. The order is the one
+// config.Load refused in, so a configuration with two clashes is refused for the same one.
+func (c Config) audienceClash() error {
+	others := []struct{ setting, audience, routes string }{
+		{"BROKER_EXCHANGE_K8S_AUDIENCE", c.ExchangeAudience, "the token exchange"},
+		{"BROKER_NATS_K8S_AUDIENCE", c.NATSAudience, "the NATS auth service and the NATS writer hold"},
+	}
+	registrationRefusal := func(other string) error {
+		return fmt.Errorf("BROKER_POD_REGISTRATION_AUDIENCE is %q, which %s too: a token of the registration audience is accepted at POST /v1/oauth/exchange/pod-sessions alone, so give it an audience no other setting names", c.PodRegistrationAudience, other)
+	}
+	for _, listed := range c.Audiences {
+		if c.PodRegistrationAudience != "" && listed == c.PodRegistrationAudience {
+			return registrationRefusal("BROKER_K8S_OIDC_AUDIENCE lists")
 		}
-		// Each other audience a token of the cluster's issuer is accepted at, by the route that
-		// accepts it: equal to one of them, a token minted for registering a pod would be
-		// spendable there too, and one minted for there would register a pod. The broker takes a
-		// token of every audience BROKER_K8S_OIDC_AUDIENCE lists, so each listed audience is
-		// compared.
-		if slices.Contains(c.Audiences, c.PodRegistrationAudience) {
-			return Config{}, fmt.Errorf("BROKER_POD_REGISTRATION_AUDIENCE is %q, which BROKER_K8S_OIDC_AUDIENCE lists too: a token of the registration audience is accepted at POST /v1/oauth/exchange/pod-sessions alone, so give it an audience no other setting names", c.PodRegistrationAudience)
-		}
-		for _, other := range []struct{ setting, audience string }{
-			{"BROKER_EXCHANGE_K8S_AUDIENCE", c.ExchangeAudience},
-			{"BROKER_NATS_K8S_AUDIENCE", c.NATSAudience},
-		} {
-			if other.audience == c.PodRegistrationAudience {
-				return Config{}, fmt.Errorf("BROKER_POD_REGISTRATION_AUDIENCE is %q, which %s is too: a token of the registration audience is accepted at POST /v1/oauth/exchange/pod-sessions alone, so give it an audience no other setting names", c.PodRegistrationAudience, other.setting)
+		for _, other := range others {
+			if other.audience != "" && listed == other.audience {
+				return fmt.Errorf("BROKER_K8S_OIDC_AUDIENCE lists the audience %s names: a token of it would be spendable both where the broker takes a listed audience and at %s, so give %s an audience BROKER_K8S_OIDC_AUDIENCE does not list", other.setting, other.routes, other.setting)
 			}
 		}
 	}
-	// An audience BROKER_K8S_OIDC_AUDIENCE lists that another setting names too would be
-	// spendable on both settings' routes (main's clusterAudienceRefusal).
-	for _, other := range []struct{ setting, audience, routes string }{
-		{"BROKER_EXCHANGE_K8S_AUDIENCE", c.ExchangeAudience, "the token exchange"},
-		{"BROKER_NATS_K8S_AUDIENCE", c.NATSAudience, "the NATS auth service and the NATS writer hold"},
-	} {
-		if other.audience != "" && slices.Contains(c.Audiences, other.audience) {
-			return Config{}, fmt.Errorf("BROKER_K8S_OIDC_AUDIENCE lists the audience %s names: a token of it would be spendable both where the broker takes a listed audience and at %s, so give %s an audience BROKER_K8S_OIDC_AUDIENCE does not list", other.setting, other.routes, other.setting)
+	if c.PodRegistrationAudience == "" {
+		return nil
+	}
+	for _, other := range others {
+		if c.PodRegistrationAudience == other.audience {
+			return registrationRefusal(other.setting + " is")
 		}
 	}
-	return c, nil
+	return nil
 }
 
 // Serves is the sentence a Kubernetes account's site needs when this provider verifies no caller

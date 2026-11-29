@@ -18,6 +18,29 @@ Each provider is two things, and nothing else in the module names it:
   `//go:build !cipher_no_<kind>`, which registers the provider. `-tags cipher_no_<kind>` builds the
   broker without it.
 
+## Adding a provider
+
+1. Write `internal/cipher/identity/<kind>`. Its `Config` is what the broker reads from the
+   environment (`LoadConfig`), and it answers `identity.ProviderConfig`: `Open` builds the
+   provider from it, `Exchanges` and `ExchangeFields` say what the boot's token-exchange line
+   shows. Add a method only for a question the provider really answers — `Serves`, `PodsServed`,
+   `Check`, `Mentions`, `Services`, `WithShared`, `NATSAudienceSet`, `ResultWorkflows`,
+   `LogSettings` are each optional, and the registry asks only the configurations that implement
+   them. Document each `BROKER_*` variable in a comment that opens with its name.
+2. Register it in `internal/cipher/identity/boot/<kind>.go`, behind `//go:build !cipher_no_<kind>`:
+   its kind, its rank, its zero configuration, its loader, and the account readers and account
+   form where its settings name an account.
+3. Run the contract: a `contract_test.go` in the provider's package that calls
+   `identitytest.Contract`. A provider that verifies the broker's own callers implements
+   `identity.CallerProvider` and names the account its fixture verifies to; one that does not
+   names none.
+4. Vet the build that leaves it out: `go vet -tags cipher_no_<kind> ./...`, which CI runs for
+   every kind (`.github/ci-gates/envoy-go.py`). Such a build reads none of that provider's
+   variables, so a value set for one is ignored, and a setting that names an account of that kind
+   refuses the start, naming the kind.
+5. The reference pages are generated: `bun scripts/generate.ts` in `docs/site` must leave no
+   diff, and `cipher-refgen` refuses a variable the code reads that no comment documents.
+
 `internal/cipher/config` imports no provider package outside its tests. It holds the registry's
 `boot.Settings` and asks it: `Settings.Serves`, `Settings.Check`, and `boot.ParseAccount` for an
 account a setting names. A test that needs one provider's settings reads them with

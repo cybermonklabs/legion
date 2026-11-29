@@ -245,10 +245,11 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 	return mentions
 }
 
-// Services is every service BROKER_VM_SERVICES names, which the policy loader registers as an
-// owner a secret may name.
+// Services is every service BROKER_VM_SERVICES names, each once, which the policy loader
+// registers as an owner a secret may name and the boot line lists. Two accounts may name one
+// service, so the sorted values are compacted: the line names a service once, as it always did.
 func (c Config) Services() []string {
-	return slices.Sorted(maps.Values(c.ServicesByAccount))
+	return slices.Compact(slices.Sorted(maps.Values(c.ServicesByAccount)))
 }
 
 // ParseAccount reads account written AccountForm, answering false for text of another form, which
