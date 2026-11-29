@@ -26,9 +26,10 @@ func countedReads(ctx context.Context) context.Context {
 }
 
 // clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),
-// with no credential but what url carries, and a JetStream context on it with the MaxWait every
-// production caller of EnsureKeyValue opens its own with: a start on the connection arms its read
-// limits and its hang guard on fake, which the row moves.
+// with no credential but what url carries, and a JetStream context on it whose requests wait until
+// the test's own waits give up (untilGiveUp): the row needs each of them answered, so no such wait
+// may end first on a loaded machine. A start on the connection arms its read limits and its hang
+// guard on fake, which the row moves.
 func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client, err := Connect([]string{url}, WithClock(fake), WithEnvironment(testnats.SeedOnly("")))
@@ -36,7 +37,7 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 		t.Fatalf("connect the client the start runs on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

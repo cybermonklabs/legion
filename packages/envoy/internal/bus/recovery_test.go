@@ -207,12 +207,16 @@ func TestSubOK_NoSubscription(t *testing.T) {
 
 // Publish bounds its wait for a replacement connection when NATS is gone by publishBound, and ends
 // at that bound rather than after the replacement dial's ten tries, whose waits after each refused
-// dial (connectRetryWait) add up to twice the bound. The bound runs on the client's clock
-// (WithClock, and WithPublishAcknowledgementClock for the JetStream path's own bound) and those
-// waits on its dial clock (WithDialClock), all three one fake, which the row moves past each wait
-// the dial arms before the bound, then to just before the bound, where the publish is still
-// waiting, and then to the bound, where it ends with the bound's error. The recovery the close
-// starts dials a replacement too, its waits on the same dial clock.
+// dial (connectRetryWait) add up to twice the bound. The bound runs on the client's clock, one fake
+// (clock) given as WithClock and as WithPublishAcknowledgementClock, for the JetStream path's own
+// bound, and those waits on its dial clock (WithDialClock), a second fake (dialClock). The
+// constructor runs through bus.CallOnDialClock, which moves dialClock past each wait the connect
+// arms and never moves clock, where the start's read limits and hang guard run. Once NATS is gone,
+// the row moves dialClock past each wait the replacement dial arms before the bound, one to four
+// seconds past dialClock's moment then, each once armed and with the publish still waiting; then it
+// stands clock just before the bound, where the publish is still waiting, and moves it to the bound,
+// where the publish ends with the bound's error. The recovery the close starts dials a replacement
+// too, its waits on the same dial clock.
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 	t.Parallel()
 	// Publish routes each topic to its transport (bus.Client.UsesCoreTransport), so both cases are
@@ -230,11 +234,17 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			srv, uri := startNATS(t)
 			start := time.Now()
 			clock := clocktest.New(start)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(clock))
+			dialClock := clocktest.New(start)
+			client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
+				return bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))
+			})
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
+			// The replacement dial's waits are counted from the dial clock's moment once the
+			// constructor has returned, which its own waits may have moved.
+			dialStart := dialClock.Now()
 
 			srv.Terminate(t)
 			client.Conn.Close()
@@ -253,14 +263,16 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 				})
 			}()
 
-			// Publish arms its bound as it begins, and the path under it arms one of its own
-			// (PublishCoreContext, or the stored publish's acknowledgement bound), so two are due then.
+			// Publish arms its bound on clock as it begins, and the path under it arms one of its
+			// own (PublishCoreContext, or the stored publish's acknowledgement bound), so two are
+			// due then. Nothing has moved clock.
 			deadline := start.Add(bus.PublishBound)
 			clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
-			for at := start.Add(bus.ConnectRetryWait); at.Before(deadline); at = at.Add(bus.ConnectRetryWait) {
-				clock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s after the publish began", at.Sub(start)), at)
+			for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
+				at := dialStart.Add(wait)
+				dialClock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s past the dial clock's moment once NATS was gone", wait), at)
 				bus.RequireNothingYet(t, result, "the publish's end")
-				clock.Set(at)
+				dialClock.Set(at)
 			}
 			err = bus.EndsOnlyAt(t, clock, deadline, "the publish's bound", result)
 			if err == nil {

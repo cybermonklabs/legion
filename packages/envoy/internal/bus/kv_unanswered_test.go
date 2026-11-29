@@ -621,10 +621,12 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 // update with no answer when its metadata proposal fails (updateStream); here the first raise
 // never reaches the server, so the stream, read again, still has one copy, and the raise is sent
 // again from that read and lands. The lost raise waits its own RequestTimeout on the row's clock
-// (fakeWaitJetStream), which the row moves there once the relay has seen the raise. The start's
-// own clock is the wall's here: a member of a cluster can leave a read of the raised stream
-// unanswered while its group changes, which the start's read limit gives up and reads again, and a
-// read limit on a clock the row does not move would hold such a read to nats.go's own wait.
+// (fakeWaitJetStream), which the row moves there once the relay has seen the raise; every other
+// request of the context waits until the test's own waits give up (untilGiveUp), since the row
+// needs each answered. The start's own clock is the wall's here: a member of a cluster can leave a
+// read of the raised stream unanswered while its group changes, which the start's read limit gives
+// up and reads again, and a read limit on a clock the row does not move would hold such a read to
+// nats.go's own wait.
 func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_raise"
@@ -633,7 +635,7 @@ func TestAnUnansweredRaiseIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
 	conn := relayedClient(t, relay).Conn
-	raw, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	raw, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
 	}

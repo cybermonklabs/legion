@@ -216,8 +216,9 @@ type severableConnection struct {
 }
 
 // noteSeverable records nc, which the caller is making c.Conn under c.mu, as the connection Sever
-// ends. CustomDialer is set before the connection is made and never written after (natscred's
-// probe reads it the same way), so the read takes no lock of nats.go's.
+// ends and the one clientOwning finds c by (Client.severable). CustomDialer is set before the
+// connection is made and never written after (natscred's probe reads it the same way), so the read
+// takes no lock of nats.go's.
 func (c *Client) noteSeverable(nc *nats.Conn) {
 	dialer, _ := nc.Opts.CustomDialer.(*severableDialer)
 	c.severable.Store(&severableConnection{conn: nc, dialer: dialer})

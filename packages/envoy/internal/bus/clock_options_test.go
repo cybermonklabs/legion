@@ -73,7 +73,9 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 // it, or with nil, waits on the real clock, and one built with a fake on that fake. The row reads
 // the dial clock the constructor left on the client and its nil-safe read (ownDialClock), and the
 // dial clock Dial reads from the same options (parseConnectOptions). A zero-value client and a nil
-// one read the real clock.
+// one read the real clock. The row given a fake builds its client through callOnDialClock, which
+// moves the fake past each wait the constructor arms on it, so a first dial a loaded machine fails
+// is tried again rather than left waiting on a clock nothing moves.
 func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -82,10 +84,13 @@ func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 		name    string
 		options []DialOption
 		want    clock.Clock
+		// dialClock is the fake the row gives as its dial clock, which callOnDialClock moves while
+		// the constructor runs; nil for a row that gives none.
+		dialClock *clocktest.Fake
 	}{
 		{name: "without the option", want: clock.Real()},
 		{name: "with nil", options: []DialOption{WithDialClock(nil)}, want: clock.Real()},
-		{name: "with a fake", options: []DialOption{WithDialClock(fake)}, want: fake},
+		{name: "with a fake", options: []DialOption{WithDialClock(fake)}, want: fake, dialClock: fake},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,7 +98,14 @@ func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 			for _, option := range row.options {
 				options = append(options, option)
 			}
-			client, err := Connect([]string{uri}, options...)
+			connect := func() (*Client, error) { return Connect([]string{uri}, options...) }
+			var client *Client
+			var err error
+			if row.dialClock != nil {
+				client, err = callOnDialClock(t, row.dialClock, "the constructor given a fake as its dial clock", connect)
+			} else {
+				client, err = connect()
+			}
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
