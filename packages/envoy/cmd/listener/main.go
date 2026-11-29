@@ -1696,8 +1696,9 @@ func bucketSubject(subject, bucket string) bool {
 // returns no lease, and the connection, after one ERROR naming the bucket and the missing grant:
 // the listener then delivers without a lease, as the machine's one deliverer receiving only while
 // no other subscriber holds the durable, says so in /healthz, and tries the bucket again on that
-// connection, first durableBindPoll after that ERROR, until a grant lets it open it
-// (joinDeliveryLease). ctx is the start's (openListenerState).
+// connection, the first time durableBindPoll after its lease join starts
+// (durableReceiver.startJoin), until a grant lets it open it (joinDeliveryLease). ctx is the
+// start's (openListenerState).
 func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger) (*lease, *nats.Conn) {
 	var conn *nats.Conn
 	clusterWait := clusterStateWait{next: durableBindPoll}

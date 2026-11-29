@@ -63,8 +63,9 @@ body: |-
     `receiving` (its
     holder's subscription is up), and a pod that takes a
     released record carrying `stale_binding` or `unsettled` settles the same way, ending its hold
-    at 3 s only for a record carrying `unsettled` without `ack_wait_owed` and without
-    `stale_binding` whose mark is there, and otherwise once its messages settle or at 7 s. A holder that
+    once its messages settle, and at the latest at the first 250 ms poll from 3 s for a record
+    carrying `unsettled` without `ack_wait_owed` and without `stale_binding` whose mark is there,
+    and at 7 s otherwise. A holder that
     takes an absent record, or a released one with neither flag, and finds the durable push-bound
     by a listener build from before the lease waits for that binding to end and subscribes within
     a second of it; past 135 s it logs `lease holder cannot deliver from the durable` at ERROR,

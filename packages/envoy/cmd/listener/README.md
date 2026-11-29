@@ -63,7 +63,7 @@ A renewal and a release leave the list as it stands.
 Beside the lease, a pod that stopped gracefully writes one key per hand-over it saw through:
 `handback.<durable>.<revision>` (`bus.ListenerHandBackPrefix`), the clean-hand-back mark, named for the revision of the lease record its own release wrote.
 Its value is JSON: `instance`, `boot` and `revision`.
-The pod that takes that very revision reads it inside its settle hold and ends the hold at the first settle poll (250 ms) at or after the hand-back delay and a second (3 s, `handBackSettleCap`), where with no mark it holds until every outstanding message is in its hands or its 7 s cap ("Take-over" below).
+The pod that takes that very revision reads it inside its settle hold, which ends once every outstanding message is in its hands and, with the mark there, at the latest at the first settle poll (250 ms) at or after the hand-back delay and a second (3 s, `handBackSettleCap`), where with no mark it lasts up to its 7 s cap ("Take-over" below).
 Nothing deletes a mark: the bucket's 20 minute `MaxAge` drops it, no pod reads a mark for a revision it did not replace, and revisions never repeat, so an old mark is never read as a newer hand-over's.
 
 | Constant (`lease.go`) | Value | What it does |
