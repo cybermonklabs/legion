@@ -557,7 +557,7 @@ function latestOf(rendered: IssueTreeReads, latest: IssueTreeReads): IssueTreeRe
  *  background's, but while a filter's view, which draws from the whole tree, is on the stage or a
  *  press waits to draw it, at once after input and paint (`user-visible`). `view` is that view's
  *  answer where the page holds it, read as the rest's last slice ends: the view's own tree is
- *  built from it in a task of its own then, so the whole tree's publication builds none for it. */
+ *  built from it in slices of its own then, so the whole tree's publication builds none for it. */
 interface FirstScreenAsk {
   readonly outline: FirstScreenOutline | undefined;
   readonly priority: () => TaskPriority;
@@ -576,7 +576,7 @@ interface FirstScreenAsk {
  *  (`firstScreen`), and the rest of the tree is built and walked after it in slices, each ending
  *  once `SLICE_MS` is spent and starting no step that would pass `SLICE_LIMIT_MS`, at the priority
  *  `ask` names as each is asked for. Where `ask` then names a filter's view whose answer is held,
- *  that view's own tree (`viewTreeReads`) is built in a task of its own after the last slice, at
+ *  that view's own tree (`viewTreeReads`) is built in slices of its own after the last slice, at
  *  the same priority, so the whole tree's publication draws the view from a tree built already;
  *  the whole tree is published last in a task of its own, which the page measures
  *  (`FIRST_SCREEN_PUBLICATION`). While the prefix stands, the load's end waits for the rows still
@@ -695,18 +695,7 @@ function useBuiltTree(
     // owner asks for then. `then` runs in the last chunk's task.
     const sliced = (target: IssueTreeReads, step: () => boolean, then: () => void) => {
       const chunk = () => {
-        const started = performance.now();
-        let costliest = 0;
-        let left = true;
-        while (left) {
-          const began = performance.now();
-          left = step();
-          const now = performance.now();
-          costliest = Math.max(costliest, now - began);
-          const spent = now - started;
-          if (spent >= SLICE_MS || spent + costliest > SLICE_LIMIT_MS) break;
-        }
-        if (left) {
+        if (stepSlice(step)) {
           slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
           return;
         }
@@ -728,17 +717,23 @@ function useBuiltTree(
       const whole = () => sliceDecisions(target, () => publishWhole(target, built));
       sliced(target, built.next, () => {
         // The view a press waits to draw, or the stage draws, from the whole tree: its own tree,
-        // from its answer with the outline's as context, in a task of its own, so the whole
-        // tree's publication draws it from a tree built already. The view is read again as the
-        // task runs, since a press may have turned another on meanwhile.
+        // from its answer with the outline's as context, in slices of its own (`viewTreeSlices`),
+        // so the whole tree's publication draws it from a tree built already. The view is read
+        // again as the first slice runs, since a press may have turned another on meanwhile.
         const answer = ask.current.view();
         if (answer !== undefined && cachedBuiltTree(viewTreeReads(target, answer)) === undefined) {
           slicing = {
             cancel: askForTask(function viewTree() {
               const shown = ask.current.view();
-              if (shown !== undefined) builtTree(viewTreeReads(target, shown));
-              slicing = undefined;
-              whole();
+              const rest = viewTreeSlices(
+                shown === undefined ? undefined : viewTreeSteps(target, shown),
+                () => ask.current.priority(),
+                () => {
+                  slicing = undefined;
+                  whole();
+                }
+              );
+              if (rest !== undefined) slicing = { cancel: rest, reads: target };
             }, ask.current.priority()),
             reads: target,
           };
@@ -1281,6 +1276,8 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   const trees = useMemo(() => {
     if (drawn?.views === undefined) return undefined;
     const held: Partial<Record<TreeFilter, TreeNode>> = {};
+    // What each view's tree is built from, which `askForViewTree` builds it in slices from.
+    const sources: Partial<Record<TreeFilter, ViewTreeSource>> = {};
     for (const filter of TREE_FILTERS) {
       const answer = drawn?.views?.[filter];
       if (answer === undefined) continue;
@@ -1289,6 +1286,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         continue;
       }
       let tree: TreeNode | undefined;
+      sources[filter] = { answer, outline: drawn.sources };
       Object.defineProperty(held, filter, {
         // Inspecting props must not build another view.
         enumerable: false,
@@ -1298,6 +1296,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         },
       });
     }
+    viewTreeSources.set(held, sources);
     return held;
   }, [drawn, openingFilter, openingView]);
   const publishedViews = useMemo(() => {
@@ -1382,7 +1381,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
 /** Prepare the opening filter before its first drawing. Keep its previous rows while new
  *  answers are being built so refreshes do not remount the view or move its focus. Where the
  *  outline builds in the commit that receives a read (`layout`, `useBuiltTree`'s
- *  `layoutBuilds`), the view is built in that commit too. */
+ *  `layoutBuilds`), the view is built in that commit too; else in slices (`askForViewTreeOf`). */
 function useOpeningViewTree(
   filter: TreeFilter | undefined,
   answer: TreeAnswer | undefined,
@@ -1401,7 +1400,8 @@ function useOpeningViewTree(
   useEffect(() => {
     if (layout || filter === undefined || answer === undefined) return;
     let cancelPublish: (() => void) | undefined;
-    const cancelBuild = askForTask(() => {
+    const steps = () => viewTreeSteps(sources, answer);
+    const cancelBuild = askForViewTreeOf(steps, "user-visible", () => {
       const root = builtTree(viewTreeReads(sources, answer));
       cancelPublish = askForTask(() =>
         flushSync(() =>
@@ -1425,6 +1425,173 @@ function useOpeningViewTree(
  *  built from them once is the tree every reader of the view is handed (`builtTree`). */
 function viewTreeReads(outline: IssueTreeReads, answer: TreeAnswer): IssueTreeReads {
   return { ...outline, tree: viewWithContext(answer, outline.tree) };
+}
+
+/** A view's answer and the outline's reads its tree is built over (`viewTreeReads`). */
+interface ViewTreeSource {
+  readonly answer: TreeAnswer;
+  readonly outline: IssueTreeReads;
+}
+
+/** What each view's tree of an object of view trees the page holds (`TreeViews.trees`,
+ *  `useIssueTree`'s `trees`) is built from at its first read, by filter: what `askForViewTree`
+ *  builds that tree in slices from. */
+const viewTreeSources = new WeakMap<
+  Readonly<Partial<Record<TreeFilter, TreeNode>>>,
+  Partial<Record<TreeFilter, ViewTreeSource>>
+>();
+
+/** What a step answers where a step is left and the slice that took it ends there
+ *  (`stepSlice`). */
+const SLICE_ENDS = "slice ends";
+
+/** One step of a build in slices: whether a step is left, or that one is and the slice ends
+ *  (`SLICE_ENDS`). */
+type SliceStep = () => boolean | typeof SLICE_ENDS;
+
+/** The views' trees being built in slices (`viewTreeSteps`), by the view's answer, each with the
+ *  outline's reads it is merged with: a second build of the same - the owner's and the view row's
+ *  counts' - takes up the steps of the first, and merges, plans and builds nothing again. */
+const viewTreeBuilds = new WeakMap<
+  TreeAnswer,
+  readonly { readonly outline: IssueTreeReads; readonly steps: SliceStep }[]
+>();
+
+/**
+ * The build of a filter's view tree from its answer `answer` and the outline's reads `outline` in
+ * steps, as the Decisions view's tree is built (`decisionsTreeSteps`): the merge of the two
+ * (`viewTreeReads`) first, in a slice of its own, so no task holds both it and the plan; then the
+ * plan (`outlinePlan`); then one subtree under the issue a step; then the issue's node over them,
+ * held (`builtTree` from the plan), so a later read of the view's tree is a lookup. It is the tree
+ * `buildIssueTree` builds from the merged reads, which is these subtrees under the issue. A step
+ * that finds the tree held - held already, or read before the last step and so built at once - is
+ * the last. The steps of a build of the same begun already where there is one (`viewTreeBuilds`).
+ */
+function viewTreeSteps(outline: IssueTreeReads, answer: TreeAnswer): SliceStep {
+  const begun = viewTreeBuilds.get(answer) ?? [];
+  const same = begun.find((one) => sameReads(one.outline, outline));
+  if (same !== undefined) return same.steps;
+  let merged: IssueTreeReads | undefined;
+  let plan: OutlinePlan | undefined;
+  let built = 0;
+  const steps = (): boolean | typeof SLICE_ENDS => {
+    if (merged === undefined) {
+      merged = viewTreeReads(outline, answer);
+      if (cachedBuiltTree(merged) === undefined) return SLICE_ENDS;
+    } else if (cachedBuiltTree(merged) === undefined) {
+      const reads = merged;
+      if (plan === undefined) {
+        plan = outlinePlan(reads, reads.tree ?? answer);
+        return true;
+      }
+      const made = plan;
+      if (built < made.size) {
+        made.subtree(built);
+        built += 1;
+        return true;
+      }
+      builtTree(reads, false, made);
+    }
+    viewTreeBuilds.set(
+      answer,
+      (viewTreeBuilds.get(answer) ?? []).filter((one) => one.steps !== steps)
+    );
+    return false;
+  };
+  viewTreeBuilds.set(answer, [...begun, { outline, steps }]);
+  return steps;
+}
+
+/** Runs `step` in the task that calls it until `SLICE_MS` is spent, starting no step that would
+ *  take it past `SLICE_LIMIT_MS` by what its costliest step took, as the rows' slices do
+ *  (`drawn-in-slices.ts`' `drawSlice`), or until a step answers that its slice ends there
+ *  (`SLICE_ENDS`). Answers whether a step is left. */
+function stepSlice(step: SliceStep): boolean {
+  const started = performance.now();
+  let costliest = 0;
+  let left = true;
+  while (left) {
+    const began = performance.now();
+    const answer = step();
+    left = answer !== false;
+    const now = performance.now();
+    costliest = Math.max(costliest, now - began);
+    const spent = now - started;
+    if (answer === SLICE_ENDS || spent >= SLICE_MS || spent + costliest > SLICE_LIMIT_MS) break;
+  }
+  return left;
+}
+
+/**
+ * A filter's view tree built in slices from the task that calls this (`stepSlice`): the first
+ * slice of `steps` (`viewTreeSteps`) in that task, and each next in a task of its own, asked for
+ * at `priority()` as it is asked for. `then` runs in the last slice's task, which is the calling
+ * task where the tree is held already or `steps` is undefined. Answers how to call off the slice
+ * asked for, and undefined where none is.
+ */
+function viewTreeSlices(
+  steps: SliceStep | undefined,
+  priority: () => TaskPriority,
+  then: () => void
+): (() => void) | undefined {
+  if (steps === undefined || !stepSlice(steps)) {
+    then();
+    return undefined;
+  }
+  const step = steps;
+  let cancel: () => void = () => undefined;
+  const next = (): void => {
+    cancel = askForTask(function viewTreeSlice() {
+      if (stepSlice(step)) next();
+      else then();
+    }, priority());
+  };
+  next();
+  return () => cancel();
+}
+
+/** A filter's view tree built in slices from `steps()` (`viewTreeSlices`), the first in a task of
+ *  its own asked for at `priority` and each next at the same, and then `then` in the last slice's
+ *  task: in the first, where the tree is held already or `steps` gives none. Answers how to call
+ *  off the task asked for. */
+function askForViewTreeOf(
+  steps: () => SliceStep | undefined,
+  priority: TaskPriority,
+  then: () => void
+): () => void {
+  let rest: (() => void) | undefined;
+  const first = askForTask(() => {
+    rest = viewTreeSlices(steps(), () => priority, then);
+  }, priority);
+  return () => {
+    first();
+    rest?.();
+  };
+}
+
+/**
+ * Builds the tree of `filter`'s view that `trees` holds (`TreeViews.trees`) in slices, each a task
+ * of its own at `priority` that ends once `SLICE_MS` is spent and starts no step that would pass
+ * `SLICE_LIMIT_MS`, the merge of the view's answer with the outline's in one of its own
+ * (`viewTreeSteps`), where its first read would build it in one task, and calls `then` in the last
+ * slice's task: in one task where that tree is held already, or where `trees` is no object of the
+ * page's views' trees (`viewTreeSources`). A read of the tree before the last slice builds it at
+ * once, as before, and the slices end there. Answers how to call off the task asked for.
+ */
+export function askForViewTree(
+  trees: TreeViews["trees"],
+  filter: TreeFilter,
+  priority: TaskPriority,
+  then: () => void
+): () => void {
+  return askForViewTreeOf(
+    () => {
+      const source = trees === undefined ? undefined : viewTreeSources.get(trees)?.[filter];
+      return source === undefined ? undefined : viewTreeSteps(source.outline, source.answer);
+    },
+    priority,
+    then
+  );
 }
 
 // Preserve the merged answer's identity so adding names does not re-merge the same two reads.

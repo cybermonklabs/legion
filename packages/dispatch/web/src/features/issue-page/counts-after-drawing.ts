@@ -3,10 +3,12 @@ import { flushSync } from "react-dom";
 
 import { askForTask } from "./drawn-in-slices";
 import type { TreeNode } from "./issue-tree";
+import { askForViewTree } from "./useIssueTree";
 
 /** The controls reserve room on their first drawing. Count in a later task instead of
  *  making that commit walk the tree. A held Verification view can build a tree when first
- *  read. Prepare that tree separately from counting, and publish the counts separately too. */
+ *  read. Prepare that tree separately from counting, in slices (`askForViewTree`), and publish
+ *  the counts separately too. */
 export function useCountsAfterDrawing<Counts>(
   root: TreeNode,
   count: (() => Counts) | undefined,
@@ -29,15 +31,13 @@ export function useCountsAfterDrawing<Counts>(
       const next = count();
       cancelPublish = askForTask(() => flushSync(() => setValue(() => next)), "background");
     };
-    const start = askForTask(
+    const start =
       root.views?.verification === undefined
-        ? compute
-        : () => {
+        ? askForTask(compute, "background")
+        : askForViewTree(root.views?.trees, "verification", "background", () => {
             void root.views?.trees?.verification;
             cancelCount = askForTask(compute, "background");
-          },
-      "background"
-    );
+          });
     return () => {
       start();
       cancelCount?.();

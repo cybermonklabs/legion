@@ -17,7 +17,12 @@ import { createAgentTitleSelector } from "../refs/agent-registry";
 import { AgentTitleScope } from "../refs/agent-title-scope";
 import { askForTask } from "./drawn-in-slices";
 import { HeldChipLinesProvider } from "./held-chip-lines";
-import { firstScreenReadings, type IssueTreeView, useIssueTree } from "./useIssueTree";
+import {
+  askForViewTree,
+  firstScreenReadings,
+  type IssueTreeView,
+  useIssueTree,
+} from "./useIssueTree";
 import { useTellTreeBuilding } from "./view-press";
 
 /** The tree the page's owner holds (`IssueTreeOwnerProvider`), with the key of the issue it is
@@ -118,10 +123,11 @@ function usePublishedLater<T>(value: T): T {
 
 /**
  * Builds the tree of each filter's view the page holds (`TreeViews.trees`, each built when first
- * read), one in each task at background priority, once the reads the tree is built from have
- * settled and its names are held, so a press on a held view draws its first screen from a built
- * tree and its commit builds none. A tree changed before its task ran is built anew from the
- * change on; one built already is a lookup (`useIssueTree.ts`' `builtTree`).
+ * read), one after another at background priority, each in slices of at most `SLICE_LIMIT_MS`
+ * (`askForViewTree`), once the reads the tree is built from have settled and its names are held,
+ * so a press on a held view draws its first screen from a built tree and its commit builds none. A
+ * tree changed before its slices ran is built anew from the change on; one built already is a
+ * lookup (`useIssueTree.ts`' `builtTree`).
  */
 function useViewTreesBuilt({ namesHeld, pending, root }: IssueTreeView): void {
   useEffect(() => {
@@ -133,10 +139,10 @@ function useViewTreesBuilt({ namesHeld, pending, root }: IssueTreeView): void {
     const buildFrom = (at: number): void => {
       const filter = held[at];
       if (filter === undefined) return;
-      cancel = askForTask(() => {
+      cancel = askForViewTree(trees, filter, "background", () => {
         void trees[filter];
         buildFrom(at + 1);
-      }, "background");
+      });
     };
     buildFrom(0);
     return () => cancel?.();
