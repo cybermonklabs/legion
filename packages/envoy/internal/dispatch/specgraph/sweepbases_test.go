@@ -337,6 +337,9 @@ func builtBases() map[string]builtBase {
 			}}
 		}
 	}
+	// The program check of production runs the test of m2, the subject's commit, so written as a
+	// program check of the graph its pass and its failure count at the transaction tx1 and
+	// disagree; written as an agent of production it reads no commit, and its newest run decides.
 	for what, kind := range map[string]converted{
 		"as a program check of the graph": {written(program, ProcedureProgram, SubjectGraph), disagree},
 		"as an agent of production":       {written(program, ProcedureAgent, SubjectProduction), failed},
@@ -349,22 +352,23 @@ func builtBases() map[string]builtBase {
 		}}
 	}
 	// The last base adds to production-and-graph's records of its program check of production, a
-	// pass under d1 at 10:00, a caught failing example at 10:05 and a failure under d1 at 11:00, each
-	// of the test of c1, a copy of the pass at 10:30 and of the caught failing example at 10:35,
-	// each of the test of m2.
-	table["production-and-graph with a pass and a caught failing example of the test of m2 before the failure of the test of c1"] = builtBase{"production-and-graph", func(t *testing.T, fsys fstest.MapFS) (fstest.MapFS, fstest.MapFS) {
+	// pass under d1 at 10:00, a caught failing example at 10:05 and a failure under d1 at 11:00,
+	// each of the test of m2, a copy of the pass at 10:30 and of the caught failing example at
+	// 10:35, each of the test of c1. At m2 only the records of the test of m2 count (R8), so the
+	// failure of the test of m2 decides and the records of the test of c1 say nothing.
+	table["production-and-graph with a pass and a caught failing example of the test of c1 after the records of the test of m2"] = builtBase{"production-and-graph", func(t *testing.T, fsys fstest.MapFS) (fstest.MapFS, fstest.MapFS) {
 		from := cloneFiles(fsys)
 		return editTree(t, fsys, "results.json", resultsAdded([]addedResult{
-			{0, map[string]any{"test_commit": "m2", "at": "2026-11-12T10:30:00Z", "seq": 7}},
-			{1, map[string]any{"test_commit": "m2", "at": "2026-11-12T10:35:00Z", "seq": 8}}})), from
+			{0, map[string]any{"test_commit": "c1", "at": "2026-11-12T10:30:00Z", "seq": 7}},
+			{1, map[string]any{"test_commit": "c1", "at": "2026-11-12T10:35:00Z", "seq": 8}}})), from
 	}, func(t *testing.T, name string, fsys fstest.MapFS) {
 		of := func(s Scenario, kind ResultKind, outcome Outcome, deploy string, seq int64) bool {
 			return slices.ContainsFunc(s.Results, func(r Result) bool {
-				return r.Check == program && r.Kind == kind && r.Outcome == outcome && r.Deploy == deploy && r.TestCommit == "m2" && r.Seq == seq
+				return r.Check == program && r.Kind == kind && r.Outcome == outcome && r.Deploy == deploy && r.TestCommit == "c1" && r.Seq == seq
 			})
 		}
 		if s, err := ReadScenario(fsys); err != nil || !of(s, ResultRun, OutcomePass, "d1", 7) || !of(s, ResultFailingExample, OutcomeFail, "", 8) {
-			t.Fatalf("%s: the reader does not read the pass of the test of m2 under d1 of seq 7 and its caught failing example of seq 8 (%v)", name, err)
+			t.Fatalf("%s: the reader does not read the pass of the test of c1 under d1 of seq 7 and its caught failing example of seq 8 (%v)", name, err)
 		}
 		readsAt(t, name, fsys, program, failed, "m2")
 	}}
@@ -400,8 +404,9 @@ func resultsAdded(adds []addedResult) treeEdit {
 }
 
 // lastPlantedOnLeftOut is the writer of results.json that leaves the planted_on of its last record
-// out; caughtFailingExampleUnplanted is the one that writes carry's caught failing example, its
-// second record, at the commit that it was planted on, with no planted_on and no fault path.
+// out; caughtFailingExampleUnplanted is the one that writes each caught failing example of carry at
+// the commit that it was planted on, with no planted_on and no fault path, so that no record of the
+// scenario says where a step planted a fault.
 func lastPlantedOnLeftOut() treeEdit {
 	return func(v any) any {
 		results := v.([]any)
@@ -412,10 +417,15 @@ func lastPlantedOnLeftOut() treeEdit {
 
 func caughtFailingExampleUnplanted() treeEdit {
 	return func(v any) any {
-		fault := v.([]any)[1].(map[string]any)
-		fault["commit"] = fault["planted_on"]
-		delete(fault, "planted_on")
-		delete(fault, "fault_paths")
+		for _, r := range v.([]any) {
+			fault := r.(map[string]any)
+			if fault["kind"] != "failing_example" {
+				continue
+			}
+			fault["commit"] = fault["planted_on"]
+			delete(fault, "planted_on")
+			delete(fault, "fault_paths")
+		}
 		return v
 	}
 }
@@ -632,19 +642,25 @@ func TestAsWritesACheckOfEachKind(t *testing.T) {
 					t.Fatalf("%s: no run of %s", name, id)
 				}
 				if subject == SubjectCode {
-					want := Result{Commit: "c1"}
-					if procedure == ProcedureProgram {
-						want = Result{Commit: "f1", PlantedOn: "c1", FaultPaths: []string{"packages/envoy/cmd/listener/main.go"}}
-					}
+					// A scenario can hold a failing example of the check at each of its commits, so each
+					// record is read by its shape: a program check's names the commit that the step
+					// planted its fault on, another commit of its own, which CI tested, and the fault's
+					// path; a query's or an agent's names its own commit alone.
+					const faultPath = "packages/envoy/cmd/listener/main.go"
 					faults := 0
 					for i, r := range s.Results {
 						if r.Check != id || r.Kind != ResultFailingExample {
 							continue
 						}
 						faults++
-						if r.Commit != want.Commit || r.PlantedOn != want.PlantedOn || !slices.Equal(r.FaultPaths, want.FaultPaths) {
-							t.Errorf("%s: result %d, a failing example, reads the commit %q, planted_on %q and the fault paths %q, want %q, %q and %q",
-								name, i+1, r.Commit, r.PlantedOn, r.FaultPaths, want.Commit, want.PlantedOn, want.FaultPaths)
+						read, want := r.PlantedOn == "" && r.Commit != "" && len(r.FaultPaths) == 0, "its own commit alone"
+						if procedure == ProcedureProgram {
+							read = r.PlantedOn != "" && r.Commit != "" && r.Commit != r.PlantedOn && slices.Equal(r.FaultPaths, []string{faultPath})
+							want = "the commit of its fault, another commit of its own and the fault's path"
+						}
+						if !read {
+							t.Errorf("%s: result %d, a failing example, reads the commit %q, planted_on %q and the fault paths %q; want %s",
+								name, i+1, r.Commit, r.PlantedOn, r.FaultPaths, want)
 						}
 					}
 					if faults == 0 {

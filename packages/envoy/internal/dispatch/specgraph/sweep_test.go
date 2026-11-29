@@ -242,36 +242,22 @@ func sameFiles(t *testing.T, a, b fstest.MapFS) bool {
 // example that caught its fault. Its failures, its runs that could not run and its failing examples
 // that missed their fault stay wherever they count (R7: "a later failure cancels an earlier pass";
 // R9: "never as true"). So adding one moves no check toward true, no statement or its own state
-// toward met, and no wait toward ends, and the sweep gives a refusal no right. refusalsTakeOut states
-// as data, for each base, which results each refusal takes out; at each subject at another commit
-// than A, such a refusal reads as the base with those results taken out of results.json
-// (withoutResultsOf). The comparison reads states, not reasons, so a refusal that takes out more
-// or less than its row says fails by the row where the difference moves a state at such a subject:
-// one that keeps a pass or a caught failing example of A, as carry's caught failing example
-// planted on c1, which would read the check true at c2 and at m2; and one that takes out a failure
-// of A, as the failure of the test of c1 in the base where a pass and a caught failing example of
-// the test of m2 come before it, which would read the check true at m2. A failing example of A
-// that missed its fault counts only at the commit that it counts from, so a refusal at A that could
-// reach one is a refusal at the subject's own commit, where step 2 reads uncited first: whether a
-// refusal keeps a missed example is moot. No base holds a run that could not run, so
-// TestCheckState's rows, not this sweep, pin that a refusal keeps one. A refusal that the table
-// does not name takes out nothing that counts at another subject. The sweep adds one refusal at a
+// toward met, and no wait toward ends, and the sweep gives a refusal no right. R48 bounds a
+// refusal to its own commit ("At that commit, such a check reads unknown, and no result of it
+// counts"), and no result counts at another commit in any case (R8,
+// dispatch://INFRA-4930/spec#b-r-own-commit), so a refusal takes nothing out at another subject:
+// at each subject at another commit than A, such a refusal reads as the base itself. The
+// comparison reads states, not reasons, so a refusal that reached another commit would fail by the
+// subject whose state it moved. The sweep adds one refusal at a
 // time to uncited.json of each base (sweepBases), at each commit that a record of the base names,
 // for each check of its approved spec that the base does not refuse there, and reads each one back
 // as the reader reads it, against the refusals that it means, built before its writer runs
-// (refusalAdded, refusalRead). A row of the table that names no refusal that the sweep adds, a base
-// that is no base of the sweeps, and a seq that names no one result of the row's check fail the
-// test by name.
+// (refusalAdded, refusalRead). A base that is no base of the sweeps fails the test by name.
 func TestAddingARefusalOfCIMovesNoStateTowardTrue(t *testing.T) {
 	t.Parallel()
 	bases := sweepBases(t)
 	floorsCover(t, "refusals", bases)
-	takesOut := refusalsTakeOut()
-	for _, name := range slices.Sorted(maps.Keys(takesOut)) {
-		if _, held := bases[name]; !held {
-			t.Errorf("refusalsTakeOut states the refusals of %s, which is no base of the sweeps", name)
-		}
-	}
+
 	for _, name := range slices.Sorted(maps.Keys(bases)) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -282,8 +268,6 @@ func TestAddingARefusalOfCIMovesNoStateTowardTrue(t *testing.T) {
 			}
 			current, _ := s.Approved.Current()
 			whole := baseStates(t, base)
-			rows := takesOut[name]
-			added := make([]bool, len(rows))
 			var inputs []sweepInput
 			for _, commit := range namesOf(t, base)["commit"] {
 				for _, c := range current.Checks {
@@ -292,25 +276,10 @@ func TestAddingARefusalOfCIMovesNoStateTowardTrue(t *testing.T) {
 					}
 					fsys := refusalAdded(t, base, commit, c.ID)
 					in := sweepInput{what: fmt.Sprintf("uncited.json: a refusal of %s at %s", c.ID, commit), fsys: fsys}
-					i := slices.IndexFunc(rows, func(r refusalOut) bool { return r.commit == commit && r.check == c.ID })
-					got, err := scenarioStates(fsys)
-					switch {
-					case err != nil && i >= 0:
-						t.Fatalf("%s: %v", in.what, err)
-					case i >= 0:
-						added[i] = true
-						if want := withoutResultsOf(t, base, rows[i]); !maps.Equal(awayFrom(s, commit, got), want) {
-							t.Errorf("%s reads at the subjects at other commits than %s:\n%v\nand the base with the results of seq %v taken out reads:\n%v", in.what, commit, awayFrom(s, commit, got), rows[i].seqs, want)
-						}
-					case err == nil && !maps.Equal(awayFrom(s, commit, got), awayFrom(s, commit, whole)):
-						t.Errorf("%s, which refusalsTakeOut does not name, reads at the subjects at other commits than %s:\n%v\nand the base reads:\n%v", in.what, commit, awayFrom(s, commit, got), awayFrom(s, commit, whole))
+					if got, err := scenarioStates(fsys); err == nil && !maps.Equal(awayFrom(s, commit, got), awayFrom(s, commit, whole)) {
+						t.Errorf("%s reads at the subjects at other commits than %s:\n%v\nand the base reads:\n%v", in.what, commit, awayFrom(s, commit, got), awayFrom(s, commit, whole))
 					}
 					inputs = append(inputs, in)
-				}
-			}
-			for i, r := range rows {
-				if !added[i] {
-					t.Errorf("refusalsTakeOut states that a refusal of %s at %s takes out the results of seq %v, and the sweep adds no such refusal, or the row is there twice", r.check, r.commit, r.seqs)
 				}
 			}
 			n := sweepAgainst(t, base, inputs)
@@ -318,108 +287,6 @@ func TestAddingARefusalOfCIMovesNoStateTowardTrue(t *testing.T) {
 			t.Logf("%d refusals added: %d refused, %d read", n.inputs, n.refused, n.read)
 		})
 	}
-}
-
-// refusalOut is one row of refusalsTakeOut: CI's refusal of the check check at the commit commit, and
-// the seq of each result of that check that the refusal takes out of the derivation.
-type refusalOut struct {
-	commit, check string
-	seqs          []int64
-}
-
-// refusalsTakeOut is, for each base of the sweeps (sweepBases) by its name, each refusal of CI that
-// the refusal sweep adds and that takes results that count at another subject out of the
-// derivation, with those results by their seq in the base's results.json: of the refused commit's
-// results of the check, a pass and a failing example that caught its fault. It is data, written
-// from the records of each base, and not a second reading of the rule that the derivation applies: a
-// change of what a refusal takes out is a change of these rows. A refusal that it does not name
-// takes out nothing that counts at another subject. It is a function that gives a new table at each
-// call.
-func refusalsTakeOut() map[string][]refusalOut {
-	const code, program = "a-restart-loses-no-message", "a-production-restart-loses-no-message"
-	// The rows that several bases share: of carry and of each base built from it that keeps its
-	// caught failing example, a refusal of its check at c1 takes out that failing example planted on
-	// c1 (seq 2), which counts at c2 and at m2 by the ties, while its pass at c1, as each run, counts
-	// at c1 alone (the rule that replaces The Spec's R8: "A result counts only at the commit that it
-	// read"); of each base of production-and-graph that keeps its program check of production, a
-	// refusal at c1 takes out that check's pass and caught failing example of test_commit c1 (seq 1
-	// and 2), and keeps its failing run (seq 3), which in the base where a pass and a caught failing
-	// example of the test of m2 (seq 7 and 8) come before it keeps that check false at m2; and of
-	// each base of wait-cycle, a refusal at b1 takes out the caught failing example planted on b1 of
-	// each of its checks, whose runs read m1. A base whose only subject is the refused commit, as
-	// one-commit-two-answers, has no row: no result of it counts at another subject.
-	carry := []refusalOut{{"c1", code, []int64{2}}}
-	production := []refusalOut{{"c1", program, []int64{1, 2}}}
-	waitCycle := []refusalOut{
-		{"b1", "a-sent-message-reaches-a-listener", []int64{2}},
-		{"b1", "a-late-session-gets-the-message", []int64{4}},
-		{"b1", "a-restart-keeps-the-message", []int64{6}},
-	}
-	return map[string][]refusalOut{
-		"carry": carry,
-		"carry with a later failing example planted by no step":                      carry,
-		"carry with a later failing example planted on c9, no commit of the history": carry,
-		"carry with c2's failure between c1's pass and c1's failing example": slices.Concat(carry,
-			[]refusalOut{{"c2", code, []int64{9}}}),
-		"carry with m2's failure and a later pass of m2": slices.Concat(carry,
-			[]refusalOut{{"m2", code, []int64{9}}}),
-		"earlier-text":         {{"c0", "messages-come-in-the-order-of-their-writes", []int64{2}}},
-		"production-and-graph": production,
-		"production-and-graph with CI's refusal at c1 of its check of the graph as a query of production":                      production,
-		"production-and-graph with CI's refusal at c1 of its check of the graph as an agent":                                   production,
-		"production-and-graph with CI's refusal at c1 of its check of the graph as an agent of production":                     production,
-		"production-and-graph with CI's refusal at c1 of its query of the graph":                                               production,
-		"production-and-graph with a pass and a caught failing example of the test of m2 before the failure of the test of c1": production,
-		"production-and-graph with its program check of production as a program check of the graph":                            production,
-		"production-and-graph with test_commit c1 on the failing run of its check of the graph as a query of production":       production,
-		"production-and-graph with test_commit c1 on the failing run of its check of the graph as an agent":                    production,
-		"production-and-graph with test_commit c1 on the failing run of its check of the graph as an agent of production":      production,
-		"production-and-graph with test_commit c1 on the failing run of its query of the graph":                                production,
-		"refusal":    carry,
-		"silent-leg": {{"c1", code, []int64{2}}},
-		"silent-leg with its matrix dropped at m2": {{"c1", code, []int64{2}}},
-		"wait-cycle": waitCycle,
-		"wait-cycle with a second, passing check of a-message-survives-a-restart": slices.Concat(waitCycle,
-			[]refusalOut{{"b1", "a-restart-keeps-the-order", []int64{8}}}),
-		"wait-cycle with the outcomes of its two first runs swapped": waitCycle,
-	}
-}
-
-// withoutResultsOf is the states of base (scenarioStates) with each result that the refusal of row
-// takes out (refusalsTakeOut) taken out of results.json, at each subject at another commit than the
-// row's (awayFrom): at that commit the refusal itself decides. Each seq of
-// the row names one result of base, of the row's check, or the test fails by the row. The results
-// that it means, as the reader reads them, and the place of each record to take out come from a
-// decode of base of their own, made before the writer runs; the writer (resultsWithout) is handed a
-// copy of those places and the tree of results.json decoded for it alone, and the reader reads its
-// write back.
-func withoutResultsOf(t *testing.T, base fstest.MapFS, row refusalOut) map[string]string {
-	t.Helper()
-	s := decodedScenario(t, base)
-	var out []int
-	for _, seq := range row.seqs {
-		of := func(r Result) bool { return r.Seq == seq }
-		at := slices.IndexFunc(s.Results, of)
-		if at < 0 || s.Results[at].Check != row.check || slices.ContainsFunc(s.Results[at+1:], of) {
-			t.Fatalf("refusalsTakeOut states that a refusal of %s at %s takes out the result of seq %d, which is no one result of that check", row.check, row.commit, seq)
-		}
-		out = append(out, at)
-	}
-	want := make([]Result, 0, len(s.Results))
-	for i, r := range s.Results {
-		if !slices.Contains(out, i) {
-			want = append(want, r)
-		}
-	}
-	fsys := editTree(t, base, "results.json", resultsWithout(slices.Clone(out)))
-	if read, err := ReadScenario(fsys); err != nil || !reflect.DeepEqual(read.Results, want) {
-		t.Fatalf("the sweep took the results of seq %v out of results.json, and the reader reads %d results (%v), where it should read %d", row.seqs, len(read.Results), err, len(want))
-	}
-	states, err := scenarioStates(fsys)
-	if err != nil {
-		t.Fatalf("the base with the results of seq %v taken out: %v", row.seqs, err)
-	}
-	return awayFrom(s, row.commit, states)
 }
 
 // awayFrom is states with no state of a subject of s at commit.
@@ -748,14 +615,11 @@ func recordKinds() map[string][][]string {
 // A record taken out whole is another input, not one that says nothing: the history in which the
 // fact did not happen. A record that states a fact against a check, taken out, can move a state
 // toward true by right, and each kind of record has a row here, with the state of the check with
-// the record and with it taken out, and its reason; a kind with no row fails the test. A file taken
-// out of a commit's tree is not there at that commit, so it changed, and a failing example caught
-// before it counts across it no more (the rule that replaces The Spec's R8: "A failing example that
-// a check's test caught (The Spec R9) counts at another commit only while no file that the test
-// reads changed"; a run of a check of the code counts only at the commit that it read, and a failing
-// example that missed its fault only at the commit that it counts from), as a changed label ends
-// it: it moves a state away from true, as a path of a tree written " " does in
-// TestNoInputThatSaysNothingMovesAStateTowardTrue. Each row derives the check at the subject of its
+// the record and with it taken out, and its reason; a kind with no row fails the test. A row whose
+// two states are one says that the record decides nothing there, which the ties and the trees of
+// the history now do: a result counts at the commit that it read and at no other (R8,
+// dispatch://INFRA-4930/spec#b-r-own-commit), so no file of a tree and no tie carries one. Each
+// row derives the check at the subject of its
 // scenario with the record, and with the record taken out; setup makes the scenario first.
 func TestTakingOutAWholeRecordMovesAStateOnlyByItsRight(t *testing.T) {
 	t.Parallel()
@@ -777,9 +641,9 @@ func TestTakingOutAWholeRecordMovesAStateOnlyByItsRight(t *testing.T) {
 		return editTree(t, fsys, "results.json", resultsAdded([]addedResult{{0, map[string]any{"commit": "m2", "at": "2026-11-13T10:00:00Z", "seq": 7}}}))
 	}
 	rows := []row{
-		{kind: "a file of a commit's tree", reason: "a tied file that the later commit does not hold changed, so the failing example caught at c1 counts no more at c2, and c2's pass has no failing example that counts (the rule that replaces The Spec's R8)",
+		{kind: "a file of a commit's tree", reason: "a commit's tree says which commits the history holds and no more: a result counts at its own commit alone (R8), and the tie, not the tree, says which paths a planted fault may change (R9), so the fault planted at c2 counts with the file and without it",
 			scenario: "carry", file: "history.json", place: []string{"commits", "2", "files", "packages/envoy/cmd/listener/main.go"},
-			subject: 1, check: c, with: "true", without: "unknown"},
+			subject: 1, check: c, with: "true", without: "true"},
 		{kind: "a failing result", reason: "the failure is the record against the check, and the history without it holds no failure (R7: \"a later failure cancels an earlier pass\")",
 			scenario: "silent-leg", file: "results.json", place: []string{"5"},
 			subject: 3, check: q, with: "false", without: "true"},
@@ -792,14 +656,14 @@ func TestTakingOutAWholeRecordMovesAStateOnlyByItsRight(t *testing.T) {
 		{kind: "a refusal of CI", reason: "CI then refused no check at the commit (R48)",
 			scenario: "refusal", file: "uncited.json", place: []string{"c2", c},
 			subject: 1, check: c, with: "unknown", without: "true"},
-		{kind: "the ties at a commit", reason: "no tie is then known at the commit, and a failing example planted where no tie is known counts at no other commit (R18; the rule that replaces The Spec's R8), so the one caught there counts at c2 no more, and c2's pass has no failing example that counts",
+		{kind: "the ties at a commit", reason: "the tie says which paths a planted fault may change (R9), and a tie that is not known states no such limit, so the fault planted at c2 counts with the record and without it; no result counts at another commit, so no tie carries one (R8)",
 			scenario: "carry", file: "ties.json", place: []string{"c1"},
-			subject: 1, check: c, with: "true", without: "unknown"},
-		{kind: "a tie", reason: "the tie is then not known at the commit, and a failing example planted where its tie is not known counts at no other commit (R18; the rule that replaces The Spec's R8), so the one caught there counts at c2 no more, and c2's pass has no failing example that counts",
-			scenario: "carry", file: "ties.json", place: []string{"c1", c},
-			subject: 1, check: c, with: "true", without: "unknown"},
-		{kind: "a commit of the history", reason: "the history then holds no commit c1, so the failing example caught there counts from no commit (planted_on_outside_history), and c2's pass has no failing example",
-			scenario: "carry", file: "history.json", place: []string{"commits", "1"},
+			subject: 1, check: c, with: "true", without: "true"},
+		{kind: "a tie", reason: "the same of one check's tie: the fault planted at c2 counts with the tie at c2 and without it",
+			scenario: "carry", file: "ties.json", place: []string{"c2", c},
+			subject: 1, check: c, with: "true", without: "true"},
+		{kind: "a commit of the history", reason: "the history then holds no commit c2, so the failing example planted there counts from no commit (planted_on_outside_history), and c2's pass has no failing example",
+			scenario: "carry", file: "history.json", place: []string{"commits", "2"},
 			subject: 1, check: c, with: "true", without: "unknown"},
 	}
 	kinds := recordKinds()
