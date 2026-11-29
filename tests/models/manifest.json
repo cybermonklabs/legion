@@ -309,13 +309,7 @@
       ],
       "depths": {
         "ci": {
-          "simulate": {
-            "seed": "0x6542",
-            "samples": 2000,
-            "steps": 30,
-            "main": "sim_ci.qnt",
-            "module": "sim_ci"
-          },
+          "simulate": { "seed": "0x6542", "samples": 2000, "steps": 30 },
           "exhaustive": { "workers": 4, "heap": "12G" }
         },
         "deep": {
