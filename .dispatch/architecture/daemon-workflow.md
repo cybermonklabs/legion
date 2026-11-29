@@ -109,7 +109,7 @@ A carried copy takes only what opens it (`copyTakes`): an approval, a digest or 
 Before each start the gate holds, once the record shows the gate open, the outbox reads Dispatch (`designGateStandsInDispatch`): each member's first phase (`firstPhaseStart`, through `startNewsOf`), each merger start, and each held message that would wake a released merger (`mergerWaitsForTheDesignGate`, which `deliverHeld` reads too).
 It reads each registered gated step that stands on no basis and is no carried copy.
 A read that fails holds the start on its backoff.
-Where `Stands` is false, the start is held and that step's gate seed is queued once (`record.EnqueueGateSeed`), whose read closes the record and tells the tree, or, where Dispatch owes the digest, gives no verdict and leaves the telling to the fact that settles the row.
+Where `Stands` is false, the start is held and that step's gate seed is queued unless one is pending that no lane holds (`record.EnqueueGateSeed`), whose read closes the record and tells the tree, or, where Dispatch owes the digest, gives no verdict and leaves the telling to the fact that settles the row.
 A step whose document Dispatch names on another issue is logged and passed over (Departure D3).
 A merger's news-only start reads the record alone.
 At each boot `queueRecordedGatesPublish` queues one gate seed for each registered gated step that reads closed in a tree in the workflow, carried copies and steps pending on a basis included, so a verdict the intake lost is read again; the boot catch-up (`catchUpWindow`) replays `artifact.digest` with the other artifact events.

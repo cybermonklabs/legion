@@ -31,7 +31,7 @@ The board's card reads three of the members (`legionBoardWaitOf`), so such an ob
 It adds the size of each entry's body as the encoder sends it, HTML escaping included, to a count, and that of the entry's `field_trees` too under `Dispatch-Trees: 1`, and stops before the entry that would take the count past `contracts.HandoffBodiesMaxBytes` (1 MiB): that id and each id after it are `left`.
 The first id is always answered; a first entry whose body and trees together pass the limit is sent without its trees.
 An id that is no handoff of the issue is answered `null` in its place, so another issue's body is never sent.
-Its refusals come in this order: `ids` given more than once, absent or empty, an empty id or an id named twice, then more than 20 ids, each `400 INVALID_QUERY`; an id that is no UUID, `400 HANDOFF_ID_INPUT`; a key that no issue has, `404 NOT_FOUND`.
+After it checks that the request proves an identity (`requireAuthenticated`), its refusals come in this order: `ids` given more than once, absent or empty, an empty id or an id named twice, then more than 20 ids, each `400 INVALID_QUERY`; an id that is no UUID, `400 HANDOFF_ID_INPUT`; a key that no issue has, `404 NOT_FOUND`.
 Its read class is of kind no history (`asOfNoHistory`), as the other handoff reads are, so before its handler runs it refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED` and `as_of` with `400 AS_OF_NOT_SERVED`.
 It reads the issue and the bodies in one read-only transaction and writes nothing.
 
