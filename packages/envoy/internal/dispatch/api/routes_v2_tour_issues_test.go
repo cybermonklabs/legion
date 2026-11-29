@@ -504,8 +504,8 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 // TestAChecksTextAndARequirementsTextKeepADispatchAddress: a check's text and a requirement's
 // keep each dispatch:// address their words write, as written, bare or as an autolink's words,
 // where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
-// URL with a host is still left out, one written straight after an address in the same word too
-// (dispatch://INFRA-6647). `dispatch results` prints a check's text as the read answers it, and
+// URL with a host is still left out, including one written straight after an address in the same
+// word. `dispatch results` prints a check's text as the read answers it, and
 // the Spec tab a requirement's, so a sentence that names an issue still names it there. The
 // pull-request line still leaves the address out (lineWords, ciVerdictLine).
 func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {

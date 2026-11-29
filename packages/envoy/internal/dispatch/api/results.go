@@ -1322,11 +1322,9 @@ func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
 // and no text at all, so `[the link text](https://example.com)` reads `the link text`; a word
 // that writes a URL with a scheme outside every dispatch:// address in it (holdsURL) - a bare URL,
 // an autolink to one - is dropped wherever it stands, so a check's text and a requirement's carry
-// no link target and no host (dispatch://INFRA-2946/spec R9.2, R10 of
-// dispatch://INFRA-4071/spec). A dispatch:// address names an item of this Dispatch and no host,
-// so it stays as written, bare or as an autolink's words, and a sentence that names an issue still
-// names it where `dispatch results` prints a check's text and the Spec tab a requirement's
-// (dispatch://INFRA-6647).
+// no link target and no host. A dispatch:// address names an item of this Dispatch and no host,
+// so it stays as written, bare or as an autolink's words. A sentence that names an issue still
+// names it in the check text printed by `dispatch results` and in the Spec tab's requirement text.
 // Dispatch reads the markdown as GFM does, so a bare `www.` address is link text and stays, as a
 // host written with neither a scheme nor `www.`, such as `example.com/logs`, does
 // (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a check's or a requirement's

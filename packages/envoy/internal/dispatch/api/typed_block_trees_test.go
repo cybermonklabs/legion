@@ -42,8 +42,7 @@ func wholeBlockContent(issueKey, tail string) string {
 }
 
 // wordsOfWholeBlock is blockWords of wholeBlockContent of issueKey ending on tail: the link's
-// text without its target (R10 of dispatch://INFRA-4071/spec), and the reference as written
-// (dispatch://INFRA-6647).
+// text without its target and the reference as written.
 func wordsOfWholeBlock(issueKey, tail string) string {
 	return "Read the deploy guide and dispatch://" + issueKey + "/spec#b-r2 first. " + strings.Repeat("Then ship it. ", 30) + tail
 }
