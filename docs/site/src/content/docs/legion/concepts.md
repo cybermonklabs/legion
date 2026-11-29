@@ -796,7 +796,8 @@ by its checks.
 `close_root` is refused for a root whose pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
-After the close, Legion opens nothing for the issue.
+After the close, Legion opens nothing for the issue but the
+[retro after a close](#the-retro-after-a-close).
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
 notice, `closed-check-failed`.
 
@@ -899,11 +900,10 @@ from its architect.
 
 An issue can close before its retro. An architect can end a child with `done`, and you can close
 an issue, also one that waited in `backlog`, `icebox` or `triage`. When an issue that Legion
-started closes and its last run had no retro, Legion runs that retro after the close. Legion runs
-the production check after a merge in the same way. An issue counts as started when its own first
-phase, or the first phase of an issue beneath it, started. An issue whose last run had its retro
-gets no other, and an issue that Legion never started gets none. A move to `backlog`, `icebox` or
-`triage` starts no retro: the close after it does.
+started closes and its last run had no retro, Legion runs that retro after the close. An issue
+counts as started when its own first phase, or the first phase of an issue beneath it, started.
+An issue whose last run had its retro gets no other, and an issue that Legion never started gets
+none. A move to `backlog`, `icebox` or `triage` starts no retro: the close after it does.
 
 Legion gives the retro to the agent that does the issue's retro, as the `retro` row of the table in
 [Phase workers](#phase-workers) names it. That agent works in the session that Legion kept for it.

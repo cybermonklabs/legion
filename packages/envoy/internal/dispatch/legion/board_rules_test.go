@@ -43,11 +43,10 @@ func TestEachPhaseIsInOneColumn(t *testing.T) {
 	}
 }
 
-// TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn: `verifying`, the phase a merged issue
-// waits in while its close waits for the checks of its Verification document
-// (cybermonklabs/legion#5558), stands in a column of its own, between Merging and Waiting on
-// children. The phase words are written out here rather than read from the constants, since what
-// this holds is the table, not the spelling.
+// TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn: `verifying`, the phase a merged issue waits
+// in while its close waits for the checks of its Verification document, stands in a column of its
+// own, between Merging and Waiting on children. The phase words are written out here rather than
+// read from the constants, since what this holds is the table, not the spelling.
 //
 // A phase no column holds is a phase the board shows nowhere: its issue is on no card and its
 // hours are under no column. For `done` that is the point, the issue having left the workflow.

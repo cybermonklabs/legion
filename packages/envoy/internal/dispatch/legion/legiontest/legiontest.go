@@ -134,12 +134,11 @@ type Spec struct {
 	// on with every other child closed, so hours 44 to 48 stand as nonzero `awaiting_children`
 	// hours on the root. Off by default so the golden files keep their recorded rows.
 	AwaitingChildren bool
-	// Verifying has each observed root wait in `verifying`, the phase a merged issue stands in
-	// while its close waits for the checks of its Verification document
-	// (cybermonklabs/legion#5558), from hour 52 of its history to its close at hour 56, in place
-	// of the `awaiting_merge` it would hold there. No role works that phase, so the hours are on
-	// the "no role" bar and under the board's own `verifying` column. Off by default so the
-	// golden files keep their recorded rows.
+	// Verifying has each observed root wait in `verifying`, the phase a merged issue stands in while
+	// its close waits for the checks of its Verification document, from hour 52 of its history to its
+	// close at hour 56, in place of the `awaiting_merge` it would hold there. No role works that
+	// phase, so the hours are on the "no role" bar and under the board's own `verifying` column. Off
+	// by default so the golden files keep their recorded rows.
 	Verifying bool
 	// DeploymentStep has each tree's implemented child, after its second review, stand at a step
 	// of `checker` (deploymentRole), a role the deployment defines, from hour 22 to its close at

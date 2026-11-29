@@ -549,6 +549,33 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	return nil
 }
 
+// redueRequeued makes a role-holders publication due again at once, and wakes its board lane,
+// where the row was queued again while its run was in its send: the queue marked the
+// run's lease (store.EnqueueRoleHolders), so the settle's finish or retry matched nothing, and
+// the row stands for a set this run did not send. runRow calls it once the settle has recorded
+// what the run came to, and it changes nothing where no change came during the run. The rule and
+// why it is this kind's alone are store.RedueRoleHolders'. A read that fails is logged, and the
+// row runs again once its lease lapses, as it would have before the rule.
+func (r *outbox) redueRequeued(ctx context.Context, row record.OutboxRow) {
+	if row.Kind != record.OutboxKindRoleHoldersPublish {
+		return
+	}
+	var redue bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		redue, err = store.RedueRoleHolders(ctx, tx, row.ID, row.LeaseToken, r.now().UTC())
+		return err
+	}); err != nil {
+		r.log.Error("outbox role-holders publish not read for a change queued during its send; such a change is published once the row's lease lapses",
+			"row", row.ID, "issue", row.Issue, "error", err)
+		return
+	}
+	if redue {
+		r.log.Debug("outbox role-holders publish queued again during its send; it runs again now", "row", row.ID, "issue", row.Issue)
+		r.wake(row.Issue, row.Kind)
+	}
+}
+
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
 // the same transaction and only while the row's lease still holds (FinishLeasedOutbox), so a worker
 // whose lease expired commits nothing beside the one that holds the row now.
@@ -5349,20 +5376,22 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 }
 
 // retroWakeHolds is whether the wake of a tree root's architect for a finding of a retro after a
-// close (record.SuperviseRequest.RetroWake) still has that finding to be woken for: the row's
-// issue is at the generation the row names, and the wake stands (workflow.RetroWakeStands): the
+// close (record.SuperviseRequest.RetroWake) still has that finding to be woken for: the row names
+// the run the architect's start serves on the issue (record.Issue.GenerationOf), which for a tree
+// root's architect is the tree's run, so a root's next change, which raises the root's own
+// generation alone, leaves the wake standing; and the wake stands (workflow.RetroWakeStands): the
 // issue is its tree's root, the tree has left the workflow or lingers (record.Stopped), and it
 // takes such a wake, a retro after the close of an issue of the tree open or the last one ended
 // within the hour Envoy keeps the finding's message (pods.RetroWakeWindow). That hour is what
 // keeps the wake standing behind the retro's own report, which can end the tree's last open retro
 // the moment after its agent published the finding, in a tree past its linger too, whose close
-// waits that hour out. A tree re-admitted since (its root running again, at a later generation)
-// starts its architect itself, and a tree past that hour has nothing more for it to hear: either
-// leaves the row nothing to start, and it finishes without acting, logged with why.
+// waits that hour out. A tree re-admitted since (its root running again, at a later run of its
+// tree) starts its architect itself, and a tree past that hour has nothing more for it to hear:
+// either leaves the row nothing to start, and it finishes without acting, logged with why.
 func (r *outbox) retroWakeHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
 	why := ""
-	if payload.Generation != issue.Generation {
-		why = fmt.Sprintf("the root is at generation %d", issue.Generation)
+	if current := issue.GenerationOf(payload.Op, payload.Role); payload.Generation != current {
+		why = fmt.Sprintf("the root's architect serves run %d", current)
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		why, err = workflow.RetroWakeStands(ctx, r.records, tx, issue, r.now())

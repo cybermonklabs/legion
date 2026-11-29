@@ -509,14 +509,13 @@ func TestTheNoRoleBarHoldsAParentsWaitOnItsChildren(t *testing.T) {
 	}
 }
 
-// TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks: `verifying`, the phase a merged issue
-// waits in while its close waits for the checks of its Verification document
-// (cybermonklabs/legion#5558), is a phase no role works (RoleFor in
-// packages/daemon/internal/phase), as `awaiting_person`, `awaiting_children` and `held` are, so
-// its hours are on the "no role" bar. Unlike `done`, it is inside the workflow and inside the
-// work time, so a phase left off every bar would leave the seven bars short of the work time and
-// metric 1's card and metric 2's would disagree about the same issue. The issue below implements
-// for two hours, merges for one, and waits three hours for its checks before its close.
+// TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks: `verifying`, the phase a merged issue waits
+// in while its close waits for the checks of its Verification document, is a phase no role works
+// (RoleFor in packages/daemon/internal/phase), as `awaiting_person`, `awaiting_children` and `held`
+// are, so its hours are on the "no role" bar. Unlike `done`, it is inside the workflow and inside
+// the work time, so a phase left off every bar would leave the seven bars short of the work time
+// and metric 1's card and metric 2's would disagree about the same issue. The issue below
+// implements for two hours, merges for one, and waits three hours for its checks before its close.
 func TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(6)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
