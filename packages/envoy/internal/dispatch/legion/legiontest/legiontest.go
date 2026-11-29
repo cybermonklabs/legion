@@ -46,13 +46,19 @@ var askNamespace = uuid.MustParse("6f1b4b0e-2f1a-4a5f-9a3d-8c7c1f0b2d41")
 // (CommentID), as askNamespace is the asks'.
 var commentNamespace = uuid.MustParse("cd835789-4cf8-41e1-9b33-90c563970371")
 
-// planNamespace is the uuid namespace the ids of Spec.PlannedTree's plans and of the documents
-// they were read from are derived under (planWrite), as askNamespace is the asks'.
+// planNamespace is the uuid namespace the ids of Spec.PlannedTree's and Spec.CheckedTree's plans,
+// of the documents they were read from and of Spec.CheckedTree's runs are derived under (planWrite,
+// stepWrite), as askNamespace is the asks'.
 var planNamespace = uuid.MustParse("4e45026c-8936-49c3-8af1-4b6b3b661afd")
 
 // plannedSteps is the one task of the plan each issue of Spec.PlannedTree's tree ran: no planner
 // and no tester, and the reviewer before the owner's acceptance.
 var plannedSteps = []string{"implementer", "reviewer", "acceptance:owner"}
+
+// checkedSteps is the one task of the plan each issue of Spec.CheckedTree's tree ran: the steps of
+// plannedSteps with the step of deploymentRole, a role the deployment defines, between the
+// implementer's and the reviewer's.
+var checkedSteps = []string{"implementer", deploymentRole, "reviewer", "acceptance:owner"}
 
 const (
 	// defaultProject is the project a Spec that names none is written under. The key is what
@@ -164,6 +170,19 @@ type Spec struct {
 	// of reviewing become 2 h under the board's step column. Off by default so the golden files
 	// keep their recorded rows.
 	DeploymentStep bool
+	// CheckedTree adds one more tree the sampler never saw, older than every other tree and
+	// numbered after every other issue of the history, PlannedTree's included, whose issues ran a
+	// plan of the steps checkedSteps, which holds a step of `checker` (deploymentRole), a role the
+	// deployment defines: each issue Legion works in it carries the plan of its one run, as under
+	// PlannedTree. Its implemented child also carries a run of the checker's step, written as the
+	// daemon writes it (workflowstore.PutStep), from its `implement` handoff at hour 12 to hour 13,
+	// where the run fails and returns the task to the implementer's step. Before observations the
+	// facts read that run: the handoff starts nothing, since the checker's step comes next, the run
+	// stands the child at that step for an hour, on the checker's bar, and its return sends the
+	// child back to implementing, so its tester's first event and `test` handoff start nothing and
+	// it implements to its close at hour 24. Off by default so the golden files keep their
+	// recorded rows.
+	CheckedTree bool
 }
 
 // spacing is how long before the tree after it each tree opens.
@@ -182,7 +201,8 @@ type Fixture struct {
 	// tree's root, then its five children, then, under Spec.Filings, the three issues Filings
 	// writes for that tree (its implementer's, its reviewer's and the controller's). Those three
 	// are numbered after every tree's issues, so under Filings the keys need not be in number order.
-	// Spec.PlannedTree's tree comes last, and is numbered after all of them.
+	// Spec.PlannedTree's tree and then Spec.CheckedTree's come last, and are numbered after all of
+	// them, in that order.
 	Keys []string
 	// Roots is each tree's root, in the same order.
 	Roots []string
@@ -201,6 +221,9 @@ type Fixture struct {
 	// Planned is the keys of the issues of Spec.PlannedTree's tree that ran its plan, which are
 	// the ones of that tree that carry Legion phase work.
 	Planned []string
+	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
+	// the ones of that tree that carry Legion phase work.
+	Checked []string
 	// Phases is the keys the sampler recorded in each phase, by the daemon's own phase name. A
 	// caller reads it to state which of legion.PhaseColumns the history reaches.
 	Phases map[string][]string
@@ -262,10 +285,17 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 		},
 	}
 	for index := range spec.Trees {
-		run.tree(index)
+		run.tree(index, noPlan)
 	}
+	// Spec.PlannedTree's tree and Spec.CheckedTree's take the indexes after the spec's own trees,
+	// in that order, so each is older than every tree before it.
+	index := spec.Trees
 	if spec.PlannedTree {
-		run.tree(spec.Trees)
+		run.tree(index, plannedPlan)
+		index++
+	}
+	if spec.CheckedTree {
+		run.tree(index, checkedPlan)
 	}
 	for index, key := range run.rows.issueKeys {
 		closed := run.rows.issueClosed[index]
@@ -282,7 +312,7 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 // seeding is one run of Write: the spec it was given, what it has written so far, the next event
 // sequence number of each issue, which events.seq is unique on, the title it wrote each issue
 // with, the issues it has already recorded Legion phase work for, whether the sampler saw the
-// tree it is writing, and whether that tree is Spec.PlannedTree's.
+// tree it is writing, and the plan the issues of that tree ran.
 type seeding struct {
 	spec      Spec
 	fixture   Fixture
@@ -291,12 +321,25 @@ type seeding struct {
 	titles    map[string]string
 	phaseWork map[string]bool
 	observed  bool
-	planned   bool
+	plan      treePlan
 }
 
+// treePlan is the plan the issues Legion works in one tree ran: none this history writes, the plan
+// of the steps plannedSteps (Spec.PlannedTree), or the plan of the steps checkedSteps
+// (Spec.CheckedTree).
+type treePlan int
+
+const (
+	noPlan treePlan = iota
+	plannedPlan
+	checkedPlan
+)
+
 // rows is the five tables one seed writes beside its project's row (issues, the pull requests,
-// events, handoffs and observations), each held as the columns of one batched insert, and the
-// plans of Spec.PlannedTree, each the issue that ran it and the moment its run's work started.
+// events, handoffs and observations), each held as the columns of one batched insert, the plans of
+// Spec.PlannedTree and Spec.CheckedTree, each the issue that ran it, the moment its run's work
+// started and its steps, and the runs of Spec.CheckedTree's checker, each the issue that ran it and
+// the moments it started and ended.
 type rows struct {
 	issueKeys       []string
 	issueNumbers    []int32
@@ -335,6 +378,11 @@ type rows struct {
 
 	planIssues []string
 	planAt     []time.Time
+	planSteps  [][]string
+
+	runIssues  []string
+	runStarted []time.Time
+	runEnded   []time.Time
 }
 
 // SessionActor is the actor JSON of a Legion role's session working issue, carrying the title
@@ -355,9 +403,10 @@ type phaseMark struct {
 }
 
 // tree writes one root and its five children: one Legion tree from the architect's first comment
-// to the merger's close, with every phase the daemon reports recorded somewhere in it. Under
-// Spec.Filings it also writes the three issues its sessions file, numbered after every tree's
-// issues, two of them with no parent and in no tree.
+// to the merger's close, with every phase the daemon reports recorded somewhere in it, the issues
+// Legion works in it running plan (treePlan). Under Spec.Filings it also writes the three issues
+// its sessions file, numbered after every tree's issues, two of them with no parent and in no
+// tree.
 //
 // The five children are the five shapes a reader of the facts must handle. The first is
 // implemented, tested and sent back once, so its facts hold two review rounds. The second is
@@ -367,16 +416,21 @@ type phaseMark struct {
 // moment it closed, so its work took no measured time and its facts hold an entry with no phase
 // hours. The fifth is a follow-up a person filed and no Legion role worked, so it gets no facts
 // entry at all.
-func (s *seeding) tree(index int) {
+func (s *seeding) tree(index int, plan treePlan) {
 	start := s.spec.Now.Add(-(treeSpan + time.Duration(index)*s.spec.spacing()))
 	at := func(hours float64) time.Time {
 		return start.Add(time.Duration(hours * float64(time.Hour)))
 	}
+	// Fixture.From is where the tree at index Spec.Trees opens, the first after the spec's own, so
+	// a tree older still opens the window itself.
+	if start.Before(s.fixture.From) {
+		s.fixture.From = start
+	}
 	number, extra := s.numbers(index)
-	// The oldest Spec.Unobserved trees are the ones the sampler never saw, and so is the tree of
-	// Spec.PlannedTree, at the index after every other tree's.
+	// The oldest Spec.Unobserved trees are the ones the sampler never saw, and so are the trees of
+	// Spec.PlannedTree and Spec.CheckedTree, at the indexes after every other tree's.
 	s.observed = index < s.spec.Trees-s.spec.Unobserved
-	s.planned = index == s.spec.Trees
+	s.plan = plan
 
 	// The root. Its architect designs it while it holds a slot, its planner plans it, it waits on
 	// its children through its accepting phase, a person answers its ask, and its merger closes
@@ -436,6 +490,9 @@ func (s *seeding) tree(index int) {
 	s.roleEvent(implemented, "implementer", "comment.created", `{"status":"in_progress"}`, at(4))
 	s.ran(implemented, at(4))
 	s.handoff(implemented, "implement", "implementer", at(12))
+	// Under Spec.CheckedTree the handoff hands the child to the checker's step, whose run fails an
+	// hour later and returns the task to the implementer's step.
+	s.checkerRan(implemented, at(12), at(13))
 	// Under Spec.InBacklogOrIcebox a person puts an even tree's implemented child in `icebox`
 	// between its implementer's handoff and its tester.
 	icebox := s.spec.InBacklogOrIcebox && index%2 == 0
@@ -578,17 +635,21 @@ const filingsPerTree = 3
 
 // numbers is the first issue number of the tree at index and the first number of the issues
 // Spec.Filings files in it. The trees take the numbers from Spec.IssueOffset+1 in index order,
-// and the filings the numbers after every tree's issues. Spec.PlannedTree's tree, at index
-// Spec.Trees, takes the numbers after all of those, and its own filings the numbers after its
-// issues, so no history it is added to changes a number.
+// and the filings the numbers after every tree's issues. The trees at the indexes from
+// Spec.Trees on, Spec.PlannedTree's and Spec.CheckedTree's, take the numbers after all of those in
+// index order, each tree's own filings the numbers after its issues, so no history they are added
+// to changes a number and no number is left out.
 func (s *seeding) numbers(index int) (tree, filed int) {
 	after := s.spec.IssueOffset + s.spec.Trees*issuesPerTree
 	if index < s.spec.Trees {
 		return s.spec.IssueOffset + index*issuesPerTree + 1, after + index*filingsPerTree + 1
 	}
+	numbered := issuesPerTree
 	if s.spec.Filings {
 		after += s.spec.Trees * filingsPerTree
+		numbered += filingsPerTree
 	}
+	after += (index - s.spec.Trees) * numbered
 	return after + 1, after + issuesPerTree + 1
 }
 
@@ -784,23 +845,29 @@ func (s *seeding) carriesPhaseWork(issue string) {
 	s.fixture.PhaseWork = append(s.fixture.PhaseWork, issue)
 }
 
-// ran records that issue, of Spec.PlannedTree's tree, ran its plan from at, the moment its run's
-// work started and the daemon wrote the plan; write stores it as the daemon does (planWrite). An
-// issue of any other tree ran no plan this history writes.
+// ran records that issue, of Spec.PlannedTree's or Spec.CheckedTree's tree, ran that tree's plan
+// from at, the moment its run's work started and the daemon wrote the plan; write stores it as the
+// daemon does (planWrite). An issue of any other tree ran no plan this history writes.
 func (s *seeding) ran(issue string, at time.Time) {
-	if !s.planned {
+	switch s.plan {
+	case plannedPlan:
+		s.rows.planSteps = append(s.rows.planSteps, plannedSteps)
+		s.fixture.Planned = append(s.fixture.Planned, issue)
+	case checkedPlan:
+		s.rows.planSteps = append(s.rows.planSteps, checkedSteps)
+		s.fixture.Checked = append(s.fixture.Checked, issue)
+	default:
 		return
 	}
 	s.rows.planIssues = append(s.rows.planIssues, issue)
 	s.rows.planAt = append(s.rows.planAt, at)
-	s.fixture.Planned = append(s.fixture.Planned, issue)
 }
 
 // planWrite is the plan the daemon writes for the first run of issue whose owner gave a plan of
-// the steps plannedSteps: the source owner, version 1 of the owner's document, and one task. The
-// plan's id and the document's are uuids derived from the issue's key under planNamespace, so two
-// seedings of one history write one plan of each issue.
-func (s *seeding) planWrite(issue string) workflowstore.PlanWrite {
+// steps: the source owner, version 1 of the owner's document, and one task. The plan's id and the
+// document's are uuids derived from the issue's key under planNamespace, so two seedings of one
+// history write one plan of each issue.
+func (s *seeding) planWrite(issue string, steps []string) workflowstore.PlanWrite {
 	return workflowstore.PlanWrite{
 		ID:         uuid.NewSHA1(planNamespace, []byte(issue)).String(),
 		Issue:      issue,
@@ -811,7 +878,37 @@ func (s *seeding) planWrite(issue string) workflowstore.PlanWrite {
 			ArtifactID: uuid.NewSHA1(planNamespace, []byte(issue+"/document")).String(),
 			Version:    1,
 		},
-		Tasks: []workflowstore.PlanTask{{ID: "work", Steps: plannedSteps}},
+		Tasks: []workflowstore.PlanTask{{ID: "work", Steps: steps}},
+	}
+}
+
+// checkerRan records that issue, of Spec.CheckedTree's tree, ran the step of deploymentRole of its
+// plan from started to ended, where the run failed and returned the task to the implementer's
+// step; write stores it as the daemon does (stepWrite). An issue of any other tree ran no such
+// step this history writes.
+func (s *seeding) checkerRan(issue string, started, ended time.Time) {
+	if s.plan != checkedPlan {
+		return
+	}
+	s.rows.runIssues = append(s.rows.runIssues, issue)
+	s.rows.runStarted = append(s.rows.runStarted, started)
+	s.rows.runEnded = append(s.rows.runEnded, ended)
+}
+
+// stepWrite is the run of the step of deploymentRole of issue's plan as the daemon names it in
+// each write of the run: the second step of the task `work` of the plan of its first run
+// (checkedSteps, planWrite), with the issue and its project. The run's id is a uuid derived from
+// the issue's key under planNamespace, so two seedings of one history write one run of each issue.
+func (s *seeding) stepWrite(issue string) workflowstore.StepWrite {
+	return workflowstore.StepWrite{
+		ID:         uuid.NewSHA1(planNamespace, []byte(issue+"/"+deploymentRole)).String(),
+		Issue:      issue,
+		Project:    &s.spec.Project,
+		Task:       new("work"),
+		Place:      new(2),
+		Kind:       new(workflowstore.StepKindStep),
+		Role:       new(deploymentRole),
+		Generation: new(int64(1)),
 	}
 }
 
@@ -894,11 +991,12 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 // write stores everything the trees built, one statement per table. Each statement takes its
 // table's columns as arrays and unnests them, so a history of thousands of rows costs nine round
 // trips (the project's row, four tables, the observations' transaction of three and one read of
-// whether the database has a keyword fill) rather than thousands. Spec.PlannedTree's five plans
-// add one transaction of their own, since a plan is a node with its tuples and only
-// workflowstore.PutPlan writes one. The project's row is kept where it exists already; one it
-// makes names alice, the history's person, as its default assignee, the column every project
-// fills (store migration 20261111210103). Each issue's last_seq is the seq of
+// whether the database has a keyword fill) rather than thousands. Spec.PlannedTree's and
+// Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one transaction of their own, since a
+// plan and a run are each a node with its tuples and only workflowstore.PutPlan and PutStep write
+// one. The project's row is kept where it exists already; one it makes names alice, the
+// history's person, as its default assignee, the column every project fills (store migration
+// 20261111210103). Each issue's last_seq is the seq of
 // the last event written of it, 0 for one with none: an event the server writes takes the issue's
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
@@ -978,19 +1076,33 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		s.rows.handoffIssues, s.rows.handoffPhases, s.rows.handoffAuthors, s.rows.handoffAt); err != nil {
 		return err
 	}
-	// Spec.PlannedTree's plans, each written as the daemon writes it, by the project's daemon
-	// session at the moment its run's work started.
+	// Spec.PlannedTree's and Spec.CheckedTree's plans, each written as the daemon writes it, by
+	// the project's daemon session at the moment its run's work started, and then each run of
+	// Spec.CheckedTree's checker as the daemon writes it: its start at the moment it started, and
+	// its end, failed and returned to the implementer's step, at the moment it ended.
 	if len(s.rows.planIssues) > 0 {
 		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {
-				if _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue), daemon, s.rows.planAt[index]); err != nil {
+				if _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
+					return err
+				}
+			}
+			for index, issue := range s.rows.runIssues {
+				started := s.stepWrite(issue)
+				started.StartedAt = new(s.rows.runStarted[index])
+				if _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
+					return err
+				}
+				ended := s.stepWrite(issue)
+				ended.Result, ended.ReturnedTo, ended.EndedAt = new(workflowstore.ResultFailed), new(1), new(s.rows.runEnded[index])
+				if _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
 					return err
 				}
 			}
 			return nil
 		}); err != nil {
-			return fmt.Errorf("write the plans of %s: %w", s.spec.Project, err)
+			return fmt.Errorf("write the plans and runs of %s: %w", s.spec.Project, err)
 		}
 	}
 	// The observations go in as every insert into legion_observations does: under the observations'
