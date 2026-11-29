@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -532,9 +533,10 @@ func TestResolveAskRejectsNumberedIDWithClientGuidance(t *testing.T) {
 // asks the issue detail lists at once.
 func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -544,9 +546,9 @@ func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 		":::ask{#ask-two urgency=\"med\" multiple=\"false\"}\nShip two?\n:::\n",
 		":::ask{#ask-three urgency=\"med\" multiple=\"false\"}\nShip three?\n:::\n",
 	}, "\n"))
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-one", "Ship one?")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-two", "Ship two?")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-three", "Ship three?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-one", "Ship one?", fake)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-two", "Ship two?", fake)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-three", "Ship three?", fake)
 
 	detail := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if detail.Code != http.StatusOK {

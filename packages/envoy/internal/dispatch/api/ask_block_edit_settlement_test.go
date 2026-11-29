@@ -8,9 +8,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,29 +27,44 @@ import (
 // dispatch://INFRA-1520), and the editor is the seam R5 exempts. The service reads Identity to
 // admit a socket, and connectBrowserPeer dials with an X-Dispatch-User header, so a nil one
 // would admit no peer.
-func blockAskHandlerWithDocuments(t *testing.T) (http.Handler, *store.Store, *docs.Service) {
+//
+// clocks holds at most one fake, the service's clock (docs.Deps.Clock): on it the service settles
+// production's delay (docs.DefaultSettle) after a write, and only when a wait moves the fake
+// (awaitSettledOn). With no clock it settles 20 ms after a write on the real clock. More than one
+// clock fails the test, since the service runs on one.
+func blockAskHandlerWithDocuments(t *testing.T, clocks ...*clocktest.Fake) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
+	if len(clocks) > 1 {
+		t.Fatalf("blockAskHandlerWithDocuments: given %d clocks, want at most one, the document service's", len(clocks))
+	}
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{
-			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
-		})
+		deps := docs.Deps{Store: database, Identity: headerIdentity(database)}
+		if len(clocks) == 1 {
+			deps.Clock = clocks[0]
+		} else {
+			deps.Settle = 20 * time.Millisecond
+		}
+		documentService = docs.New(deps)
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	return handler, database, documentService
 }
 
-// blockAskHandler is a handler whose documents settle fast enough for a test to observe one.
-func blockAskHandler(t *testing.T) (http.Handler, *store.Store) {
+// blockAskHandler is a handler whose documents settle fast enough for a test to observe one: on
+// clocks' one fake, once a wait moves it, or 20 ms after a write on the real clock when no clock
+// is given (blockAskHandlerWithDocuments).
+func blockAskHandler(t *testing.T, clocks ...*clocktest.Fake) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := blockAskHandlerWithDocuments(t)
+	handler, database, _ := blockAskHandlerWithDocuments(t, clocks...)
 	return handler, database
 }
 
 // seedBlockAsk writes an ask block into the issue's spec as sessionActor and returns the issue
-// and the id of the ask settlement indexes from it.
-func seedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, question string) (struct {
+// and the id of the ask settlement indexes from it. It waits for that settlement as
+// awaitIndexedAskBlock does, moving clocks, the fake clocks of the document services under test.
+func seedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, question string, clocks ...*clocktest.Fake) (struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }, string) {
@@ -60,7 +77,7 @@ func seedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, 
 	if written.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", written.Code, written.Body.String())
 	}
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, question)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, question, clocks...)
 	return issue, blockAskID(t, handler, issue.Key, blockID)
 }
 
@@ -133,34 +150,70 @@ func documentVersions(t *testing.T, handler http.Handler, artifactID string) []m
 // releases the authors that version credits from the document's pending authors, so the version
 // can be read while they are still pending, and a write made then is credited to them as well.
 // It publishes the version's event only after releasing them, which makes the event, not the
-// stored version, the signal that settlement has finished. The wait's one bound is the test
-// binary's deadline (testwait.Receive): a settlement a loaded machine runs late still publishes,
-// and one that never does fails the test by name.
-func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID string, number int) {
+// stored version, the signal that settlement has finished.
+//
+// clocks are the fake clocks of the document services under test. With clocks, each read of the
+// wait drains published without blocking, and after it the wait moves each fake to its earliest
+// deadline within reach; it returns once the event has come and no fake has a deadline left
+// within reach (awaitSettledOn). With no clocks it receives on published while the settlement runs
+// on the real timer. The wait's one bound is the test binary's deadline (testwait.Receive, or
+// testwait.Until under awaitSettledOn): a settlement a loaded machine runs late still publishes,
+// and one that never does fails the test by name. A subscription that closes fails it at once.
+func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID string, number int, clocks ...*clocktest.Fake) {
 	t.Helper()
-	for {
-		event := testwait.Receive(t, fmt.Sprintf("settlement to publish version %d of %s", number, artifactID), published)
-		if event.Type == "" {
-			t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
-		}
+	what := fmt.Sprintf("settlement to publish version %d of %s", number, artifactID)
+	closed := func() {
+		t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
+	}
+	// publishes reports whether event is the artifact.version event of the version waited for.
+	publishes := func(event model.Event) bool {
 		if event.Type != "artifact.version" {
-			continue
+			return false
 		}
 		payload, isMap := event.Payload.(map[string]any)
 		version, isVersion := payload["version"].(model.Version)
 		if !isMap || !isVersion {
 			t.Fatalf("artifact.version payload = %#v, want the map ArtifactVersionEventPayload builds", event.Payload)
 		}
-		if payload["artifact_id"] == artifactID && version.Number == number {
-			return
+		return payload["artifact_id"] == artifactID && version.Number == number
+	}
+	if len(clocks) == 0 {
+		for {
+			event := testwait.Receive(t, what, published)
+			if event.Type == "" {
+				closed()
+			}
+			if publishes(event) {
+				return
+			}
 		}
 	}
+	// The reading names the type of every event read so far, which a give-up prints.
+	var read []string
+	found := false
+	awaitSettledOn(t, what+" (the types of the events read)", func() ([]string, bool) {
+		for !found {
+			select {
+			case event, open := <-published:
+				if !open {
+					closed()
+				}
+				read = append(read, event.Type)
+				found = publishes(event)
+			default:
+				return read, false
+			}
+		}
+		return read, true
+	}, clocks...)
 }
 
 // settleDocument triggers one settlement of the document by a human and blocks until it has
 // run. The trigger inserts a marker ask block, whose indexing is settlement's own signal, so no
-// test sleeps for a settlement it cannot see. Each call needs a marker id of its own.
-func settleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, marker string) {
+// test sleeps for a settlement it cannot see. Each call needs a marker id of its own. The wait
+// moves clocks, the fake clocks of the document services under test, through that settlement
+// (awaitIndexedAskBlock); with no clocks the settlement runs on the real timer.
+func settleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, marker string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
@@ -172,7 +225,7 @@ func settleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, ma
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit the document to trigger settlement: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	awaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
+	awaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?", clocks...)
 }
 
 // askEvents are the issue's ask.* and block.* events, oldest first.
@@ -205,8 +258,9 @@ const transportAsk = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhi
 // both, so the next settlement agrees with the row and leaves it alone (LEGION-265).
 func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask edit", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask edit", "decision", transportAsk, "Which transport?", fake)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 		"question": "Which transport ships first?",
@@ -219,7 +273,7 @@ func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 		t.Fatalf("edit block ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-edit")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-edit", fake)
 
 	ask := readBlockAsk(t, handler, askID)
 	if ask.Question != "Which transport ships first?" || !ask.Multiple || ask.Urgency != "blocking" {
@@ -260,8 +314,9 @@ func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 // the session that edited - never the room's last actor.
 func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
-	issue, askID := seedBlockAsk(t, handler, "Block ask version", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _, deps := newTestServer(t, testServerOptions{documentClock: fake})
+	issue, askID := seedBlockAsk(t, handler, "Block ask version", "decision", transportAsk, "Which transport?", fake)
 	before := len(documentVersions(t, handler, issue.PrimaryArtifactID))
 
 	published, unsubscribe := deps.Events.Subscribe()
@@ -276,7 +331,7 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 	// is what makes the authors the edit's, rather than whoever else happens to touch the
 	// document within the settle window, and what keeps the next edit below from being credited
 	// to this edit's session too.
-	awaitSettledVersion(t, published, issue.PrimaryArtifactID, before+1)
+	awaitSettledVersion(t, published, issue.PrimaryArtifactID, before+1, fake)
 	edit := documentVersions(t, handler, issue.PrimaryArtifactID)[before]
 	if len(edit.Authors) != 1 || edit.Authors[0].Kind != "session" || edit.Authors[0].ID != sessionActor()["id"] {
 		t.Fatalf("the edit's version authors = %#v, want the editing session alone", edit.Authors)
@@ -284,7 +339,7 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 
 	// One version, and only one: a later settlement of the same document writes the versions
 	// its own edit earns and none on the edited ask's account.
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-version")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-version", fake)
 	credited := 0
 	for _, version := range documentVersions(t, handler, issue.PrimaryArtifactID)[before:] {
 		for _, author := range version.Authors {
@@ -306,7 +361,8 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 // commit, and nothing may publish before it.
 func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	fake := clocktest.New(time.Now())
+	handler, _, deps := newTestServer(t, testServerOptions{documentClock: fake})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	written := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -316,7 +372,7 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	if written.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", written.Code, written.Body.String())
 	}
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "decision", "Which transport carries it?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "decision", "Which transport carries it?", fake)
 	askID := blockAskID(t, handler, issue.Key, "decision")
 	anchored := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":   "Say which one.",
@@ -363,8 +419,9 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 // block's `Label: Description` line, so the edit is refused whole - no row, block or version.
 func TestEditBlockAskRefusesAnOptionLabelTheBlockCannotCarry(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask refusal", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask refusal", "decision", transportAsk, "Which transport?", fake)
 	beforeVersions := len(documentVersions(t, handler, issue.PrimaryArtifactID))
 	beforeMarkdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
 
@@ -378,7 +435,10 @@ func TestEditBlockAskRefusesAnOptionLabelTheBlockCannotCarry(t *testing.T) {
 	if body := refused.Body.String(); !strings.Contains(body, "options") {
 		t.Fatalf("the refusal must name the field: %s", body)
 	}
-
+	// Settlement is what writes a version, so the settlements within reach run before the reads
+	// below (awaitSettledOn, whose read holds at once): a refused edit that had written anything
+	// would show it in the version count too.
+	awaitSettledOn(t, "the settlements the refused edit could have armed to run", func() (struct{}, bool) { return struct{}{}, true }, fake)
 	if ask := readBlockAsk(t, handler, askID); ask.Question != "Which transport?" ||
 		len(ask.Options) != 2 || ask.Options[0].Label != "REST" || ask.EditedAt != nil {
 		t.Fatalf("the refused edit wrote the row: %#v", ask)
@@ -400,7 +460,8 @@ func TestEditBlockAskRefusesAnOptionLabelTheBlockCannotCarry(t *testing.T) {
 // staling the approval of a spec whose words nobody touched.
 func TestAnchoringInASpecWhoseTextARendererMightRewriteWritesNoVersion(t *testing.T) {
 	t.Parallel()
-	handler, database := blockAskHandler(t)
+	fake := clocktest.New(time.Now())
+	handler, database := blockAskHandler(t, fake)
 	const spec = "Intro.\n\nThe path is C:\\\n\nSee [Issue [#42]](https://x.test) for details.\n\n" +
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n\n" +
 		"See [**RFC** [7231]](https://x.test) for details.\n\n" +
@@ -431,6 +492,10 @@ func TestAnchoringInASpecWhoseTextARendererMightRewriteWritesNoVersion(t *testin
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("anchor a comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
+	// The anchor arms a settlement, and a renderer that rewrote the spec would mint its version
+	// there, as the version this test stores stands for. The settlements within reach run before
+	// the count (awaitSettledOn, whose read holds at once), so it reads what they wrote too.
+	awaitSettledOn(t, "the settlements the issue's creation and the anchor armed to run", func() (struct{}, bool) { return struct{}{}, true }, fake)
 	if after := len(documentVersions(t, handler, issue.PrimaryArtifactID)); after != before {
 		t.Fatalf("the anchored comment wrote %d versions", after-before)
 	}
@@ -455,8 +520,9 @@ func storeLatestVersionMarkdown(t *testing.T, database *store.Store, artifactID,
 // carries the line and the document still reads back.
 func TestEditBlockAskCarriesAQuestionWithADirectiveLine(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask directive", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask directive", "decision", transportAsk, "Which transport?", fake)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 		"question": "Which transport?\n\n::: not a block",
@@ -465,7 +531,7 @@ func TestEditBlockAskCarriesAQuestionWithADirectiveLine(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit with a directive line: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-directive-line")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-directive-line", fake)
 
 	if ask := readBlockAsk(t, handler, askID); ask.Question != "Which transport?\n\n::: not a block" {
 		t.Fatalf("question = %q", ask.Question)
@@ -496,8 +562,9 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 	} {
 		t.Run(question, func(t *testing.T) {
 			t.Parallel()
-			handler, _ := blockAskHandler(t)
-			issue, askID := seedBlockAsk(t, handler, "Block ask block-marker line", "decision", transportAsk, "Which transport?")
+			fake := clocktest.New(time.Now())
+			handler, _ := blockAskHandler(t, fake)
+			issue, askID := seedBlockAsk(t, handler, "Block ask block-marker line", "decision", transportAsk, "Which transport?", fake)
 
 			edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 				"question": question,
@@ -506,7 +573,7 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit with %q: status=%d body=%s", question, edited.Code, edited.Body.String())
 			}
-			settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-block-marker-line")
+			settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-block-marker-line", fake)
 
 			if ask := readBlockAsk(t, handler, askID); ask.Question != question {
 				t.Fatalf("question = %q, want %q", ask.Question, question)
@@ -524,8 +591,9 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 // survives as a line break, and surrounding whitespace is trimmed rather than refused.
 func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask normalisation", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask normalisation", "decision", transportAsk, "Which transport?", fake)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 		"question": "  Which *transport* ships `first`?\nSay which.\n\nSay why.  ",
@@ -538,7 +606,7 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit block ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-normalise")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-normalise", fake)
 
 	ask := readBlockAsk(t, handler, askID)
 	if ask.Question != "Which *transport* ships `first`?\nSay which.\n\nSay why." {
@@ -564,8 +632,9 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 // settlement reopens it.
 func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask retract", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask retract", "decision", transportAsk, "Which transport?", fake)
 
 	resolved := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "answered in the thread", "actor": sessionActor(),
@@ -577,7 +646,7 @@ func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 		t.Fatalf("the retract did not write the block's state:\n%s", markdown)
 	}
 
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-retract")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-retract", fake)
 
 	ask := readBlockAsk(t, handler, askID)
 	if ask.State != "resolved" || ask.Resolution == nil || ask.Resolution.Kind != "retracted" {
@@ -594,8 +663,9 @@ func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 // one that reads like it and be restored the next time the document settles.
 func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	_, askID := seedBlockAsk(t, handler, "Block ask spoof", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	_, askID := seedBlockAsk(t, handler, "Block ask spoof", "decision", transportAsk, "Which transport?", fake)
 
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "removed from the document in version 9", "actor": sessionActor(),
@@ -644,11 +714,12 @@ func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 // TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused).
 func TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores(t *testing.T) {
 	t.Parallel()
-	handler, _, documentService := blockAskHandlerWithDocuments(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask deletion", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _, documentService := blockAskHandlerWithDocuments(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask deletion", "decision", transportAsk, "Which transport?", fake)
 
 	removeBlockAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "decision")
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete", fake)
 
 	ask := readBlockAsk(t, handler, askID)
 	if ask.State != "resolved" || ask.Resolution == nil || ask.Resolution.Kind != "retracted" {
@@ -664,7 +735,7 @@ func TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores(t *t
 	if restored.Code != http.StatusOK {
 		t.Fatalf("restore the ask block: status=%d body=%s", restored.Code, restored.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-restore")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-restore", fake)
 
 	if back := readBlockAsk(t, handler, askID); back.State != "open" {
 		t.Fatalf("undoing the deletion did not bring the ask back: state=%q", back.State)
@@ -684,8 +755,9 @@ func TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores(t *t
 // does in between.
 func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask answer", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask answer", "decision", transportAsk, "Which transport?", fake)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 		"question": "Which transport ships first?", "actor": sessionActor(),
@@ -694,7 +766,7 @@ func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 		t.Fatalf("edit block ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	read := readBlockAsk(t, handler, askID)
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-answer-edit")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-answer-edit", fake)
 
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{"REST"}, "text": "REST first.", "expected_edited_at": read.EditedAt,
@@ -708,8 +780,9 @@ func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 // and the row follows it, credited to that editor.
 func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask document edit", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask document edit", "decision", transportAsk, "Which transport?", fake)
 
 	reworded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{
@@ -720,7 +793,7 @@ func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 	if reworded.Code != http.StatusOK {
 		t.Fatalf("reword the ask block through the document: status=%d body=%s", reworded.Code, reworded.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-document-reword")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-document-reword", fake)
 
 	ask := readBlockAsk(t, handler, askID)
 	if ask.Question != "Which transport, really?" {
@@ -746,45 +819,78 @@ func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 
 // Editing takes the document's locks after the ask row while settlement takes them the other way
 // round. They are ordered by the owner row both hold first; if that ever stops being true this
-// deadlocks rather than fails, so it runs under its own deadline.
+// deadlocks rather than fails, so each round's waits run under the shared wait's deadline.
+//
+// Each round runs a block-ask edit, a document edit and a settlement at once. The settlement is
+// the one the writes before the round armed, one settle delay ahead of the fake. The round's move
+// to that deadline fires it on a goroutine of its own (StartMove), and the settlement is held as it
+// starts (beforeSettleStart), before it takes any lock, until the round's two edits are under way.
+// The fake then stands at that deadline, so the round's edits arm the next round's settlement one
+// settle delay further on.
 func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask concurrency", "decision", transportAsk, "Which transport?")
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var wg sync.WaitGroup
-		for round := range 6 {
-			wg.Add(2)
-			go func(round int) {
-				defer wg.Done()
-				edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
-					"question": fmt.Sprintf("Which transport, round %d?", round), "actor": sessionActor(),
-				})
-				if edited.Code != http.StatusOK {
-					t.Errorf("round %d edit: status=%d body=%s", round, edited.Code, edited.Body.String())
-				}
-			}(round)
-			go func(round int) {
-				defer wg.Done()
-				settling := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-					"ops": []map[string]string{{
-						"op": "insert", "after": "end",
-						"markdown": fmt.Sprintf("Paragraph %d.\n", round),
-					}},
-				}, "alice")
-				if settling.Code != http.StatusOK {
-					t.Errorf("round %d document edit: status=%d body=%s", round, settling.Code, settling.Body.String())
-				}
-			}(round)
-			wg.Wait()
+	fake := clocktest.New(time.Now())
+	handler, _, documentService := blockAskHandlerWithDocuments(t, fake)
+	// The hook is set before the service settles anything, as it asks. It holds only the first
+	// settlement to start after a round sets hold, and the cleanup lets a held settlement go when
+	// the test ends before its round does.
+	var hold atomic.Bool
+	started, proceed := make(chan struct{}, 1), make(chan struct{})
+	documentService.BeforeSettleStartForTest(func(string) {
+		if hold.CompareAndSwap(true, false) {
+			started <- struct{}{}
+			<-proceed
 		}
-	}()
-	testwait.Receive(t, "concurrent block-ask edits and document settlements to finish", done)
+	})
+	t.Cleanup(func() { close(proceed) })
+	issue, askID := seedBlockAsk(t, handler, "Block ask concurrency", "decision", transportAsk, "Which transport?", fake)
 
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-concurrency")
+	// This edit arms the settlement the first round runs.
+	if armed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Before the rounds.\n"}},
+	}, "alice"); armed.Code != http.StatusOK {
+		t.Fatalf("document edit before the rounds: status=%d body=%s", armed.Code, armed.Body.String())
+	}
+	for round := range 6 {
+		due := fake.Now().Add(docs.DefaultSettle)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the settlement round %d runs", round), due)
+		hold.Store(true)
+		join := fake.StartMove(fmt.Sprintf("round %d's move to its settlement", round), due)
+		testwait.Receive(t, fmt.Sprintf("round %d's settlement to start", round), started)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func(round int) {
+			defer wg.Done()
+			edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+				"question": fmt.Sprintf("Which transport, round %d?", round), "actor": sessionActor(),
+			})
+			if edited.Code != http.StatusOK {
+				t.Errorf("round %d edit: status=%d body=%s", round, edited.Code, edited.Body.String())
+			}
+		}(round)
+		go func(round int) {
+			defer wg.Done()
+			settling := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				"ops": []map[string]string{{
+					"op": "insert", "after": "end",
+					"markdown": fmt.Sprintf("Paragraph %d.\n", round),
+				}},
+			}, "alice")
+			if settling.Code != http.StatusOK {
+				t.Errorf("round %d document edit: status=%d body=%s", round, settling.Code, settling.Body.String())
+			}
+		}(round)
+		proceed <- struct{}{}
+		finished := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(finished)
+		}()
+		testwait.Receive(t, fmt.Sprintf("round %d's block-ask edit and document edit to finish", round), finished)
+		join(t)
+	}
+
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-concurrency", fake)
 	ask := readBlockAsk(t, handler, askID)
 	if !strings.HasPrefix(ask.Question, "Which transport, round ") {
 		t.Fatalf("the surviving question is neither edit: %q", ask.Question)
@@ -801,11 +907,12 @@ func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 // row would flatten them (LEGION-265 review, PROBE B).
 func TestUrgencyOnlyEditLeavesTheQuestionsFormattingAlone(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
 	const formatted = ":::ask{#decision urgency=\"med\" multiple=\"false\"}\nWhich **transport** ships [first](https://example.test/rfc)?\n\n" +
 		"- REST: Matches the platform\n:::\n"
 	issue, askID := seedBlockAsk(t, handler, "Block ask formatting", "decision", formatted,
-		"Which transport ships first?")
+		"Which transport ships first?", fake)
 	before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -814,7 +921,7 @@ func TestUrgencyOnlyEditLeavesTheQuestionsFormattingAlone(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("urgency-only edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-urgency")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-urgency", fake)
 
 	markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
 	for _, want := range []string{"**transport**", "[first](https://example.test/rfc)", `urgency="high"`} {
@@ -831,8 +938,9 @@ func TestUrgencyOnlyEditLeavesTheQuestionsFormattingAlone(t *testing.T) {
 // does not rewrite it, so the anchor stays attached (LEGION-265 review, PROBE D).
 func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask anchor", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask anchor", "decision", transportAsk, "Which transport?", fake)
 
 	commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":   "Why not both?",
@@ -852,7 +960,7 @@ func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("urgency-only edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-anchor")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-anchor", fake)
 
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
 	if read.Code != http.StatusOK {
@@ -871,8 +979,9 @@ func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 // PROBE A2).
 func TestRepeatingABlockAskEditSucceeds(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	_, askID := seedBlockAsk(t, handler, "Block ask repeat", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	_, askID := seedBlockAsk(t, handler, "Block ask repeat", "decision", transportAsk, "Which transport?", fake)
 
 	for round := range 2 {
 		edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -891,8 +1000,9 @@ func TestRepeatingABlockAskEditSucceeds(t *testing.T) {
 // list attributes every other document write gives it rather than a hand-built node's defaults.
 func TestBlockAskOptionsEditWritesAParsedList(t *testing.T) {
 	t.Parallel()
-	handler, database := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask list attrs", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, database := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Block ask list attrs", "decision", transportAsk, "Which transport?", fake)
 	seeded := askBlockListAttrs(t, database, issue.PrimaryArtifactID)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -902,7 +1012,7 @@ func TestBlockAskOptionsEditWritesAParsedList(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("options edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-options")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-options", fake)
 
 	ask := readBlockAsk(t, handler, askID)
 	if len(ask.Options) != 2 || ask.Options[0].Description != "Now" || ask.Options[1].Label != "Queue" ||
@@ -955,11 +1065,12 @@ func askBlockListAttrs(t *testing.T, database *store.Store, artifactID string) s
 // and orphan the anchors inside them for no change at all (LEGION-265 review round 3, P3-1).
 func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
 	const formatted = ":::ask{#decision urgency=\"med\" multiple=\"false\"}\nWhich **transport** ships [first](https://example.test/rfc)?\n\n" +
 		"- REST: Matches the platform\n- gRPC: Adds streaming\n:::\n"
 	issue, askID := seedBlockAsk(t, handler, "Block ask idempotent", "decision", formatted,
-		"Which transport ships first?")
+		"Which transport ships first?", fake)
 
 	commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":   "Still open?",
@@ -970,7 +1081,7 @@ func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	}
 	comment := decodeBody[model.Comment](t, commented)
 
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "before-idempotent")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "before-idempotent", fake)
 	beforeMarkdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
 	beforeVersions := len(documentVersions(t, handler, issue.PrimaryArtifactID))
 	current := readBlockAsk(t, handler, askID)
@@ -990,7 +1101,9 @@ func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	if retried.Code != http.StatusOK {
 		t.Fatalf("idempotent retry: status=%d body=%s", retried.Code, retried.Body.String())
 	}
-
+	// A rewrite would reach the versions at its settlement, so the settlements within reach run
+	// before the reads below (awaitSettledOn, whose read holds at once).
+	awaitSettledOn(t, "the settlements the retry could have armed to run", func() (struct{}, bool) { return struct{}{}, true }, fake)
 	if got := documentMarkdown(t, handler, issue.PrimaryArtifactID); got != beforeMarkdown {
 		t.Fatalf("the idempotent retry rewrote the document:\nbefore:\n%s\nafter:\n%s", beforeMarkdown, got)
 	}
@@ -1016,13 +1129,14 @@ func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 // edit rewrites nothing and the ask keeps the options the edit sent.
 func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
 	const nestedAsk = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n\n" +
 		"- REST: Matches the platform\n" +
 		"- gRPC: Adds streaming\n\n" +
 		"  - only behind the [proxy](https://proxy.test)\n" +
 		":::\n"
-	issue, askID := seedBlockAsk(t, handler, "Block ask preserving options", "decision", nestedAsk, "Which transport?")
+	issue, askID := seedBlockAsk(t, handler, "Block ask preserving options", "decision", nestedAsk, "Which transport?", fake)
 
 	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
 		"options": []map[string]string{
@@ -1041,7 +1155,7 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 		}
 	}
 
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-preserving")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-preserving", fake)
 
 	// settleDocument appends its marker block, so the document settlement left is the markdown
 	// the edit wrote with that block after it: settlement rewrote none of the ask.
@@ -1073,15 +1187,16 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 // question sends that joined reading, the only options such a block accepts.
 func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
-			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
+			Store: database, Clock: fake, Identity: headerIdentity(database),
 		})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
-	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?")
+	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?", fake)
 	indexed := readBlockAsk(t, handler, askID).Options
 
 	// What no route writes: a browser empties the question and leaves a second list behind.
@@ -1134,7 +1249,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 			t.Fatalf("the document does not carry %q after the repair:\n%s", want, written)
 		}
 	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-repair")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-repair", fake)
 	if stored := readBlockAsk(t, handler, askID); !slices.Equal(stored.Options, indexed) ||
 		stored.Question != "Which transport ships this week?" {
 		t.Fatalf("the ask reads question=%q options=%#v after settling, want the repaired question and the "+

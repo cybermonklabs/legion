@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -48,10 +50,12 @@ func useNewerAskManifest(t *testing.T) {
 }
 
 // newerBuildDocuments is a second Dispatch process on database, with its own document service and
-// routes, as a newer build serving the same database during a release runs.
-func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Duration) (http.Handler, *docs.Service) {
+// routes, as a newer build serving the same database during a release runs. Its document service
+// runs on documentClock, with production's settle delay, and settles only when the test moves that
+// fake (awaitSettledOn).
+func newerBuildDocuments(t *testing.T, database *store.Store, documentClock *clocktest.Fake) (http.Handler, *docs.Service) {
 	t.Helper()
-	service := docs.New(docs.Deps{Store: database, Settle: settle})
+	service := docs.New(docs.Deps{Store: database, Clock: documentClock})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
@@ -81,10 +85,18 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema
 	// manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 	logged := captureLog(t)
-	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+	// Each build's document service runs on a fake clock of its own, as each process's timers are
+	// its own, and each wait below moves the clock of the build whose settlement it waits for.
+	thisClock, newerClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		service := docs.New(docs.Deps{Store: database, Clock: thisClock})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+		return service
+	})
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
-	asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "region", "Which region goes first?", thisClock)
+	region := blockAskID(t, handler, issue.Key, "region")
 	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
 
 	// The newer build's rendering of the approved version: its decision block holds the attribute.
@@ -96,9 +108,9 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		t.Fatalf("store the newer build's rendering of version 1: %v, %d rows; want one", err, written.RowsAffected())
 	}
 
-	answerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
+	answerDecisionBlock(t, handler, region, "alice", []string{"East"}, "", nil)
 	// The settlement's log line, read as it lands; the last reading is the whole log so far.
-	refusal := testwait.Until(t, "a settlement to meet the approved version's attribute", func() (string, bool) {
+	refusal := awaitSettledOn(t, "a settlement to meet the approved version's attribute", func() (string, bool) {
 		log := logged.String()
 		for line := range strings.Lines(log) {
 			if strings.Contains(line, newerAskAttribute) {
@@ -106,7 +118,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 			}
 		}
 		return log, false
-	})
+	}, thisClock)
 	if !strings.Contains(refusal, "no version written") || !strings.Contains(refusal, "a build that reads the element writes it") || !strings.Contains(refusal, "version 1") {
 		t.Fatalf("settlement log = %q, want it to say it wrote no version, that a build that reads the element writes it, and which version holds the element", refusal)
 	}
@@ -128,7 +140,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		t.Fatalf("age the owed settlement: %v, %d rows; want the document's one", err, owed.RowsAffected())
 	}
 	useNewerAskManifest(t)
-	newer, service := newerBuildDocuments(t, database, 20*time.Millisecond)
+	newer, service := newerBuildDocuments(t, database, newerClock)
 	leases := storetest.Leases(t, database.Pool)
 	resumption, stop := context.WithCancel(ctx)
 	resumed := make(chan struct{})
@@ -140,6 +152,9 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		stop()
 		testwait.Receive(t, "the settlement resumption's return once stopped", resumed)
 	})
-	waitForArtifactVersion(t, newer, issue.PrimaryArtifactID, 2)
+	awaitSettledOn(t, fmt.Sprintf("artifact version 2 of %s to settle (the status of its read)", issue.PrimaryArtifactID), func() (int, bool) {
+		version := dispatchRequest(t, newer, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/2", issue.PrimaryArtifactID), nil, "alice")
+		return version.Code, version.Code == http.StatusOK
+	}, newerClock)
 	requireCarriedReview(t, newer, issue.PrimaryArtifactID, 2, 1, nil)
 }

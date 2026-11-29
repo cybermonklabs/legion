@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func followerSessions(followers []model.AskFollower) []string {
@@ -246,7 +246,9 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		// The service's clock is a fake nothing moves, so no settlement the revision below arms
+		// ever runs: the document's versions are the ones the routes this test calls write.
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -308,9 +310,10 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 
 func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -327,7 +330,7 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	var askID string
-	testwait.Until(t, "the typed ask block to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
+	awaitSettledOn(t, "the typed ask block to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
 			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
@@ -344,7 +347,7 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 			}
 		}
 		return listed, false
-	})
+	}, fake)
 	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-writer" {
 		t.Fatalf("ask block followers = %v, want [s-writer]", got)
 	}

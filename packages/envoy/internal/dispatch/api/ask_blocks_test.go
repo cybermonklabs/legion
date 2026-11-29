@@ -10,18 +10,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnswerBlockAskWritesItsServerStateIntoTheDocument(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		// The service's clock is a fake nothing moves, so the settlement the block's write arms
+		// never runs and the block keeps the ask this test attaches to it by hand: what the
+		// document reads afterwards is what the answer route wrote.
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -56,9 +59,10 @@ func TestAnswerBlockAskWritesItsServerStateIntoTheDocument(t *testing.T) {
 
 func TestSearchAskBlockOptionDescription(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -77,7 +81,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	// The wait reads the block ids the inbox's asks name, so a give-up prints what the inbox held;
 	// the ask it found is the one the checks below read.
 	var ask model.Ask
-	testwait.Until(t, "the typed ask block to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
+	awaitSettledOn(t, "the typed ask block to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
 			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
@@ -94,7 +98,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 			}
 		}
 		return listed, false
-	})
+	}, fake)
 	if ask.Question != "Should we ship?" || ask.State != "open" || ask.Urgency != "high" ||
 		ask.BlockArtifact == nil || ask.BlockArtifact.ID != issue.PrimaryArtifactID || !ask.BlockArtifact.Primary {
 		t.Fatalf("inbox ask = %#v", ask)
@@ -121,9 +125,10 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 
 func TestAskBlockWithoutOptionsSettles(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -139,7 +144,7 @@ func TestAskBlockWithoutOptionsSettles(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write no-option ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	testwait.Until(t, "the no-option ask to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
+	awaitSettledOn(t, "the no-option ask to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		var listed []string
 		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
@@ -152,7 +157,7 @@ func TestAskBlockWithoutOptionsSettles(t *testing.T) {
 			}
 		}
 		return listed, false
-	})
+	}, fake)
 }
 
 func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
@@ -252,9 +257,10 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 
 func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -273,13 +279,13 @@ func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 
 	var askID, question string
 	var optionsJSON []byte
-	testwait.Until(t, "the typed ask block to settle into an ask (the error of its asks row's read)", func() (error, bool) {
+	awaitSettledOn(t, "the typed ask block to settle into an ask (the error of its asks row's read)", func() (error, bool) {
 		err := database.Pool.QueryRow(context.Background(), `
 			select id::text, question, options from asks
 			where block_artifact_id = $1 and block_id = 'agent-ask'
 		`, issue.PrimaryArtifactID).Scan(&askID, &question, &optionsJSON)
 		return err, err == nil
-	})
+	}, fake)
 	var versionsBefore int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from artifact_versions where artifact_id = $1
@@ -352,12 +358,15 @@ func TestDocumentEditExplainsRenderedQuoteMiss(t *testing.T) {
 }
 
 // awaitIndexedAskBlock polls the inbox until the ask block with blockID on artifactID is
-// indexed, failing the test when settlement never reaches it. Its one bound is the test binary's
-// deadline (testwait.Until): a settlement a loaded machine starts late still ends the wait,
-// and its failure names the block ids the inbox last listed.
-func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string) {
+// indexed, failing the test when settlement never reaches it. clocks are the fake clocks of the
+// document services under test: after each read the wait moves each one to its earliest deadline
+// within reach, and it returns only once none has a deadline left within reach (awaitSettledOn).
+// With no clocks it waits for a settlement on the real timer. Its one bound is the test binary's
+// deadline (testwait.Until): a settlement a loaded machine starts late still ends the wait, and
+// its failure names the block ids the inbox last listed.
+func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string, clocks ...*clocktest.Fake) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", blockID, artifactID), func() ([]string, bool) {
+	awaitSettledOn(t, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", blockID, artifactID), func() ([]string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
 			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
@@ -377,31 +386,33 @@ func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 			return listed, true
 		}
 		return listed, false
-	})
+	}, clocks...)
 }
 
 // A spec written at issue creation never passes through a live edit; its ask blocks must still
 // become asks, or an agent that opens an issue with decisions in the spec gets no inbox rows.
 func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Seeded decisions",
 		"Context\n\n:::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nShip the seeded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?", fake)
 }
 
 // Uploading a new document version through the artifacts API replaces the text inside the
 // upload's own transaction, which suppresses live settlement; the closer must still run.
 func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -416,7 +427,7 @@ func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload spec version: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "uploaded-ask", "Ship the uploaded decision?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "uploaded-ask", "Ship the uploaded decision?", fake)
 }
 
 // A record copy of a spec uploaded as a second document of the issue carries the spec's ask
@@ -424,9 +435,10 @@ func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 // answer of the ask it was copied from (LEGION-651).
 func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -438,7 +450,7 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	for _, block := range []struct{ id, question string }{
 		{"rec-answered", "Ship on Monday?"}, {"rec-resolved", "Write the changelog?"}, {"rec-open", "Which region?"},
 	} {
-		awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, block.id, block.question)
+		awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, block.id, block.question, fake)
 	}
 	asks := map[string]string{}
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
@@ -474,15 +486,17 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	copied := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	testwait.Until(t, "the copy to show its sources' states (its text)", func() (string, bool) {
+	awaitSettledOn(t, "the copy to show its sources' states (its text)", func() (string, bool) {
 		text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+copied+"/text", nil, "alice").Body.String()
 		return text, strings.Contains(text, `#rec-answered urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\"`) &&
 			strings.Contains(text, `copied_from=\"`+asks["rec-answered"]+`\"`) &&
 			strings.Contains(text, `#rec-resolved urgency=\"med\" multiple=\"false\" state=\"resolved\" copied_from=\"`+asks["rec-resolved"]+`\"`) &&
 			strings.Contains(text, `#rec-open urgency=\"med\" multiple=\"false\" state=\"open\" copied_from=\"`+asks["rec-open"]+`\"`)
-	})
+	}, fake)
 	// A settlement is what would open the copy's asks: once the copy owes none, no later pass runs
-	// over it that the read below could come before.
+	// over it that the read below could come before. The wait above has run every settlement
+	// within reach on the fake. newInteractionHandler registers no server, so awaitSettled finds no
+	// clock to move and only reads that the copy owes no settlement.
 	awaitSettled(t, database, copied)
 	var onCopy []string
 	all := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
@@ -514,18 +528,21 @@ func documentTexts(t *testing.T, handler http.Handler, document string) (string,
 }
 
 // awaitDocumentText polls document until its live text and its latest version both hold, failing
-// the test at once when either shows refused (nil refuses nothing). Its one bound is the test
-// binary's deadline (testwait.Until), and its failure prints the two texts it last read.
-func awaitDocumentText(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) {
+// the test at once when either shows refused (nil refuses nothing). clocks are the fake clocks of
+// the document services under test: after each read the wait moves each one to its earliest
+// deadline within reach, and it returns only once none has a deadline left within reach
+// (awaitSettledOn). With no clocks it waits for a settlement on the real timer. Its one bound is
+// the test binary's deadline (testwait.Until), and its failure prints the two texts it last read.
+func awaitDocumentText(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool, clocks ...*clocktest.Fake) {
 	t.Helper()
 	type texts struct{ live, version string }
-	testwait.Until(t, "the document to show "+what+" (its live text and its latest version)", func() (texts, bool) {
+	awaitSettledOn(t, "the document to show "+what+" (its live text and its latest version)", func() (texts, bool) {
 		live, version := documentTexts(t, handler, document)
 		if refused != nil && (refused(live) || refused(version)) {
 			t.Fatalf("the document showed what it must not while waiting for %s; live:\n%s\nlatest version:\n%s", what, live, version)
 		}
 		return texts{live, version}, holds(live) && holds(version)
-	})
+	}, clocks...)
 }
 
 // contains is a predicate holding of text that contains every one of parts.
@@ -545,9 +562,10 @@ func contains(parts ...string) func(string) bool {
 // dispatch request-approval's refusal read: the routes settle the copies of the ask they close.
 func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -555,8 +573,8 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 		":::ask{#later-answered urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n\n" +
 		":::ask{#later-resolved urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Source answered after its copy", spec)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "later-answered", "Ship on Monday?")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "later-resolved", "Write the changelog?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "later-answered", "Ship on Monday?", fake)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "later-resolved", "Write the changelog?", fake)
 	asks := map[string]string{}
 	for _, ask := range decodeBody[[]model.Ask](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
 		if ask.BlockID != nil {
@@ -575,7 +593,7 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	awaitDocumentText(t, handler, copied, "its open sources", contains(
 		`#later-answered urgency="med" multiple="false" state="open" copied_from="`+asks["later-answered"]+`"`,
 		`#later-resolved urgency="med" multiple="false" state="open" copied_from="`+asks["later-resolved"]+`"`,
-	), nil)
+	), nil, fake)
 
 	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["later-answered"]+"/answer", map[string]any{
 		"selected": []string{"Yes"}, "text": "From the record.",
@@ -591,7 +609,7 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 		`:::ask{#later-answered urgency="med" multiple="false" state="answered" answered_by="alice" `,
 		`selected="[&#x22;Yes&#x22;]" answer="From the record." copied_from="`+asks["later-answered"]+`"`,
 		`:::ask{#later-resolved urgency="med" multiple="false" state="resolved" copied_from="`+asks["later-resolved"]+`"`,
-	), nil)
+	), nil, fake)
 	var onCopy, pending int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from asks where block_artifact_id = $1),
@@ -610,15 +628,16 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 // writing the answer to a question the copy does not ask into the record.
 func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	spec := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Source reworded after its copy", spec)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?", fake)
 	var source string
 	for _, ask := range decodeBody[[]model.Ask](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
@@ -635,7 +654,7 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
 	awaitDocumentText(t, handler, copied, "its open source",
-		contains(`#ship urgency="med" multiple="false" state="open" copied_from="`+source+`"`), nil)
+		contains(`#ship urgency="med" multiple="false" state="open" copied_from="`+source+`"`), nil, fake)
 
 	reworded := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+source, map[string]any{
 		"question": "Ship on Tuesday?",
@@ -651,7 +670,7 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 		t.Fatalf("answer the reworded source: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	awaitDocumentText(t, handler, copied, "its own ask",
-		contains(`:::ask{#ship urgency="med" multiple="false" state="open"}`+"\nShip on Monday?"), contains(`state="answered"`))
+		contains(`:::ask{#ship urgency="med" multiple="false" state="open"}`+"\nShip on Monday?"), contains(`state="answered"`), fake)
 	var onCopy []string
 	for _, ask := range decodeBody[[]model.Ask](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
 		if ask.BlockArtifact != nil && ask.BlockArtifact.ID == copied {
@@ -676,16 +695,17 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 // a question no decision answered and opens its own ask.
 func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	monday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	tuesday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Tuesday?\n\n- Tuesday: Ship it.\n- No: Later.\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Answered ask reworded by upload", monday)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?", fake)
 	var source string
 	for _, ask := range decodeBody[[]model.Ask](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
@@ -704,7 +724,7 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 		t.Fatalf("upload the reworded spec: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
 	awaitDocumentText(t, handler, issue.PrimaryArtifactID, "the decided wording written back",
-		contains(`state="answered" answered_by="alice"`, "Ship on Monday?", "- Yes: Monday."), nil)
+		contains(`state="answered" answered_by="alice"`, "Ship on Monday?", "- Yes: Monday."), nil, fake)
 	ask := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+source, nil, "alice")).Ask
@@ -722,7 +742,7 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 		Artifact model.Artifact `json:"artifact"`
 	}](t, copied).Artifact.ID
 	awaitDocumentText(t, handler, record, "its own ask",
-		contains(`:::ask{#ship urgency="med" multiple="false" state="open"}`+"\nShip on Tuesday?"), contains(`state="answered"`))
+		contains(`:::ask{#ship urgency="med" multiple="false" state="open"}`+"\nShip on Tuesday?"), contains(`state="answered"`), fake)
 }
 
 // A free-text ask block (no bullet list) must put `"options": []` on the wire - in the ask.opened
@@ -730,9 +750,10 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 // and a null there takes the page down.
 func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -748,8 +769,8 @@ func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "free-ask", "Which name do we ship under?")
-	if options := awaitAskBlockEvent(t, handler, issue.Key, "ask.opened", "free-ask").Options; string(options) != "[]" {
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "free-ask", "Which name do we ship under?", fake)
+	if options := awaitAskBlockEvent(t, handler, issue.Key, "ask.opened", "free-ask", fake).Options; string(options) != "[]" {
 		t.Fatalf("ask.opened options = %s, want []", options)
 	}
 	asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
@@ -766,12 +787,15 @@ type askBlockEventPayload struct {
 }
 
 // awaitAskBlockEvent polls the issue's events until one of eventType names the ask block
-// blockID, failing the test when settlement never emits it. Its one bound is the test binary's
+// blockID, failing the test when settlement never emits it. clocks are the fake clocks of the
+// document services under test: after each read the wait moves each one to its earliest deadline
+// within reach, and it returns only once none has a deadline left within reach (awaitSettledOn).
+// With no clocks it waits for a settlement on the real timer. Its one bound is the test binary's
 // deadline (testwait.Until), and its failure prints the event types it last read.
-func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType, blockID string) askBlockEventPayload {
+func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType, blockID string, clocks ...*clocktest.Fake) askBlockEventPayload {
 	t.Helper()
 	var found askBlockEventPayload
-	testwait.Until(t, fmt.Sprintf("a %s event for ask block %q (the event types the issue's last 50 events held)", eventType, blockID), func() ([]string, bool) {
+	awaitSettledOn(t, fmt.Sprintf("a %s event for ask block %q (the event types the issue's last 50 events held)", eventType, blockID), func() ([]string, bool) {
 		events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events?limit=50", nil, "alice")
 		if events.Code != http.StatusOK {
 			t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
@@ -795,7 +819,7 @@ func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType,
 			}
 		}
 		return types, false
-	})
+	}, clocks...)
 	return found
 }
 
@@ -804,15 +828,16 @@ func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType,
 // never edit its own ask and nobody can tell who is asking.
 func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Attributed decision",
 		"Context\n\n:::ask{#seeded urgency=\"med\" multiple=\"false\"}\nSeeded question?\n:::\n")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded", "Seeded question?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded", "Seeded question?", fake)
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
 		"ops": []map[string]string{{
@@ -824,7 +849,7 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "edited", "Edited question?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "edited", "Edited question?", fake)
 	asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
 	want := map[string]model.Actor{
 		"seeded": {Kind: "user", ID: "alice"},
@@ -851,8 +876,9 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 
 func TestChangingBlockAskReplacesAnswerAttributes(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Change typed ask", "decision", transportAsk, "Which transport?")
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
+	issue, askID := seedBlockAsk(t, handler, "Change typed ask", "decision", transportAsk, "Which transport?", fake)
 	first := readBlockAsk(t, handler, askID)
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected":           []string{"REST"},
