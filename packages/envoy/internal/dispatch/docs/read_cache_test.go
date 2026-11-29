@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -177,7 +180,8 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 // LoadDocument hands out the document the fold's read-back decoded, or, for a log of one update,
 // the update decoded once: the same document a load's state decodes into, for a log of many
 // updates (each pmdoc fixture rewritten into the next and back), a log of one, and a log whose
-// fold parks an update and a delete, which the loaded document parks again.
+// fold parks an update and a delete, which the loaded document parks again. Each log is a document
+// of its own, so the rows run beside each other.
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -216,17 +220,20 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	fixtures := readHistoryFixtures(t)
 	for index, fixture := range fixtures {
 		t.Run("many updates/"+fixture.Name, func(t *testing.T) {
+			t.Parallel()
 			artifactID := createDocument(t, database, "history")
 			appendUpdates(t, versioned, artifactID, documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)...)
 			sameAsLoad(t, artifactID)
 		})
 	}
 	t.Run("one update", func(t *testing.T) {
+		t.Parallel()
 		artifactID := createDocument(t, database, "history")
 		appendUpdates(t, versioned, artifactID, fixtures[0].update)
 		sameAsLoad(t, artifactID)
 	})
 	t.Run("parked updates", func(t *testing.T) {
+		t.Parallel()
 		writer := crdt.New(crdt.WithClientID(7))
 		text := writer.GetText("t")
 		writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
@@ -271,8 +278,8 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	// Not parallel: under the race detector this test grows the binary by about 4.4 GB
 	// (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside
-	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB. It also
-	// lets the cold read's fold run past coldReadTimeout (letTheColdFoldFinish).
+	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB. Its cold
+	// read's fold is bounded on a clock nothing moves, so it runs to its end (coldFoldService).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
@@ -280,28 +287,32 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	if _, err := versioned.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("load an over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
-	service := newSchemaRepairService(database)
+	service := coldFoldService(database)
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	letTheColdFoldFinish(t)
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("read an over-cap history: %v, want ErrDocumentUnloadable and not ErrServiceUnavailable", err)
 	}
 }
 
-// letTheColdFoldFinish lets a cold read's fold of the stored history run until the test binary's
-// deadline, less a margin to fail in, rather than coldReadTimeout's minute, until t ends. The fold
-// of oversizedHistory replays eleven rows of 100,000 items each and merges them before ygo's item
-// cap refuses the result (documentThrough, mergedThrough): CPU work that took 20 s under the race
-// detector alone and more than the minute on a runner whose cores other work was taking
-// (envoy-go-race-docs at 12 busy loops), where the read then answered a timeout instead of the
-// refusal it is asked for. A test that reads such a history waits on that fold's end, which is its
-// subject, and not on how fast the machine is. It writes a package variable, so its caller does
-// not run in parallel.
-func letTheColdFoldFinish(t *testing.T) {
-	t.Helper()
-	old := coldReadTimeout
-	coldReadTimeout = testwait.Remaining(t, 30*time.Second)
-	testcleanup.Add(t, func() { coldReadTimeout = old })
+// coldFoldService is newSchemaRepairService on a held clock (clocktest.Held), for a test whose
+// cold read's fold of the stored history must run to its end rather than to coldReadTimeout's
+// minute. That bound runs on the service's clock, and a held clock fires no timer until the test
+// moves it, which these tests never do. The fold of oversizedHistory replays eleven rows of
+// 100,000 items each and merges them before ygo's item cap refuses the result (documentThrough,
+// mergedThrough): CPU work that took 20 s under the race detector alone and more than the minute
+// on a runner whose cores other work was taking (envoy-go-race-docs at 12 busy loops), where the
+// read then answered a timeout instead of the refusal it is asked for. A test that reads such a
+// history waits on that fold's end, which is its subject, and not on how fast the machine is. The
+// service's settlement timers run on the same clock and never fire either; its Shutdown settles
+// what a room owes itself, under a drain budget on that clock that never ends.
+func coldFoldService(database *store.Store) *Service {
+	return New(Deps{
+		Store:   database,
+		Events:  events.NewBroker(),
+		Origins: testOrigins,
+		Settle:  20 * time.Millisecond,
+		Clock:   clocktest.Held(),
+	})
 }
 
 type loadCountingStore struct {
@@ -365,6 +376,13 @@ func (s *timeoutLoadStore) LoadDocument(ctx context.Context, room string) (Loade
 
 func newReadCacheService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
+	return newReadCacheServiceOn(t, database, persistence, nil)
+}
+
+// newReadCacheServiceOn is newReadCacheService on serviceClock (Deps.Clock), the real clock where
+// it is nil: the clock a cold read's fold is bounded on (coldReadTimeout).
+func newReadCacheServiceOn(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
+	t.Helper()
 	service := New(Deps{
 		Store:       database,
 		Persistence: persistence,
@@ -372,6 +390,7 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
+		Clock:       serviceClock,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
@@ -503,7 +522,10 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 		release:        make(chan struct{}),
 	}
 	artifactID := createDocument(t, database, "before")
-	service := newReadCacheService(t, database, persistence)
+	// The fold's bound (coldReadTimeout) would end the gated load as a cancellation reaching it
+	// does, and set canceled; the test holds that load for as long as its steps before the release
+	// take a loaded machine, so the bound runs on a held clock, which never reaches it.
+	service := newReadCacheServiceOn(t, database, persistence, clocktest.Held())
 	seedServiceText(t, service, artifactID, "before\n")
 
 	leaderCtx, cancel := context.WithCancel(context.Background())
@@ -528,14 +550,17 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 			results <- err
 		}()
 	}
-	// Give the followers a chance to enter DoChan while the first fold is still blocked.
-	time.Sleep(20 * time.Millisecond)
+	// The leader is cancelled once both followers wait on its fold (DoChan) beside it.
+	testwait.Until(t, "the leader and both followers to wait on the leader's fold (this test's goroutines waiting in coldRead's select)", func() (int, bool) {
+		waiting := coldReadsWaitingOnAFold(t.Name())
+		return waiting, waiting == 3
+	})
 	cancel()
 	if err := testwait.Receive(t, "the cancelled leader to leave the shared fold", leader); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled leader = %v, want context.Canceled", err)
 	}
 	close(persistence.release)
-	followers.Wait()
+	testwait.Returns(t, "both followers' reads to return once the shared fold was released", followers.Wait)
 	close(results)
 	for err := range results {
 		if err != nil {
@@ -548,6 +573,38 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	if got := persistence.loads.Load(); got != 1 {
 		t.Fatalf("cold folds called LoadDocument %d times, want 1", got)
 	}
+}
+
+// coldReadsWaitingOnAFold is how many goroutines of the test named test wait in coldRead's select
+// for a fold's result (DoChan): the goroutine stacks marked select whose first frame outside the
+// runtime is coldRead and which run one of that test's function literals. Other tests' cold
+// reads, which run beside this one, are not counted.
+func coldReadsWaitingOnAFold(test string) int {
+	buffer := make([]byte, 1<<20)
+	for {
+		if n := runtime.Stack(buffer, true); n < len(buffer) {
+			buffer = buffer[:n]
+			break
+		}
+		buffer = make([]byte, 2*len(buffer))
+	}
+	waiting := 0
+	for _, stack := range strings.Split(string(buffer), "\n\n") {
+		header, frames, _ := strings.Cut(stack, "\n")
+		if !strings.Contains(header, "[select") || !strings.Contains(frames, "docs."+test+".func") {
+			continue
+		}
+		for _, line := range strings.Split(frames, "\n") {
+			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
+				continue
+			}
+			if strings.Contains(line, "docs.(*Service).coldRead(") {
+				waiting++
+			}
+			break
+		}
+	}
+	return waiting
 }
 
 func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
@@ -566,30 +623,41 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
+// A cold fold whose load outlasts coldReadTimeout fails the read as ErrServiceUnavailable, not as
+// the caller's own deadline, and leaves the caller's context live. The bound runs on the service's
+// clock, a fake here, which the test moves past it once the fold has armed it and waits in the
+// load.
 func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
-	// cold read in the process.
+	t.Parallel()
 	database := storetest.Open(t)
 	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
 	artifactID := createDocument(t, database, "before")
-	service := newReadCacheService(t, database, persistence)
+	foldClock := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	service := newReadCacheServiceOn(t, database, persistence, foldClock)
 	seedServiceText(t, service, artifactID, "before\n")
-	oldTimeout := coldReadTimeout
-	coldReadTimeout = 20 * time.Millisecond
-	testcleanup.Add(t, func() { coldReadTimeout = oldTimeout })
 
 	ctx := context.Background()
-	_, err := service.Text(ctx, artifactID)
+	read := make(chan error, 1)
+	go func() {
+		_, err := service.Text(ctx, artifactID)
+		read <- err
+	}()
+	testwait.Receive(t, "the timed cold fold to reach LoadDocument", persistence.started)
+	foldClock.AwaitArmedAt(t, "the cold fold's bound (coldReadTimeout) on the service's clock", foldClock.Now().Add(coldReadTimeout))
+	// The load returns only once the fold's context ends, which only that bound does: the read
+	// still waits.
+	select {
+	case err := <-read:
+		t.Fatalf("the cold read returned (%v) before its fold's bound ended", err)
+	default:
+	}
+	foldClock.Advance(coldReadTimeout)
+	err := testwait.Receive(t, "the cold read to return once its fold's bound ended", read)
 	if !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timed-out cold load = %v, want ErrServiceUnavailable and not context.DeadlineExceeded", err)
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("the live caller context ended with %v", ctx.Err())
-	}
-	select {
-	case <-persistence.started:
-	default:
-		t.Fatal("the timed cold fold never reached LoadDocument")
 	}
 }
 
