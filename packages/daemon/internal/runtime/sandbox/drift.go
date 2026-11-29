@@ -471,16 +471,20 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
-// issue's Sandbox, asked by the issue alone, with the facets of each of roles that are a role's
-// own, each a launcher of the pod (launcherOf of a claim's slot, as PodDrift reads it). It answers
+// issue's Sandbox, asked by the issue alone, with the facets that are a role's own read for the
+// launcher of each of slots (launcherOf, as PodDrift reads a claim's slot). It answers
 // runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox name can be built
 // from.
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, slots []claim.Agent) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(name, podUID, roles, issue)
+	launchers := make([]claim.Role, 0, len(slots))
+	for _, slot := range slots {
+		launchers = append(launchers, launcherOf(slot))
+	}
+	return r.drift(name, podUID, launchers, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets that
