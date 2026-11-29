@@ -3468,7 +3468,7 @@ Where taking the arm out would leave the experiment one arm under a mode other t
 A rollback below the release whose experiment sets how each issue is done takes that release's step instead, which takes `plan` out of every arm ([Rolling back the release whose experiment sets how each issue is done](#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done)).
 
 Each issue keeps its row of `experiment_assignments`: no statement deletes or rewrites it.
-What the rollback costs: the earlier release reads the group of a row whose `plan` is `owner-alone`, but it carries out no rule for that word, only the rule of `default`.
+What the rollback costs: the earlier release reads the group of a row whose `plan` is `owner-alone`, but it has no rule for that word: it keeps the rule of no plan and no stop for the group `default` alone.
 So it takes from the owner of such an issue each later plan given with `register_plan` and each `stop_task`, as for an issue of the group `owner`.
 The issue keeps its arm: its row and the step records of its runs still name its variant.
 A run whose first step already ran keeps its one step, `implementer:owner`, since its first step does not run again, until its owner stops that task and gives a plan that replaces it.
