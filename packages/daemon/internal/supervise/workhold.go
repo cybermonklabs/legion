@@ -470,8 +470,10 @@ func (m *Machine) readWorkHold(ctx context.Context) (WorkHoldReading, error) {
 //     where the claim is that retro's agent the daemon queues that start. What ends the stop of
 //     each claim is the workflow's rule (workflow's workHoldStopAfterLeave).
 //
-// A stop whose own claim write failed is not read: the decision answers the write's error, the
-// write is owed (repair), and the row's next attempt makes it before it reads the claim (Handle).
+// A stop whose own claim write failed is not read: the decision answers the write's error. A
+// write the rule owes is made by the row's next attempt before it reads the claim (Handle's
+// repair). A write the store refused leaves the claim built again over its row (settleRefusal),
+// and the row's next attempt reads the tree's row and makes the stop again (readHoldForStop).
 // A suspension by any other source reads nothing.
 func (m *Machine) holdReadAfterStop(ctx context.Context, request RequestSuspend) error {
 	if request.By != SuspendedByHold {
