@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { MyReplyRow } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { linkHoverText, linkText } from "../../theme/classes";
 import type { InboxShow } from "../refs/routes";
 import { ThreadLine } from "./ThreadTitle";
@@ -58,8 +59,9 @@ export function DismissControl({
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
   const restoring = dismiss.show === "dismissed";
-  const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);
+  const idleLabel = restoring ? "Move to Inbox" : "Dismiss";
+  const label = live ? (restoring ? "Moving…" : "Dismissing…") : idleLabel;
   // The label is an `aria-label`, which can hold no markup: it takes the row's one plain-text
   // line (`ThreadLine`) - the projection of the subject, from the same reader that draws the
   // row's own line and with the record that line names (`ThreadTitle`), or a deleted root's
@@ -70,17 +72,16 @@ export function DismissControl({
       {(line) => (
         <button
           aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
+          className={`min-h-11 shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-8 ${linkText} ${linkHoverText} ${
             shown
               ? ""
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
           }`}
           data-inbox-dismiss={named.id}
-          disabled={live}
-          onClick={() => dismiss.dismiss(named)}
+          {...heldPress(live, () => dismiss.dismiss(named))}
           type="button"
         >
-          {live ? (restoring ? "Moving…" : "Dismissing…") : label}
+          {label}
         </button>
       )}
     </ThreadLine>

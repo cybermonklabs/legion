@@ -17,6 +17,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -41,6 +42,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { DismissControl, RowDismissContext } from "./DismissControl";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import {
@@ -183,6 +185,61 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   });
   settle.resolve({ dismissed: 1 });
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+});
+
+test.each([
+  {
+    action: "Dismiss",
+    busy: "Dismissing…",
+    restore: false,
+    title: "Dismiss keeps the focus while the dismissal runs",
+  },
+  {
+    action: "Move to Inbox",
+    busy: "Moving…",
+    restore: true,
+    title: "Move to Inbox keeps the focus while the move runs",
+  },
+] as const)("$title", async ({ action, busy, restore }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const thread = replyRow("c1");
+  const client = seeded(restore ? [] : [thread]);
+
+  // Keep the control mounted to test its hold separately from the list's optimistic removal.
+  function RowControl(): ReactNode {
+    const dismiss = useInboxDismiss();
+    return (
+      <RowDismissContext
+        value={{
+          dismiss: (row) => dismiss.submit({ restore, rows: [row] }),
+          pending: dismiss.pending,
+          show: restore ? "dismissed" : "inbox",
+        }}
+      >
+        <DismissControl shown thread={thread} />
+      </RowDismissContext>
+    );
+  }
+
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <RowControl />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const name = `${action}: Root`;
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => dismissed.mock.calls.length });
+    expect(button).toHaveAccessibleName(`${busy}: Root`);
+  } finally {
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    view.unmount();
+    client.clear();
+  }
 });
 
 test("a refused dismiss puts the row back where it stood and says so", async () => {

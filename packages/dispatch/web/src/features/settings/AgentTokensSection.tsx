@@ -161,24 +161,21 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
   return [...drawn, ...kept];
 }
 
-/** The scope boxes `offered`, for a token's row and for the mint form. `subject` is the token
- *  they belong to, so the boxes of one row are told from another row's by name. `disabled` is for
- *  boxes that cannot apply now: a revoked token's, or the mint form's while its mint is out.
- *  `held` is for a row's boxes while a scope change is out: `aria-disabled`, never disabled, so
- *  the box the reader pressed keeps the focus, and a change of any of them then sends nothing. A
- *  held box is dimmed, as the browser paints a disabled one; a box already disabled keeps the
- *  browser's own look alone, so a revoked token's boxes do not change while another row's change
- *  is out. */
+/** The scope boxes `offered`, for a token's row and for the mint form. `subject` distinguishes
+ *  each token's boxes by name and says when a new token is being created. `disabled` is for
+ *  revoked tokens. `held` is for a row's scope change or the new token's mint. A held box keeps
+ *  the focus, refuses changes and is dimmed by `aria-disabled`. A revoked token's box keeps
+ *  the browser's own disabled look. */
 function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
-  disabled,
+  disabled = false,
   held = false,
   offered,
   onChoose,
   subject,
 }: {
   chosen: readonly Id[];
-  disabled: boolean;
+  disabled?: boolean;
   held?: boolean;
   offered: readonly DispatchScopeChoice<Id>[];
   onChoose: (scopes: Id[]) => void;
@@ -195,7 +192,7 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
               aria-disabled={held || undefined}
               aria-label={`${scope.label} (${subject})`}
               checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " aria-disabled:opacity-50"}`}
+              className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " refused:opacity-50"}`}
               disabled={disabled}
               onChange={(event) => {
                 // Held, a change writes nothing, and the box, controlled, shows the set as it was.
@@ -367,6 +364,7 @@ export function AgentTokensSection(): ReactNode {
     });
   };
   const replacing = revokeToken.isPending || createToken.isPending;
+  const mintBusyLabel = createToken.isPending ? "Creating token…" : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -533,15 +531,15 @@ export function AgentTokensSection(): ReactNode {
             className={settingsSubmitButton}
             type="submit"
           >
-            New token
+            {mintBusyLabel ?? "New token"}
           </button>
         </div>
         <TokenScopeChoices
           chosen={newScopes}
-          disabled={createToken.isPending}
+          held={createToken.isPending}
           offered={mintScopes}
           onChoose={setNewScopes}
-          subject="new token"
+          subject={mintBusyLabel ?? "new token"}
         />
       </form>
       {lost === null ? null : (

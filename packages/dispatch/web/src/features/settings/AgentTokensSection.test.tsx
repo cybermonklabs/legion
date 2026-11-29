@@ -1151,6 +1151,39 @@ test.each([
   }
 );
 
+test("Enter in a scope box of a new token keeps the focus in the box while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await screen.findByText("No agent tokens yet.");
+    await user.click(screen.getByLabelText("Token label"));
+    await user.paste("reviewer");
+    const checkbox = box("Act as you", "new token");
+    await pressHeld(user, checkbox, {
+      name: "Act as you (new token)",
+      sent: () => createAgentToken.mock.calls.length,
+    });
+    expect(checkbox).toBeChecked();
+    await user.keyboard(" ");
+    expect(checkbox).toBeChecked();
+    expect(checkbox).toHaveAccessibleName("Act as you (Creating token…)");
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    createAgentToken.mockRestore();
+  }
+});
+
 // The lost mint's replace offer is held while its revoke, and the mint after it, are out, by
 // `aria-disabled`, never `disabled` (`pressHeld`): the button the reader pressed keeps the focus,
 // and a second press asks nothing and sends nothing.

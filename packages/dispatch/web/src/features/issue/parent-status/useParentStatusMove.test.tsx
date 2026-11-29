@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
+import { heldNotDisabled, pressHeld } from "../../../__tests__/held-press";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
@@ -646,9 +647,49 @@ test("asking: a choice confirmed sends the status change with that option", asyn
       )
     );
     // While it is out, nothing else of the question can be pressed.
-    expect(choice("Saving…")).toBeDisabled();
+    expect(heldNotDisabled(choice("Saving…") as HTMLButtonElement, "Saving…")).toBe(true);
     expect(choice("Cancel")).toBeDisabled();
     expect(move.patch).not.toHaveBeenCalled();
+  } finally {
+    surface.unmount();
+  }
+});
+
+test("a choice keeps the focus while its move runs and after the move is refused", async () => {
+  const answer = Promise.withResolvers<StatusChangeAnswer>();
+  const refusal = fixtureRefusal("browser-only");
+  const statusChanges = answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": async () => fixtureAnswer("dry-run"),
+    "write of done with include_children": () => answer.promise,
+  });
+  const sent = () =>
+    requests(statusChanges).filter((request) => request.startsWith("write")).length;
+  const user = userEvent.setup();
+  const surface = renderSurface();
+  try {
+    const name = "Move them with it";
+    await surface.start(closeAcme4());
+    const pressed = choice(name) as HTMLButtonElement;
+    const sibling = choice("Unlink them") as HTMLButtonElement;
+    try {
+      await pressHeld(user, pressed, { name, sent });
+      expect(pressed).toHaveAccessibleName("Saving…");
+      expect(heldNotDisabled(sibling, "Unlink them")).toBe(true);
+    } finally {
+      await act(async () => {
+        if (sent() > 0) answer.reject(refusal);
+        await settle();
+      });
+    }
+    expect(await within(question()).findByRole("alert")).toHaveTextContent(refusal.message);
+    expect(pressed).toHaveFocus();
+    expect(pressed).toHaveAccessibleName(name);
+    expect(heldNotDisabled(pressed, name)).toBe(true);
+    expect(heldNotDisabled(sibling, "Unlink them")).toBe(true);
+    await user.keyboard("{Enter}");
+    expect(sent()).toBe(1);
   } finally {
     surface.unmount();
   }
@@ -735,7 +776,9 @@ test("writing: answered another refusal, the question shows it, writes nothing m
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     expect(await within(question()).findByRole("alert")).toHaveTextContent(refusal.message);
-    expect(choice("Move them with it")).toBeDisabled();
+    expect(
+      heldNotDisabled(choice("Move them with it") as HTMLButtonElement, "Move them with it")
+    ).toBe(true);
     await user.click(choice("Move them with it"));
     expect(requests(statusChanges).filter((request) => request.startsWith("write"))).toEqual([
       "write of done with include_children",

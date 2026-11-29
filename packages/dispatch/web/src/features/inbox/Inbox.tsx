@@ -17,6 +17,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -2312,10 +2313,9 @@ export function Inbox({
             cursor the last page named, rather than rows this page is holding back. */}
         {threads.showMore === undefined ? null : (
           <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
             data-inbox-show-more="dismissed"
-            disabled={threads.showingMore}
-            onClick={threads.showMore}
+            {...heldPress(threads.showingMore, threads.showMore)}
             type="button"
           >
             {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}

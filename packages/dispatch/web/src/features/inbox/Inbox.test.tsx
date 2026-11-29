@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -32,6 +33,7 @@ import type {
   DispatchEvent,
   InboxRow,
   Issue,
+  MyRepliesResponse,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/routes";
@@ -1917,6 +1919,40 @@ test("a caller supplying onFilterChange (the Inbox drawer) keeps the filter loca
     view.unmount();
     listUsers.mockRestore();
     getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Show more in the Dismissed view keeps the focus while the next page is read", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<MyRepliesResponse>();
+  const firstPage = {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: INBOX_DISMISSED_PAGE,
+    offset: 0,
+    rows: [replyRow("c1")],
+    total: 2,
+  };
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const read = spyOn(api, "listMyReplies").mockImplementation((input) =>
+    input?.cursor === "next"
+      ? answer.promise
+      : Promise.resolve({ ...firstPage, next_cursor: "next" })
+  );
+  const view = renderInbox("/?show=dismissed");
+  try {
+    const name = `Show ${INBOX_DISMISSED_PAGE} more`;
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, {
+      name,
+      sent: () => read.mock.calls.filter(([input]) => input?.cursor === "next").length,
+    });
+    expect(button).toHaveAccessibleName("Loading…");
+  } finally {
+    await act(async () => answer.resolve({ ...firstPage, offset: 1, rows: [replyRow("c2")] }));
+    view.unmount();
+    view.queryClient.clear();
+    read.mockRestore();
     getInbox.mockRestore();
   }
 });
