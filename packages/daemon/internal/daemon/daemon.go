@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -324,6 +323,21 @@ type overrides struct {
 	// at an operator's spawn keeps its own: it draws only the tree-unit experiments, and an
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
+	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
+	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
+	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a
+	// test holds a fact at between its read and its transaction.
+	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+	// totalsClock is the clock of each read of an agent's totals: it bounds the read at
+	// streamDrainBound and stamps when each answer came. nil is clock, the machines' own. A test
+	// gives it a clock of its own, whose bound it fires.
+	totalsClock supervise.Clock
+	// taskConfirmedApplied runs once the fact that a role's agent took its work has been applied, on
+	// that fact's own goroutine (workflowRuntime.taskConfirmed). It names the claim, the delivery
+	// the turn confirmed ("" for a claim that held none), and the error the fact met, nil where it
+	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
+	// seam a test waits on before it holds those reads.
+	taskConfirmedApplied func(token claim.Token, delivery string, err error)
 }
 
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the
@@ -553,6 +567,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep = o.outboxSweep
 		workflow.catchUpRetryDelay = o.catchUpRetry
+		// The reads of the agents' totals before each fact run on their own clock, and a test's
+		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
+		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
+		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		plan.identity = workflow.identity
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
@@ -576,9 +594,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
 		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
+		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
-		plan.rootTask, plan.designNews, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.workingCopy
+		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		// The run's boot event, and from it on the state event of every write the run makes. The
@@ -609,11 +628,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishClaimStates(st, workflow, runID)
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
-		// its own transaction, and the store tells the issue once that commits, so its lane is woken
-		// at once rather than at its next sweep. Only a daemon with a workflow runs an outbox to send
-		// the row, so only this one turns the publication on (store.PublishRoleHolders). It is turned
-		// on before supervision restores a claim, so no claim write of this boot is left out.
+		// its own transaction, and one that moves a claim off a session it recorded queues the
+		// release of the Dispatch claim that session may still hold, since no claims row names it
+		// after the write; the store tells the issue once that commits, so its lane is woken at once
+		// rather than at its next sweep. Only a daemon with a workflow runs an outbox to send the
+		// rows, so only this one turns them on (store.PublishRoleHolders,
+		// store.ReleaseLeftSessionClaims). They are turned on before supervision restores a claim,
+		// so no claim write of this boot is left out.
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
+		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		// The project's pause (dispatch://INFRA-3759) runs its stops on this runtime's outbox, so
 		// it is built with the workflow, before supervision: the machines are handed its flag, its
@@ -736,8 +759,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
 		// an unreachable dependency on ctx, not the bounded boot budget just spent on everything
 		// before them, through the same bootprobe.Run mechanism the Apps' key proof uses, here
-		// with Attempts left at its unbounded zero. natsauth.Unreachable and dispatch.Unreachable each
-		// judge their own dependency; their own docs are the record of what each one waits on and
+		// with Attempts left at its unbounded zero. Each judges its own dependency, and package
+		// daemon derives neither decision itself: the NATS connect's is the resolved credential's
+		// own (plan.nats.credential, natsauth.Credential.WaitsOut), which waits out a NATS not
+		// reachable yet for every credential (natsauth.Unreachable) and, for the service token
+		// alone, a refusal of the NATS auth service too (natsauth.Refused), and the listing's is
+		// dispatch.Unreachable; their own docs are the record of what each one waits on and
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
@@ -763,7 +790,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeout, natsauth.Unreachable))
+				}, bootTimeout, plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
@@ -1285,15 +1312,18 @@ type plan struct {
 	// repository state's own (repositories.renames, which is cfg.RepositoryRenames). Never nil,
 	// as installed is not.
 	left *appauth.LeftOut
-	// phaseHolds, rootHears, rootTask, designNews, workingCopy and treeClosable are the workflow's
-	// answers to the supervisor's predicates; nil without a workflow, where every delivery is sent
-	// as it was queued and every tree closes.
-	phaseHolds   func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
-	rootHears    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews   func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	workingCopy  func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable func(ctx context.Context, c supervise.Claim) (bool, error)
+	// phaseHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews, taskText,
+	// workingCopy and treeClosable are the workflow's answers to the supervisor's predicates; nil
+	// without a workflow, where every delivery is sent as it was queued and every tree closes.
+	phaseHolds           func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
+	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
+	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootTask             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
+	designNews           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -1437,6 +1467,9 @@ type plan struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	// streamListen is overrides.streamListen; nil binds the worker stream's address.
 	streamListen func(network, address string) (net.Listener, error)
+	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
+	// an agent's totals (workflowRuntime.readTotals).
+	totalsClock supervise.Clock
 }
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
@@ -1557,6 +1590,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if clock == nil {
 		clock = supervise.RealClock{}
 	}
+	totalsClock := o.totalsClock
+	if totalsClock == nil {
+		totalsClock = clock
+	}
 	orphanSweep := o.orphanSweep
 	if orphanSweep == 0 {
 		orphanSweep = orphanSweepInterval
@@ -1585,6 +1622,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		totalsClock: totalsClock,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
@@ -2251,7 +2289,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 			identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 			appOwners:   p.appOwners(cfg.Runtime.Name),
-			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
+			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 			runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 			commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
@@ -2262,10 +2300,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
 		PhaseHolds:              p.phaseHolds,
+		RetroWakeHolds:          p.retroWakeHolds,
+		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
 		PhaseRole:               p.phaseRole,
 		RootHears:               p.rootHears,
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
+		TaskText:                p.taskText,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -2788,11 +2829,12 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // return). The pass gives back the credit of a post the supervisor drops, because no machine ever
 // decides that post (supervisor.post). Before any of this the gate is corrected: it takes back
 // each credit, granted before its previous correction, that the machine holding it no longer
-// holds for a refresh wake of its own, which is the backstop for a credit lost to a path
-// that gives none back, and then sets its count from the refresh wakes the machines really hold
-// — the lane's own kind, the one kind only this lane parks (supervise.WakePluginRefresh,
-// parkedWakes) — which raises the count when the lane holds wakes no admission is behind, and
-// otherwise leaves it at the credits out. The boot pass corrects an empty gate, which is what a
+// holds for a launch of the lane still owed on it, which is the backstop for a credit lost to a
+// path that gives none back, and then sets its count from the refresh wakes the machines' views
+// show waiting — the lane's own kind, the one kind only this lane parks
+// (supervise.WakePluginRefresh, parkedWakes) — or leaves it at the credits out, whichever is
+// more. Every such wake holds a credit, so the reading is above the credits out only by the lag
+// of a view a machine has not stored yet. The boot pass corrects an empty gate, which is what a
 // restart leaves: no machine of this daemon holds a wake yet, so the reading is zero and the
 // fleet's refresh starts with every credit free (supervise.RefreshGate.Correct).
 //
@@ -2977,14 +3019,17 @@ func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Cl
 //
 // Every kind is in the set, not the lane's own: what the pass reads it for is whether the machine
 // would decide this claim anything, and refreshPlugin decides a claim that holds a wake of any
-// kind nothing at all. The count beside it is the lane's own kind alone, because that is what the
-// gate counts.
+// kind nothing at all. The count beside it is the lane's own kind alone, because those are the
+// wakes the gate bounds, and each holds a credit. A launch of the lane that waits outside the
+// pacing — held by the pause's gate, parked at its issue pod's start gate, or a retry — is in no
+// view as a waiting wake, and the credit it keeps is what the gate counts for it.
 //
 // The reading is of the views each machine last published, so it lags a decision in flight in both
 // directions (Machine.WaitingWake): a claim whose wake was parked a moment ago can be missing from
-// it, and one whose wake has just run can still be in it. Neither costs anything here. The first
-// is a post the machine answers by giving its credit straight back, and the second is a claim the
-// pass leaves to the next sweep, a minute later.
+// it, and one whose wake has just run can still be in it. The first costs nothing here: it is a
+// post the machine answers by giving its credit straight back. The second is a claim the pass
+// leaves to the next sweep, a minute later, and it can make the count one more than the credits
+// out, which admits one fewer until then (supervise.RefreshGate.Correct).
 func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 	parked := map[claim.Token]bool{}
 	refreshes := 0
@@ -3277,6 +3322,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:      p.operatorToken,
 		Controller:         st,
 		Steps:              cfg.Gates.Steps(),
+		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
 		ControllerLaunched: keeper != nil,
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
