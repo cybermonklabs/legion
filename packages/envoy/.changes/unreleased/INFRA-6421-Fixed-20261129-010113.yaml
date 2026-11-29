@@ -4,6 +4,8 @@ body: |-
   recorded while the live hub's listener was not yet listening, or was down, and of one the hub
   heard while it read the page's first answer. Before, the page kept the older verdict, naming
   sources stale after a pass or missing the error a pass recorded, until the next freshness write.
+  The verdict's error now holds the first 1,000 characters of a longer reconcile error, as each
+  freshness notification does, so a page no longer swaps the whole text for the cut one.
 time: 2026-11-29T01:01:13Z
 custom:
     Issue: INFRA-6421

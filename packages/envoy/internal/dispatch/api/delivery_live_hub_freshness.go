@@ -19,6 +19,32 @@ type deliveryFreshnessRow struct {
 	LastError       *string    `json:"last_error"`
 }
 
+// deliveryFreshnessErrorLength is how many characters of last_error a delivery_freshness
+// notification carries: migration 0156's trigger sends left(new.last_error, 1000), while a stored
+// error runs to delivery's maxLastErrorLength bytes and the note on its cut.
+const deliveryFreshnessErrorLength = 1000
+
+// freshnessError is lastError as a delivery_freshness notification carries it: its first
+// deliveryFreshnessErrorLength characters, counted in runes as Postgres's left counts them, and
+// nil for nil. The hub hears the error from those notifications and from its own reads of the
+// row (readFreshness, the first recompute), and judgeLocked compares the text: a read that gave
+// the hub the whole of a longer error would send every open page a frame, and the next
+// notification would send the cut text back, while the error stood unchanged.
+func freshnessError(lastError *string) *string {
+	if lastError == nil {
+		return nil
+	}
+	runes := 0
+	for i := range *lastError {
+		if runes == deliveryFreshnessErrorLength {
+			cut := (*lastError)[:i]
+			return &cut
+		}
+		runes++
+	}
+	return lastError
+}
+
 // applyFreshness applies one delivery_freshness payload to g, reading nothing.
 func (h *deliveryHub) applyFreshness(g *hubGeneration, payload string) {
 	var row deliveryFreshnessRow
@@ -65,7 +91,7 @@ func (h *deliveryHub) readFreshness(g *hubGeneration) {
 		return
 	}
 	h.hearFreshnessLocked(g, deliveryFreshnessRow{
-		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
+		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
 	}, now)
 }
 
