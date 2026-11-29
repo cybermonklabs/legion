@@ -384,11 +384,12 @@ class ChangedSinceTest(unittest.TestCase):
     def setUp(self):
         data = json.loads((models.ROOT / models.MANIFEST).read_text())
         self.catalog = {m['id']: m for m in data['models']}
-        readers = {
-            './internal/modelreplay/fixturelock': ['packages/envoy/internal/modelreplay/*'],
-            './checks': ['products/app/library/*', 'products/app/fixtures/**', 'products/app/data.txt'],
+        compiled = {
+            './internal/modelreplay/fixturelock': {'packages/envoy/internal/modelreplay',
+                                                   'packages/envoy/internal/modelreplay/fixturelock'},
+            './checks': {'products/app/checks', 'products/app/library'},
         }
-        mock = patch.object(models, 'go_test_reads', side_effect=lambda root, test: readers[test['package']])
+        mock = patch.object(models, 'go_test_dirs', side_effect=lambda root, test: compiled[test['package']])
         mock.start()
         self.addCleanup(mock.stop)
 
@@ -401,7 +402,7 @@ class ChangedSinceTest(unittest.TestCase):
         for path in ('models/example/Proofs.lean', 'products/app/code/new.go', 'faults/example.patch',
                      'inputs/seeds/new', 'products/app/checks/test.go', 'products/app/go.mod',
                      model['lean']['axioms_script'], 'products/app/library/dependency.go',
-                     'products/app/fixtures/nested/input.json', 'products/app/data.txt'):
+                     'products/app/library/data.txt'):
             with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]) as diff:
                 self.assertEqual(models.run_selection(models.ROOT, catalog, args), [model])
                 diff.assert_called_once_with(models.ROOT, 'base')
@@ -420,10 +421,10 @@ class ChangedSinceTest(unittest.TestCase):
 
     def test_unknown_go_reads_select_the_model_and_say_why(self):
         err = io.StringIO()
-        with patch.object(models, 'go_test_reads', side_effect=RuntimeError('go list failed')), redirect_stderr(err):
+        with patch.object(models, 'go_test_dirs', side_effect=RuntimeError('go list failed')), redirect_stderr(err):
             selected = models.select_changed([self.catalog['fixture']], ['unknown.go'])
         self.assertEqual(selected, [self.catalog['fixture']])
-        self.assertIn('Selecting fixture: Go read set unknown: go list failed', err.getvalue())
+        self.assertIn('Selecting fixture: the Go packages its tests compile are unknown: go list failed', err.getvalue())
 
 
 if __name__ == '__main__':

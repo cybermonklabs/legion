@@ -3,10 +3,7 @@ package specgraph
 import (
 	"errors"
 	"os"
-	"path/filepath"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -80,39 +77,6 @@ func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
 	}
 	if _, err := code.Find(Test{Runner: "other", Selector: test.Selector}); !errors.Is(err, ErrSelector) {
 		t.Errorf("Find for another runner = %v; want ErrSelector", err)
-	}
-}
-
-func TestModelTieIncludesTheModelReadsAndGoClosure(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("testdata/models/repo")); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"tests/models/fixture", "pkg/dependency", "data/traces", "faults"} {
-		if err := os.MkdirAll(filepath.Join(dir, path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, path := range []string{"pkg/lock.go", "faults/guard.patch"} {
-		if err := os.WriteFile(filepath.Join(dir, path), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	code := ModelCode{Dir: dir}
-	test := Test{Runner: "models", Selector: "fixture mutex"}
-	var calls []readsCall
-	got := code.Tie(test, stubReads(&calls, map[string][]string{"./replay": {"pkg/replay/*", "pkg/go.mod"}}, nil))
-	want := []string{"data/traces/**", "faults/guard.patch", "pkg/dependency/**", "pkg/go.mod", "pkg/lock.go", "pkg/replay/*", "tests/models/fixture/**", "tests/models/manifest.json", "tests/models/models.py"}
-	if !got.Known || !slices.Equal(got.Paths, want) {
-		t.Errorf("Tie = %+v; want known tie %q", got, want)
-	}
-	if want := []readsCall{{"pkg", []string{"./replay"}, []string{"GOWORK=off"}}}; !reflect.DeepEqual(calls, want) {
-		t.Errorf("Go reads were asked %+v; want %+v", calls, want)
-	}
-	got = code.Tie(test, stubReads(&calls, nil, errors.New("go list failed")))
-	if got.Known || len(got.Paths) != 0 || !strings.Contains(got.Why, "go list failed") {
-		t.Errorf("Tie when Go reads fail = %+v; want an unknown tie with the cause", got)
 	}
 }
 

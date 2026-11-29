@@ -21,12 +21,11 @@ INSTALLER = '.github/actions/install-model-tools/install.sh'
 ELAN_INSTALLER = '.github/actions/install-elan/install.sh'
 FETCH_HELPER = '.github/scripts/ci-tools.sh'
 TOOL_ROWS = '.github/ci-tools.yaml'
-GO_TEST_READS = '.github/scripts/go-test-reads.sh'
 GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py', TOOL_ROWS, FETCH_HELPER,
                 '.github/actions/install-model-tools', '.github/actions/install-elan',
                 '.github/actions/go-test-events-upload', '.github/ci-gates/formal-models.py',
                 '.github/workflows/ci.yaml', '.github/workflows/ci-job-formal-models.yaml',
-                '.github/workflows/formal-models-deep.yaml', GO_TEST_READS)
+                '.github/workflows/formal-models-deep.yaml')
 STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
           'lean': ('build', 'axioms', 'go-tests', 'fuzz')}
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
@@ -626,30 +625,25 @@ def paths_of(model):
             *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', []))]
 
 
-def go_test_reads(root, test):
-    command = [str(root / GO_TEST_READS), '--env', 'GOWORK=off', test['module'], test['package']]
-    output = capture(command, root, os.environ.copy(), timeout=120, split_stderr=True)
-    if output.problem:
-        raise RuntimeError(output.problem)
-    try:
-        answer = json.loads(output.text)
-        reads, problems = answer['reads'], answer['problems']
-        if not all(isinstance(value, list) and all(isinstance(p, str) for p in value)
-                   for value in (reads, problems)):
-            raise ValueError('expected lists of paths and problems')
-    except (ValueError, KeyError, TypeError) as err:
-        raise RuntimeError((output.stderr or f'no Go read set: {err}').strip()) from err
-    if problems or output.code != 0 or not reads:
-        raise RuntimeError('; '.join(problems) or f'Go read set unavailable (exit {output.code})')
-    return reads
-
-
-def go_read_matches(path, read):
-    if read.endswith('/**'):
-        return under(path, read[:-3])
-    if read.endswith('/*'):
-        return Path(path).parent.as_posix() == read[:-2]
-    return path == read
+def go_test_dirs(root, test):
+    """The directories, relative to root, of the packages of a Go test's own module that its test
+    binary compiles: `go list -deps -test` of the test's package, run in its module with GOWORK=off
+    as the go-tests stage runs it. A change to a file of one of them can change what the test does."""
+    module = (root / test['module']).resolve()
+    listed = subprocess.run(['go', 'list', '-deps', '-test', '-f', '{{if not .Standard}}{{.Dir}}{{end}}',
+                             './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'],
+                            cwd=module, env=dict(os.environ, GOWORK='off'), capture_output=True, text=True,
+                            timeout=300)
+    if listed.returncode:
+        raise RuntimeError(' '.join(listed.stderr.split()) or f'go list exited {listed.returncode}')
+    dirs = set()
+    for line in listed.stdout.splitlines():
+        directory = Path(line).resolve() if line else None
+        if directory and (directory == module or module in directory.parents):
+            dirs.add(directory.relative_to(root.resolve()).as_posix())
+    if not dirs:
+        raise RuntimeError(f"go list named no package of {test['module']} for {test['package']}")
+    return dirs
 
 
 def select_changed(models, changed, root=ROOT):
@@ -665,13 +659,13 @@ def select_changed(models, changed, root=ROOT):
             selected.append(model)
             continue
         try:
-            if any(go_read_matches(path, read)
+            if any(Path(path).parent.as_posix() in go_test_dirs(root, test)
                    for test in model.get('go_tests', [])
-                   for read in go_test_reads(root, test)
                    for path in changed):
                 selected.append(model)
-        except (OSError, RuntimeError) as err:
-            print(f"Selecting {model['id']}: Go read set unknown: {' '.join(str(err).split())}", file=sys.stderr)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f"Selecting {model['id']}: the Go packages its tests compile are unknown: "
+                  f"{' '.join(str(err).split())}", file=sys.stderr)
             selected.append(model)
     return selected
 

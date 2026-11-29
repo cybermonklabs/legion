@@ -3617,8 +3617,8 @@ empty or refused list fails the step instead of running -run "", which matches e
 The job tests the model command and runs the fixed-seed fixture simulation with the same arguments as a pod.
 Then it runs the changed models at the CI bounds, using [the router's base](#the-commit-a-change-is-measured-against): the first parent of the checked-out commit, which the base script fetches.
 A dispatched run runs every model.
-The runner also checks the Go test read sets when selecting models, so changing an imported package can select its model.
-If a Go read set is unknown, the runner prints why and selects that model.
+The runner also selects a model when a change touches a package of the Go test's own module that its test binary compiles (`go list -deps -test`), so changing an imported package selects its model.
+If `go list` cannot say, the runner prints why and selects that model.
 Quint models run their simulations and exhaustive TLC checks, and Lean models build their proofs and check the axioms.
 The job also checks witnesses, planted faults one at a time, and each model's Go comparisons.
 The event artifact retains the individual verdicts and the summary lists failures.
