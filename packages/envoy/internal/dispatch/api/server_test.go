@@ -154,6 +154,9 @@ type testServerOptions struct {
 	// settlement passes a delay that cannot fire before it finishes, because that
 	// settlement locks the same row and would otherwise queue behind the test.
 	settle time.Duration
+	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
+	// built with; zero is production's.
+	deferBlockIndexBlocks int
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
@@ -404,7 +407,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {
