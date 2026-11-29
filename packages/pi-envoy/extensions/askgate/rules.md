@@ -128,9 +128,9 @@ it is access 7.) These shapes fail it:
    this: a risk their words named. Not this: deletion or exposure of
    production data. Not this: an IAM change the requested work needs.)
 8. **An ask whether or when to upgrade**: the ask asks whether or when to
-   upgrade Legion or another tool to a newer build, such as a Legion
-   release, a worker image, bun, node or the omp binary. This holds also
-   for an upgrade after which a daemon, running sessions or pods restart.
+   upgrade Legion or another tool to a newer build. Examples: a Legion
+   release, a worker image, bun, node or the omp binary. It is the same for
+   an upgrade after which a daemon, running sessions or pods restart.
    The agent decides the upgrade and when it runs: it needs no window and
    no approval from the person. A recommendation does not rescue these,
    and the rollout decisions under non-findings do not include an upgrade.

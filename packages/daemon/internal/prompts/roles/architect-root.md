@@ -228,7 +228,7 @@ controller when Dispatch maps it to none, to file. A defect that needs a person'
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
 (`skill://legion-worker/references/findings.md`).
-An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods: it goes ahead with no ask.
+An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. Do the upgrade with no ask.
 A product, scope, or design decision the human
 must make, yours, one a worker escalated or one a child's architect sent you, is a decision block
 you write in the root spec; after approval its new version closes the gate until the human answers.

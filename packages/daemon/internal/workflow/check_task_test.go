@@ -327,15 +327,13 @@ func TestTheLastLooksPendingIsOnlyForAnIssueWithNoneOfThoseRequirements(t *testi
 // person's authority, taste or risk appetite. The task is the text in front of the tester at every
 // look, so a task that sent every such defect to the tester's own controller, or that kept the ask
 // for a decision alone, would overrule the prompt it comes with.
-// Beside the deploy window, the task also says that an upgrade of Legion or another tool needs no
-// window from a person, as the tester prompt and findings.md say.
 func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	t.Parallel()
 	for _, last := range []bool{false, true} {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask",
-			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods: it goes ahead with no ask.",
+			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. Do the upgrade with no ask.",
 		} {
 			if !strings.Contains(task, want) {
 				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
