@@ -258,6 +258,13 @@ afterEach(() => setDispatchOrigins([]));
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),
 // so this reset needs no place relative to the clock restore below.
 afterEach(resetTimestampTick);
+// The window's scroll outlives the row that scrolled it: run after `components/`, `delivery/` and
+// `evals/` in one process, two `IssuesTable` rows started with `window.scrollY` at 32, and a List's
+// box, which counts the scroll into the room under it (`table-layout.ts`), fitted 32 px short.
+// Each row starts at the top.
+afterEach(() => {
+  window.scrollTo(0, 0);
+});
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than
