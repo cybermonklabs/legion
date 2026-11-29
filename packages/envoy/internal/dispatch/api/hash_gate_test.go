@@ -421,7 +421,9 @@ func (r *hashGateRig) nextWords() (from, to string) {
 // artifact-read answers current_sha256 null and digest_owed true, as artifact-owed.json holds, with
 // the verdict on the newest version whose digest is known: approved where the approval pins its
 // digest, stale where it pins none that matches. No route decides on that verdict: an approval
-// request made while a version that moved a requirement owes its digest asks the person.
+// request made while a version that moved a requirement owes its digest asks the person, and a
+// plan review made while a plan version owes its digest fills it first, so the review pins the
+// record's digest and the approval it records stands.
 func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	rig := newHashGateRig(t)
@@ -757,5 +759,43 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			t.Fatalf("the held edit answered %d: %s", edited.Code, edited.Body.String())
 		}
 		rig.requireDigestEvent(t, "an approval request while a requirement's move owes its digest", rig.spec, number, approved, false)
+	})
+	t.Run("a plan review while the plan owes its digest pins the record's digest", func(t *testing.T) {
+		defer rig.service.HoldFills(nil)
+		plan := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue.Key, "plan.md",
+			":::plan_task{#t1 serves=\"dispatch://"+rig.issue.Key+"/spec#b-r1\"}\nShip the urgent list.\n:::\n").Artifact.ID
+		settleIssue(t, rig.service, rig.issue.Key)
+		awaitSettled(t, rig.database, plan)
+		hold := versionFillPause(t, rig.service, rig.issue.Key)
+		done := versionFillEdit(t, rig.handler, plan, "Ship the urgent list.", "Ship the urgent list first.")
+		testwait.Receive(t, "the fill of the plan edit's version", hold.held)
+		number := newestVersionOf(t, rig.database, plan)
+		ref := fmt.Sprintf("%s@v%d", refKeyOf(t, rig.database, plan), number)
+		if row := versionFillRowOf(t, rig.database, plan, number); !row.owed || row.digest != nil {
+			t.Fatalf("version %d of the plan holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
+		}
+		markdown := rig.markdownDigest(t, plan, number)
+		reviewed := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+plan+"/plan-reviews",
+			map[string]any{"actor": sessionActor(), "version": number})
+		if reviewed.Code != http.StatusCreated {
+			t.Fatalf("the plan review of %s while its digest is owed answered %d: %s", ref, reviewed.Code, reviewed.Body.String())
+		}
+		review := decodeBody[model.ArtifactReview](t, reviewed)
+		hold.release()
+		if edited := testwait.Receive(t, "the plan edit's answer", done); edited.Code != http.StatusOK {
+			t.Fatalf("the held plan edit answered %d: %s", edited.Code, edited.Body.String())
+		}
+		// The record's digest of the version, which the plan review's own fill wrote before it
+		// recorded, and which the edit's fill, released only now, writes where the review did not.
+		record := versionDigestOf(t, rig.database, plan, number)
+		if review.ContentSHA256 == nil || *review.ContentSHA256 != record {
+			t.Errorf("the plan review of %s, made while its digest was owed, pins %s (the stored markdown's digest is %s), want the record's digest %s: it recorded the approval before it filled the owed digest",
+				ref, valueOrNone(review.ContentSHA256), markdown, record)
+		}
+		if read := rig.approvalOf(t, plan); read.Approval == nil || read.Approval.State != "approved" || read.Approval.Version == nil ||
+			*read.Approval.Version != number || read.Approval.DigestOwed == nil || *read.Approval.DigestOwed {
+			t.Errorf("GET /api/v1/artifacts/%s answers %s after the plan review of %s, want approved at version %d with digest_owed false: the approval the plan review recorded stands",
+				plan, approvalText(read), ref, number)
+		}
 	})
 }
