@@ -103,6 +103,7 @@ func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 	first := rig.storeGithubEvent(t, "acme/two", "pr.1")
 	requireFrames(t, standIn.receive(t, 1), first)
 
+	rig.tick(t) // Let the refresh loop read the full answer first, as in startFailedRemovalRun.
 	rig.repositories.answer("PRIV", "acme/pub")
 	rig.tick(t)
 	left := rig.storeGithubEvent(t, "acme/two", "pr.2")
