@@ -322,7 +322,7 @@ async function capturePane(shape: string, how: string, options: CaseOptions): Pr
         },
       ],
       config: options.config ?? [],
-      extensions: [RECORDER],
+      extensionsAfterPlugins: [RECORDER],
       env: { LEGION_CAPTURE_RECORD: recordFile, LEGION_CAPTURE_PLACEMENT: placementFile },
       prepare: async ({ workspace }) => {
         root = path.dirname(workspace);

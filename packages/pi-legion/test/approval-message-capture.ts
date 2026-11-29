@@ -1405,7 +1405,7 @@ async function openPane(
       plugins: legionFirst
         ? [setup.plugins.legion, setup.plugins.envoy]
         : [setup.plugins.envoy, setup.plugins.legion],
-      extensions: [RECORDER],
+      extensionsAfterPlugins: [RECORDER],
       args: [
         "--model",
         // The pod's route runs the model its overlay puts on `default`, as the sandbox launch does,
