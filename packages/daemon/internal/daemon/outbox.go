@@ -2909,9 +2909,12 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own
-// architect's run is told to the architect above that child; one of the controller's own programs
-// its pod's memory guard ended (`memory-guard-kill`, workflow's controllerMemoryGuardKill, once
-// for each kill); the messages the intake gave up, counted in one notice that waits a minute for
+// architect's run is told to the architect above that child; a claim write the store refused for
+// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
+// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; one of
+// the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
+// controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
+// notice that waits a minute for
 // the give-ups after its first (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage), which
 // the controller replays or discards (its replay_give_up and discard_give_up); and the operator's
 // pause and resume of the project (`project-paused` and `project-resumed`, record.ProjectPause,
@@ -3943,15 +3946,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		// A launch refused because the issue's pod cannot run it until that pod's update round or
-		// its release replaces it (runtime.ErrAwaitsPodUpdate) left the claim suspended and running
-		// nothing (supervise's podRefused), and a try while that pod stands launches and writes
-		// nothing (podStillRefuses). The row waits for the pod as a start the pod lacks a name of
-		// waits (podWaitPrefix), so the idle view counts it as no delivery and the release rules
-		// may take the pod, and it tries again on its backoff until another pod stands.
+		// its release replaces it (runtime.ErrAwaitsPodUpdate) started nothing and charged nothing:
+		// where the pod lacks the claim's slot or its step's role, the claim waits for the pod's
+		// round, tried again every minute (runtime.AwaitsPodUpdate, supervise's
+		// startWaitsForPodRound); where the launcher of its slot was built before the credential
+		// wait, the claim is left suspended and running nothing (runtime.PodRefusal, supervise's
+		// podRefused), and a try while that pod stands launches and writes nothing
+		// (podStillRefuses). The row waits for the pod as a start the pod lacks a name of waits
+		// (podWaitPrefix), so the idle view counts it as no delivery and the release rules may take
+		// the pod, and it tries again on its backoff until another pod stands.
 		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
-			var awaits runtime.AwaitsPodUpdate
-			errors.As(brought, &awaits)
-			prefix, err := r.podWaitPrefix(ctx, row, issue.Key, awaits.Pod, payload.Role, "this start could run in it")
+			prefix, err := r.podWaitPrefix(ctx, row, issue.Key, refusingPod(brought), payload.Role, "this start could run in it")
 			if err != nil {
 				return err
 			}
@@ -5119,6 +5124,15 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // claim holds until the turn that takes it ends, so the end of another retro of the tree leaves
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
+//
+// The resume that carries the retro's run names the retro's role (workflow.RetroAgentRole), the
+// role the close's start of the retro names, and not role, the role the claim held when the cancel
+// read it: every start that carries the run gives its claim the role it names (the outbox's
+// readyClaimForStart). A key's agent can hold the role of another step at the cancel, and the
+// close's start of the retro, queued before the cancel, can run before this resume and give the
+// claim the retro's role; a resume in the earlier role would take it back while the claim works
+// the retro. RoundNamed is read of role all the same, since it says what the task carries, and the
+// task of a dropped wake was written for the role the claim held then.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
@@ -5127,6 +5141,9 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+		if wake.RetroRun != 0 {
+			start.Role = workflow.RetroAgentRole()
+		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
@@ -5711,14 +5728,20 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // controller once, as one pod-wait-held notice in a transaction of its own, and the wait's text
 // then begins with startWaitToldPrefix, so the row's last error is the one record that the
 // notice was written and its next try writes none. Where a claim records a process there, the
-// round asks each role to push, and nothing is told: the round replaces the pod once its read of
-// the workspace finds nothing that origin does not hold, and keeps it while that read finds such
-// work or fails, until a role of the issue starts or runs a turn and the next round's read is
-// clean (keepPodForRound, podKeepStands). A later try that finds that process ended before its
-// round opened tells it then. A try that fails for another cause between two waits replaces the
-// last error, and the next wait that finds no process tells it again. Where the release is on,
-// main's rule ends the wait, and its pass tells an operator's suspension that holds the pod
-// (releaseUnownedPod).
+// round asks each role to push: the round replaces the pod once its read of the workspace finds
+// nothing that origin does not hold, and keeps it while that read finds such work or fails, until
+// a role of the issue starts or runs a turn and the next round's read is clean (keepPodForRound,
+// podKeepStands). A later try that finds that process ended before its round opened tells it
+// then. A try that fails for another cause between two waits replaces the last error, and the
+// next wait that finds no process tells it again. Where the release is on, main's rule ends the
+// wait, and its pass tells an operator's suspension that holds the pod (releaseUnownedPod).
+//
+// Whatever idleReleases is, a decline of the pod on record can hold the wait (startHeldByDecline):
+// the walk opens no round while it stands and its read came after the oldest wait on the pod
+// began (podKeepStands), and with no claim recording a process in the pod or waiting on it, no
+// round can open and the idle release holds the pod for that decline. That wait is told once too,
+// by the same mark, with what the decline found and what ends the wait (podWaitDeclinedWords).
+// podWaitPrefix makes both tellings, for this wait as for every other wait of a start on its pod.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
@@ -5752,29 +5775,93 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // process there, the waiting start opens the round itself (waitingStartDrift): the pod lacks the
 // slot or the role the start needs (roleWaitsForItsPod, runtime.DriftRoles), or the start's claim
 // runs in a slot whose launcher was built before the credential wait (reroleWaitsForCredential, and
-// a launch in the new role that pod refused; runtime.DriftCredentialWait). The notice is one
-// pod-wait-held notice in a transaction of its own, which names what the pod was made before
-// (before), and the row's last error is then the one record that it was written, so the row's next
-// try writes none.
+// a launch in the new role that pod refused; runtime.DriftCredentialWait). Otherwise, whatever
+// idleReleases is, a try tells it where a decline of the pod on record holds it
+// (startHeldByDecline), for each of those waits alike. The notice is one pod-wait-held notice in a
+// transaction of its own, which names what the pod was made before (before), and the row's last
+// error is then the one record that it was written, so the row's next try writes none.
 func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, before string) (string, error) {
 	if strings.HasPrefix(row.LastError, startWaitToldPrefix) {
 		return startWaitToldPrefix, nil
-	}
-	if r.idleReleases {
-		return pods.StartWaitsForPodPrefix, nil
 	}
 	claims, err := r.supervisor.Claims(ctx)
 	if err != nil {
 		return "", fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
-	if podRecorded(claims, issue, pod) {
-		return pods.StartWaitsForPodPrefix, nil
+	var words string
+	if !r.idleReleases && !podRecorded(claims, issue, pod) {
+		words = podWaitWithNoReleaseWords(issue, pod, role, before)
+	} else {
+		held, holds, err := r.startHeldByDecline(ctx, row, issue, role, pod, before, claims)
+		if err != nil {
+			return "", err
+		}
+		if !holds {
+			return pods.StartWaitsForPodPrefix, nil
+		}
+		words = held
 	}
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, before)}
+	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: words}
 	if err := r.enqueueNotice(ctx, issue, notice); err != nil {
 		return "", err
 	}
 	return startWaitToldPrefix, nil
+}
+
+// startHeldByDecline is whether the issue's decline row holds the wait of row, a start of role
+// that waits on pod, the issue's pod made before before, and what the controller is told of it
+// then (podWaitDeclinedWords). The decline must stand (pods.IdleDecline.Stands, read over the
+// issue's claims as the walk reads them, declineView). Where a claim of the issue records a process
+// in pod or waits on it (podLocator), the walk would open the update round, so the decline holds
+// the wait only where its read came after the oldest wait on the pod began (podKeepStands,
+// waitBegan): this row's own, queued at row.CreatedAt, among the issue's other waiting starts, each
+// read by the claim it reaches (record.WaitingStart.Claim), and claims. The rule is the walk's for
+// both kinds a start waits on, a slot or role the pod lacks and a launcher before the credential
+// wait. Where no claim records a process in the pod or waits on it, no round can open, and a
+// decline that stands holds the pod against the idle release too (workflow's noRoleDiskHold,
+// LeftPodClose).
+func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, before string, claims []supervise.Claim) (string, bool, error) {
+	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
+	if err != nil {
+		return "", false, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
+	}
+	group := r.supervisor.waitGroup(claims, issue)
+	if !declined.Stands(declineView(issue, pod, group), time.Now().UTC()) {
+		return "", false, nil
+	}
+	round := slices.ContainsFunc(group, func(c supervise.Claim) bool { return podOf(podLocator(c)) == pod })
+	if round {
+		var waiting map[string][]record.WaitingStart
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			waiting, err = r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject)
+			return err
+		}); err != nil {
+			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
+		}
+		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue]), row.CreatedAt)
+		if !declined.CheckedSince(began) {
+			return "", false, nil
+		}
+	}
+	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, before, declined, round), true, nil
+}
+
+// waitGroup is each claim of issue in claims that is not retired, as the update round's walk
+// groups them (podUpdateGroups): a claim that records no process carries the pod its launch waits
+// on and since when, read off its machine.
+func (s *supervisor) waitGroup(claims []supervise.Claim, issue string) []supervise.Claim {
+	var group []supervise.Claim
+	for _, c := range claims {
+		if c.Issue != issue || c.State == supervise.StateRetired {
+			continue
+		}
+		if m, ok := s.Machine(c.Token); ok && c.Locator == nil {
+			c.AwaitsPod, c.AwaitsPodSince = m.AwaitsPod(), m.AwaitsPodSince()
+		}
+		group = append(group, c)
+	}
+	return group
 }
 
 // startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
@@ -5789,6 +5876,22 @@ func podRecorded(claims []supervise.Claim, issue, pod string) bool {
 	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
 		return c.Issue == issue && c.State != supervise.StateRetired && podOf(c.Locator) == pod
 	})
+}
+
+// refusingPod is the uid of the pod that a refusal of a launch by its issue's pod names
+// (runtime.ErrAwaitsPodUpdate): a wait for the pod's round names it by the locator the launch's
+// process in it would have had (runtime.AwaitingPodRound, which runtime.AwaitsPodUpdate is), and a
+// refusal with no such wait by its uid (runtime.PodRefusal); "" for neither.
+func refusingPod(err error) string {
+	var round *runtime.AwaitingPodRound
+	if errors.As(err, &round) {
+		return podOf(&round.Pod)
+	}
+	var refusal runtime.PodRefusal
+	if errors.As(err, &refusal) {
+		return refusal.Pod
+	}
+	return ""
 }
 
 // podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the

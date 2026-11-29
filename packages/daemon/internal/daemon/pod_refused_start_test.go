@@ -104,11 +104,12 @@ func (r *podRefusalRig) queueTheTestersStart() {
 }
 
 // refuseOnPod1 makes pod-1 LEGION-208's pod, and every later launch of the tester one that pod
-// cannot run until its update round or its release replaces it.
+// cannot run until its update round or its release replaces it: the launcher of its slot was built
+// before the credential wait (runtime.PodRefusal).
 func (r *podRefusalRig) refuseOnPod1() {
 	r.rt.ScriptIssuePod("LEGION-208", "pod-1")
 	r.rt.OnResume = func(context.Context) error {
-		return runtime.AwaitsPodUpdate{Pod: "pod-1", Reason: "launch " + string(r.token) + ": the pod pod-1 of LEGION-208 was built without checker"}
+		return runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(r.token) + ": the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential"}
 	}
 }
 
@@ -273,7 +274,8 @@ func TestALaunchItsPodRefusesAfterItsStartRowFinishedQueuesAStartOfTheClaim(t *t
 const refusalReportLine = "apply a launch its issue's pod refused"
 
 // refuseTheTestersResume refuses the tester's resume by rule on pod-1, as a boot's resume of a
-// claim that owns its issue's step meets a pod built without its slot.
+// claim that owns its issue's step meets a pod whose launcher of its slot was built before the
+// credential wait.
 func (r *podRefusalRig) refuseTheTestersResume() {
 	r.t.Helper()
 	r.refuseOnPod1()
@@ -672,7 +674,7 @@ func (r *podRefusalRig) startRow() record.OutboxRow {
 
 // podRefusedSpecs is the spec builder of a test that needs a claim refused by its pod while it
 // holds no name of the session it records. It answers every launch with pod-1's refusal
-// (runtime.AwaitsPodUpdate), which no real spec builder returns: it stands in for a state that a
+// (runtime.PodRefusal), which no real spec builder returns: it stands in for a state that a
 // daemon may not reach in one run, since a real launch holds the session's names before the
 // runtime can refuse it and the machine keeps the names it holds. A launch builds its spec before
 // it holds those names (supervise's start), so this refusal leaves the claim holding nothing, and
@@ -680,7 +682,7 @@ func (r *podRefusalRig) startRow() record.OutboxRow {
 type podRefusedSpecs struct{}
 
 func (podRefusedSpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	return runtime.SpawnSpec{}, runtime.AwaitsPodUpdate{Pod: "pod-1", Reason: "launch " + string(c.Token) + ": the pod pod-1 of " + c.Issue + " was built without checker"}
+	return runtime.SpawnSpec{}, runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(c.Token) + ": the pod pod-1 of " + c.Issue + " was built before its launchers waited for a start's credential"}
 }
 
 // A claim whose launch its issue's pod refused, and which records a session it does not hold —
@@ -850,7 +852,7 @@ func TestAStartAnEarlierRefusalQueuedAsksAgainWhenAnotherPodRefusesItsLaunch(t *
 
 	r.rt.ScriptIssuePod("LEGION-208", "pod-2")
 	r.rt.OnResume = func(context.Context) error {
-		return runtime.AwaitsPodUpdate{Pod: "pod-2", Reason: "launch " + string(r.token) + ": the pod pod-2 of LEGION-208 was built without checker"}
+		return runtime.PodRefusal{Pod: "pod-2", Reason: "launch " + string(r.token) + ": the pod pod-2 of LEGION-208 was built before its launchers waited for a start's credential"}
 	}
 	if err := r.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the owed entry's attempt once pod-2 stands: %v", err)

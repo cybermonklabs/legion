@@ -67,7 +67,7 @@ type roleForReader struct {
 // it, and record.StoredPlan.Running, which reads the step, the retro or the merge a running task
 // stands at, and answers an error for a task that stands at no act), or reads the retro's own
 // phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its
-// retro for the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro
+// retro for the issues beneath it, and RetroAgentRole, which names the agent of the retro
 // after a close by the retro's phase alone, the implementer, never the architect, even for an
 // issue that closes at admitted), or answers RoleFor's role for every phase but step to the
 // readers this list holds (record.RunningOf, read through record.Issue.RunningAt), or reads the
@@ -182,7 +182,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice", "TestAHeldStepOfTheDeploymentNamesItsRole",
 		"TestArchitectUnchangedByAWorkersCompletionAtAdmitted", "TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing",
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestARetryOfADeploymentStepRestartsItsRole"}},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
+	{file: "internal/workflow/retro.go", fn: "RetroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{
 		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
