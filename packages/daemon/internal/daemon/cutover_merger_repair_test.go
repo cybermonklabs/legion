@@ -323,12 +323,13 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	if launched := rig.launches(rig.e.merger, 0); len(launched) != 0 {
 		t.Fatalf("E's merger was launched by %v while its tree's design gate was closed, want no start", cutoverMethods(launched))
 	}
-	// A person approves version 2, which opens the gate. The approval is applied as the daemon
-	// applies a Dispatch event, through the workflow engine, whose opening of the gate makes the
-	// held start due at once (workflow's tellGateMoved, record.WaitForGate): no backoff is waited
-	// out. The start then waits for what changed in version 2 to be recorded, which the reconcile
-	// the opening queued records, and that record makes it due at once again (designChanges,
-	// record.WaitForNews).
+	// A person approves version 2, which opens the gate: Dispatch shows the approval standing, and
+	// the approval is applied as the daemon applies a Dispatch event, through the workflow engine,
+	// whose opening of the gate makes the held start due at once (workflow's tellGateMoved,
+	// record.WaitForGate): no backoff is waited out. The start then waits for what changed in
+	// version 2 to be recorded, which the reconcile the opening queued records, and that record makes
+	// it due at once again (designChanges, record.WaitForNews).
+	rig.board.approve("spec-"+rig.e.key, 2, 2)
 	applyFact(t, rig.pool, "dispatch", "approved-spec-"+rig.e.key, intake.DispatchArtifact{Key: rig.e.key, ArtifactID: "spec-" + rig.e.key,
 		Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 90}},
 		startedAgainEngine(rig.cfg))
@@ -514,6 +515,10 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	}
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
+	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
+	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
+	// before E's merger starts finds it standing once the test approves version 2 (below).
+	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the record legion-v19.57.3 left to this head's schema: %v", err)
