@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -563,56 +564,81 @@ func CountedIn(ctx context.Context, q delivery.Querier, project, family, deployR
 //
 // The statement is planned with its values each time it runs (pgx.QueryExecModeDescribeExec), as
 // refs' read of several blocks is: a connection's prepared statement takes a generic plan from its
-// sixth run where Postgres prices it no dearer, and that plan, which knows neither the projects nor
-// the evals, read the 84-day repository read on the build farm in 183 to 227 ms where the plan
-// with its values took 96 to 124 ms.
+// sixth run where Postgres prices it no dearer, and that plan knows neither the projects nor the
+// evals the read joins, nor how many.
 //
-// The subquery that names each row's eval as the project reads it (owned) ends in `offset 0`, which
-// keeps Postgres from pulling it up into the outer query: pulled up, the row's eval id, a string
-// built per row, was built again for each filter and case that reads it. Measured on the pod at a
-// tenth of INFRA's size (the 84-day repository read with a compare range, 18,257 rows, 9 runs
-// each), the fence took the median execution from 77 to 78 ms to 64 to 67 ms, with the same plan.
+// The subquery that reads the projects' rows (owned) cuts each row's slug from its stored eval id
+// (the key it is stored under, '/' and the slug) and ends in `offset 0`, which keeps Postgres from
+// pulling it up into the outer query: pulled up, the planner joined the evals read to the rows
+// first, put that join at one row and read eval_project_owners, a view of three unions, again for
+// every row. Measured in a builds Job (Postgres 18, an 84-day read with a compare range of a
+// project's own cut of 30,480 rows, 100 evals), the read took 390 ms of execution without the
+// fence and 54 ms with it. Its rows then join the evals read in one hash join (dayWindowArgs: each
+// eval's project, slug, writer and deploy repository, numbered from 1), which keeps each eval's
+// rows of its own writer and deploy repository and names the eval by its number, so no row's eval
+// id is built; and each row's pair (its eval's number, its series) is looked up, a hashed subplan,
+// in the pairs whose samples the read sends and, in a read that names more than one repository,
+// in those whose last write it sends. Measured in a builds Job (Postgres 18, the read of one range
+// of a cut of 15,240 or 9,420 rows, 1 to 100 evals, 21 runs each), it executes in the time of the
+// statement before it, which built each row's eval id and tested it against arrays of the evals,
+// the computed and the keyed evals, within 5 %, and sends 5 to 9 % fewer bytes. A left join to
+// those pairs instead was planned as a nested loop, its rows put at one, and took 4 to 6 times as
+// long over 41 or 100 evals; and a filter of the scan by the slugs read, which drops the rows of
+// the evals not read before any join, took 14 to 33 % less where a read keeps 2 to 12 % of a cut's
+// rows and 6 to 15 % more where it keeps 69 to 100 %, so the scan reads the cut's rows whole.
 //
 // A row answers what the folds and the answer read and nothing more (WindowRow), since what the
-// read costs is the bytes it sends: no project, listing or build, but the owner it is stored under
-// and, in a read that names repositories, the repository it is stored under, which the folds order
-// a day's rows by (sortWindowRows); a read that names none reads the rows stored under "" alone,
-// and sends no repository. And a sample list only for a series whose fold reads one
-// (readsSamples), so a logged series folded by anything but a quantile, whose rows keep every
-// value of their day, sends none. The write that stored a row's last value (last_recorded_at,
-// last_reading), which the `last` fold breaks a tie of two rows' last_at by (aggStatistics), comes
-// only with a row of a `last` series in a read that names more than one repository: only that
-// read folds two rows of one series and day, which can tie, and the order the folds take its rows
-// in (sortWindowRows) says nothing of which was written later. Every other row answers no write:
-// null and the empty string.
+// read costs is the bytes it sends and the server's reading of them: no project, listing or build;
+// its eval by its number, and the owner it is stored under only where that is an owner key, null
+// for the project's own, each of which the scan names by the strings of the evals read
+// (scanWindowRows); in a read that names repositories, the repository it is stored under, which
+// the folds order a day's rows by with the owner (sortWindowRows), where a read that names none
+// reads the rows stored under "" alone and sends no repository; and its counts only where it holds
+// some, which the scan reads without encoding/json's reflection where it can (windowCounts). And a
+// sample list only for a series whose fold reads one (readsSamples), so a logged series folded by
+// anything but a quantile, whose rows keep every value of their day, sends none. The write that
+// stored a row's last value (last_recorded_at, last_reading), which the `last` fold breaks a tie of
+// two rows' last_at by (aggStatistics), comes only with a row of a `last` series in a read that
+// names more than one repository: only that read folds two rows of one series and day, which can
+// tie, and the order the folds take its rows in (sortWindowRows) says nothing of which was written
+// later. Every other row answers no write: null and the empty string.
 //
 // q is the pool; a transaction that writes the rows it reads, so a fold of the rows a write left
-// reads them; or a snapshot of BeginSnapshot. The read names each eval and, for each
-// series whose samples or last write it reads, the pair (eval, series), which at MaxEvalSeries
-// series of the largest names is about 244 KB of one eval: so entries go in runs whose parameters
-// aim for statementBytes (statementChunks, paramBytes and windowEntryBytes). An eval's rows all
+// reads them; or a snapshot of BeginSnapshot. The read names each eval, and each series whose
+// samples or last write it reads by the eval's number (dayWindowArgs), which at MaxEvalSeries
+// series of the largest names is about 124 KB of one eval: so entries go in runs whose parameters
+// aim for statementBytes (statementChunks, paramBytes and dayWindowEntryBytes). An eval's rows all
 // come from one run: when that eval alone plus the shared parameters exceeds the budget, it is
-// sent whole in its own statement. For example, a maximal eval and 100 maximal repository names
-// can take about 296 KB together. A read that fits sends one statement. Each
+// sent whole in its own statement. For example, a maximal eval and 300 maximal repository names
+// take about 279 KB together. A read that fits sends one statement. Each
 // statement reads q's snapshot: in a snapshot of BeginSnapshot, as in any transaction at repeatable
 // read, every run reads the one moment the answer's other reads read, as one statement would; on
 // the pool, or in a transaction at read committed, each reads the rows that stand when it runs.
 func DayWindowIn(ctx context.Context, q delivery.Querier, projects []string, entries []Entry, deployRepo string, repos []string, window Range, compare *Range) ([]WindowRow, error) {
-	cut, storedRepo, ownedRepo, scan := `d.repo = any($2)`, "", "", scanWindowRow
-	if len(repos) == 0 {
-		repos = []string{""}
+	named := len(repos) > 0
+	cut, storedRepo, ownedRepo := `d.repo = any($2)`, "", ""
+	if named {
+		cut, storedRepo, ownedRepo = repoCut("d", "$2", "o.project_key"), ", repo", ", d.repo"
 	} else {
-		cut, storedRepo, ownedRepo, scan = repoCut("d", "$2", "o.project_key"), ", repo", ", d.repo", scanRepoWindowRow
+		repos = []string{""}
+	}
+	lastPairs := len(repos) > 1
+	// arrays is how many of the statement's parameters are arrays: the projects, the repositories,
+	// the four of the evals, and the pairs whose samples it sends and, where lastPairs, those whose
+	// last write it sends; the days of the ranges follow them. lastWrite is the columns of the write
+	// that stored a row's last value.
+	arrays, lastWrite := 8, `null::timestamptz, ''`
+	if lastPairs {
+		arrays, lastWrite = 10, `case when (eval, series) in (select * from unnest($9::int8[], $10::text[])) then last_recorded_at end,
+				case when (eval, series) in (select * from unnest($9::int8[], $10::text[])) then coalesce(last_reading::text, '') else '' end`
 	}
 	ranged := func(inWindow string, from, to int) string {
-		return `select ` + inWindow + `, eval_id, series, day, n, sum, num, den, max,
-				case when (eval_id, series) in (select * from unnest($4::text[], $5::text[])) then samples end,
-				last_value, last_at,
-				case when (eval_id, series) in (select * from unnest($7::text[], $8::text[])) then last_recorded_at end,
-				case when (eval_id, series) in (select * from unnest($7::text[], $8::text[])) then coalesce(last_reading::text, '') else '' end,
-				nullif(counts, '{}'), via_repository, updated_at, owner` + storedRepo + `
+		return `select ` + inWindow + `, eval, series, day, n, sum, num, den, max,
+				case when (eval, series) in (select * from unnest($7::int8[], $8::text[])) then samples end,
+				last_value, last_at, ` + lastWrite + `,
+				nullif(counts, '{}'), via_repository, updated_at, nullif(owner, project_key)` + storedRepo + `
 			from (
-				select o.owner, o.project_key || substr(d.eval_id, length(o.owner) + 1) as eval_id, d.writer, d.deploy_repo, d.series, d.day,
+				select o.project_key, o.owner, substr(d.eval_id, length(d.project_key) + 2) as slug, d.writer, d.deploy_repo, d.series, d.day,
 					d.n, d.sum, d.num, d.den, d.max, d.samples, d.last_value, d.last_at, d.last_recorded_at, d.last_reading, d.counts,
 					` + viaAsRead("d.via_repository") + ` as via_repository, d.updated_at` + ownedRepo + `
 				from eval_project_owners o join eval_days d on d.project_key = o.owner
@@ -621,43 +647,25 @@ func DayWindowIn(ctx context.Context, q delivery.Querier, projects []string, ent
 				  and d.day >= $` + strconv.Itoa(from) + `::date and d.day < $` + strconv.Itoa(to) + `::date
 				offset 0
 			) owned
-			where eval_id = any($3)
-			  and writer = case when eval_id = any($6::text[]) then '` + writerComputation + `' else '` + writerReadings + `' end
-			  and ` + deployRepoCase("deploy_repo", "$9", "$10")
+			join unnest($3::text[], $4::text[], $5::text[], $6::text[]) with ordinality as e(project_key, slug, writer, deploy_repo, eval)
+			  using (project_key, slug, writer, deploy_repo)`
 	}
-	query, times := ranged("true", 11, 12), 2
+	query, times := ranged("true", arrays+1, arrays+2), 2
 	if compare != nil {
-		query, times = query+"\n\t\tunion all\n\t\t"+ranged("false", 13, 14), 4
+		query, times = query+"\n\t\tunion all\n\t\t"+ranged("false", arrays+3, arrays+4), 4
 	}
-	// base is the statement's parameters with no eval: its nine arrays, the deploy repository, the
-	// days of the ranges and the projects and repositories it reads.
-	base := paramBytes(9, deployRepo) + (4+8)*times
+	// base is the statement's parameters with no eval: its arrays, the days of the ranges and the
+	// projects and repositories it reads.
+	base := paramBytes(arrays) + (4+8)*times
 	for _, names := range [][]string{projects, repos} {
 		for _, name := range names {
 			base += 4 + len(name)
 		}
 	}
-	lastPairs := len(repos) > 1
 	days := []WindowRow{}
-	for run := range statementChunks(entries, base, func(entry *Entry) int { return windowEntryBytes(entry, lastPairs) }) {
-		evalIDs := make([]string, len(run))
-		var computedEvals, sampledEvals, sampledSeries, lastEvals, lastSeries []string
-		for index, entry := range run {
-			evalIDs[index] = entry.Definition.EvalID
-			if entry.Definition.Computed() {
-				computedEvals = append(computedEvals, entry.Definition.EvalID)
-			}
-			for _, series := range entry.Series {
-				if readsSamples(entry.Definition, series) {
-					sampledEvals, sampledSeries = append(sampledEvals, entry.Definition.EvalID), append(sampledSeries, series.Series)
-				}
-				if lastPairs && series.Agg == AggLast {
-					lastEvals, lastSeries = append(lastEvals, entry.Definition.EvalID), append(lastSeries, series.Series)
-				}
-			}
-		}
-		args := []any{pgx.QueryExecModeDescribeExec, projects, repos, evalIDs, sampledEvals, sampledSeries, computedEvals, lastEvals, lastSeries,
-			keyedEvals(run), deployRepo, window.From.UTC(), window.To.UTC()}
+	for run := range statementChunks(entries, base, func(entry *Entry) int { return dayWindowEntryBytes(entry, deployRepo, lastPairs) }) {
+		evals, evalArgs := dayWindowArgs(run, deployRepo, lastPairs)
+		args := append(append([]any{pgx.QueryExecModeDescribeExec, projects, repos}, evalArgs...), window.From.UTC(), window.To.UTC())
 		if compare != nil {
 			args = append(args, compare.From.UTC(), compare.To.UTC())
 		}
@@ -665,18 +673,90 @@ func DayWindowIn(ctx context.Context, q delivery.Querier, projects []string, ent
 		if err != nil {
 			return nil, fmt.Errorf("read the day rows of %v: %w", projects, err)
 		}
-		if days, err = pgx.AppendRows(days, rows, scan); err != nil {
+		if days, err = pgx.AppendRows(days, rows, scanWindowRows(evals, named)); err != nil {
 			return nil, fmt.Errorf("read the day rows of %v: %w", projects, err)
 		}
 	}
 	return days, nil
 }
 
-// windowEntryBytes is the most bytes entry adds to the parameters of DayWindowIn's statement, as pgx
-// encodes them in binary, 4 bytes of length before each element: its eval id in the evals' array,
-// and in the computed and the keyed evals' where it is one of them, and its id and a series' name
-// in the arrays of pairs for each series whose samples it reads and, where lastPairs (the read
-// names more than one repository), for each `last` series, whose last write it reads.
+// dayWindowArgs is the evals of run as one DayWindowIn statement sends them, its parameters from
+// $3 on, and the evals its rows name by number, from 1 in that order (scanWindowRows). Each eval
+// once: the project and the slug its id names (an eval id is a project's key, '/' and the slug, and
+// no key holds '/'), the writer whose rows its fold reads (Definition.writer) and the deploy
+// repository whose rows it reads (DeployRepoOf). Then the pairs (the eval's number, a series) of
+// each series whose samples its fold reads (readsSamples) and, where lastPairs, of each `last`
+// series, whose last write it reads. An eval run names twice is read once, with the writer and the
+// deploy repository of either one that reads the computation's rows or a deploy repository's, and
+// the pairs of both, as a test of each row against arrays of every id, computed id and keyed id
+// would read it; an id with no '/' is no project's eval, and no row is read for it.
+func dayWindowArgs(run []Entry, deployRepo string, lastPairs bool) ([]windowEval, []any) {
+	evals := make([]windowEval, 0, len(run))
+	var projects, slugs, writers, deployRepos, sampledSeries, lastSeries []string
+	var sampledEvals, lastEvals []int64
+	numbers := map[string]int{}
+	for _, entry := range run {
+		definition := entry.Definition
+		project, slug, ok := strings.Cut(definition.EvalID, "/")
+		if !ok {
+			continue
+		}
+		number, held := numbers[definition.EvalID]
+		if !held {
+			number = len(evals)
+			numbers[definition.EvalID] = number
+			evals = append(evals, windowEval{id: definition.EvalID, project: project})
+			projects, slugs = append(projects, project), append(slugs, slug)
+			writers, deployRepos = append(writers, definition.writer()), append(deployRepos, DeployRepoOf(definition, deployRepo))
+		}
+		if definition.Computed() {
+			writers[number] = writerComputation
+		}
+		if KeyedByDeployRepo(definition) {
+			deployRepos[number] = deployRepo
+		}
+		for _, series := range entry.Series {
+			if readsSamples(definition, series) {
+				sampledEvals, sampledSeries = append(sampledEvals, int64(number+1)), append(sampledSeries, series.Series)
+			}
+			if lastPairs && series.Agg == AggLast {
+				lastEvals, lastSeries = append(lastEvals, int64(number+1)), append(lastSeries, series.Series)
+			}
+		}
+	}
+	args := []any{projects, slugs, writers, deployRepos, sampledEvals, sampledSeries}
+	if lastPairs {
+		args = append(args, lastEvals, lastSeries)
+	}
+	return evals, args
+}
+
+// dayWindowEntryBytes is the most bytes entry adds to the parameters of DayWindowIn's statement
+// (dayWindowArgs), as pgx encodes them in binary, 4 bytes of length before each element: its
+// project and its slug, its id less the '/', its writer and the deploy repository it reads; and for
+// each series whose samples it reads and, where lastPairs (the read names more than one
+// repository), for each `last` series, whose last write it reads, a pair of its number (8 bytes)
+// and the series' name.
+func dayWindowEntryBytes(entry *Entry, deployRepo string, lastPairs bool) int {
+	bytes := 2*4 + len(entry.Definition.EvalID) + 4 + len(entry.Definition.writer()) + 4 + len(DeployRepoOf(entry.Definition, deployRepo))
+	for _, series := range entry.Series {
+		pair := 4 + 8 + 4 + len(series.Series)
+		if readsSamples(entry.Definition, series) {
+			bytes += pair
+		}
+		if lastPairs && series.Agg == AggLast {
+			bytes += pair
+		}
+	}
+	return bytes
+}
+
+// windowEntryBytes is the most bytes entry adds to the parameters of a statement that names it by
+// its id, as pgx encodes them in binary, 4 bytes of length before each element: its id in an array
+// of evals, and in arrays of the computed and the keyed evals where it is one of them, and its id
+// and a series' name in arrays of pairs for each series whose samples it reads and, where
+// lastPairs, for each `last` series. The read of a cut's moved figures (readFoldGroups), which
+// sends such pairs, bounds its statements by it.
 func windowEntryBytes(entry *Entry, lastPairs bool) int {
 	id := 4 + len(entry.Definition.EvalID)
 	bytes := id

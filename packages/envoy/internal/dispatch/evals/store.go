@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"iter"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -338,40 +340,180 @@ func scanDay(row pgx.Row) (DayRow, error) {
 	return day, nil
 }
 
-// scanWindowRow reads one row of a DayWindowIn read that names no repository: whether it answers
-// for the window or the compare range, then its eval, series and day, its parts, its updated_at and
-// the owner it is stored under (owners.go). Every row of that read is stored under "", which the
-// row's repo, left empty, says.
-func scanWindowRow(row pgx.CollectableRow) (WindowRow, error) {
-	return scanWindowRowOf(row, false)
+// windowEval is one eval of a DayWindowIn statement, which its rows name by number
+// (dayWindowArgs): its id, and the project whose eval it is, whose own key a row stored under it
+// names as null.
+type windowEval struct {
+	id, project string
 }
 
-// scanRepoWindowRow is scanWindowRow of a read that names repositories, which answers each row's
-// repository after its owner (DayWindowIn).
-func scanRepoWindowRow(row pgx.CollectableRow) (WindowRow, error) {
-	return scanWindowRowOf(row, true)
-}
-
-func scanWindowRowOf(row pgx.CollectableRow, repo bool) (WindowRow, error) {
+// scanWindowRows is the scan of each row of a DayWindowIn statement of evals: whether it answers
+// for the window or the compare range, then its eval's number, its series and day, its parts, its
+// updated_at and the owner key it is stored under (owners.go), null for the project's own key,
+// and, where repo (the read names repositories), the repository it is stored under; every row of
+// a read that names none is stored under "", which the row's repo, left empty, says. It names the
+// row's eval and owner by the strings of evals, which every row of an eval shares, and reads its
+// counts as windowCounts does. One row's destinations serve each row in turn, so a row allocates
+// only the values it holds. Measured in a builds Job over the 30,480 rows of an 84-day read with a
+// compare range (19,560 holding counts), the row loop took 16.9 ms where the scan before it, which
+// read each row's eval id and owner as strings and its counts by encoding/json, took 33.0 ms.
+func scanWindowRows(evals []windowEval, repo bool) pgx.RowToFunc[WindowRow] {
 	var inWindow bool
+	var number int64
+	var owner *string
 	var day WindowRow
 	part := &day.Part
-	fields := append(make([]any, 0, 19), &inWindow, &day.EvalID, &part.Series, &part.Day, &part.N, &part.Sum, &part.Num, &part.Den, &part.Max,
-		&part.Samples, &part.LastValue, &part.LastAt, &part.LastRecordedAt, &part.LastReading, &part.Counts, &part.ViaRepository,
-		&day.UpdatedAt, &day.owner)
+	fields := []any{&inWindow, &number, &part.Series, &part.Day, &part.N, &part.Sum, &part.Num, &part.Den, &part.Max, &part.Samples,
+		&part.LastValue, &part.LastAt, &part.LastRecordedAt, &part.LastReading, (*windowCounts)(&part.Counts), &part.ViaRepository,
+		&day.UpdatedAt, &owner}
 	if repo {
 		fields = append(fields, &day.repo)
 	}
-	if err := row.Scan(fields...); err != nil {
-		return WindowRow{}, err
+	return func(row pgx.CollectableRow) (WindowRow, error) {
+		day = WindowRow{}
+		if err := row.Scan(fields...); err != nil {
+			return WindowRow{}, err
+		}
+		if number < 1 || number > int64(len(evals)) {
+			return WindowRow{}, fmt.Errorf("a day row names eval %d of the %d read", number, len(evals))
+		}
+		eval := evals[number-1]
+		day.EvalID, day.owner = eval.id, eval.project
+		if owner != nil {
+			day.owner = *owner
+		}
+		day.Range = RangeCompare
+		if inWindow {
+			day.Range = RangeWindow
+		}
+		day.UpdatedAt = day.UpdatedAt.UTC()
+		utcPart(part)
+		return day, nil
 	}
-	day.Range = RangeCompare
-	if inWindow {
-		day.Range = RangeWindow
+}
+
+// windowCounts is a day row's counts as DayWindowIn's scan reads them (scanWindowRows): none, a
+// nil map, where the row holds none and its counts come as null, and else the map encoding/json
+// reads the counts' JSON as. An object as Postgres writes a jsonb of names and numbers
+// (plainCounts) is read without encoding/json's reflection, to the same map: each name as written
+// and each number by strconv.ParseFloat, as encoding/json reads them. Any other text is read by
+// encoding/json itself. Over the rows the scan was measured on (scanWindowRows), reading every
+// row's counts by encoding/json took the row loop from 16.9 to 26.7 ms.
+type windowCounts map[string]float64
+
+// ScanBytes reads src, the counts' JSON as pgx hands it to the scan (pgtype.BytesScanner), valid
+// only for the call, or nil for null.
+func (c *windowCounts) ScanBytes(src []byte) error {
+	*c = nil
+	if src == nil {
+		return nil
 	}
-	day.UpdatedAt = day.UpdatedAt.UTC()
-	utcPart(part)
-	return day, nil
+	if counts, ok := plainCounts(src); ok {
+		*c = counts
+		return nil
+	}
+	return json.Unmarshal(src, (*map[string]float64)(c))
+}
+
+// plainCounts is src read as a JSON object of names and numbers, between any JSON white space:
+// each name holding no escape, no control character and no invalid UTF-8, which encoding/json
+// would read other than as written, and each value a JSON number that strconv.ParseFloat reads
+// within range. It answers false for any other text.
+func plainCounts(src []byte) (map[string]float64, bool) {
+	at := jsonSpace(src, 0)
+	if at == len(src) || src[at] != '{' {
+		return nil, false
+	}
+	counts := map[string]float64{}
+	if at = jsonSpace(src, at+1); at < len(src) && src[at] == '}' {
+		return counts, jsonSpace(src, at+1) == len(src)
+	}
+	for {
+		if at == len(src) || src[at] != '"' {
+			return nil, false
+		}
+		end := at + 1
+		for end < len(src) && src[end] != '"' && src[end] != '\\' && src[end] >= ' ' {
+			end++
+		}
+		if end == len(src) || src[end] != '"' || !utf8.Valid(src[at+1:end]) {
+			return nil, false
+		}
+		name := src[at+1 : end]
+		if at = jsonSpace(src, end+1); at == len(src) || src[at] != ':' {
+			return nil, false
+		}
+		at = jsonSpace(src, at+1)
+		number := jsonNumber(src, at)
+		if number == at {
+			return nil, false
+		}
+		value, err := strconv.ParseFloat(string(src[at:number]), 64)
+		if err != nil {
+			return nil, false
+		}
+		counts[string(name)] = value
+		if at = jsonSpace(src, number); at == len(src) {
+			return nil, false
+		}
+		switch src[at] {
+		case '}':
+			return counts, jsonSpace(src, at+1) == len(src)
+		case ',':
+			at = jsonSpace(src, at+1)
+		default:
+			return nil, false
+		}
+	}
+}
+
+// jsonSpace is the index of the first byte of src from at on that is no JSON white space.
+func jsonSpace(src []byte, at int) int {
+	for at < len(src) && (src[at] == ' ' || src[at] == '\t' || src[at] == '\n' || src[at] == '\r') {
+		at++
+	}
+	return at
+}
+
+// jsonNumber is the end of the JSON number src holds from at on,
+// -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?, or at where it holds none.
+func jsonNumber(src []byte, at int) int {
+	digits := func(from int) int {
+		for from < len(src) && src[from] >= '0' && src[from] <= '9' {
+			from++
+		}
+		return from
+	}
+	end := at
+	if end < len(src) && src[end] == '-' {
+		end++
+	}
+	switch {
+	case end < len(src) && src[end] == '0':
+		end++
+	case end < len(src) && src[end] >= '1' && src[end] <= '9':
+		end = digits(end)
+	default:
+		return at
+	}
+	if end < len(src) && src[end] == '.' {
+		if fraction := digits(end + 1); fraction > end+1 {
+			end = fraction
+		} else {
+			return at
+		}
+	}
+	if end < len(src) && (src[end] == 'e' || src[end] == 'E') {
+		exponent := end + 1
+		if exponent < len(src) && (src[exponent] == '+' || src[exponent] == '-') {
+			exponent++
+		}
+		if digits(exponent) == exponent {
+			return at
+		}
+		end = digits(exponent)
+	}
+	return end
 }
 
 // utcPart sets each time of part, as a row is read back, in UTC.
@@ -546,11 +688,12 @@ const statementBytes = 256 << 10
 // writes no such row.
 //
 // The entries count each series' via-repository entry, which a logged eval's rows never carry
-// (writeDays sets none), and without which the bound would admit 446 series. A window read
-// (DayWindowIn) sends one pair (eval, series) for each series whose fold reads its samples, 1,043
-// bytes at the largest keys, fewer than a series' 1,106 here, so its statement stays within the
-// bound at this count too (244,062 bytes of pairs for one eval, beside the one repository of a
-// cut's read), where at 446 series it would not.
+// (writeDays sets none), and without which the bound would admit 446 series. The read of a cut's
+// moved figures (readFoldGroups) sends one pair (eval, series) for each series whose fold reads
+// its samples, 1,043 bytes at the largest keys, fewer than a series' 1,106 here, so its statement
+// stays within the bound at this count too (244,062 bytes of pairs for one eval), where at 446
+// series it would not. A window read (DayWindowIn) names the eval of such a pair by its number,
+// 528 bytes at the largest keys (dayWindowEntryBytes).
 const MaxEvalSeries = (statementBytes - figureRowReserve) / seriesFigureBytes
 
 // seriesFigureBytes is the most bytes one series' entry adds to a row holding the fold of every
