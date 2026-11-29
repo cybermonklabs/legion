@@ -82,10 +82,42 @@ module merge_window_test {
     all {
       assert(v.members.keys() == Set(2, 4)),
       assert(v.members.get(2).holders == Set(1)),
-      assert(v.members.get(4).kind == "free"),
+      // R6 (spec version 15): 4 is not ready, so the head is judged at 2's rank and 4 shows 2's verdict.
+      assert(v.members.get(4) == { number: 4, kind: "held", holders: Set(1), unread: Set() }),
       assert(not(v.passes)),
     }
   }
+
+  // The deadlock the model found under R6 before the decision: 1 closed, every pair of distinct heads conflicts,
+  // 4 shares 2's head, and 3 ranks between 2 and 4. Under the decided rule the head is judged at 2's rank, so 2
+  // enters; under the old rule (each member keeps its own verdict) 2's head fails and 2 holds 3, so nothing enters.
+  pure val deadlockFacts = { ...initialFacts,
+    conflicts: tuples(HEADS, HEADS).filter(e => e._1 != e._2),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, status: "closed" })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", boardRank: "V" } })
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2 }) }
+  action deadlockInit = all { state' = startState(deadlockFacts, List()) }
+  run sharedHeadTopEntersTest = deadlockInit
+    .then(evaluate)
+    .then(inspect(and {
+      top(2), current(state, 2), state.posted.get(2).verdict.passes,
+      state.posted.get(2).verdict.members.get(4).kind == "free", admissible(2),
+      state.posted.get(3).verdict.members.get(3).holders == Set(2),
+    }))
+    .then(enter(2, true))
+    .then(inspect(state.facts.prs.get(2).queued))
+  run sharedHeadOldRuleDeadlocksTest = deadlockInit
+    .then(evaluateWith(true, false, false, false, false, true))
+    .then(inspect(and {
+      top(2), not(state.posted.get(2).verdict.passes),
+      state.posted.get(2).verdict.members.get(4).holders == Set(3),
+      not(admissible(2)), not(admissible(3)), not(admissible(4)),
+      state.pending == Set(), state.recorded == state.facts,
+    }))
+
+  // No catalog answer lets a commit conflict with itself.
+  run catalogHasNoSelfConflictTest = assert(CATALOG.forall(edges => edges.forall(e => e._1 != e._2)))
 
   run sharedQueuedHeadTest = {
     val f = { ...initialFacts, prs: initialFacts.prs

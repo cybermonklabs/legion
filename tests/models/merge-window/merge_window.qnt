@@ -7,8 +7,9 @@ module merge_window {
   // GitHub builds at most BUILD_LIMIT groups at once and merges at most MERGE_LIMIT requests from a passed group.
   pure val BUILD_LIMIT = 3
   pure val MERGE_LIMIT = 2
-  pure val ENV_LIMIT = 78
-  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-passed", "group-failed", "group-timed-out", "person", "lost", "main")
+  // One of each environment event per behavior. A passed group result is not counted: a group passes at most once,
+  // and groups are built again only after a queue change, of which a behavior has finitely many.
+  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main")
 
   type DeliveryRank = { known: bool, unread: str, hasIssue: bool, issueKey: str, project: str, priority: int, boardRank: str }
   // checksHead 0 is the code's ChecksHead "": no checks fact. unread holds "reviews" and "checks" (plan-window:96).
@@ -32,7 +33,7 @@ module merge_window {
   // until the reconcile reads GitHub. The properties compare posted verdicts with facts.
   type State = {
     facts: Facts, recorded: Facts, posted: int -> Posted, queue: List[int], groups: List[Group],
-    pending: Set[int], ownPush: Set[int], counts: str -> int, envCount: int,
+    pending: Set[int], ownPush: Set[int], counts: str -> int,
     entered: Set[int], wasHeld: Set[int], freed: Set[int], landed: Set[int],
     badEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit,
   }
@@ -85,14 +86,18 @@ module merge_window {
   pure val initialFacts: Facts = {
     prs: PRS.mapBy(initialPR), conflicts: Set((2, 1), (4, 1), (4, 2), (3, 2)), unreadConflicts: Set(), base: 0,
   }
-  // plan-window:399-405, `Evaluate`'s steps 3 to 5, with no stacks: every trunk is main.
+  // The conflict worker's possible answers at a new base: the initial edges, none, or every pair of distinct heads.
+  // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
+  pure val CATALOG = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS).filter(e => e._1 != e._2))
+  // plan-window:399-405, `Evaluate`'s steps 3 to 5, with no stacks: every trunk is main. A request at P's own
+  // head lands in the same commit, so it never counts against P.
   pure def judge(f: Facts, n: int): PullRequestVerdict = {
     val p = f.prs.get(n)
     // Step 3: a Q counts when it is ready (a holder) or its Readiness.Unread is set, and it is ranked above P
     // or either rank is unknown.
     val relevant = PRS.filter(q => {
       val other = f.prs.get(q)
-      and { q != n, other.status == "open", ready(other) or unreadState(other),
+      and { q != n, other.head != p.head, other.status == "open", ready(other) or unreadState(other),
         not(p.rank.known) or not(other.rank.known) or compareRank(other.rank, p.rank) == -1 }
     })
     val holders = relevant.filter(q => {
@@ -115,17 +120,45 @@ module merge_window {
     if (p.queued) { number: n, kind: "queued", holders: Set(), unread: Set() }
     else { number: n, kind: if (holders.size() > 0) "held" else if (unread.size() > 0) "not-judged" else "free", holders: holders, unread: unread }
   }
-  pure def evaluateHead(f: Facts, h: int): HeadVerdict = {
-    val members = PRS.filter(n => f.prs.get(n).head == h and subject(f.prs.get(n))).mapBy(n => judge(f, n))
+  pure def subjectsAt(f: Facts, h: int): Set[int] = PRS.filter(n => f.prs.get(n).head == h and subject(f.prs.get(n)))
+  // The ready requests at head h that no ready request at h ranks strictly above: the rank the head is judged at.
+  pure def topsAt(f: Facts, h: int): Set[int] = {
+    val readyAt = subjectsAt(f, h).filter(n => ready(f.prs.get(n)))
+    readyAt.filter(m => not(readyAt.exists(o => and {
+      f.prs.get(o).rank.known, f.prs.get(m).rank.known, compareRank(f.prs.get(o).rank, f.prs.get(m).rank) == -1 })))
+  }
+  pure def verdictScore(v: PullRequestVerdict): int = if (v.kind == "held") 2 else if (v.kind == "not-judged") 1 else 0
+  // dispatch://INFRA-6534/spec R6 (version 15): a head that several pull requests share is judged once, at the
+  // rank of the highest-ranked ready pull request at it; it is held only by a ready pull request ranked above
+  // that one, and every pull request at the head shows that verdict. When none at the head is ready, each keeps
+  // its own verdict and the head fails when one is held or Not judged. With tied top requests (equal rank across
+  // projects) the head is judged at each: it is held only when every top request is held, which the decided
+  // property "the top ready pull request reaches the queue" (topReachesQueue) requires. perMember is the rule
+  // before that decision, kept as the control that must deadlock (faults/shared-head-per-member.patch).
+  pure def evaluateHeadWith(f: Facts, h: int, perMember: bool): HeadVerdict = {
+    val own = subjectsAt(f, h).mapBy(n => judge(f, n))
+    val tops = topsAt(f, h)
+    val best = tops.fold(2, (s, m) => if (verdictScore(own.get(m)) < s) verdictScore(own.get(m)) else s)
+    val atBest = tops.filter(m => verdictScore(own.get(m)) == best)
+    val headKind = if (best == 2) "held" else if (best == 1) "not-judged" else "free"
+    val headHolders = if (best == 2) atBest.map(m => own.get(m).holders).flatten() else Set()
+    val headUnread = if (best == 1) atBest.map(m => own.get(m).unread).flatten() else Set()
+    val members = if (perMember or tops.size() == 0) own
+      else own.keys().mapBy(n => if (f.prs.get(n).queued) own.get(n)
+        else { number: n, kind: headKind, holders: headHolders, unread: headUnread })
     { members: members, passes: members.keys().forall(n => {
       val k = members.get(n).kind
       k == "free" or k == "queued"
     }) }
   }
-  pure def postAll(f: Facts): int -> Posted = HEADS.mapBy(h => {
-    present: PRS.exists(n => f.prs.get(n).head == h and subject(f.prs.get(n))),
-    head: h, facts: f, verdict: evaluateHead(f, h),
-  })
+  pure def evaluateHead(f: Facts, h: int): HeadVerdict = evaluateHeadWith(f, h, false)
+  // A post for a head with no subject is never read (every reader asks `present` first), so it is kept in one
+  // canonical form: otherwise each pass would leave a different copy of the facts there and multiply the states.
+  pure val absentVerdict: HeadVerdict = { members: Map(), passes: true }
+  pure def postAt(f: Facts, h: int, v: HeadVerdict): Posted =
+    if (subjectsAt(f, h).size() > 0) { present: true, head: h, facts: f, verdict: v }
+    else { present: false, head: h, facts: initialFacts, verdict: absentVerdict }
+  pure def postAll(f: Facts): int -> Posted = HEADS.mapBy(h => postAt(f, h, evaluateHead(f, h)))
   pure val emptyExit: Exit = { members: Set(), cause: "none", actor: "none" }
   pure def heldMembers(posted: int -> Posted): Set[int] = PRS.filter(n => HEADS.exists(h => {
     val v = posted.get(h)
@@ -157,11 +190,10 @@ module merge_window {
   pure def record(s: State, f: Facts, r: Facts, delivered: bool): State = {
     ...s, facts: f, recorded: if (delivered) r else s.recorded,
     pending: if (delivered) PRS else s.pending,
-    envCount: if (delivered) s.envCount else s.envCount + 1,
     counts: if (delivered) s.counts else s.counts.setBy("lost", n => n + 1),
   }
   pure def touched(s: State, event: str): State = {
-    ...s, envCount: s.envCount + 1, counts: s.counts.setBy(event, n => n + 1), lastExit: emptyExit,
+    ...s, counts: s.counts.setBy(event, n => n + 1), lastExit: emptyExit,
   }
   // GitHub's queue loses the queued members of removed, and the inputs with it; the caller's event records it.
   pure def dropQueued(s: State, removed: Set[int], cause: str, actor: str): State = {
@@ -172,12 +204,12 @@ module merge_window {
       lastExit: { members: actual, cause: cause, actor: actor },
     }
   }
-  action budget(event: str): bool = all { state.envCount < ENV_LIMIT, state.counts.get(event) < (if (event == "group-passed") 64 else 1) }
+  def budget(event: str): bool = state.counts.get(event) < 1
   def lossAllowed(delivered: bool): bool = delivered or state.counts.get("lost") < 1
   // The state before any step: posts computed from f, Dispatch's records equal to f, and an evaluation pending.
   pure def startState(f: Facts, queue: List[int]): State = {
     facts: f, recorded: f, posted: postAll(f), queue: queue, groups: List(),
-    pending: PRS, ownPush: Set(), counts: EVENTS.mapBy(_ => 0), envCount: 0,
+    pending: PRS, ownPush: Set(), counts: EVENTS.mapBy(_ => 0),
     entered: Set(), wasHeld: Set(), freed: Set(), landed: Set(), badEntry: false, raceEntry: false,
     badWindowExit: false, lastExit: emptyExit,
   }
@@ -210,7 +242,7 @@ module merge_window {
   // takes the request out of the queue (plan-window:285); its checks wait for a settlement or the reconcile.
   action push(n: int, forward: bool, h: int, delivered: bool): bool = all {
     budget("push"), lossAllowed(delivered), state.facts.prs.get(n).status == "open", h != state.facts.prs.get(n).head,
-    nondet edges = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS)).oneOf()
+    nondet edges = CATALOG.oneOf()
     val s = dropQueued(state, Set(n), "head-pushed", "github")
     val conflicts = if (PRS.exists(q => s.facts.prs.get(q).head == h)) s.facts.conflicts
       else s.facts.conflicts.filter(pair => pair._1 != h and pair._2 != h)
@@ -256,22 +288,23 @@ module merge_window {
   // A failed read of n's rank or issue link, of its reviews or checks, or of the conflict answer for the pair
   // the evaluator asks about n and q: the heads Dispatch holds for them.
   action failedRead(n: int, kind: str, q: int): bool = all {
-    budget("unread"), kind != "conflict" or q != n,
+    budget("unread"),
+    kind != "conflict" or state.recorded.prs.get(n).head != state.recorded.prs.get(q).head,
     val pair = (state.recorded.prs.get(n).head, state.recorded.prs.get(q).head)
     state' = record(touched(state, "unread"), unreadIn(state.facts, n, kind, pair), unreadIn(state.recorded, n, kind, pair), true),
   }
   // A push to the default branch writes base_sha (plan-window:287), and the worker answers at that base.
   action mainMoves(delivered: bool): bool = all {
     budget("main"), lossAllowed(delivered),
-    nondet edges = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS)).oneOf()
+    nondet edges = CATALOG.oneOf()
     val f = { ...state.facts, base: state.facts.base + 1, conflicts: edges }
     val r = { ...state.recorded, base: f.base, conflicts: edges }
     state' = record(touched(state, "main"), f, r, delivered),
   }
 
   // Only this call site is changed by planted faults. The properties never read its altered input.
-  action evaluate = evaluateWith(true, false, false, false, false)
-  action evaluateWith(allEvents: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool): bool = all {
+  action evaluate = evaluateWith(true, false, false, false, false, false)
+  action evaluateWith(allEvents: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool, perMember: bool): bool = all {
     state.pending.size() > 0, allEvents or state.ownPush.size() > 0,
     // A pass asks every needed conflict question again (plan-window:409). An answer that failed in the last
     // pass is read again now; one that failed since that pass is this pass's failure, and asked again next.
@@ -289,10 +322,8 @@ module merge_window {
       conflicts: if (ignoreConflicts) tuples(HEADS, HEADS) else f.conflicts,
     }
     val posted = HEADS.mapBy(h =>
-      if (allEvents or state.ownPush.exists(n => f.prs.get(n).head == h)) {
-        present: PRS.exists(n => f.prs.get(n).head == h and subject(f.prs.get(n))),
-        head: h, facts: f, verdict: evaluateHead(input, h),
-      } else state.posted.get(h))
+      if (allEvents or state.ownPush.exists(n => f.prs.get(n).head == h)) postAt(f, h, evaluateHeadWith(input, h, perMember))
+      else state.posted.get(h))
     val held = heldMembers(posted)
     val s = if (dequeue) dropQueued(state, PRS, "window", "window") else { ...state, lastExit: emptyExit }
     state' = {
@@ -351,10 +382,11 @@ module merge_window {
   }
   // A group result writes merge_window_merge_groups, whose trigger wakes the evaluator (plan-window:113).
   action groupResult(index: int, result: str): bool = {
-    val event = if (result == "passed") "group-passed" else if (result == "failed") "group-failed" else "group-timed-out"
+    val event = if (result == "failed") "group-failed" else "group-timed-out"
     all {
-      budget(event), state.groups.indices().contains(index), state.groups.nth(index).result == "building",
-      state' = { ...touched(state, event), pending: PRS, groups: state.groups.replaceAt(index, { ...state.groups.nth(index), result: result }) },
+      result == "passed" or budget(event), state.groups.indices().contains(index), state.groups.nth(index).result == "building",
+      val s = if (result == "passed") { ...state, lastExit: emptyExit } else touched(state, event)
+      state' = { ...s, pending: PRS, groups: state.groups.replaceAt(index, { ...state.groups.nth(index), result: result }) },
     }
   }
   action resolveGroup = {
@@ -365,7 +397,7 @@ module merge_window {
   // request's close and the push to the default branch.
   action mergeGroup: bool = {
     nondet index = state.groups.indices().filter(i => state.groups.nth(i).result == "passed").oneOf()
-    nondet edges = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS)).oneOf()
+    nondet edges = CATALOG.oneOf()
     nondet delivered = Set(true, false).oneOf()
     val members = state.groups.nth(index).members
     val merged = members.slice(0, if (members.length() < MERGE_LIMIT) members.length() else MERGE_LIMIT)
@@ -424,8 +456,15 @@ module merge_window {
   val windowNeverDequeues = not(state.badWindowExit)
   val holdersReady = HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
     state.posted.get(h).verdict.members.get(n).holders.forall(q => ready(state.facts.prs.get(q)))))
-  val holdersHigher = HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
-    state.posted.get(h).verdict.members.get(n).holders.forall(q => compareRank(state.facts.prs.get(q).rank, state.facts.prs.get(n).rank) == -1)))
+  // A holder ranks strictly above the rank the head is judged at: one of its top ready requests when one is ready
+  // (dispatch://INFRA-6534/spec R6, version 15; with tied tops each is held, each by a holder above it), else the
+  // member itself.
+  val holdersHigher = HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n => {
+    val tops = topsAt(state.facts, h)
+    val judged = if (tops.size() > 0) tops else Set(n)
+    state.posted.get(h).verdict.members.get(n).holders.forall(q =>
+      judged.exists(m => compareRank(state.facts.prs.get(q).rank, state.facts.prs.get(m).rank) == -1))
+  }))
   val holdersConflict = HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
     state.posted.get(h).verdict.members.get(n).holders.forall(q => state.facts.conflicts.contains((state.facts.prs.get(n).head, state.facts.prs.get(q).head)))))
   val highestNeverHeld = PRS.forall(n => {
@@ -441,6 +480,11 @@ module merge_window {
   val someHeld = state.wasHeld.size() > 0
   val someFreed = state.freed.size() > 0
   val someLanded = state.landed.size() > 0
+  // A ready request that no ready request ranks strictly above.
+  def top(n: int): bool = {
+    val p = state.facts.prs.get(n)
+    ready(p) and PRS.forall(q => not(ready(state.facts.prs.get(q))) or compareRank(state.facts.prs.get(q).rank, p.rank) != -1)
+  }
 
   temporal fairEvaluate = weakFair(evaluate, state)
   temporal fairReconcile = weakFair(reconcile, state)
@@ -468,4 +512,18 @@ module merge_window {
   })
   temporal holderEventuallyReleased = fair implies leadsTo(and { namesHolder(4, 2), not(ready(state.facts.prs.get(2))) }, not(namesHolder(4, 2)))
   temporal holderWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies leadsTo(and { namesHolder(4, 2), not(ready(state.facts.prs.get(2))) }, not(namesHolder(4, 2)))
+  // dispatch://INFRA-6534/spec R6 (version 15): the top ready pull request reaches the merge queue, unless it
+  // stops being the top ready request first.
+  temporal topReachesQueue = fair implies and {
+    leadsTo(top(1), state.facts.prs.get(1).queued or not(top(1))),
+    leadsTo(top(2), state.facts.prs.get(2).queued or not(top(2))),
+    leadsTo(top(3), state.facts.prs.get(3).queued or not(top(3))),
+    leadsTo(top(4), state.facts.prs.get(4).queued or not(top(4))),
+  }
+  temporal topWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies and {
+    leadsTo(top(1), state.facts.prs.get(1).queued or not(top(1))),
+    leadsTo(top(2), state.facts.prs.get(2).queued or not(top(2))),
+    leadsTo(top(3), state.facts.prs.get(3).queued or not(top(3))),
+    leadsTo(top(4), state.facts.prs.get(4).queued or not(top(4))),
+  }
 }

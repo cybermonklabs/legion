@@ -9,9 +9,9 @@ A model comment `plan-window:N` cites line N of dispatch://INFRA-6534/artifact/p
 ## Files and tools
 
 - `merge_window.qnt`: records, pure definitions, environment and system actions, properties, and fairness controls. Its `init` and `step` are the full model.
-- `merge_window_checks.qnt`: the pipeline's two modules. `merge_window_full` is the full model with a transition counter, which the simulator samples; `merge_window_checks` is the fixture that TLC checks exhaustively. Each names the properties of `merge_window.qnt`, so both tools check one text, and each adds the race's two length bounds.
-- `merge_window_test.qnt`: 20 executable cases for rank, readiness, unread facts, shared heads, a lost event and its reconcile, a failed conflict read, admission, the build and merge limits, and all modeled queue-exit causes.
-- `faults/`: five planted faults, each a repository-root `-p1` diff that changes only the evaluator's call. Definitions used by the properties do not change.
+- `merge_window_checks.qnt`: the pipeline's two modules. `merge_window_full` is the full model with a transition counter, which the simulator samples. `merge_window_checks` is TLC's: five fixed starting states chosen at init, each with one environment action, one for each property or planted fault the others cannot reach. Each module names the properties of `merge_window.qnt`, so both tools check one text, and each adds the race's two length bounds.
+- `merge_window_test.qnt`: 23 executable cases for rank, readiness, unread facts, shared heads (including the deadlock trace under the old and the decided rule), the conflict catalog, a lost event and its reconcile, a failed conflict read, admission, the build and merge limits, and all modeled queue-exit causes.
+- `faults/`: six planted faults, each a repository-root `-p1` diff that changes only the evaluator's call. Definitions used by the properties do not change. Five are the spec's (R4); `shared-head-per-member` restores the shared-head rule from before the decision, as the control that must deadlock.
 - `race_bounds.qnt`: bounds **all** transitions of the full model: the race's minimality there, and a bounded exhaustive check of the safety properties. Its terminal state stutters. It is not in the manifest, because the pipeline checks every property in one exhaustive module.
 - `temporal_scenarios.qnt`: two four-request fixtures that show the temporal co-violations of the approval-only and window-dequeues faults. They are not in the manifest.
 - `traces/accepted-race.itf.json`: a two-transition race in Informal Trace Format (ITF), with the simulator's action names and nondeterministic choices.
@@ -54,9 +54,11 @@ All commands below run from this directory. Use `--n-threads=1` on the simulator
 
 A request approved only at an older head is still a subject of the window; it is not ready as a holder. `admissible` is a separate abstraction of GitHub's admission: a subject with no failed required check and a passing posted head verdict can enter, including one with an old approval. Other GitHub admission requirements are assumed satisfied at that entry.
 
-The directional conflict relation is over `(change head, protected head)`: the conflict worker's answers at `Facts.base`. A push changes answers involving its new head, preserving answers for unchanged inputs. Reusing a head already present reuses its answers. A merge to main changes the base and can change all answers.
+The directional conflict relation is over `(change head, protected head)`: the conflict worker's answers at `Facts.base`. A push changes answers involving its new head, preserving answers for unchanged inputs. Reusing a head already present reuses its answers. A merge to main changes the base and can change all answers. The answer catalog (`CATALOG`) is the initial edges, no edges, or every pair of **distinct** heads: a commit never conflicts with itself, since git's merge-tree of two identical commits finds no conflict.
 
-`judge` follows plan-window's `Evaluate` steps 3 to 5 (plan-window:399-405) with every trunk `main`. A request Q counts against P when it is ready (a holder) or its readiness has an unread fact, and it is ranked above P or either rank is unknown. A conflict answer names a holder, an unknown rank, or the state of an unread Q. A missing answer names the state of an unread Q and the conflict for any other Q. `evaluateHead` combines all subjects at the same head into one verdict. One failing member fails that head even if another member is free or queued. `state.posted` is keyed by head and keeps both the verdict and the complete `Facts` used for it. All eight bounded heads are checked for current posted verdicts.
+`judge` follows plan-window's `Evaluate` steps 3 to 5 (plan-window:399-405) with every trunk `main`. A request Q counts against P when it is ready (a holder) or its readiness has an unread fact, it is at another head, and it is ranked above P or either rank is unknown. A conflict answer names a holder, an unknown rank, or the state of an unread Q. A missing answer names the state of an unread Q and the conflict for any other Q. `state.posted` is keyed by head and keeps both the verdict and the complete `Facts` used for it. All eight bounded heads are checked for current posted verdicts.
+
+`evaluateHead` follows R6 as dispatch://INFRA-6534/spec version 15 states it, the decision on the model's shared-head deadlock (dispatch://INFRA-6534/ask/34e1c14e-b0fc-4e31-abf5-08e2dd427531). A head that several pull requests share is judged once, at the rank of the highest-ranked ready pull request at it (`topsAt`); it is held only by a ready pull request ranked above that one, and every pull request at the head shows that verdict, a queued one keeping Queued. When none at the head is ready, each keeps its own verdict, and the head fails when one is Held or Not judged. Two top requests can tie (equal priority in different projects); then the head is judged at each and is held only when every top request is held, the reading that the decided property "the top ready pull request reaches the queue" (`topReachesQueue`) requires. The rule before the decision stays as `evaluateHeadWith(..., perMember = true)`, the control that must deadlock.
 
 ### The window's inputs, Dispatch's records and a lost event
 
@@ -93,11 +95,13 @@ The unrestricted initial state has four open subjects, two initially ready, two 
 | Concurrent built groups / requests merged at once | 3 / 2 |
 | Push; approval; dismissal; check result; rank change; issue-link change; close; reopen; failed read; person's removal; external main advance | Each at most once per behavior, across all requests |
 | Lost event | At most one per behavior, on any GitHub event: a review, a settlement, a push, a close, a reopen, a push to main, an entry, a landing, an ejection or a person's removal |
-| Passed group results | At most 64 per behavior, including groups invalidated before they merge |
+| Passed group results | Not counted. A built group passes at most once, and groups are built again only after a queue change (an entry, a landing, an ejection, a push, a close or a person's removal), of which a behavior has finitely many |
 | Failed / timed-out group results | At most one of each per behavior |
-| All environment actions together | At most 78 per behavior, the sum of the per-kind bounds |
+| All environment actions together | At most 14 per behavior, the sum of the per-kind bounds |
 
 System actions do not spend the environment budget, except that a lost event on a queue move spends the one loss. Queue-result counters are separate from pushes and check results. A stutter is always available, including after all finite work is exhausted; termination of the bounded environment is not reported as a deadlock.
+
+Two parts of the state are kept lean so that TLC can enumerate it, neither of which a property reads. A post for a head with no subject is stored in one canonical form, since every reader asks `present` first; before, each pass left a different copy of the facts there. Passed group results carry no counter; before, a counter up to 64 told apart states that were otherwise the same. The earlier total counter `envCount` is gone too: it was the sum of the per-kind counters.
 
 The temporal properties assume weak fairness of the parameterless actions directly listed by `step`:
 
@@ -113,8 +117,9 @@ These assumptions permit arbitrary finite lag; there is no wall-clock deadline. 
 | `staleBecomesCurrent` | `staleWithoutEvaluator` removes `evaluate`; `staleWithoutReconcile` separately removes `reconcile` |
 | `holderEventuallyReleased` | `holderWithoutEvaluator` removes `evaluate` |
 | `readyReachesQueue` | `readyWithoutMerger` removes all four per-request entry actions |
+| `topReachesQueue` | `topWithoutMerger` removes all four per-request entry actions |
 
-`holderEventuallyReleased` is stated for held request 4 and holder 2. It requires a later posted verdict not naming 2 after 2 stops being ready; merges and closes stop readiness. `readyReachesQueue` checks each of the four requests and observes actual queue membership, not a history flag saying it entered once before.
+`holderEventuallyReleased` is stated for held request 4 and holder 2. It requires a later posted verdict not naming 2 after 2 stops being ready; merges and closes stop readiness. `readyReachesQueue` checks each of the four requests and observes actual queue membership, not a history flag saying it entered once before. `topReachesQueue` checks each of the four requests: one that is ready with no ready request ranked strictly above it reaches the queue, unless it stops being that first.
 
 ## Properties and implementation boundary
 
@@ -124,13 +129,14 @@ All rows below are **design-only**: their binding Go test is **none** in this ch
 | --- | --- | --- | --- |
 | `entryRespectsCurrent` — hold | Sticky entry-time observation: a current passing posted verdict agrees with `evaluateHead` on the window's inputs | `Evaluate`; the merger's reading of the head's check run | Recorded facts equal the inputs; GitHub admission assumptions above |
 | `holdersReady` — hold | Every named holder in every current post satisfies `ready` | `Ready`, `Evaluate` | Same complete facts and required-check set |
-| `holdersHigher` — hold | Every named holder is strictly higher by `compareRank` | `CompareRank`, `Evaluate` | Resolved priority and own-project board order are the inputs |
+| `holdersHigher` — hold | Every named holder is strictly higher by `compareRank` than the rank the head is judged at: one of its top ready requests, or the member when none at the head is ready | `CompareRank`, `Evaluate` | Resolved priority and own-project board order are the inputs |
 | `holdersConflict` — hold | Every named holder has the directional conflict edge | `Needed`, `Evaluate`, conflict-worker answer boundary | Worker answers are correct for the base and heads |
 | `highestNeverHeld` — hold | A ready request with no strictly higher ready request is not held in its current member verdict | `Ready`, `CompareRank`, `Evaluate` | Ties across projects are not strict precedence |
 | `windowNeverDequeues` — hold | No evaluation step removes a queue member, whatever exit cause it records | Evaluator posting boundary; queue entry/exit handling | GitHub and a person's removals remain external actions |
 | `staleBecomesCurrent` — hold, temporal | The inputs eventually have a matching posted snapshot | Event intake, the reconcile passes and the evaluator | Finite environment and stated fairness |
 | `holderEventuallyReleased` — hold, temporal | A later posted member no longer names holder 2 | `Ready`, `Evaluate`, evaluator and reconcile passes | Finite environment and stated fairness, including queue results |
 | `readyReachesQueue` — hold, temporal | A request that stays ready and admissible cannot stay outside the queue forever | Merger's entry boundary | Finite environment and stated fairness |
+| `topReachesQueue` — hold, temporal | The top ready request reaches the queue (R6, spec version 15) | `Evaluate` at a shared head; merger's entry boundary | Finite environment and stated fairness |
 | `noRace` — violate | Entry is checked against the inputs regardless of the posted snapshot | Gap between evaluator posting and merger entry | The accepted stale-post race is permitted |
 | `noRaceInOneTransition` — hold | No race within one transition: the race's minimality | Gap between evaluator posting and merger entry | A transition counter that saturates at 3 |
 | `noRaceInTwoTransitions` — violate | A race within two transitions: the race's length is two | Gap between evaluator posting and merger entry | The same counter |
@@ -146,7 +152,7 @@ The modeled package is `packages/envoy/internal/dispatch/mergewindow`. The named
 - `DeliveryRank`: all comparison inputs are present. `Priority *int` is represented by assigned values plus sentinel 5; string board ranks are restricted to the finite ordered alphabet above. Parent inheritance and database resolution are outside the model: the input is already resolved.
 - `PullRequest`: number, head, facts/checks head, head/base refs, draft, queue membership, approval commits, carried approvals, failed checks, stack membership/knowledge, rank, and unread facts are present. Reviewer identities and multiple equivalent approvals are projected to a set of approved commits. Required-check names are projected to one representative failure bit. Pending and completed-success results are indistinguishable to `Ready`; non-window requirements are assumed satisfied at queue admission. Stack membership is fixed to known/no stack in this change; the unread entries `stack` and `queue` are not modeled.
 - `Snapshot`: one repository and default branch `main` are fixed. Base SHA is a symbolic version, pull requests are the map above, and merge groups are explicit external queue state. The 15-minute rule that makes the whole repository unread after failed reconciles (plan-window Decision 8), the actual required-check configuration, and repository discovery are not modeled.
-- `ConflictKey` / `Answers`: base and directional head pairs are represented; `Below` is empty without stacks. Answers come from a finite catalog: initial directional edges, no edges, or all edges. A pushed new head changes only its incident edges. Computing these answers with Git, squash construction, conflicts with main, worker method versions, caches, and transport are gaps; the conflict worker's own tests must cover them.
+- `ConflictKey` / `Answers`: base and directional head pairs are represented; `Below` is empty without stacks. Answers come from a finite catalog: initial directional edges, no edges, or every pair of distinct heads. A pushed new head changes only its incident edges. Computing these answers with Git, squash construction, conflicts with main, worker method versions, caches, and transport are gaps; the conflict worker's own tests must cover them.
 - `PullRequestVerdict` / `Holder`: kind, request number, holder numbers, and unread reasons are represented. Layer numbers require stacks. File lists and rendered lines are not modeled.
 - `HeadVerdict`: aggregation and passing/failing conclusion are modeled. `ConflictsWithBase` and `MergeGroup` success verdicts, titles, summaries, truncation, and GitHub check-run identifiers are gaps. A shared head keeps separate member numbers and can fail while one member is queued.
 - `Needed`: relevant pairs are read from the abstract answer relation. Worker-query batching and evaluation order are not checked against the Go query planner.
@@ -161,7 +167,7 @@ Events and the reconcile are coarser than the code in these ways. Each names the
 - **Answers at an old base.** After a lost push to main, the worker answers at the base Dispatch holds. For a head pushed meanwhile, the model keeps that old base's answers; the code's worker computes them. Answers are chosen freely anyway (the conflict-computation gap above), so no property is weakened beyond that gap.
 - **The evaluator's own 5-minute pass** (plan-window:381) is the evaluation that each reconcile schedules, not a separate action.
 
-In the unrestricted environment a holder can become ready again (a later approval, a reopen) before the evaluator runs, and then the window rightly keeps naming it. So `holderEventuallyReleased` as stated holds only where readiness loss is permanent, and it is checked in the fixtures below, where a close or a failed check stops it. Its unrestricted form would need `leadsTo(namesHolder(4, 2) and not(ready(2)), not(namesHolder(4, 2)) or ready(2))`; this change does not alter the property.
+`holderEventuallyReleased` and `topReachesQueue` failed in the full model through one route only: the shared-head deadlock of R6 before its decision. TLC found it on the model at `c5892825311d`: close 1, main moves so that every pair of distinct heads conflicts, 4 is pushed onto 2's head, reconcile, 3 moves into project A at board rank V, evaluate, then stutter for ever (210,360 distinct states). Head 2 then carried 2 (Free) and 4 (held by 3), so it failed and 2 could not enter, while 2 held 3. A holder that stops being ready and becomes ready again is not such a route: TLC holds `holderEventuallyReleased` over 476,957 states when request 2's approval is dismissed and given again, because the ready holder enters and lands. Under R6 as decided, the head is judged at 2's rank, so 2 enters; `sharedHeadTopEntersTest` replays the trace, and `sharedHeadOldRuleDeadlocksTest` and the planted fault `shared-head-per-member` show that the old rule deadlocks.
 
 ## Interface to a larger system model
 
@@ -173,31 +179,33 @@ The shared identities with a workflow model are the issue key, pull-request numb
 
 ## How the pipeline runs this model
 
-The manifest entry at the end of this document follows the pipeline's format (`tests/models/README.md` on `legion/INFRA-6551`). The pipeline runs each property alone with its own flag: `--invariant` for a `hold` or `violate` state property, `--temporal` for a `temporal` one, and `--observation` for a `witness`, which must be reached.
+The manifest entry at the end of this document follows the pipeline's format (`tests/models/README.md` on `legion/INFRA-6551`). The pipeline runs each property with its own flag: `--invariant` for a `hold` or `violate` state property, `--temporal` for a `temporal` one, and `--observation` for a `witness`, which must be reached. Its exhaustive stage checks the `hold` invariants together in one TLC run.
 
-- `quint.main` is `merge_window_checks.qnt`, module `merge_window_checks`. Its `init` and `step` are the fixture, and the exhaustive stage runs TLC on every property there.
+- `quint.main` is `merge_window_checks.qnt`, module `merge_window_checks`: TLC's five fixtures. The exhaustive stage runs every property there.
 - The simulate stage overrides the module to `merge_window_full`: the full model with a transition counter. It samples every property that is not temporal.
-- A fault counts as caught only when its run refutes the property it names. The four safety faults run in the simulate stage. `own-push-only` names a temporal property, so it runs in the exhaustive stage.
+- A fault counts as caught only when its run refutes the property it names. In a `--depth ci` run, the four safety faults are caught in the simulate stage, and `own-push-only` and `shared-head-per-member`, which name temporal properties, in the exhaustive stage. The build Job's `--stage exhaustive` runs all six in TLC, and each is caught on the fixtures (below).
 
-The pipeline runs every property in one module per stage, so it cannot hold a separate fixture per property. Three of this directory's checks are therefore outside the manifest and are recorded below: the full model's race and safety depth bounds in `race_bounds.qnt`, the full model's exhaustive safety (no result), and the two co-violation fixtures of `temporal_scenarios.qnt`.
+The fixtures do not hold every action of R5, so for most of R5 the exhaustive stage does not check what the spec's check c-props asks of it. The full environment does not finish in TLC at the ci setting (below, "TLC, the full environment"); its actions are checked by the simulator only. This is open: the review's choice between a leaner model that finishes and the owner accepting the narrower evidence is not made in this change.
+
+Outside the manifest, and recorded below: the full model's race and safety depth bounds in `race_bounds.qnt`, the measurements of the full environment, and the co-violation fixtures of `temporal_scenarios.qnt`.
 
 ## Commands and measured results
 
 Two tools give the results below, and each table says which:
 
 - The **simulator** (`quint run --backend=rust`) checks sampled finite traces of the full model, not all reachable states and not temporal properties. Its workload is seed 6540, 10,000 samples, at most 30 transitions, and one worker.
-- **TLC** (`quint verify --backend=tlc`) checks every reachable state of a configuration, and the temporal properties under their fairness.
+- **TLC** (`quint verify --backend=tlc`) checks every reachable state of a configuration, and the temporal properties under their fairness. Every TLC run below used the manifest's `ci` setting, 4 workers and a 4 GiB heap.
 
-Measured on one development box (x86_64, 288 cores) on 2026-11-29, wall-clock seconds of the whole command.
+Measured on one development box (x86_64, 288 cores) on 2026-11-29, wall-clock seconds of the whole command. Up to 18 other TLC runs shared the box during the TLC measurements, so their times are upper bounds.
 
 ### The pipeline's command
 
-In a private worktree of `legion/INFRA-6551` at `36d3d9724e02`, with this directory copied in and the entry below added to `tests/models/manifest.json`:
+In a private worktree of `legion/INFRA-6551` at `0c9f935f55d`, with this directory copied in and the entry below added to `tests/models/manifest.json`:
 
 - `python3 tests/models/models.py validate` printed `manifest: valid (3 models)` and exited 0. As controls, the same entry with a fault naming the `violate` property `noRace`, or with a property that the main module does not declare, was refused.
-- `python3 tests/models/models.py run merge-window --depth ci` exited 3 after 244 seconds: no check failed, and some did not run. All 20 properties passed `typecheck` and `test`. All 13 non-temporal properties passed `simulate`: the six holds and `noRaceInOneTransition` held, `noRace` and `noRaceInTwoTransitions` were violated, and the four witnesses were observed. Each of the four safety faults was caught. The exhaustive stage printed `NOTRUN` for all 20 properties and for `own-push-only`, because the command runs TLC only with `MODELS_JAVA=1`, in CI or a build Job.
+- `python3 tests/models/models.py run merge-window --depth ci` exited 3 after 244 seconds: no check failed, and some did not run. Every property passed `typecheck` and `test`. All 13 non-temporal properties passed `simulate`: the six holds and `noRaceInOneTransition` held, `noRace` and `noRaceInTwoTransitions` were violated, and the four witnesses were observed. Each of the four safety faults was caught. The exhaustive stage printed `NOTRUN` for all 22 properties and for `own-push-only` and `shared-head-per-member`, because the command runs TLC only with `MODELS_JAVA=1`, in CI or a build Job.
 
-The exhaustive results are from TLC run by hand with the pipeline's flags, below. Read by the pipeline's own `quint_verdict` (`models.py` at `36d3d9724e02`), each of those 20 runs gives `PASS`, and the `own-push-only` run catches its fault.
+The exhaustive results are from TLC run by hand with the pipeline's flags, below. Read by the pipeline's own `quint_verdict` (`models.py` at `0c9f935f55d`), each of the 22 runs gives `PASS`, and each of the six fault runs catches its fault.
 
 ### The simulator, full model
 
@@ -207,110 +215,128 @@ quint run merge_window_checks.qnt --main merge_window_full --backend=rust --n-th
   --max-samples=10000 --max-steps=30 --invariant=NAME     # a witness: --no-invariant --observation=NAME
 ```
 
-Each definition control applies one patch to a private copy of `merge_window.qnt` and runs `quint test merge_window_test.qnt --seed=6540 --match=TEST`. Each made its test fail (exit 1, `Assertion failed` or `returned false`); the unchanged module passes all 20 tests.
+Each definition control applies one patch to a private copy of `merge_window.qnt` and runs `quint test merge_window_test.qnt --seed=6540 --match=TEST`. Each made its test fail (exit 1, `Assertion failed` or `returned false`); the unchanged module passes all 23 tests.
 
 | Check | Simulator result | Seconds |
 | --- | --- | --- |
-| All definition and queue tests | 20 passing | 5.265 |
-| `quint typecheck` of `merge_window.qnt`, `merge_window_checks.qnt`, `merge_window_test.qnt`, `temporal_scenarios.qnt`, `race_bounds.qnt` | Each passes | 1.991, 2.719, 3.188, 2.298, 2.040 |
-| Control: cross-project board ranks comparable (`rankTest`) | Test fails | 3.979 |
-| Control: an approval at any head is ready (`readinessTest`) | Test fails | 4.084 |
-| Control: a failed required check ignored (`readinessTest`) | Test fails | 3.465 |
-| Control: queued readiness ignored (`readinessTest`) | Test fails | 3.283 |
-| Control: unread checks count with no approval at the head (`unreadTest`, `readinessTest`) | Both tests fail | 3.517 |
-| Control: a failure at an older checks head counts (`readinessTest`) | Test fails | 3.301 |
-| Control: a lost event is recorded anyway (`lostEventNeedsReconcileTest`) | Test fails | 3.469 |
-| Control: a failed conflict answer is never asked again (`failedConflictReadTest`) | Test fails | 3.367 |
-| Control: `MERGE_LIMIT = 3` (`mergeLimitTest`) | Test fails | 3.474 |
-| Six safety properties together (`--invariants`, module `merge_window`) | No violation | 53.463 |
-| `noRaceInOneTransition` | No violation | 20.331 |
-| `noRaceInTwoTransitions` | Named violation | 3.066 |
-| `noRace`, at most 2 transitions (`--max-steps=2`, module `merge_window`) | Named violation; the two-transition ITF in `traces/` | 2.524 |
-| `someEntered` | Observed; 4-state ITF | 2.812 |
-| `someHeld` | Observed; 3-state ITF | 2.591 |
-| `someFreed` | Observed; 26-state ITF | 2.945 |
-| `someLanded` | Observed; 28-state ITF ending in `mergeGroup` | 3.073 |
-| Deep bound: `holdersReady`, 50,000 samples, module `merge_window` | No violation | 135.757 |
+| All definition and queue tests | 23 passing | 7.312 |
+| `quint typecheck` of `merge_window.qnt`, `merge_window_checks.qnt`, `merge_window_test.qnt`, `temporal_scenarios.qnt`, `race_bounds.qnt` | Each passes | 2.400, 3.016, 3.622, 2.658, 2.448 |
+| Control: cross-project board ranks comparable (`rankTest`) | Test fails | 3.370 |
+| Control: an approval at any head is ready (`readinessTest`) | Test fails | 3.447 |
+| Control: a failed required check ignored (`readinessTest`) | Test fails | 3.470 |
+| Control: queued readiness ignored (`readinessTest`) | Test fails | 3.866 |
+| Control: unread checks count with no approval at the head (`unreadTest`, `readinessTest`) | Both tests fail | 3.806 |
+| Control: a failure at an older checks head counts (`readinessTest`) | Test fails | 3.526 |
+| Control: a lost event is recorded anyway (`lostEventNeedsReconcileTest`) | Test fails | 3.336 |
+| Control: a failed conflict answer is never asked again (`failedConflictReadTest`) | Test fails | 3.293 |
+| Control: `MERGE_LIMIT = 3` (`mergeLimitTest`) | Test fails | 3.424 |
+| Control: the catalog lets a commit conflict with itself (`catalogHasNoSelfConflictTest`) | Test fails | 3.502 |
+| Control: the shared-head rule before the decision (`sharedHeadTopEntersTest`, `sharedHeadTest`) | A test fails | 3.275 |
+| Six safety properties together (`--invariants`) | No violation | 56.437 |
+| `holdersHigher` alone, after its tie fix | No violation | 30.433 |
+| `noRaceInOneTransition` | No violation | 22.682 |
+| `noRaceInTwoTransitions` | Named violation | 3.375 |
+| `noRace` | Named violation | 3.625 |
+| `noRace`, at most 2 transitions (module `merge_window`, `--mbt`) | Named violation; the two-transition ITF in `traces/` | 2.839 |
+| `someEntered` | Observed | 2.872 |
+| `someHeld` | Observed | 3.824 |
+| `someFreed` | Observed | 3.767 |
+| `someLanded` | Observed | 3.613 |
+| Deep bound: `holdersReady`, 50,000 samples, module `merge_window` (before the lean encoding) | No violation | 135.757 |
 
-The definition controls and the six-property run were measured before two refactors that cannot change their results: `startState` replaced the literal initial state, and the witnesses became observations. In the recorded race trace, request 1's approval event is lost, so the verdict posted for request 2 stays Free. Request 2 then enters on that post, while request 1 is ready and above it on GitHub. `raceEntry` becomes true while `badEntry` stays false: no current-post safety property was replaced to accommodate the race.
+In the recorded race trace, request 1's approval event is lost, so the verdict posted for request 2 stays Free. Request 2 then enters on that post, while request 1 is ready and above it on GitHub. `raceEntry` becomes true while `badEntry` stays false: no current-post safety property was replaced to accommodate the race.
 
-### TLC, the pipeline's fixture
+### TLC, the pipeline's fixtures
 
-The fixture `merge_window_checks` keeps four requests and the full model's definitions, posted snapshots, system actions, queue limits, counters, loss and fairness. Requests 1 and 2 can enter: 1 on an approval at an old head, 2 approved at its head. Requests 3 and 4 have a failed required check, and 2 holds 4. The environment closes 2, and that close or any queue move can be the one lost event. **Its results do not establish the properties of the unrestricted model.**
+`merge_window_checks` keeps the full model's definitions, posted snapshots, system actions, queue limits, counters, loss and fairness, and starts each behavior in one of five fixed states:
+
+| Fixture | Starting state | Environment action | Reaches |
+| --- | --- | --- | --- |
+| `close-holder` | Only 2 can enter; 2 holds 4 | Close 2 | `staleBecomesCurrent`, `holderEventuallyReleased`, the race, `own-push-only`, `window-dequeues` |
+| `failed-holder` | The same | 2's required check fails, its approval staying | `approval-only` |
+| `shared-head` | 2 is the top ready request; 3 shares 2's head and ranks below 1; 1 is ready between them; every pair of distinct heads conflicts; 4 closed | Close 1 | `topReachesQueue`, `shared-head-per-member` |
+| `unread-issue` | 1 is ready above 2, which conflicts with it, and 1's issue link is unread | Close 1 | `unread-as-none` |
+| `top-ready` | 1 is ready at P0, and 3 (a subject) does not conflict with it | Close 1 | `ignore-conflicts` |
+
+**Its results do not establish the properties of the unrestricted model.**
 
 ```sh
 quint verify merge_window_checks.qnt --main merge_window_checks --backend=tlc --tlc-config=CONFIG \
   --invariant=NAME          # or --temporal=NAME, or --no-invariant --observation=NAME
 ```
 
-A negative result is accepted only as TLC's named counterexample (`Invariant ... is violated`, `Temporal property ... was violated`, or `Observed NAME`), never merely exit 1. The runs below used 16 workers and an 8 GiB heap. The slowest, `staleBecomesCurrent`, took 111.201 seconds at the manifest's `ci` setting of 4 workers and a 4 GiB heap (82,013 distinct states, no violation).
+A negative result is accepted only as TLC's named counterexample (`Invariant ... is violated`, `Temporal property ... was violated`, or `Observed NAME`), never merely exit 1.
 
 | Property | TLC result | Distinct states | Seconds |
 | --- | --- | --- | --- |
-| `entryRespectsCurrent`, `holdersReady`, `holdersHigher`, `holdersConflict`, `highestNeverHeld`, `windowNeverDequeues` | Each holds | 82,013 each | 28.010, 26.564, 26.624, 41.841, 26.665, 24.317 |
-| `noRaceInOneTransition` | Holds | 82,013 | 24.089 |
-| `noRaceInTwoTransitions` | Violated: a race in two transitions | stopped at the counterexample | 14.207 |
-| `noRace` | Violated | stopped at the counterexample | 15.132 |
-| `someEntered`, `someHeld`, `someFreed`, `someLanded` | Each observed | stopped at the observation | 18.006, 37.516, 23.413, 19.305 |
-| `staleBecomesCurrent` | Holds | 82,013 | 97.348 |
-| `holderEventuallyReleased` | Holds | 82,013 | 90.614 |
-| `readyReachesQueue` | Holds | 82,013 | 55.444 |
-| `staleWithoutEvaluator` (control) | Violated: temporal counterexample | stopped at the counterexample | 15.769 |
-| `staleWithoutReconcile` (control) | Violated: temporal counterexample | stopped at the counterexample | 16.233 |
-| `holderWithoutEvaluator` (control) | Violated: temporal counterexample | stopped at the counterexample | 15.552 |
-| `readyWithoutMerger` (control) | Violated: temporal counterexample | stopped at the counterexample | 15.916 |
+| `entryRespectsCurrent`, `holdersReady`, `holdersConflict`, `highestNeverHeld`, `windowNeverDequeues` | Each holds | 298,050 each | 145.054, 135.376, 163.155, 133.870, 127.770 |
+| `holdersHigher` (after its tie fix) | Holds | 298,050 | 106.944 |
+| `noRaceInOneTransition` | Holds | 298,050 | 112.081 |
+| `noRaceInTwoTransitions` | Violated: a race in two transitions | stopped at the counterexample | 15.981 |
+| `noRace` | Violated | stopped at the counterexample | 15.111 |
+| `someEntered`, `someHeld`, `someFreed`, `someLanded` | Each observed | stopped at the observation | 14.464, 14.177, 17.366, 16.803 |
+| `staleBecomesCurrent` | Holds | 298,050 | 377.504 |
+| `holderEventuallyReleased` | Holds | 298,050 | 284.249 |
+| `readyReachesQueue` | Holds | 298,050 | 477.881 |
+| `topReachesQueue` | Holds | 298,050 | 460.779 |
+| `staleWithoutEvaluator` (control) | Violated: temporal counterexample | stopped at it (3,584) | 18.690 |
+| `staleWithoutReconcile` (control) | Violated: temporal counterexample | stopped at it (3,653) | 19.097 |
+| `holderWithoutEvaluator` (control) | Violated: temporal counterexample | stopped at it (6,804) | 17.763 |
+| `readyWithoutMerger` (control) | Violated: temporal counterexample | stopped at it (2,333) | 18.626 |
+| `topWithoutMerger` (control) | Violated: temporal counterexample | stopped at it (2,332) | 19.251 |
 
-`staleWithoutReconcile`'s counterexample loses one event (the `lost` counter reaches 1), the evaluator posts, and the behavior then stutters for ever: only the reconcile could repair Dispatch's records.
+### TLC, the full environment
 
-### TLC, outside the manifest
+The review asked for an exhaustive module that holds every action of R5 and finishes at the ci setting. Each encoding below was bounded at 1,200 seconds; a run the bound stops has no result.
+
+| Encoding | Slices that finished (distinct states, seconds) | Slices with no result at 1,200 s (distinct states, still queued) |
+| --- | --- | --- |
+| One family of R5 actions per behavior, chosen at init, on 3 requests (request 4 closed), with the leaner state | close-holder fixture (34,420; 31), shared-head (172,023; 65) | reviews (3,082,512 and 1,665,923 at 11 min, stopped by me), heads (3,399,867; 1,801,761), main (1,713,523; 349,533 at 11 min, stopped by me), dispatch (3,693,972; 2,917,694 at 11 min, stopped by me), lifecycle (2,102,835; 591,370 at 11 min, stopped by me) |
+| The same families with the earlier state (copies of the facts in empty posts, a counter of passed groups) | — | dispatch (2,587,762 and 2,068,102 at 10 min, the last reading; no result) |
+| One action of R5 per behavior, chosen at init, on 3 requests, with the leaner state | approve (1,803,709; 772), close-or-reopen (2,081,544; 882), person's removal (1,171,404; 567) | dismiss (2,887,370; 104,524), check result (2,887,572; 291,762), push (3,381,734; 1,792,827), main (2,522,090; 201,331), rank (4,080,818; 1,848,573), issue link (3,516,284; 1,011,402), failed read (3,470,774; 1,414,979) |
+
+Most of the state comes from the queue with three requests that can enter, not from the environment: a single push to main and nothing else reaches over 2.5 million states. In the one family measured both ways (dispatch), the leaner state explored states about a quarter faster (1.41 million in 4 minutes against 1.39 million in 5), and neither run finished. A module holding every action, even one action per behavior, would have to explore the union of those slices, at least 28 million states, in each TLC run; the pipeline bounds each run at 1,800 seconds. No encoding of the full environment finishes, and this change does not narrow the manifest's exhaustive stage to pretend one does.
+
+### TLC, other runs outside the manifest
 
 | Check | TLC result | Seconds |
 | --- | --- | --- |
-| `noRace`, full model, depth at most 1 (`race_bounds.qnt`, `depthOne`) | No violation; 308 distinct states | 10.088 |
-| `noRace`, full model, depth at most 2 (`depthTwo`) | Counterexample of two transitions; 7,438 distinct states | 10.537 |
-| Six safety properties, full model, every behavior of at most 3 transitions (`depthThree`) | No violation; 2,609,550 distinct states | 121.383 |
-| Control: `approval-only.patch` at `depthThree`, `holdersReady` | Invariant violated, so this bound can catch a planted fault | 10.799 |
-| Six safety properties, full model with no depth bound (`init`, `step`) | **No result**. The 1,200-second limit stopped it at depth 7 with 31,775,500 distinct states found and 30,722,143 still on the queue. This is a gap, not a pass | 1,200.046 |
-| `failed-holder` fixture (`scenarioInit`, `failedHolderStep`), all three temporal properties | Hold; 1,281 distinct states | 9.534 |
-| `queue-only` fixture (`queueOnlyInit`, `queueOnlyStep`), `holderEventuallyReleased,staleBecomesCurrent` / `readyReachesQueue` | Hold; 37,643 distinct states | 47.239 / 35.179 |
-
-These were measured before the two refactors above, and before `temporal_scenarios.qnt` lost its close-holder fixture, which `merge_window_checks` replaces; none of those changes reaches these runs. The unrestricted temporal check (`--init=init --step=step`) has no result: the full model's state space is far beyond what TLC finished for safety, and `holderEventuallyReleased` is stated for permanent readiness loss (see the gaps).
+| `noRace`, full model, depth at most 1 (`race_bounds.qnt`, `depthOne`) | No violation; 308 distinct states | 11.149 |
+| `noRace`, full model, depth at most 2 (`depthTwo`) | Counterexample of two transitions | 12.090 |
+| Six safety properties, full model, every behavior of at most 3 transitions (`depthThree`) | No violation; 2,605,896 distinct states | 378.397 |
+| Six safety properties, full model with no depth bound (`init`, `step`), on the model before this round | **No result**. The 1,200-second limit stopped it at depth 7 with 31,775,500 distinct states found and 30,722,143 still on the queue | 1,200.046 |
+| `failed-holder` fixture of `temporal_scenarios.qnt`, all three temporal properties | Hold; 1,281 distinct states | 21.636 |
+| `queue-only` fixture of `temporal_scenarios.qnt`, all three temporal properties | Hold; 15,307 distinct states | 59.813 |
 
 ## Planted faults
 
-Each patch in `faults/` is a repository-root `-p1` diff: run `git apply -p1 tests/models/merge-window/faults/NAME.patch` in a scratch copy of the repository. All five apply with zero fuzz and change only line 273 of `merge_window.qnt`, the `evaluate` call. Do not patch a property definition.
+Each patch in `faults/` is a repository-root `-p1` diff: run `git apply -p1 tests/models/merge-window/faults/NAME.patch` in a scratch copy of the repository. All six apply with zero fuzz and change only line 306 of `merge_window.qnt`, the `evaluate` call. Do not patch a property definition. The runs in the tables below used the same patches with an earlier hunk header; `patch` applied them at an offset, to the same call.
 
-| Patch | Named property | Stage and tool | Result | Seconds |
-| --- | --- | --- | --- | --- |
-| `own-push-only.patch` | `staleBecomesCurrent` | exhaustive, TLC on the fixture | Violated: temporal counterexample | 16.291 |
-| `approval-only.patch` | `holdersReady` | simulate, full model | Named violation, ITF | 3.269 |
-| `window-dequeues.patch` | `windowNeverDequeues` | simulate, full model | Named violation, ITF | 2.574 |
-| `unread-as-none.patch` | `entryRespectsCurrent` | simulate, full model | Named violation, ITF | 2.580 |
-| `ignore-conflicts.patch` | `holdersConflict` | simulate, full model | Named violation, ITF | 2.915 |
+| Patch | Named property | Simulator, full model (seconds) | TLC, the pipeline's fixtures (seconds) |
+| --- | --- | --- | --- |
+| `own-push-only.patch` | `staleBecomesCurrent` | temporal: not sampled | Violated: temporal counterexample (18.747) |
+| `approval-only.patch` | `holdersReady` | Named violation (4.072) | Violated (17.115) |
+| `window-dequeues.patch` | `windowNeverDequeues` | Named violation (3.479) | Violated (16.760) |
+| `unread-as-none.patch` | `entryRespectsCurrent` | Named violation (3.607) | Violated (16.136) |
+| `ignore-conflicts.patch` | `holdersConflict` | Named violation (3.826) | Violated (18.192) |
+| `shared-head-per-member.patch` | `topReachesQueue` | temporal: not sampled | Violated: temporal counterexample (17.265) |
 
-The pipeline's run caught the four safety faults again at the same workload. The pipeline checks only the property a fault names. To know what else each fault breaks, the other properties were also run against it. These co-violations follow from the same fault, and they are not the pipeline's checks:
+The pipeline checks only the property a fault names. To know what else each fault breaks, every safety property and `noRaceInOneTransition` was sampled against each fault on the full model, and the temporal properties it does not name were checked in TLC. These co-violations follow from the same fault, and they are not the pipeline's checks:
 
-| Patch | Configuration and tool | Property | Result | Seconds |
-| --- | --- | --- | --- | --- |
-| `own-push-only.patch` | full model, simulator | All six safety properties | No violation | 37.499 |
-| `approval-only.patch` | full model, simulator | `highestNeverHeld` | Violated: a non-ready approved request can hold the highest-ranked ready request | 4.863 |
-| `approval-only.patch` | full model, simulator | `entryRespectsCurrent`, `holdersHigher`, `holdersConflict`, `windowNeverDequeues` | No violation | 39.510 |
-| `approval-only.patch` | `failed-holder`, TLC | `holderEventuallyReleased` | Violated: a holder whose required check failed while its approval stays is named for ever | 8.801 |
-| `approval-only.patch` | `failed-holder`, TLC | `staleBecomesCurrent` / `readyReachesQueue` | Hold | 8.588 / 9.621 |
-| `window-dequeues.patch` | full model, simulator | `entryRespectsCurrent`, `holdersReady`, `holdersHigher`, `holdersConflict`, `highestNeverHeld` | No violation | 51.453 |
-| `window-dequeues.patch` | `queue-only`, TLC | `holderEventuallyReleased` | Violated: removing and readmitting a queue-only-ready holder can keep its held verdict for ever | 9.773 |
-| `window-dequeues.patch` | `queue-only`, TLC | `staleBecomesCurrent` | Violated: alternating queued subsets at evaluation can keep every posted snapshot stale | 9.207 |
-| `window-dequeues.patch` | `queue-only`, TLC | `readyReachesQueue` | Holds; 984,485 distinct states, 26 times the unmutated fixture's, from dequeue and readmission loops | 774.224 |
-| `unread-as-none.patch` | full model, simulator | `holdersHigher` | Violated: treating an unread issue link as absent can invent strict precedence | 4.078 |
-| `unread-as-none.patch` | full model, simulator | `highestNeverHeld` | Violated: the invented precedence can hold a ready request that has no higher ready request | 3.698 |
-| `unread-as-none.patch` | full model, simulator | `holdersReady`, `holdersConflict`, `windowNeverDequeues` | No violation | 35.405 |
-| `ignore-conflicts.patch` | full model, simulator | `entryRespectsCurrent`, `holdersReady`, `holdersHigher`, `highestNeverHeld`, `windowNeverDequeues` | No violation | 44.496 |
+| Patch | Also violates (tool, seconds) | Reason | Holds (tool) |
+| --- | --- | --- | --- |
+| `own-push-only.patch` | `holderEventuallyReleased` (TLC, fixtures, 18.599); `topReachesQueue` (TLC, fixtures, 18.466) | With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass | All six safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, fixtures, 32.897) |
+| `approval-only.patch` | `highestNeverHeld` (simulator, 4.621); `holdersHigher` (simulator, 21.332); `holderEventuallyReleased` (TLC, `failed-holder`, 12.018) | A non-ready approved request can hold the highest-ranked ready request; reading a request whose required check failed as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever | `entryRespectsCurrent`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator); `staleBecomesCurrent`, `readyReachesQueue` (TLC, `failed-holder`) |
+| `window-dequeues.patch` | `holderEventuallyReleased` (TLC, `queue-only`, 22.678); `staleBecomesCurrent` (TLC, `queue-only`, 15.643) | Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale | The other five safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, `queue-only`, 74.410) |
+| `unread-as-none.patch` | `holdersHigher` (simulator, 4.619); `highestNeverHeld` (simulator, 6.360) | Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request | `holdersReady`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator) |
+| `ignore-conflicts.patch` | none | — | The other five safety properties and `noRaceInOneTransition` (simulator) |
+| `shared-head-per-member.patch` | `holdersHigher` (simulator, 4.561) | Each request at a shared head keeps its own verdict, so a request below the top is held by one that does not outrank the top | The other five safety properties and `noRaceInOneTransition` (simulator) |
 
-These co-violation runs used the patches at their earlier line, before the refactors; the patched call is the same. The simulator's "no violation" rows are sampled evidence, not a proof that a fault has no other effect in the full model.
+`holdersHigher` first required a holder to outrank every top request at a head. With two tied top requests that are each held by a different holder, that form fails without any fault, and the ignore-conflicts sweep found such a state (13.550 s). The property now asks that a holder outrank one of the top requests (each top request is held, each by a holder above it), and the same run then holds (32.983 s). The simulator's "no violation" rows are sampled evidence, not a proof that a fault has no other effect in the full model.
 
 ## Manifest entry
 
-This is the entry for `tests/models/manifest.json`, in the pipeline's format. It moves into that file once dispatch://INFRA-6551 is on `main`. Its `code` is empty because the window's package, `packages/envoy/internal/dispatch/mergewindow`, does not exist yet, and the pipeline refuses a path that does not exist; the change of dispatch://INFRA-6534 that creates the package adds it here. `go_tests` stays empty until the conformance tests exist.
+This is the entry for `tests/models/manifest.json`, in the pipeline's format. It moves into that file once dispatch://INFRA-6551 is on `main`. Its `code` is empty because the window's package, `packages/envoy/internal/dispatch/mergewindow`, does not exist yet, and the pipeline refuses a path that does not exist. Whichever of cybermonklabs/legion#6267, which creates that package, and this model's pull request lands second adds `packages/envoy/internal/dispatch/mergewindow` to `code` and runs `validate`; until then a change to the window's code does not select this model. `go_tests` stays empty until the conformance tests exist.
 
 ```json
 {
@@ -329,10 +355,12 @@ This is the entry for `tests/models/manifest.json`, in the pipeline's format. It
     {"name": "staleBecomesCurrent", "kind": "hold", "temporal": true},
     {"name": "holderEventuallyReleased", "kind": "hold", "temporal": true},
     {"name": "readyReachesQueue", "kind": "hold", "temporal": true},
+    {"name": "topReachesQueue", "kind": "hold", "temporal": true},
     {"name": "staleWithoutEvaluator", "kind": "violate", "temporal": true},
     {"name": "staleWithoutReconcile", "kind": "violate", "temporal": true},
     {"name": "holderWithoutEvaluator", "kind": "violate", "temporal": true},
     {"name": "readyWithoutMerger", "kind": "violate", "temporal": true},
+    {"name": "topWithoutMerger", "kind": "violate", "temporal": true},
     {"name": "noRace", "kind": "violate"},
     {"name": "noRaceInOneTransition", "kind": "hold"},
     {"name": "noRaceInTwoTransitions", "kind": "violate"},
@@ -347,7 +375,8 @@ This is the entry for `tests/models/manifest.json`, in the pipeline's format. It
     {"name": "approval-only", "patch": "tests/models/merge-window/faults/approval-only.patch", "violates": "holdersReady"},
     {"name": "window-dequeues", "patch": "tests/models/merge-window/faults/window-dequeues.patch", "violates": "windowNeverDequeues"},
     {"name": "unread-as-none", "patch": "tests/models/merge-window/faults/unread-as-none.patch", "violates": "entryRespectsCurrent"},
-    {"name": "ignore-conflicts", "patch": "tests/models/merge-window/faults/ignore-conflicts.patch", "violates": "holdersConflict"}
+    {"name": "ignore-conflicts", "patch": "tests/models/merge-window/faults/ignore-conflicts.patch", "violates": "holdersConflict"},
+    {"name": "shared-head-per-member", "patch": "tests/models/merge-window/faults/shared-head-per-member.patch", "violates": "topReachesQueue"}
   ],
   "depths": {
     "ci": {
