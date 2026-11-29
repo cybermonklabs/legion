@@ -257,10 +257,10 @@ func (e *Engine) namedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return "", err
 	}
-	target, why := returnStep(issue, w, issue.Phase, row.ReturnTo)
-	if why != "" {
+	target, refusal := returnStep(issue, w, issue.Phase, row.ReturnTo)
+	if refusal != nil {
 		e.logOnCommit(ctx, "workflow: the step the tester's completion named is no step its task can go back to now, so the walk's default takes the fail",
-			"issue", issue.Key, "returnTo", row.ReturnTo, "why", why)
+			"issue", issue.Key, "returnTo", row.ReturnTo, "why", refusal.cause)
 		return "", nil
 	}
 	return target, nil

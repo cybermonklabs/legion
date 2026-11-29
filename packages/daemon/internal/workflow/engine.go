@@ -1117,8 +1117,8 @@ func (e *Engine) refusedReturn(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return nil, err
 	}
-	if _, why := returnStep(issue, w, reported, fact.ReturnTo); why != "" {
-		return refused("RETURN_REFUSED", why).Refusal, nil
+	if _, refusal := returnStep(issue, w, reported, fact.ReturnTo); refusal != nil {
+		return refused("RETURN_REFUSED", refusal.message()).Refusal, nil
 	}
 	return nil, nil
 }
