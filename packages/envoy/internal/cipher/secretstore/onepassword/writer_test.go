@@ -65,18 +65,22 @@ func createWith(w secretstore.Writer, id, value string) (secretstore.Create, err
 	return c, c.Store(ctx, value)
 }
 
-// TestALostCreateAnswerMakesOneItem (c-op-contract's second control): the fake carries out the
-// first create and loses its answer; the create reads the title again, finds the item its own
-// token marks, and finishes with it, so the vault holds one item of the title, with the value,
-// and its tags carry no create token.
+// TestALostCreateAnswerMakesOneItem: the fake carries out the first create and its answer is
+// lost; the create reads the title again, finds the item its own token marks, and finishes with
+// it, so the vault holds one item of the title, with the value, and its tags carry no create
+// token.
 func TestALostCreateAnswerMakesOneItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
+	faults := onepasswordtest.NewFaults(fake)
 	opts := onepasswordtest.Failing(t)
-	signedInAs(t, &opts, fake, ada)
+	signedInAs(t, &opts, faults, ada)
 	w := openWriter(t, opts)
 	id := testPrefix + "deel-api-key"
-	fake.LoseNextAnswer(onepasswordtest.CallCreate)
+	fired := faults.LoseNextAnswer(onepasswordtest.CallCreate)
 	c, err := createWith(w, id, "first-value")
+	if !fired() {
+		t.Fatal("the armed loss never fired, so this create's answer came and nothing here was tested")
+	}
 	if err != nil {
 		t.Fatalf("a create whose answer was lost = %v (unsettled %q); want it finished with its own item", err, c.Unsettled())
 	}

@@ -8,23 +8,23 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	sdk "github.com/1password/onepassword-sdk-go"
 	"maps"
 	"os"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	sdk "github.com/1password/onepassword-sdk-go"
+
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two contracts against a real 1Password vault, which this store's approved requirements ask
-// for beside the fake: the store contract over the SDK signed in with a service account token, and the
-// writer contract over the same. Every item they make is titled under a random prefix of their
+// The two contracts against a real 1Password vault, beside the registry's runs over the fake: the
+// store contract over the SDK signed in with a service account token, and the writer contract
+// over the same. Every item they make is titled under a random prefix of their
 // own and archived at the end, so the vault's other items are untouched. They run only under the
 // tag:
 //
@@ -155,21 +155,29 @@ func TestOnePasswordLiveRunsTheStoreContract(t *testing.T) {
 }
 
 // TestOnePasswordLiveRunsTheWriterContract runs the writer contract against the vault, the writer
-// signed in as the service account token says, as `agent-secrets secret` signs in there. The
-// contract's restore case meets secretstore.ErrNoRestore: 1Password has no call that restores an
-// archived item, and the item stays in the vault's Archive for a person to deal with.
+// signed in as the service account token says, as `agent-secrets secret` signs in there. Its rig
+// is the one the registry runs over the fake on every run (onepasswordtest.Faults.WriterRig), with
+// the faults in front of the SDK client: a loss is the real call, made against the vault, with its
+// answer thrown away, as a connection that drops after 1Password acted; and a denial is refused at
+// the client's edge before the call, since a real vault cannot be asked to refuse one call of a
+// token that may write, and the writer cannot tell that refusal from the service's. So every
+// case runs and none skips. The contract's restore case meets secretstore.ErrNoRestore: 1Password
+// has no call that restores an archived item, and the item stays in the vault's Archive for a
+// person to deal with.
 func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
 		vault := liveVault(t)
 		prefix := livePrefix(t)
-		arms := &liveArms{arms: map[string]liveArm{}}
+		// The writer's own sign-in makes its client, so the faults take it as it is made.
+		faults := onepasswordtest.NewFaults(nil)
 		live := onepassword.Options{
 			SDKClient: func(ctx context.Context, token, vault string) (onepassword.Client, error) {
 				client, err := onepassword.NewSDKClient(ctx, token, vault)
 				if err != nil {
 					return nil, err
 				}
-				return armed{Client: client, arms: arms}, nil
+				faults.Client = client
+				return faults, nil
 			},
 		}
 		w, err := onepassword.Backend{}.OpenWriter(testwait.Context(t), secretstore.Settings{
@@ -182,18 +190,7 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = w.Close() })
 		other, _ := liveClient(t, vault)
-		return secretstoretest.WriterRig{
-			Writer: w, Prefix: prefix,
-			// A loss is the real call, made against the vault, with its answer thrown away, as a
-			// connection that drops after 1Password acted: arms.lose does it between the writer
-			// and the client (liveArms).
-			LoseNextAnswer: liveLoseNextAnswer(arms),
-			DenyNext:       liveDenyNext(arms),
-			Retag: func(t *testing.T, id string, tags map[string]string) {
-				t.Helper()
-				liveRetag(t, other, id, tags)
-			},
-		}
+		return faults.WriterRig(w, prefix, other)
 	})
 }
 
@@ -204,151 +201,4 @@ func put(t *testing.T, client onepassword.Client, item onepassword.Item) (onepas
 		return client.Create(context.Background(), item)
 	}
 	return client.Put(context.Background(), item)
-}
-
-// liveCalls names the client call each contract call makes, so a loss is armed on the one the
-// writer is about to make.
-var liveCalls = map[string]string{
-	"create": "Create", "set": "Put", "tags": "Put", "delete": "Archive", "restore": "Archive",
-}
-
-// liveArm is one armed fault: lose throws the call's answer away once it has been made, and fired
-// records that it happened, which the contract's cases read; deny, when set, refuses the call as
-// access denied before it is made, with deny as 1Password's own words.
-type liveArm struct {
-	lose  bool
-	fired *atomic.Bool
-	deny  string
-}
-
-// liveArms are the faults armed on the live client, one per call name.
-type liveArms struct {
-	mu   sync.Mutex
-	arms map[string]liveArm
-}
-
-func (a *liveArms) set(call string, arm liveArm) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.arms[call] = arm
-}
-
-// take answers the fault armed for call, and disarms it, so each arming fires once.
-func (a *liveArms) take(call string) (liveArm, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	arm, armed := a.arms[call]
-	delete(a.arms, call)
-	return arm, armed
-}
-
-// armed is the live client with the rig's faults between it and the writer: a call reaches
-// 1Password as it would, and only its answer is thrown away.
-type armed struct {
-	onepassword.Client
-	arms *liveArms
-}
-
-// before answers the denial the rig armed for call, if any, which refuses the call before it is
-// made; any other arm stays for after.
-func (a armed) before(call string) error {
-	a.arms.mu.Lock()
-	defer a.arms.mu.Unlock()
-	arm, armed := a.arms.arms[call]
-	if !armed || arm.deny == "" {
-		return nil
-	}
-	delete(a.arms.arms, call)
-	return fmt.Errorf("%w: %s", onepassword.ErrDenied, arm.deny)
-}
-
-// after makes the call's answer the loss the rig armed, once the call itself has been made.
-func (a armed) after(call string, err error) error {
-	arm, armed := a.arms.take(call)
-	if !armed || !arm.lose || err != nil {
-		return err
-	}
-	arm.fired.Store(true)
-	return errAnswerLost
-}
-
-func (a armed) Create(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
-	if err := a.before("Create"); err != nil {
-		return onepassword.Item{}, err
-	}
-	made, err := a.Client.Create(ctx, item)
-	return made, a.after("Create", err)
-}
-
-func (a armed) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
-	if err := a.before("Put"); err != nil {
-		return onepassword.Item{}, err
-	}
-	put, err := a.Client.Put(ctx, item)
-	return put, a.after("Put", err)
-}
-
-func (a armed) Archive(ctx context.Context, id string) error {
-	if err := a.before("Archive"); err != nil {
-		return err
-	}
-	return a.after("Archive", a.Client.Archive(ctx, id))
-}
-
-// errAnswerLost is the answer a lost call gives the writer: the connection closed after
-// 1Password acted, so the writer cannot tell whether it did. It matches what the fake's loss
-// gives (onepasswordtest.ErrAnswerLost), which is the same situation off the wire.
-var errAnswerLost = errors.New("the connection to 1Password closed before its answer came")
-
-// liveLoseNextAnswer is the rig's loss: the next call of its kind reaches 1Password and its
-// answer is thrown away (armed), and fired reports that it happened.
-func liveLoseNextAnswer(arms *liveArms) func(call string) func() bool {
-	return func(call string) func() bool {
-		fired := &atomic.Bool{}
-		arms.set(liveCalls[call], liveArm{lose: true, fired: fired})
-		return fired.Load
-	}
-}
-
-// liveDenyNext is the rig's denial: the next call of its kind is refused as access denied before
-// it reaches 1Password, carrying message as 1Password's own words, exactly as the fake refuses one
-// (onepasswordtest.Fake.DenyNext). A real vault cannot be asked to refuse one call of a token that
-// may write, so the refusal is made at the client's edge rather than skipped: the contract's
-// denial case judges what the writer does with a denial, and the writer cannot tell this one from
-// the service's. Every live run must run every case, none skipped (R4 of this store's approved
-// requirements), and the read-only token's real denial is its own live case besides.
-func liveDenyNext(arms *liveArms) func(call, message string) {
-	return func(call, message string) {
-		arms.set(liveCalls[call], liveArm{deny: message})
-	}
-}
-
-// liveRetag is another writer's tag write against the vault: it reads the active item of that
-// title through client, merges tags into its cipher section and writes it back, keeping the
-// fields the writer under test did not set.
-func liveRetag(t *testing.T, client onepassword.Client, id string, tags map[string]string) {
-	t.Helper()
-	items, err := client.List(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, o := range items {
-		if o.Title != id || o.State != onepassword.StateActive {
-			continue
-		}
-		full, err := client.Get(context.Background(), o.ID)
-		if err != nil || len(full) != 1 {
-			t.Fatalf("read %s: %v", id, err)
-		}
-		item := full[0]
-		if item.Cipher == nil {
-			item.Cipher = map[string]string{}
-		}
-		maps.Copy(item.Cipher, tags)
-		if _, err := client.Put(context.Background(), item); err != nil {
-			t.Fatalf("another writer's retag of %s: %v", id, err)
-		}
-		return
-	}
-	t.Fatalf("another writer's retag: the vault holds no active item titled %s", id)
 }

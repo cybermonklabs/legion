@@ -1,23 +1,22 @@
 // Package onepasswordtest is the 1Password store's test support: Fake, one vault in memory behind
-// onepassword.Client, which counts the requests each call spends and can fail or lose a call's
-// answer on purpose, and the options a writer reaches a fake through (Use, Failing).
+// onepassword.Client, which counts the requests each call spends; Faults, which fails or loses a
+// call's answer on purpose in front of any client; and the options a writer reaches a fake
+// through (Use, Failing).
 package onepasswordtest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// The calls of onepassword.Client, as Cost, Calls, LoseNextAnswer and DenyNext name them.
+// The calls of onepassword.Client, as Cost, Calls and Faults name them.
 const (
 	CallList    = "list"
 	CallGet     = "get"
@@ -25,10 +24,6 @@ const (
 	CallPut     = "put"
 	CallArchive = "archive"
 )
-
-// ErrAnswerLost is the error of a call whose answer LoseNextAnswer lost: the call was carried out,
-// and its caller cannot tell.
-var ErrAnswerLost = errors.New("the connection to 1Password closed before its answer came")
 
 // Fake is one 1Password vault in memory, safe for concurrent use. Its zero value is an empty vault
 // whose every call spends one request.
@@ -45,12 +40,8 @@ type Fake struct {
 	made     int
 	calls    map[string]int
 	requests int
-	lose     map[string]bool
-	// lost reports, for each armed loss, whether its call came (LoseNextAnswer).
-	lost map[string]*atomic.Bool
 	// denyAll, when set, refuses every call (DenyAll).
 	denyAll     string
-	deny        map[string]string
 	dropSection bool
 }
 
@@ -93,7 +84,7 @@ func (f *Fake) Items() []onepassword.Item {
 	return items
 }
 
-// Calls is how many calls of each kind the fake has been asked, denied and lost ones included.
+// Calls is how many calls of each kind the fake has been asked, those DenyAll refused included.
 func (f *Fake) Calls() map[string]int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -107,42 +98,12 @@ func (f *Fake) Requests() int {
 	return f.requests
 }
 
-// LoseNextAnswer makes the next call of kind call carry out what it asks and answer
-// ErrAnswerLost, and answers fired, which reports whether that call came and its answer was lost
-// (secretstoretest.WriterRig.LoseNextAnswer): a case that arms a loss reads it before it judges
-// the outcome, so a loss that never fired fails the case rather than passing it.
-func (f *Fake) LoseNextAnswer(call string) (fired func() bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.lose == nil {
-		f.lose = map[string]bool{}
-	}
-	if f.lost == nil {
-		f.lost = map[string]*atomic.Bool{}
-	}
-	f.lose[call] = true
-	done := &atomic.Bool{}
-	f.lost[call] = done
-	return done.Load
-}
-
 // DenyAll makes every call the fake is asked from now on refused as onepassword.ErrDenied, with
 // message as 1Password's own words, as a deleted or revoked service account would be refused.
 func (f *Fake) DenyAll(message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.denyAll = message
-}
-
-// DenyNext makes the next call of kind call do nothing and answer an error wrapping
-// onepassword.ErrDenied, with message as 1Password's own words.
-func (f *Fake) DenyNext(call, message string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.deny == nil {
-		f.deny = map[string]string{}
-	}
-	f.deny[call] = message
 }
 
 // DropSection makes every later Get answer each item without its cipher section's fields, as a
@@ -165,7 +126,7 @@ func (f *Fake) List(ctx context.Context) ([]onepassword.Overview, error) {
 		item := f.items[id]
 		overviews = append(overviews, onepassword.Overview{ID: item.ID, Title: item.Title, State: item.State, UpdatedAt: item.UpdatedAt})
 	}
-	return overviews, f.end(CallList)
+	return overviews, nil
 }
 
 // Get answers the items of ids, in their order, and an error wrapping secretstore.ErrNotFound for
@@ -188,7 +149,7 @@ func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, erro
 		}
 		items = append(items, item)
 	}
-	return items, f.end(CallGet)
+	return items, nil
 }
 
 // Create makes item a new active item of the vault, at Version 1.
@@ -199,8 +160,7 @@ func (f *Fake) Create(ctx context.Context, item onepassword.Item) (onepassword.I
 		return onepassword.Item{}, err
 	}
 	item.ID, item.State, item.Version = "", onepassword.StateActive, 0
-	held := f.hold(item)
-	return held, f.end(CallCreate)
+	return f.hold(item), nil
 }
 
 // Put writes item's title, credential and cipher fields onto the item of its ID, which keeps its
@@ -217,7 +177,7 @@ func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item
 		return onepassword.Item{}, fmt.Errorf("the fake vault holds no item %s: %w", item.ID, secretstore.ErrNotFound)
 	}
 	held.Title, held.Credential, held.Cipher = item.Title, item.Credential, item.Cipher
-	return f.hold(held), f.end(CallPut)
+	return f.hold(held), nil
 }
 
 // Archive moves the item to the Archive, which moves its UpdatedAt.
@@ -233,11 +193,11 @@ func (f *Fake) Archive(ctx context.Context, id string) error {
 	}
 	held.State, held.UpdatedAt = onepassword.StateArchived, f.next(held.UpdatedAt)
 	f.items[id] = held
-	return f.end(CallArchive)
+	return nil
 }
 
-// begin counts one call of kind call and the requests it spends, and answers the denial DenyNext
-// set for it, or ctx's error. The caller holds f.mu.
+// begin counts one call of kind call and the requests it spends, and answers DenyAll's refusal, or
+// ctx's error. The caller holds f.mu.
 func (f *Fake) begin(ctx context.Context, call string) error {
 	if f.calls == nil {
 		f.calls = map[string]int{}
@@ -251,25 +211,7 @@ func (f *Fake) begin(ctx context.Context, call string) error {
 	if f.denyAll != "" {
 		return fmt.Errorf("%w: %s", onepassword.ErrDenied, f.denyAll)
 	}
-	if message, ok := f.deny[call]; ok {
-		delete(f.deny, call)
-		return fmt.Errorf("%w: %s", onepassword.ErrDenied, message)
-	}
 	return ctx.Err()
-}
-
-// end answers ErrAnswerLost when LoseNextAnswer lost call's answer, which the call has carried out.
-// The caller holds f.mu.
-func (f *Fake) end(call string) error {
-	if f.lose[call] {
-		delete(f.lose, call)
-		if done := f.lost[call]; done != nil {
-			done.Store(true)
-			delete(f.lost, call)
-		}
-		return ErrAnswerLost
-	}
-	return nil
 }
 
 // hold stores item. One the vault holds by its ID keeps that item's CreatedAt, and its Version

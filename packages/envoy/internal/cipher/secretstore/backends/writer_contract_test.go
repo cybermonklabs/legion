@@ -268,13 +268,16 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 }
 
 // onePasswordWriterRig is the 1Password writer over its fake vault, signed in through op as a
-// person. Restore has no call on 1Password, so "restore" names no call of the fake: the
-// contract's restore case meets secretstore.ErrNoRestore, which keeps the archived item.
+// person, with the contract's faults between the writer and the fake (onepasswordtest.Faults), the
+// same faults and the same rig the live run arms over a real vault. Restore has no call on
+// 1Password, so its loss never fires: the contract's restore case meets secretstore.ErrNoRestore,
+// which keeps the archived item.
 func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const prefix = "cipher-"
 	fake := &onepasswordtest.Fake{}
+	faults := onepasswordtest.NewFaults(fake)
 	opts := onepasswordtest.Failing(t)
-	onepasswordtest.Use(t, &opts, fake, onepassword.OpAccount{Email: "Ada@Example.com"})
+	onepasswordtest.Use(t, &opts, faults, onepassword.OpAccount{Email: "Ada@Example.com"})
 	w, err := onepassword.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
 		Store: onepassword.Name, Prefix: prefix,
 		Fields: map[string]string{"onepassword_vault": onePasswordVault},
@@ -284,34 +287,5 @@ func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	t.Cleanup(func() { _ = w.Close() })
-	calls := map[string]string{
-		"create": onepasswordtest.CallCreate, "set": onepasswordtest.CallPut,
-		"tags": onepasswordtest.CallPut, "delete": onepasswordtest.CallArchive,
-	}
-	return secretstoretest.WriterRig{
-		Writer: w, Prefix: prefix,
-		LoseNextAnswer: func(call string) func() bool {
-			c, named := calls[call]
-			if !named {
-				return func() bool { return false }
-			}
-			return fake.LoseNextAnswer(c)
-		},
-		DenyNext: func(call, message string) {
-			if c, named := calls[call]; named {
-				fake.DenyNext(c, message)
-			}
-		},
-		Retag: func(t *testing.T, id string, tags map[string]string) {
-			t.Helper()
-			for _, item := range fake.Items() {
-				if item.Title == id && item.State == onepassword.StateActive {
-					maps.Copy(item.Cipher, tags)
-					fake.Hold(item)
-					return
-				}
-			}
-			t.Fatalf("another writer's retag: the fake vault holds no active item titled %s", id)
-		},
-	}
+	return faults.WriterRig(w, prefix, fake)
 }
