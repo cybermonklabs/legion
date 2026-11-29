@@ -174,8 +174,10 @@ function ViewRead({
  * The outline's line for a tree read refused with no answer held, its retries spent: until the
  * read holds an answer the tree is the issue alone and the outline draws no row, so the line
  * says the read failed, with a Retry that reads the tree again, as each view's line says of a
- * read of its own. Nothing while the first read is out, and nothing once the read holds an
- * answer, which a failed refetch keeps.
+ * read of its own. Also drawn where the read stands refused `409 TREE_CURSOR_STALE` after its
+ * stale restarts are spent, even over a held answer (`useTreeRead`'s `failed`), so Retry reads
+ * again from the first page; nothing while the first read is out, and nothing for any other
+ * refetch that fails over a held answer.
  *
  * Once drawn, the line stays until a read answers (`useTreeRead`'s `failed`), whatever read is
  * out in between - the reader's Retry, an event's, the live feed's coming back, a focus's while
