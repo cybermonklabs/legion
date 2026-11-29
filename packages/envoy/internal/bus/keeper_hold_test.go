@@ -71,10 +71,11 @@ func startNextPass(t *testing.T, keeper *Client) {
 // it only when a period is armed and the count has not yet grown by n. A period armed while that
 // lock is held means the keeper has counted the pass before it, or skipped that tick, and waits for
 // the armed period, which only the move fires, so the count read there cannot grow before the
-// move: each move begins one pass while the count is short, and no pass begins once the count has
-// grown by n. A keeper whose count is short with no period armed is running a pass, and the ask
-// leaves it to end. Every pass so counted began after the count the wait first read, and none runs
-// once the wait has returned, where it could undo the test's next write.
+// move: each move begins one tick, which runs a pass while the keeper is connected, and no pass
+// begins once the count has grown by n. A keeper whose count is short with no period armed has
+// taken its tick and not yet armed the next one (keep), or has stopped; the ask moves nothing.
+// Every pass so counted began after the count the wait first read, and none runs once the wait
+// has returned, where it could undo the test's next write.
 //
 // A keeper on another clock, as the wall clock with WithKeepInterval the keepers of
 // stream_max_consumers_live_test.go keep, runs its passes by itself, and a pass in flight at the

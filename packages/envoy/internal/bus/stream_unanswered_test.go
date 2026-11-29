@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // unansweredJetStream is a JetStream context that leaves a start's first stream reads and first
@@ -156,9 +157,11 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 // one that holds the giving up itself: a start that kept sending past the end of its context never
 // returns, and the row's receive of its error gives up naming that. It holds the sending again
 // too: a start that waited on its one read sends no second one, and the row's wait for the third
-// gives up naming that. A start that sends again goes on sending, one pause (bucketAppliedInterval)
-// of the wall clock apart, so its third read comes at once, and a start that ended before the fake
-// moved, after however many reads and with whatever error, fails the row at that end.
+// gives up naming that. A start that gives up by itself after its second read is caught: the row
+// waits for a third read, which a start that sends again makes at once, one pause
+// (bucketAppliedInterval) of the wall clock after the second, and the row fails when it then finds
+// the start ended. The row looks for that end once, after the wait and just before it moves the
+// fake; a start that ends after that look is judged only by the checks of the error it returns.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
@@ -172,10 +175,11 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 		return ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
 	})
 
-	if !untilOrEnded(t, "the start to send the stream read a third time while its wait lasts", ensured.ended, func() bool {
+	testwait.Until(t, "the start to send the stream read a third time while its wait lasts (the last read is the reads sent)", func() (int, bool) {
 		reads, _ := lost.sent()
-		return reads >= 3
-	}) || ensured.ended() {
+		return reads, reads >= 3 || ensured.ended()
+	})
+	if ensured.ended() {
 		_, err := ensured.await(t, "the start that ended before the fake moved")
 		reads, _ := lost.sent()
 		t.Fatalf("a start whose stream read is never answered = %v after %d reads, before its wait ended: want the read sent again for as long as the wait lasts", err, reads)

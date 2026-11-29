@@ -102,10 +102,11 @@ const otherWriterMaxBytes = 7 << 20
 // caller's context here is a deadline on a clocktest.Fake that the row moves past once the update
 // has been sent a third time and the step is still running, so nothing but that move can end the
 // step: a step that went on sending past the end of its context never returns, and the row's
-// receive of its error gives up naming that. A step that sends again goes on sending, one pause
-// (bucketAppliedInterval) of the wall clock apart, so its third send comes at once, and a step
-// that ended before the fake moved, after however many sends and with whatever error, fails the
-// row at that end.
+// receive of its error gives up naming that. A step that gives up by itself after its second send
+// is caught: the row waits for a third send, which a step that sends again makes at once, one pause
+// (bucketAppliedInterval) of the wall clock after the second, and the row fails when it then finds
+// the step ended. The row looks for that end once, after the wait and just before it moves the
+// fake; a step that ends after that look is judged only by the check of the error it returns.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
@@ -118,10 +119,11 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 		return updateStream(ctx, slog.Default(), js, info, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 	})
 
-	if !untilOrEnded(t, "the update to be sent a third time while its wait lasts", updated.ended, func() bool {
+	testwait.Until(t, "the update to be sent a third time while its wait lasts (the last read is the updates sent)", func() (int, bool) {
 		sent, _ := js.counts()
-		return len(sent) >= 3
-	}) || updated.ended() {
+		return len(sent), len(sent) >= 3 || updated.ended()
+	})
+	if updated.ended() {
 		_, err := updated.await(t, "the update that ended before the fake moved")
 		sent, _ := js.counts()
 		t.Fatalf("an update the server never answers = %v after %d sends, before its wait ended: want it sent again for as long as the wait lasts", err, len(sent))
