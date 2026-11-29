@@ -1751,6 +1751,11 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // has run when it is taken back. Nothing here writes the mark: a run is earned by running, never by
 // arriving.
 //
+// An open production check of the issue stays open through the re-admission, and the task of its
+// current look ends here (workflow.Engine.RetireOpenLook): the issue runs again, so that look no
+// longer holds (record.LookHolds), and the new run's worker on the checking role's claim is never
+// sent it.
+//
 // A re-admission is a todo, and it ends the issue's open retro after its close as stopped, with no
 // rating (workflow's EndOpenRetro), as a child's re-entry does; a carried orphan's run goes on in
 // the tree it roots, so the record of that run's start and its retro goes with it to the new
@@ -1839,6 +1844,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// the daemon what it already knows.
 	if err := a.store.MarkIssueMoved(ctx, tx, stored.Key, a.now()); err != nil {
 		return err
+	}
+	// The task of the open production check's look ends with the old run (above).
+	if err := a.engine.RetireOpenLook(ctx, tx, stored.Key); err != nil {
+		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
 	// The members this generation leaves mid-phase, and those reopened at done, come back the
 	// first time its tree runs: at the promotion that opens it, or at the pass that finds it
