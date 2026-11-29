@@ -2,9 +2,10 @@
 # Tests for `check-workflow-files.sh`: every file under .github/workflows is within 64,000 bytes,
 # parses as YAML, repeats no mapping key after upper-casing, calls at most 46 unique reusable
 # workflows, sets JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand
-# for, starts every Postgres service on postgres-service-settings.sh's command line with a step
-# that reads it back, grants each workflow it calls of this repository every scope that
-# workflow declares, and writes one condition in a job's name and in every `if:` beside it.
+# for, starts every Postgres service, and each Postgres container an action of .github/actions
+# starts, on postgres-service-settings.sh's command line with a step that reads it back, grants
+# each workflow it calls of this repository every scope that workflow declares, and writes one
+# condition in a job's name and in every `if:` beside it.
 # Rule 10, the bun test reports rule, has a harness of its own: .github/scripts/bun_test_steps.test.sh.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
@@ -320,7 +321,7 @@ check "exits 0" "$(is "$status" 0)"
 check "says what it read" \
   "$(contains "$out" '^all 47 workflow files under .github/workflows are within 64,000 bytes')"
 check "and what it held them to" \
-  "$(contains "$out" 'call at most 46 unique reusable workflows, set JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on postgres-service-settings.sh.s command line with a step that reads it back, grant each workflow they call every scope it declares, write one condition in a job.s name and in every .if:. beside it, and run each of 0 bun test command(s) in 0 step(s) of 0 job(s) of ci.yaml.s run under bun_test_run.py, each job keeping its reports$')"
+  "$(contains "$out" 'call at most 46 unique reusable workflows, set JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service, and each Postgres container an action of .github/actions starts, on postgres-service-settings.sh.s command line with a step that reads it back, grant each workflow they call every scope it declares, write one condition in a job.s name and in every .if:. beside it, and run each of 0 bun test command(s) in 0 step(s) of 0 job(s) of ci.yaml.s run under bun_test_run.py, each job keeping its reports$')"
 
 echo "case: job ids and with: keys that differ only in case"
 root=$(fixture folded-elsewhere)
@@ -772,6 +773,94 @@ check "nor the folded command: line with the same words" "$(is "$(contains "$out
 check "nor the job with both" "$(is "$(contains "$out" 'job safe ')" false)"
 check "nor the job with no Postgres service" "$(is "$(contains "$out" 'job nats-only ')" false)"
 check "refuses those six and nothing else" "$(contains "$out" '^6 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+
+echo "case: an action's Postgres container off the settings' command line, with no name, or with no read-back of its name, is refused, and one with all three passes"
+root=$(fixture action-settings)
+workflow "$root/.github/workflows/ci.yaml"
+# action <name>: writes the action.yml of .github/actions/<name> from stdin.
+action() { mkdir -p "$root/.github/actions/$1" && cat > "$root/.github/actions/$1/action.yml"; }
+action safe <<YAML
+name: Safe
+description: Starts the job's Postgres and reads its settings back.
+runs:
+  using: composite
+  steps:
+    - name: Start the Postgres server
+      shell: bash
+      run: |
+        # docker run --name postgres ghcr.io/example/ci@sha256:aaaa postgres
+        docker run --detach --name postgres --publish 5432:5432 \\
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" ghcr.io/example/ci@sha256:aaaa \\
+          $command # the settings' line
+        docker inspect --format '{{.State.Health.Status}}' postgres
+    - name: Read the service's settings back
+      shell: bash
+      run: .github/scripts/postgres-service-settings.sh postgres postgres
+YAML
+action off <<'YAML'
+name: Off
+description: Starts a Postgres on another command line.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run -d --name db -e POSTGRES_PASSWORD=ci pgvector/pgvector:pg17 postgres -c fsync=off
+    - shell: bash
+      run: .github/scripts/postgres-service-settings.sh db db
+YAML
+action unnamed <<YAML
+name: Unnamed
+description: Starts a Postgres it cannot name.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: id=\$(docker run -d ghcr.io/example/ci@sha256:aaaa $command)
+    - shell: bash
+      run: .github/scripts/postgres-service-settings.sh "\${{ steps.start.outputs.id }}" postgres
+YAML
+action unread <<YAML
+name: Unread
+description: Starts a Postgres and reads another container back.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run --detach --name=pg ghcr.io/example/ci@sha256:aaaa $command && echo started
+    - shell: bash
+      run: |
+        # .github/scripts/postgres-service-settings.sh pg pg
+        .github/scripts/postgres-service-settings.sh --command
+        .github/scripts/postgres-service-settings.sh postgres pg
+YAML
+action nats <<'YAML'
+name: NATS
+description: Starts a NATS server, which is no business of the rule.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run -d --name nats nats:2.15.1
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the action whose docker run ends on another command line" \
+  "$(contains "$out" "^::error file=.github/actions/off/action.yml,line=6::.github/actions/off/action.yml${colon}6: a step of this action starts the Postgres container 'db' with a docker run whose words do not end on the line")"
+check "says which command line to end it with" "$(contains "$out" "End the docker run with \`$command\`, after the image.")"
+check "and reads back the container its step names" \
+  "$(is "$(contains "$out" "off/action.yml${colon}6: a step of this action starts the Postgres container 'db' and no step")" false)"
+check "names the action whose container has no name, inside a command substitution" \
+  "$(contains "$out" "^::error file=.github/actions/unnamed/action.yml,line=6::.github/actions/unnamed/action.yml${colon}6: a step of this action starts a Postgres container with no --name and no step of this action runs .github/scripts/postgres-service-settings.sh")"
+check "and holds the command line that ends at the substitution's close" \
+  "$(is "$(contains "$out" "unnamed/action.yml${colon}6: .* whose words do not end")" false)"
+check "names the action whose step reads another container's name back, beside a comment and the --command form" \
+  "$(contains "$out" "^::error file=.github/actions/unread/action.yml,line=6::.github/actions/unread/action.yml${colon}6: a step of this action starts the Postgres container 'pg' and no step of this action runs .github/scripts/postgres-service-settings.sh with that name")"
+check "and holds the command line that ends at the next command" \
+  "$(is "$(contains "$out" "unread/action.yml${colon}6: .* whose words do not end")" false)"
+check "nor the action with all three, its commented docker run read as no command" \
+  "$(is "$(contains "$out" 'actions/safe/')" false)"
+check "nor the action with no Postgres container" "$(is "$(contains "$out" 'actions/nats/')" false)"
+check "refuses those three and nothing else" "$(contains "$out" '^3 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"

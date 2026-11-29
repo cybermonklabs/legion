@@ -931,9 +931,24 @@ SERVICE_SETTINGS = ".github/scripts/postgres-service-settings.sh"
 SERVICE_SETTINGS_STEP = "Read the service's settings back"
 
 
-def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
+def service_settings_reads(job, workflow=""):
     """postgres-service-settings.sh itself, which `job`'s read-back step runs."""
-    return reads((SERVICE_SETTINGS, f"{at(job, step, workflow)} runs it"))
+    return reads((SERVICE_SETTINGS, f"{at(job, SERVICE_SETTINGS_STEP, workflow)} runs it"))
+
+
+# A job of ci.yaml starts its Postgres with the composite action CI_POSTGRES instead of a service:
+# the action's first step starts the server on that command line, and its SERVICE_SETTINGS_STEP
+# reads the settings back (check-workflow-files.sh holds the action to both, as it holds a service
+# and its job). So such a job reads the action, and the script through the action's step.
+CI_POSTGRES = ".github/actions/ci-postgres/action.yml"
+
+
+def ci_postgres(job, workflow=""):
+    """The action CI_POSTGRES, which `job` runs in `workflow`, and the settings script its
+    read-back step runs."""
+    return reads((".github/actions/ci-postgres/**",
+                  f"{at(job, './.github/actions/ci-postgres', workflow)} starts the job's Postgres")
+                 ) + service_settings_reads(job, CI_POSTGRES)
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each

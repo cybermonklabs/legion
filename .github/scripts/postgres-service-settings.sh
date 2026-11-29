@@ -13,7 +13,9 @@
 # refuses). The second form reads each setting back from the server in the container and fails
 # unless each is what the command line asks for. Every job with a Postgres service runs it in its
 # step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
-# step for each of its Postgres services.
+# step for each of its Postgres services. .github/actions/ci-postgres starts a job's Postgres from a
+# step instead, with this command line at the end of its `docker run` and this read-back in its
+# step of that name, and rule 7 holds the action to both as it holds a service and its job.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",

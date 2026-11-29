@@ -749,6 +749,8 @@ changes-git is saved under the key form of the refilled families, the readers' k
 though its fill restores nothing to build on. A restore that misses, or an entry the checkout
 cannot use, leaves the checkout to fetch everything, as it did before.
 
+Main's objects, one commit deep, as a push to main left them: the checkout then fetches only what this run's commit adds to them.
+
 ci-filters-<os>-<arch>-<commit> is the filters the pushed commit's own `check-ci-filters.sh
 generate` writes, with a file naming the commit. When a change touches a file the filters are
 computed with, .github/scripts/ci-filters-generate.sh generates the base tree's filters with the
@@ -763,6 +765,8 @@ computes nothing when the entry is there, as the lookups of ci-caches.yaml do. T
 the changes job's restore key word for word, its `steps.base.outputs.sha` this commit, which the
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
+
+The base's filters as the push of that commit to main computed them, which the generation reads rather than generating the base tree again.
 
 ## Which changes-git entry stays
 

@@ -1,11 +1,12 @@
 name: Run the whole-daemon live tests
 description: >-
-  The steps of ci.yaml's daemon-live job, between its checkout and the read-back of its Postgres
-  service's settings before them and its ci-ok report after them: the ten whole-daemon live tests
-  of internal/daemon that .github/scripts/ci_job_reads.py's DAEMON_LIVE_TESTS names, one to a file,
-  by name. Each boots the whole daemon through the function `legion start` calls, over the job's
-  PostgreSQL and the package's test NATS server, and drives it through GitHub and Dispatch
-  envelopes, its own HTTP routes and its worker stream, with no agent. The daemon-go race step,
+  The steps of ci.yaml's daemon-live job, between its checkout and .github/actions/ci-postgres,
+  which starts its Postgres and reads its settings back, before them and its ci-ok report after
+  them: the ten whole-daemon live tests of internal/daemon that .github/scripts/ci_job_reads.py's
+  DAEMON_LIVE_TESTS names, one to a file, by name. Each boots the whole daemon through the
+  function `legion start` calls, over the job's PostgreSQL and the package's test NATS server, and
+  drives it through GitHub and Dispatch envelopes, its own HTTP routes and its worker stream, with
+  no agent. The daemon-go race step,
   which runs their package, skips them by name, so each runs once per run of the router, here,
   where its reads are this job's inputs: handoff_records_live_test.go and
   review_range_live_test.go on its rig, step_records_live_test.go, plan_ratings_live_test.go and
@@ -16,10 +17,11 @@ description: >-
   suite.
 
   Everything here is what those tests need: LEGION_TEST_PG_DSN at the job's pgvector Postgres
-  service, the store every daemon the tests boot migrates and runs on and the server each Dispatch
-  they start (internal/daemon's startScratchDispatchOn) makes a database of its own on; the NATS
-  image the package's test broker starts (internal/testnats's Image), pulled first for the reason
-  .github/actions/pull-test-images gives; git and jj 0.38 or later, which the daemon resolves at
+  (.github/actions/ci-postgres), the store every daemon the tests boot migrates and runs on and
+  the server each Dispatch they start (internal/daemon's startScratchDispatchOn) makes a database
+  of its own on; the NATS image the package's test broker starts (internal/testnats's Image),
+  pulled first for the reason .github/actions/pull-test-images gives; git and jj 0.38 or later,
+  which the daemon resolves at
   boot and refuses to start without (git and gh are the runner image's own, and install-jj gives
   the jj the worker image ships); Bun and a frozen install, for the CLI and the completion-head
   driver; setup-go and the go-daemon cache restore; and gotestsum, which .github/scripts/go-test.sh
