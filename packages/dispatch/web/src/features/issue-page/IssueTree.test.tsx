@@ -116,7 +116,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { issueAsksQuery } from "./useIssueTree";
-import type { OnEditing, OnEditor } from "./useNodeEditing";
+import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
 /**
@@ -261,10 +261,10 @@ function AdmissionProbe({ held }: { held: { report?: ReportAdmission } }): React
 /** What stands in for the editor of the document a row is editing in: a plain element, or what
  *  takes how to hand the row its editor (`onEditing`) and draws one - the document's own
  *  (`LiveEditor`), or one that hands the row nothing. */
-type StandInEditor = ReactNode | ((onEditor: OnEditor) => ReactNode);
+type StandInEditor = ReactNode | ((handlers: RowEditorHandlers) => ReactNode);
 
 /** What a page whose tree hands it nothing to take the editor with hands the editor to. */
-const takesNoEditor = () => {};
+const takesNoEditor: RowEditorHandlers = { constructed: () => {}, handle: () => {} };
 
 /** A ProseMirror view of an empty document, which a plain element standing in for the document's
  *  editor hands the row as its editor: a plain element is no ProseMirror editor, and the row puts
@@ -282,19 +282,19 @@ function standInView(): EditorView {
  *  the page hands its editor over: as it is made, and `undefined` as it goes. */
 function HandedStandIn({
   children,
-  onEditor,
+  handlers,
 }: {
   children: ReactNode;
-  onEditor: OnEditor;
+  handlers: RowEditorHandlers;
 }): ReactNode {
   useEffect(() => {
     const view = standInView();
-    onEditor({ view });
+    handlers.handle({ view });
     return () => {
       view.destroy();
-      onEditor(undefined);
+      handlers.handle(undefined);
     };
-  }, [onEditor]);
+  }, [handlers]);
   return children;
 }
 
@@ -309,19 +309,19 @@ function EditedDocument({
   editor: StandInEditor;
   held: { set?: OnEditing };
 }): ReactNode {
-  const [edited, setEdited] = useState<{ artifactId: string; onEditor?: OnEditor } | undefined>(
-    undefined
-  );
-  held.set = (artifactId, onEditor) =>
-    setEdited(artifactId === undefined ? undefined : { artifactId, onEditor });
-  const onEditor = edited?.onEditor ?? takesNoEditor;
+  const [edited, setEdited] = useState<
+    { artifactId: string; handlers?: RowEditorHandlers } | undefined
+  >(undefined);
+  held.set = (artifactId, handlers) =>
+    setEdited(artifactId === undefined ? undefined : { artifactId, handlers });
+  const handlers = edited?.handlers ?? takesNoEditor;
   return edited === undefined ? null : (
     <DocumentStage artifactId={edited.artifactId}>
       <EditorBox>
         {typeof editor === "function" ? (
-          editor(onEditor)
+          editor(handlers)
         ) : (
-          <HandedStandIn onEditor={onEditor}>{editor}</HandedStandIn>
+          <HandedStandIn handlers={handlers}>{editor}</HandedStandIn>
         )}
       </EditorBox>
     </DocumentStage>
@@ -401,9 +401,9 @@ function renderTree(
                     focusReveal={reveal !== undefined}
                     holdsEscape={false}
                     isClosed={isClosed}
-                    onEditing={(artifactId, onEditor) => {
+                    onEditing={(artifactId, handlers) => {
                       edited.push(artifactId);
-                      editedDocument.set?.(artifactId, onEditor);
+                      editedDocument.set?.(artifactId, handlers);
                     }}
                     published={names.published}
                     readsHeld={reads.held}
@@ -3607,16 +3607,16 @@ function liveRoom(): LiveRoom {
 
 /** The document's own editor (`doc/editor.ts`), made as `ProofDocument` makes it for the row: the
  *  room holds the document - `blocks` - before the editor is made, as it does once it has synced,
- *  so the editor draws the document as it is made (y-prosemirror draws as its plugin goes on) and
- *  is handed to the row (`onEditor`) only then, some microtasks on, and bound to the room's marks
- *  (`bindRemoteMarks`). */
+ *  and the editor is handed to the row as it is constructed, before its build draws a block
+ *  (`constructed`, through `beforeBuild`), and again once built (`handle`), bound to the room's
+ *  marks (`bindRemoteMarks`). */
 function LiveEditor({
   blocks,
-  onEditor,
+  handlers,
   room,
 }: {
   blocks: readonly LiveBlock[];
-  onEditor: OnEditor;
+  handlers: RowEditorHandlers;
   room: LiveRoom;
 }): ReactNode {
   const root = useRef<HTMLDivElement | null>(null);
@@ -3630,6 +3630,9 @@ function LiveEditor({
     if (held.length === 0) held.insert(0, blocks.map(roomBlock));
     void createEditor(parent, {
       awareness: null,
+      beforeBuild: (view) => {
+        if (live) handlers.constructed({ view });
+      },
       blockSchema: compiledBlockSchema,
       onAskBlockHosts: () => {},
       user: { color: "#f59e0b", name: "alice" },
@@ -3642,7 +3645,7 @@ function LiveEditor({
       }
       made = handle;
       room.editor = handle;
-      onEditor(handle);
+      handlers.handle(handle);
       unbindMarks = bindRemoteMarks(room.browser, handle);
     });
     return () => {
@@ -3650,10 +3653,20 @@ function LiveEditor({
       if (made === undefined) return;
       unbindMarks();
       void made.destroy();
-      onEditor(undefined);
+      handlers.handle(undefined);
     };
-  }, [blocks, onEditor, room]);
+  }, [blocks, handlers, room]);
   return <div ref={root} />;
+}
+
+/** The row's editor once the document has made it (`LiveEditor`'s `handle`), else `missing`
+ *  thrown: the row takes the editor as it is constructed, so its caret can go in before the
+ *  build ends and the editor is made. */
+function madeEditor(room: LiveRoom, missing: string): Promise<EditorHandle> {
+  return waitFor(() => {
+    if (room.editor === undefined) throw new Error(missing);
+    return room.editor;
+  });
 }
 
 /** Enter on the statement's row, as `editStatement` does, with the document's own editor drawing
@@ -3665,11 +3678,10 @@ async function editLive(
   const room = liveRoom();
   const editable = await editStatement(
     user,
-    (onEditor) => <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />,
+    (handlers) => <LiveEditor blocks={blocks} handlers={handlers} room={room} />,
     []
   );
-  const view = room.editor?.view;
-  if (view === undefined) throw new Error("the row's editor was never made");
+  const { view } = await madeEditor(room, "the row's editor was never made");
   return { editable, room, view };
 }
 
@@ -4912,8 +4924,8 @@ test("the caret goes into the row's editor only once the editor holds its edits 
   try {
     const room = liveRoom();
     const blocks = liveBlocks();
-    const { editable } = await enterStatement(user, (onEditor) => (
-      <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />
+    const { editable } = await enterStatement(user, (handlers) => (
+      <LiveEditor blocks={blocks} handlers={handlers} room={room} />
     ));
     const row = editable.closest<HTMLElement>("[data-node-row]");
     // The editor has drawn the statement, and the frames after that have run.
@@ -4941,8 +4953,7 @@ test("the caret goes into the row's editor only once the editor holds its edits 
       ).toBe(true)
     );
     expect(selected(), "the caret is not at the statement's start").toEqual(["r1:0", "r1:0"]);
-    const view = room.editor?.view;
-    if (view === undefined) throw new Error("the row's editor was never made");
+    const { view } = await madeEditor(room, "the row's editor was never made");
     const before = blocksOf(view);
     pressIn(editable, "Backspace");
     expect(blocksOf(view), "the editor that took the caret does not hold its edits").toEqual(
@@ -5045,13 +5056,12 @@ for (const [name, modifiers] of [
         },
         paragraph("r1", "A statement of the spec."),
       ];
-      const { editable } = await enterStatement(user, (onEditor) => (
-        <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />
+      const { editable } = await enterStatement(user, (handlers) => (
+        <LiveEditor blocks={blocks} handlers={handlers} room={room} />
       ));
       await waitFor(() => wordsOf(editable, "r1"));
       await nextFrame();
-      const view = room.editor?.view;
-      if (view === undefined) throw new Error("the row's editor was never made");
+      const { view } = await madeEditor(room, "the row's editor was never made");
       await user.tab();
       expect(document.activeElement, "Tab from the row did not stop in its editor").toBe(editable);
       await select(wordsOf(editable, "q1"), 3);
@@ -5216,8 +5226,8 @@ test("a press in Details while the row's editor is still loading keeps the editi
   try {
     const room = liveRoom();
     const blocks = liveBlocks();
-    const { editable, view } = await enterStatement(user, (onEditor) => (
-      <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />
+    const { editable, view } = await enterStatement(user, (handlers) => (
+      <LiveEditor blocks={blocks} handlers={handlers} room={room} />
     ));
     const row = editable.closest<HTMLElement>("[data-node-row]");
     await waitFor(() => wordsOf(editable, "r1"));
@@ -5542,17 +5552,16 @@ for (const blur of [true, false]) {
   });
 }
 
-// The document's editor draws a document the room already holds as it is made, some microtasks
-// before the page hands it to the row (`doc/ProofDocument.tsx`'s `onEditorHandle`), and a look at
-// the row falls between the two: the row's own watch on its editor's drawing. That look read the
-// editor as one the page would never hand over, and ended the editing. The row reads that a task
-// later, so the editor handed over in the task it drew the block in takes the caret.
+// An editor can draw the node's block some microtasks before the page hands it to the row, and a
+// look at the row falls between the two: the row's own watch on its editor's drawing. That look
+// read the editor as one the page would never hand over, and ended the editing. The row reads that
+// a task later, so the editor handed over in the task it drew the block in takes the caret.
 test("an editor that has drawn the node's block microtasks before the page hands it over takes the caret", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  let handOver: OnEditor | undefined;
-  const { editable, view } = await enterBeforeDrawn(user, (onEditor) => {
-    handOver = onEditor;
+  let handOver: RowEditorHandlers | undefined;
+  const { editable, view } = await enterBeforeDrawn(user, (handlers) => {
+    handOver = handlers;
     return <div contentEditable suppressContentEditableWarning />;
   });
   const handed = standInView();
@@ -5562,7 +5571,7 @@ test("an editor that has drawn the node's block microtasks before the page hands
       // The row's watch on the drawing looks at the row here, before the editor is handed over.
       await Promise.resolve();
       await Promise.resolve();
-      handOver?.({ view: handed });
+      handOver?.handle({ view: handed });
     });
     await waitFor(() =>
       expect(
@@ -5575,7 +5584,7 @@ test("an editor that has drawn the node's block microtasks before the page hands
     expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
     expect(rowReport(view.container), "the row said its editor could not open").toBeUndefined();
   } finally {
-    handOver?.(undefined);
+    handOver?.handle(undefined);
     handed.destroy();
   }
 });
@@ -5605,10 +5614,10 @@ function RemadeStandIn({ remake }: { remake: Remake }): ReactNode {
 test("an editor made again while the row is edited takes the caret back only once it holds its edits", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  let handOver: OnEditor | undefined;
+  let handOver: RowEditorHandlers | undefined;
   const remake: Remake = {};
-  const { editable, view } = await enterBeforeDrawn(user, (onEditor) => {
-    handOver = onEditor;
+  const { editable, view } = await enterBeforeDrawn(user, (handlers) => {
+    handOver = handlers;
     return <RemadeStandIn remake={remake} />;
   });
   const [row] = rowsFor(view.container, "spec#b-r1");
@@ -5617,7 +5626,7 @@ test("an editor made again while the row is edited takes the caret back only onc
   const caretIn = (editor: HTMLElement) =>
     document.activeElement === editor && caretBlock() === "r1";
   try {
-    await act(async () => handOver?.({ view: first }));
+    await act(async () => handOver?.handle({ view: first }));
     await drawStatementBlocks(editable);
     await waitFor(() =>
       expect(caretIn(editable), "Enter put no caret in the statement").toBe(true)
@@ -5626,7 +5635,7 @@ test("an editor made again while the row is edited takes the caret back only onc
     // The document tears its editor down and makes it again, which draws the statement before
     // the row is handed it.
     await act(async () => {
-      handOver?.(undefined);
+      handOver?.handle(undefined);
       remake.again?.();
     });
     const again = row?.querySelector<HTMLElement>('[contenteditable="true"]');
@@ -5637,14 +5646,14 @@ test("an editor made again while the row is edited takes the caret back only onc
       false
     );
 
-    await act(async () => handOver?.({ view: second }));
+    await act(async () => handOver?.handle({ view: second }));
     await waitFor(() =>
       expect(caretIn(again), "the editor made again took no caret once it held its edits").toBe(
         true
       )
     );
   } finally {
-    handOver?.(undefined);
+    handOver?.handle(undefined);
     first.destroy();
     second.destroy();
   }
@@ -5660,10 +5669,10 @@ test("an editor made again while the row is edited takes the caret back only onc
 test("an editor that draws the node's block and goes unhanded leaves the row waiting for the next one, which takes the caret", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  let handOver: OnEditor | undefined;
+  let handOver: RowEditorHandlers | undefined;
   const remake: Remake = {};
-  const { editable, view } = await enterBeforeDrawn(user, (onEditor) => {
-    handOver = onEditor;
+  const { editable, view } = await enterBeforeDrawn(user, (handlers) => {
+    handOver = handlers;
     return <RemadeStandIn remake={remake} />;
   });
   const [row] = rowsFor(view.container, "spec#b-r1");
@@ -5698,7 +5707,7 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
       appendBlocks(next);
       await Promise.resolve();
       await Promise.resolve();
-      handOver?.({ view: handed });
+      handOver?.handle({ view: handed });
     });
     await waitFor(() =>
       expect(
@@ -5710,7 +5719,7 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
     expect(rowReport(view.container), "the row said its editor could not open").toBeUndefined();
     expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
   } finally {
-    handOver?.(undefined);
+    handOver?.handle(undefined);
     handed.destroy();
   }
 });
@@ -5731,8 +5740,8 @@ test("no edit of the editor's own goes in while its document holds no block of t
   const room = liveRoom();
   // Drawn as one list, so the editor is made once whatever draws the row again.
   const blocks = [paragraph("r0", "The words above the statement.")];
-  const { editable } = await enterStatement(user, (onEditor) => (
-    <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />
+  const { editable } = await enterStatement(user, (handlers) => (
+    <LiveEditor blocks={blocks} handlers={handlers} room={room} />
   ));
   const view = await waitFor(() => {
     const drawn = room.editor?.view;
@@ -12293,8 +12302,8 @@ async function caretInLiveStatement(
   blocks: readonly LiveBlock[] = liveBlocks(),
   room: LiveRoom = liveRoom()
 ) {
-  const { editable, view } = await enterStatement(user, (onEditor) => (
-    <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />
+  const { editable, view } = await enterStatement(user, (handlers) => (
+    <LiveEditor blocks={blocks} handlers={handlers} room={room} />
   ));
   await waitFor(
     () =>
@@ -12304,8 +12313,7 @@ async function caretInLiveStatement(
       ).toBe(true),
     { timeout: 10_000 }
   );
-  const editor = room.editor?.view;
-  if (editor === undefined) throw new Error("the row's editor was never made");
+  const { view: editor } = await madeEditor(room, "the row's editor was never made");
   return { editable, editor, room, view };
 }
 
@@ -12789,7 +12797,7 @@ test("the read that draws the reader's edit of a decision's heading spends the e
   };
   const view = renderTree(read("Keep it"), {
     artifacts: [decisionsDocument],
-    editor: (onEditor) => <LiveEditor blocks={blocks} onEditor={onEditor} room={room} />,
+    editor: (handlers) => <LiveEditor blocks={blocks} handlers={handlers} room={room} />,
   });
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
   await user.keyboard("j");
@@ -12808,8 +12816,7 @@ test("the read that draws the reader's edit of a decision's heading spends the e
     },
     { timeout: 10_000 }
   );
-  const editor = room.editor?.view;
-  if (editor === undefined) throw new Error("the decision's row took no editor");
+  const { view: editor } = await madeEditor(room, "the decision's row took no editor");
 
   // The edit keeps the filter's word, `Keep`.
   await select(wordsOf(editable, "d1"), "Keep it".length);

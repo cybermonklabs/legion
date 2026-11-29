@@ -1,5 +1,5 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Artifact, DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../lib/input-method-key";
@@ -34,13 +34,20 @@ export interface RowEditor {
   readonly view: EditorView;
 }
 
-/** What the page hands a row's editor to (`OnEditing`). */
-export type OnEditor = (editor: RowEditor | undefined) => void;
+/** What the page hands a row's editor to (`OnEditing`), one handler for each time the document
+ *  hands it over (`doc/ProofDocument.tsx`'s `onEditorConstructed` and `onEditorHandle`):
+ *  `constructed`, the editor as it is constructed, before its build draws a block; and `handle`,
+ *  the same view again once its build has drawn the document into it, and `undefined` as it is
+ *  torn down. */
+export interface RowEditorHandlers {
+  readonly constructed: (editor: RowEditor) => void;
+  readonly handle: (editor: RowEditor | undefined) => void;
+}
 
 /** How the tree tells the page which document a row is being edited in - `undefined` while none
- *  is - so the page draws that document's one editor, and how the page hands the row that editor:
- *  `onEditor`, with the editor as it is made, and with `undefined` as it is torn down. */
-export type OnEditing = (artifactId: string | undefined, onEditor?: OnEditor) => void;
+ *  is - so the page draws that document's one editor, and how the page hands the row that editor
+ *  (`RowEditorHandlers`). */
+export type OnEditing = (artifactId: string | undefined, handlers?: RowEditorHandlers) => void;
 
 /** One row the reader is editing in: the document its node's text lives in, the block of that
  *  document the node is, and the key of the row holding the editor (`rowKeyOf`), which is what
@@ -106,9 +113,10 @@ export function nodeEditable(
  * goes back to the caret they had, or to the node's block where the editor has redrawn the text
  * that caret was in, and stays where it fell where that block is gone too. Every edit stays
  * inside the node's block while the row holds the editor: the page hands the row its editor as
- * the editor is made (`onEditing`), and the row holds that editor's own edits to the block
- * (`node-caret.ts`'s `holdEditsToBlock`), and its caret (`confineKey`): the editor is the
- * document's whole editor, and free editing of the whole document stays on the document page.
+ * the editor is constructed, before its build draws a block (`onEditing`), and the row holds
+ * that editor's own edits to the block (`node-caret.ts`'s `holdEditsToBlock`), and its caret
+ * (`confineKey`): the editor is the document's whole editor, and free editing of the whole
+ * document stays on the document page.
  * That hold is the caret's precondition: no caret goes in, and no key that could edit reaches
  * the editor, until it is on, and the focus stays on the row till then. Where it cannot go on -
  * what it is built of did not load, or the page handed the row no editor - the editing ends, and
@@ -241,27 +249,48 @@ export function useNodeEditing({
   // read as each edit is made.
   const ownEdit = useRef({ onOwnEdit, row: editingRow });
   ownEdit.current = { onOwnEdit, row: editingRow };
-  const onEditor = useCallback((editor: RowEditor | undefined) => {
-    letGo.current?.();
-    letGo.current = undefined;
-    hold.current = "awaited";
-    editorView.current = editor?.view;
-    const parts = load.current?.parts;
-    if (editor === undefined || parts === undefined) return;
-    hold.current = "loading";
-    letGo.current = holdEditsToBlock(
-      editor.view,
-      () => heldBlock.current,
-      parts,
-      () => {
-        hold.current = "on";
-        holdChanged.current?.();
+  const handlers = useMemo<RowEditorHandlers>(() => {
+    // Takes the hold off the editor handed over last and puts it on `editor`, where one is
+    // handed over and what the hold is built of has been asked for.
+    const take = (editor: RowEditor | undefined) => {
+      letGo.current?.();
+      letGo.current = undefined;
+      hold.current = "awaited";
+      editorView.current = editor?.view;
+      const parts = load.current?.parts;
+      if (editor === undefined || parts === undefined) return;
+      hold.current = "loading";
+      letGo.current = holdEditsToBlock(
+        editor.view,
+        () => heldBlock.current,
+        parts,
+        () => {
+          hold.current = "on";
+          holdChanged.current?.();
+        },
+        (block) => {
+          const { onOwnEdit: heard, row } = ownEdit.current;
+          if (row !== undefined) heard(row, block);
+        }
+      );
+    };
+    return {
+      // The page hands the row its editor as it is constructed, so the hold stands before the
+      // build draws a block of the document: the editor takes the reader's edits from its first
+      // batch.
+      constructed: take,
+      // And again, the same view, once it is built: that one keeps the hold on it as it stands.
+      handle: (editor) => {
+        if (
+          editor !== undefined &&
+          editor.view === editorView.current &&
+          letGo.current !== undefined
+        ) {
+          return;
+        }
+        take(editor);
       },
-      (block) => {
-        const { onOwnEdit: heard, row } = ownEdit.current;
-        if (row !== undefined) heard(row, block);
-      }
-    );
+    };
   }, []);
   // What reports, read as a report is made, so the effect that places the caret runs once for
   // a row whatever the page hands the tree to report with.
@@ -281,11 +310,11 @@ export function useNodeEditing({
         holdChanged.current?.();
       });
     }
-    onEditing(editingArtifact, onEditor);
+    onEditing(editingArtifact, handlers);
     // The outline going - a document opened in its place - takes the row's editing with it, so
     // the page holds no editor for a row that is no longer drawn.
     return () => onEditing(undefined);
-  }, [editingArtifact, onEditing, onEditor]);
+  }, [editingArtifact, handlers, onEditing]);
 
   // The tree going takes the hold off the editor with it, whatever the page does with that editor.
   useEffect(
@@ -465,10 +494,10 @@ export function useNodeEditing({
     // hold cannot go on.
     let putOff = false;
     // Whether the page has handed the row no editor to hold, read a task after the node's block
-    // is first seen drawn with none handed over. A page hands its editor over in the task the
-    // editor is made in (`doc/ProofDocument.tsx`'s `onEditorHandle`), and an editor made for a
-    // document the room already holds has drawn it by then - y-prosemirror draws as its plugin
-    // goes on - some microtasks before it is handed over, where a look at the row can fall.
+    // is first seen drawn with none handed over. A page hands its editor over as it constructs
+    // it, before its build draws a block (`doc/ProofDocument.tsx`'s `onEditorConstructed`), in
+    // the task the editor is made in; the read waits a task, so an editor handed over some
+    // microtasks after it drew the block is still the row's.
     let unhanded = false;
     let handing: number | undefined;
     // Ends the editing with no caret placed - the reader moved on from the row first, or the

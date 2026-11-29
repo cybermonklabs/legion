@@ -203,11 +203,15 @@ export interface ProofDocumentProps {
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
   onAskAnswered?(askId: string): void;
-  /** Called with this document's live editor as the document makes it, and with `undefined` as
-   *  it tears that editor down: a host that acts on the editor's view itself - a row of an
-   *  issue's outline holds every edit of it to the row's own block (`issue-page/node-caret.ts`) -
-   *  takes it here, in the task the editor is made in, which has drawn the document by then
-   *  where the room already held it. */
+  /** Called with the editor's view as the document constructs it, before its build draws a
+   *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
+   *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
+   *  stands from the first batch the build draws, which takes the reader's edits
+   *  (`@legion/proof-editor`'s `beforeBuild`). */
+  onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
+  /** Called with this document's live editor once its build has drawn the document into it -
+   *  the same view `onEditorConstructed` was given - and with `undefined` as it tears that
+   *  editor down. */
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   /** Called in `pane` only, with the server's reason, when the document cannot be opened: a tree
@@ -268,6 +272,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onUnavailable,
@@ -300,8 +305,10 @@ export function ProofDocument({
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
   activeMarkIdRef.current = activeMarkId;
-  // The host's hold on the editor, read through a ref like the mark above, so a host that
+  // The host's holds on the editor, read through refs like the mark above, so a host that
   // re-renders reopens nothing.
+  const onEditorConstructedRef = useRef(onEditorConstructed);
+  onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -1014,6 +1021,13 @@ export function ProofDocument({
                 // of the document by it, so the editor refuses one to a block of a type the
                 // pointer's attribute does not allow.
                 documentRef,
+                // The host takes the editor as it is constructed, for this connection alone
+                // while mounted, as the handle below is.
+                beforeBuild: (view) => {
+                  if (mounted && document === connection) {
+                    onEditorConstructedRef.current?.({ view });
+                  }
+                },
                 ydoc: connection.doc,
               })
                 .then((handle) => {
