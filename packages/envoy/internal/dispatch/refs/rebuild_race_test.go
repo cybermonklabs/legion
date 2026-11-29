@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A rebuild and an edit of the same source race unless they are ordered: the rebuild reads a
@@ -207,11 +208,16 @@ func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.St
 		_, err := RebuildAll(ctx, gated, testOrigins)
 		rebuilt <- err
 	}()
-	select {
-	case <-g.read:
-	case err := <-rebuilt:
-		t.Fatalf("the rebuild ended before it read the text this row edits: %v", err)
-	}
+	testwait.Until(t, "the rebuild to read the text this row edits", func() (string, bool) {
+		select {
+		case <-g.read:
+			return "read", true
+		case err := <-rebuilt:
+			t.Fatalf("the rebuild ended before it read the text this row edits: %v", err)
+		default:
+		}
+		return "running, and not yet at its read of the text", false
+	})
 	return rebuilt
 }
 
@@ -223,7 +229,7 @@ func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx
 		// letting the rebuild finish, which is what the lock makes it do in a server.
 		_ = probe.Rollback(ctx)
 		g.releaseRebuild()
-		if err := <-rebuilt; err != nil {
+		if err := testwait.Receive(t, "the rebuild to finish", rebuilt); err != nil {
 			t.Fatalf("rebuild the references: %v", err)
 		}
 		writeInTx(t, ctx, pool, edit)
@@ -236,7 +242,7 @@ func (g *readGate) order(t *testing.T, ctx context.Context, pool Pool, probe pgx
 		t.Fatalf("commit the edit: %v", err)
 	}
 	g.releaseRebuild()
-	if err := <-rebuilt; err != nil {
+	if err := testwait.Receive(t, "the rebuild to finish", rebuilt); err != nil {
 		t.Fatalf("rebuild the references: %v", err)
 	}
 }

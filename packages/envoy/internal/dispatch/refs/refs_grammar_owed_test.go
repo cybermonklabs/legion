@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // owedRows is every row of the re-index queue as "kind id", in kind then id order.
@@ -226,12 +227,20 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 		t.Fatalf("hold the comment's owner lock as an edit does: %v", err)
 	}
 
-	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	indexed, err := ReindexScopeSource(bounded, database.Pool, "comment", quiet, testOrigins)
-
-	if err != nil || indexed {
-		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", indexed, err)
+	// The drain runs off the test's goroutine, so the test sees whether it waits on the owner lock
+	// the edit holds: a drain that reads the text before it locks the source answers before any
+	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
+	drained := make(chan drainAnswer, 1)
+	go func() {
+		indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", quiet, testOrigins)
+		drained <- drainAnswer{indexed: indexed, err: err}
+	}()
+	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
+	if !early {
+		t.Fatalf("the scope drain of a comment an edit holds waited on the comment's owner lock, want it passed over without waiting: it locks a source before it reads it")
+	}
+	if answer.err != nil || answer.indexed {
+		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", answer.indexed, answer.err)
 	}
 	// A text that writes a `#id` is still read under its owner's lock and re-indexed from what
 	// that read answers: the unlocked read decides only whether to open the transaction. The edit
@@ -289,14 +298,9 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	if err := edit.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
-	select {
-	case answer := <-drained:
-		if answer.err != nil || answer.indexed {
-			t.Fatalf("the scope drain after the edit = indexed %v (%v), want nothing indexed: the edited text writes no `#id`, "+
-				"so a drain that indexed it read the text before its owner lock", answer.indexed, answer.err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the scope drain never finished after the edit released the owner lock")
+	if answer := testwait.Receive(t, "the scope drain to finish after the edit released the owner lock", drained); answer.err != nil || answer.indexed {
+		t.Fatalf("the scope drain after the edit = indexed %v (%v), want nothing indexed: the edited text writes no `#id`, "+
+			"so a drain that indexed it read the text before its owner lock", answer.indexed, answer.err)
 	}
 }
 
