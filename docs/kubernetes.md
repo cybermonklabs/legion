@@ -1108,7 +1108,9 @@ and a member the mapping does not model is refused by name (`readSessionStore` a
 The loader refuses a value of it that is not a Google service account's email:
 `runtime.kubernetes.session_database.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com` (the value is not quoted, since a key pasted there would print).
 When the member is set, the loader also refuses a `user` that is not that account's IAM login:
-`runtime.kubernetes.session_database.user must be "<login>": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com` (the value is not quoted, since a token pasted there would print; and where the login holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, as a token pasted as the account's name does, neither is it: `runtime.kubernetes.session_database.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com`).
+`runtime.kubernetes.session_database.user must be "<login>": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com` (the message does not quote the supplied `user`).
+The message also omits the expected login if it contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case.
+In that case it says `runtime.kubernetes.session_database.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com`.
 Both checks use `ompsessions.ServiceAccountLogin` (`internal/ompsessions/store.go`), and the pod's proxy holds to the same rule.
 
 **What a pod signs in as, and what a deployment grants for it.**
@@ -3970,6 +3972,61 @@ Run them only when every daemon of the database is stopped, and roll back every 
 The skills and role prompts that name the new phase ship with this release: the prompts are embedded in the `legion` binary, and the release links its plugin pair.
 A rollback moves each project's worker image back with its daemon image.
 
+#### Rolling back the release whose design gate follows Dispatch's approval verdict
+
+This release records on each `design_gates` row Dispatch's verdict on whether the approval of the row's document stands (dispatch://INFRA-6065).
+Its migration `20261127204213_design_gate_verdict` adds ten columns to `design_gates` and the check `design_gates_verdict_check`: the verdict (`latest_digest_version`, `approval_current`, `latest_digest`, `latest_digest_seq` and `latest_digest_at`), `approved_digest`, the generated column `digest_owed`, `told_open`, `basis_root_version` and `carried`.
+It also adds the table `design_gate_verdict_boots`, which holds one row for each boot of this release with the workflow, keyed by the boot's `daemon_boot` id and written in the same transaction as that boot's `daemon_boot` row and its reset below.
+A boot of this release without the workflow (no `dispatch_url`) runs no reset and writes no row of it, and no earlier release writes it.
+A row is in hash mode while `latest_digest_version` is set, and its gate opens while Dispatch reports the approval current for the latest version, whatever version the person approved.
+A row is in version mode while `latest_digest_version` is null, and its gate opens on an approval of its latest version, as before.
+The migration leaves every row it finds in version mode, and sets `carried` on each copy of a gate that a hand-over carried at its root's current generation.
+The release adds no outbox kind and no field of an outbox payload.
+It marks `processed_events` rows of one new source, `kept-approval-withheld`: before it publishes a catch-up whose text withholds the kept approval that its row claims, it marks the catch-up's dedupe key, and the settle after the publish keeps that approval's row because of the mark.
+An earlier release reads no such mark, so each catch-up that it publishes or settles forgets every kept decision and the kept approval that its row claimed, as that release does today.
+So a rollback can lose a kept approval: a catch-up row that this release marked withheld, and whose settle has not run when an earlier release takes over, is settled by that release, which forgets that approval with the rest.
+The architect may have read only the text that withheld it, and then no later start or ready asks for that approval.
+
+**Run the way back for the project before you pin an earlier release.**
+It is the required step of this rollback, as each rollback of this repository runs the steps of its release.
+The earlier release names none of the new columns, so it reads every gate by the version rule.
+It does not know that a row owes Dispatch's digest, so it never settles what a version that owes its digest held back: the end of a basis, open or pending, that the version rule ends at once.
+What it decides on such a row is its own: for example, a person's approval of an ancestor's request opens a step that still waits on that request, at a version of the root's own document that nobody approved for the wait.
+
+The way back is the last paragraph of the header of `20261127204213_design_gate_verdict.up.sql` (`migrations.WayBack`).
+It acts on the rows of one project's issues alone, so replace `<PROJECT>` in it with the key of the project whose daemon rolls back: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
+Run it with that project's daemon stopped, before its earlier image is pinned, in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session.
+It is one transaction, and a second run changes nothing.
+The way back does these steps in this order:
+
+1. On each row that owes its digest, it ends each basis, open or pending, whose root version is below `latest_version`, as version mode would have ended it at once, so the step is closed.
+   An open step's root version is its `approved_version`, and the step falls back to the person's approval that it kept.
+   A pending step's root version is `basis_root_version`, or `latest_digest_version` where the row has none, and its wait ends.
+   A row that owes no digest keeps its basis, because this release ended each basis below the latest version when that version settled.
+
+2. It clears `carried` and marks the carried copies again as the migration does, and it puts each of the project's rows in version mode, with every other column that the migration adds cleared.
+
+It drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on.
+The earlier release names none of the columns or the table, and its `Migrate` applies only the migrations that it embeds, so it passes over this migration's version row.
+
+The way back tells nobody, because it runs in SQL with the daemon stopped.
+So after it, read each gated tree's steps (`legion state`), and tell the merger of a tree whose step the way back closed that its merge waits until that step stands open again.
+
+**A boot of this release after an earlier release's boot returns the project's rows to version mode.**
+Before it applies any fact, the reconcile and the catch-up of the events since the last boot included, each boot of this release with the workflow writes its `daemon_boot` row and its row in `design_gate_verdict_boots` in one transaction.
+Where the project's newest earlier `daemon_boot` row has no row in `design_gate_verdict_boots`, an earlier release, or this release without the workflow, booted since.
+That same transaction then puts each of the project's rows in version mode, clears every column that the migration adds, and marks the carried copies again as the migration does.
+It ends no basis and tells nothing, because the columns cannot show what the earlier release did, and the standing that version mode reads is the one that the earlier release left.
+A basis end that a skipped way back left unsettled stays as the earlier release left it: in version mode, a step open on such a basis reads closed, because its root version is below the latest version, and a pending step waits as the earlier release made it wait.
+Then the boot queues the gate seed of each registered step of each tree in the workflow, so each row reads its verdict from Dispatch again, and each verdict tells each change from the standing that version mode reads, as the verdict of any gate seed tells it.
+It logs the earlier boot's id, how many rows it put in version mode and how many seeds it queued.
+The boot's rows and the reset commit together, so a boot that fails after them leaves its marked row, and the next boot does not reset again over the rows that this release wrote since.
+The first boot after the migration finds the boot of the release before it and does the same: every row is in version mode already, so it changes no row, and it queues the seeds.
+A boot with the workflow after a boot of this release without it resets as above too, since that boot ran no reset, and the seeds it queues read each row's verdict again.
+
+The roll forward applies nothing, because the migration's version row stands, and its first boot finds the earlier release's boot and resets as above.
+`TestHashGateMigrationAndWayBack` in `internal/store` runs the way back for one project on a migrated database, writes gates with the earlier release's `PutGate` statement before and after it, runs the boot after an earlier release's boot and after a boot of this release without the workflow, and rolls forward.
+
 #### Rolling back below the release that trims an issue pod's volume
 
 The release that added the cache trimmer added one architect notice kind, `volume-near-full`, and one member of the notice payload, `volume`.
@@ -4616,6 +4673,11 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
 20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
+20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
+20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
+The phase entry block does not touch the column.
+To return to a release before the notice, run this migration's way back first with every daemon stopped.
+It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -5528,7 +5590,8 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
 - a request past its limit, once both are settled
   — the file set one side or both, since the defaults never exceed: `runtime.kubernetes.resources.issue.memory_request 9Gi exceeds memory
   8Gi`, and likewise `cpu_request … exceeds cpu …` and `ephemeral_storage_request …
-  exceeds ephemeral_storage …`, for `controller` too, and `runtime.kubernetes.repository_cache.resources.…` likewise; a quantity that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, read in any case, is left out (`… memory_request exceeds memory`).
+  exceeds ephemeral_storage …`, for `controller` too, and `runtime.kubernetes.repository_cache.resources.…` likewise.
+  The message omits a quantity that contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case (`… memory_request exceeds memory`).
   This is a breaking configuration change for a file that sets an issue pod's `memory_request` above 8Gi or its `cpu_request` above 2 with no limit beside it.
   To load such a file, set the limit beside the request, as in `issue: {memory: 32Gi, memory_request: 9Gi}`;
 
@@ -5788,8 +5851,12 @@ That user's grants, which `legion-pane` does not hold, cover what the connection
 publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its durable consumers, `legion-go-<project>-dispatch`, `legion-go-<project>-github` and `legion-go-<project>-wake`, use, though the trailing `>` reaches every consumer of the stream, each host's listener consumer included, and lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get `legion state` reads each consumer's oldest waiting message with;
 without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on each consumer with messages waiting, its waiting count still shown), and subscribe `notifications.envoy.exceptions.notifications.role.>` and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
 It publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
-These subjects were verified live: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
-the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal.
+Once its consumers are open, each start also publishes `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`, the delete of the consumer releases v13.19.0 to v19.29.3 opened, and the user's grant names it for each project whose daemon connects as the user:
+without it NATS refuses the delete without an answer, the daemon logs the refusal at error and `intake: an earlier release's durable consumer's delete was not answered in time` at warn, with the consumer, the subject, the bound and the error, and the boot goes on two seconds later with the consumer left on the stream.
+Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor the auth service's daemon grant holds that delete, so a daemon on any of them logs those lines at every start; a user of either hub that should delete sets `permissions` instead, with that set's entries and the delete.
+A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
+These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
+the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
 The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
 When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
 The stored-message get reaches a deployment with the envoy-infra release that carries it:
@@ -5925,6 +5992,7 @@ then its seed is stored, every daemon gets it and restarts, and its `legion daem
 Only then is the `legion-pane` seed written.
 A clean boot line proves the user, not every grant:
 the check before the pane seed is written also has each daemon consume a Dispatch and a GitHub event with no error line, and searches each daemon's log for `NATS refused the daemon`, since a missing grant on the exceptions lane (`notifications.envoy.exceptions.notifications.role.>`) still boots healthy and consumes both events, and that error line is its only sign.
+A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).
 
@@ -6200,7 +6268,8 @@ The loader refuses each of these, naming the key, and `legion config check` show
 
 - a `canary_issues` entry that is not an issue key: `runtime.kubernetes.sandbox.canary_issues entry <n> is not an issue key, such as LEGION-208`, the entry named by its place in the list, from 1, and named as written only where it has a key's shape (`runtime.kubernetes.sandbox.canary_issues entry "legion_208" is not an issue key, such as LEGION-208`).
 
-- a `canary_issues` entry named twice: `runtime.kubernetes.sandbox.canary_issues names <KEY> twice`, or, for a key that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, read in any case, which an upper-case token followed by `-` and a number is, by the two entries' places: `runtime.kubernetes.sandbox.canary_issues entry <n> names the issue entry <m> names: an issue is named once`.
+- a `canary_issues` entry named twice: `runtime.kubernetes.sandbox.canary_issues names <KEY> twice`.
+  If the key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, the message names the two entries by their positions instead: `runtime.kubernetes.sandbox.canary_issues entry <n> names the issue entry <m> names: an issue is named once`.
 
 - no `microvm.compute_class` while an issue pod runs in a microVM: `runtime.kubernetes.sandbox.microvm.compute_class is required while runtime.kubernetes.sandbox.type is microvm or runtime.kubernetes.sandbox.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods`.
 

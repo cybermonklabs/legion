@@ -471,8 +471,8 @@ type liveGitHub struct {
 	// sha is the pull request's head on GitHub, which a push moves.
 	sha string
 	// conflicting is what GitHub's lazily computed `mergeable` answers: false once the base has
-	// moved past the head, which the daemon reads twice and merges forward in the phase the issue
-	// stands in (workflow's mergeability).
+	// moved past the head, which the daemon reads twice to confirm and then decides on in the phase
+	// the issue stands in (workflow's mergeability).
 	conflicting bool
 }
 
@@ -493,7 +493,7 @@ func (g *liveGitHub) head(sha string) {
 }
 
 // conflicts makes GitHub answer `mergeable: false` for the head, as it does once the base has
-// moved past it, and answer it mergeable again once the implementer has merged the base forward.
+// moved past it, and answer it mergeable again once the base has been merged forward.
 func (g *liveGitHub) conflicts(yes bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
