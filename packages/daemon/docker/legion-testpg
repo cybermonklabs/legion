@@ -72,8 +72,10 @@ superuser=$(id -un)
 # testlimits.FullSizeServerConnections (8 more) beyond the reserve. On this server the test guard
 # therefore scales each test process's pools by one connection (testlimits.PoolBudget), and the
 # rows that need production's pool sizes refuse here by name and run in CI, whose servers are sized
-# to FullSizeServerConnections: every memory row, TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses,
-# TestTheOutboxLoadSteps, and a start of an earlier build that does not read DISPATCH_TEST_POOL_BUDGET.
+# to FullSizeServerConnections: every memory row, TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses
+# and a start of an earlier build that does not read DISPATCH_TEST_POOL_BUDGET. TestTheOutboxLoadSteps
+# needs production's pool sizes too, but it runs only with DISPATCH_OUTBOX_LOAD_STEPS=1, which no CI
+# job sets; with it set, it refuses here by name.
 max_connections=983
 
 die() {

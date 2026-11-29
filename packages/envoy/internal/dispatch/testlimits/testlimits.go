@@ -16,10 +16,12 @@
 // (connection_ceiling_test.go): a server smaller than FullSizeServerConnections gives each process
 // a connection budget its pools scale to (PoolBudget), and a server too small for even the
 // smallest pools refuses the start by name, rather than as a 53300 refusal inside a room, a lease
-// or a socket. Two runs of the binary are not checked:
+// or a socket. Three runs of the binary are not checked:
 // TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing, which exits before it reads its
-// database, and startRedeliverWebhooks (cmd/dispatch/multiprocess_test.go), whose
-// redeliver-webhooks run opens store.Open at production's sizes and is counted by nothing.
+// database; startRedeliverWebhooks (cmd/dispatch/multiprocess_test.go), whose
+// redeliver-webhooks run opens store.Open at production's sizes and is counted by nothing; and
+// rebuildRefsOnPrevious (cmd/dispatch/twobuild_documents_test.go), whose rebuild-refs run of the
+// previous build does the same.
 package testlimits
 
 import (

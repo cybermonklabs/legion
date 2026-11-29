@@ -474,9 +474,10 @@ func (b windowedBody) Close() error {
 // window every listener call gets (CallWindow, WithTimeout), and ctx has not ended. That 503
 // is answered before any route runs too, so the tries are no repeat, and none of them is ever made
 // on the shared token: the listener answers it once it has read the issuer, which a listener that
-// started while the issuer could not be read does within seconds of the issuer answering. A call
-// whose window runs out first ends with the last 503, which the caller reads as ErrUnavailable and
-// ErrUnreachable, as every 503 is.
+// started while the issuer could not be read does within seconds of the issuer answering. Each try
+// has the whole window of its own (roundTrip). A call whose window has no room left for the next
+// wait ends with the last 503, which the caller reads as ErrUnavailable and ErrUnreachable, as
+// every 503 is.
 func (c *Client) do(ctx context.Context, route string, marked bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
 	began := time.Now()
 	try := func(shared bool) (*http.Response, error) {
