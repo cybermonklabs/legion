@@ -601,6 +601,35 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	}
 }
 
+// TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk: claimWalkBound is a time.Duration, and
+// the walk's statement_timeout is set from it in whole milliseconds, while Postgres reads a
+// statement_timeout of zero as no timeout at all. A bound shorter than a millisecond is still a
+// bound: it ends the walk that hangs, as TestClaimSurvivesAHangingLegionLabelWalk's 10 ms does,
+// and never turns into that zero, which would leave the claim waiting out the stand-in's whole
+// sleep and answer the field the bound was set to cut off.
+func TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk(t *testing.T) {
+	t.Parallel()
+	live := &liveRegistry{}
+	live.set("session-one")
+	const bound = 500 * time.Microsecond
+	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
+		claimWalkStatement: `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`,
+		claimWalkBound:     bound,
+	})
+	key := claimIssueKey(t, handler, "triage")
+
+	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+		"actor": claimActorBody("session-one", "Implementer"),
+	})
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim under a hanging walk bounded at %s: status=%d body=%s", bound, claimed.Code, claimed.Body.String())
+	}
+	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
+		t.Fatalf("the walk under a %s bound ran to its end and answered legion_managed_status, so no statement_timeout bounded it: %s",
+			bound, claimed.Body.String())
+	}
+}
+
 // rawClaimFields reads a claim answer as raw JSON, so a test can tell a field the answer omitted
 // from one that came back false.
 func rawClaimFields(t *testing.T, response *httptest.ResponseRecorder) map[string]json.RawMessage {
