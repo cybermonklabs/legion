@@ -143,9 +143,9 @@ const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 /** The attribution rule the server judges a pull request by and stamps on each row it writes
  *  (delivery.AttributionRuleVersion in packages/envoy/internal/dispatch/delivery/attribution.go):
- *  9. A row stored under an older rule is one the reconcile judges again. Raise this when that
+ *  11. A row stored under an older rule is one the reconcile judges again. Raise this when that
  *  constant increases. */
-const attributionRule = 9;
+const attributionRule = 11;
 
 /** The commits the proof's repository holds, which is every commit a case records against it:
  *  the record route asks GitHub whether the repository the check's issue resolves to holds a

@@ -424,7 +424,7 @@ func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
 // GitHub spells the repository (`Acme/Widgets`) and lowercased, as Dispatch stores a GitHub link,
 // and the link source compares both lowercased. So every reader of the ranked list — one pull
 // request's pick (resolveStoredIssueKey), the stored rows' pick (AttributePullRequests) and the
-// full list (ResolvedCandidates) — answers alike for two pull requests
+// first naming source's list (ResolvedCandidates) — answers alike for two pull requests
 // whose links were stored in opposite orders, as two databases holding the same links may hold
 // them.
 func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStoredIn(t *testing.T) {
@@ -483,10 +483,14 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 // comparison that ran. The two candidates hold by opposite columns, so a source literal that
 // marks another source, a holding given to every candidate, or one column read into the other's
 // place each changes a field this compares.
+//
+// The two candidates are of two pull requests, each titled after ATTR-261: #260, whose URL
+// GDGT-26 links, and #261, which nothing links. ResolvedCandidates answers the candidates of the
+// first source that names an issue alone (attributionCandidates), so #260 answers the link and
+// not the title below it, and #261 the title.
 func TestResolvedCandidatesSayWhichCandidateIsHeldInAnyRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	const url = "https://github.com/acme/widgets/pull/260"
 	linking := seedGadgetsIssue(t, ctx, pool, 26)
 	const titled = "ATTR-261"
 	seedAttributionIssues(t, ctx, pool, []string{titled}, nil)
@@ -495,31 +499,38 @@ func TestResolvedCandidatesSayWhichCandidateIsHeldInAnyRepository(t *testing.T) 
 			t.Fatalf("record %s under %s: %v", key, repo, err)
 		}
 	}
+	linked := PullRequestKey{Repo: deliveryRepo, Number: 260}
+	unlinked := PullRequestKey{Repo: deliveryRepo, Number: 261}
+	url := func(pull PullRequestKey) string {
+		return "https://github.com/" + pull.Repo + "/pull/" + strconv.Itoa(pull.Number)
+	}
 	if _, err := pool.Exec(ctx, `
-		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, linking, url); err != nil {
-		t.Fatalf("seed link %s -> %s: %v", url, linking, err)
+		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, linking, url(linked)); err != nil {
+		t.Fatalf("seed link %s -> %s: %v", url(linked), linking, err)
 	}
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	pull := PullRequestKey{Repo: deliveryRepo, Number: 260}
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: pull.Repo, Number: pull.Number, Title: "feat: " + titled, URL: url,
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
-		Attribution: &AttributionInputs{TitleKeys: []string{titled}},
-	}); err != nil {
-		t.Fatalf("seed %s#%d: %v", pull.Repo, pull.Number, err)
+	for _, pull := range []PullRequestKey{linked, unlinked} {
+		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			Repo: pull.Repo, Number: pull.Number, Title: "feat: " + titled, URL: url(pull),
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
+			Attribution: &AttributionInputs{TitleKeys: []string{titled}},
+		}); err != nil {
+			t.Fatalf("seed %s#%d: %v", pull.Repo, pull.Number, err)
+		}
 	}
-	resolved, err := unrenamed().ResolvedCandidates(ctx, pool, []PullRequestKey{pull})
+	resolved, err := unrenamed().ResolvedCandidates(ctx, pool, []PullRequestKey{linked, unlinked})
 	if err != nil {
-		t.Fatalf("read the stored row's candidates: %v", err)
+		t.Fatalf("read the stored rows' candidates: %v", err)
 	}
-	want := []ResolvedCandidate{
-		{Key: linking, Project: "GDGT", Owned: gadgetsRepo, AnyRepository: true},
-		{Key: titled, Project: deliveryProject, Owned: deliveryRepo, OwnedHere: true},
-	}
-	if got := resolved[pull]; !slices.Equal(got, want) {
-		t.Fatalf("%s#%d's candidates read\n%+v\nwant\n%+v\n"+
-			"the link to the pull request's URL is held in any repository, the title only in the pull request's own",
-			pull.Repo, pull.Number, got, want)
+	for pull, want := range map[PullRequestKey][]ResolvedCandidate{
+		linked:   {{Key: linking, Project: "GDGT", Owned: gadgetsRepo, AnyRepository: true}},
+		unlinked: {{Key: titled, Project: deliveryProject, Owned: deliveryRepo, OwnedHere: true}},
+	} {
+		if got := resolved[pull]; !slices.Equal(got, want) {
+			t.Errorf("%s#%d's candidates read\n%+v\nwant\n%+v\n"+
+				"the link to the pull request's URL is held in any repository and is its first source, the title only in the pull request's own",
+				pull.Repo, pull.Number, got, want)
+		}
 	}
 }
 
@@ -558,7 +569,8 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
-		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}'
+		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
+			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}'
 		where number = 162`); err != nil {
 		t.Fatalf("store #162's inputs: %v", err)
 	}
