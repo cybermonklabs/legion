@@ -74,7 +74,8 @@ var shapeReaders = map[string]func(*shapeSeed){
 // First the inventory: each row of the shape list whose type the shadows name has a reader here
 // and its captured event, and each captured event is such a row.
 func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
-	named := eventTypesTheShadowsName()
+	w := newWorld(t)
+	named := eventTypesTheShadowsName(t, w)
 	captured := map[string]bool{}
 	for _, name := range payloadFixtureNames(t) {
 		captured[name] = true
@@ -104,7 +105,6 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 		}
 	}
 
-	w := newWorld(t)
 	defaults := &columnDefaults{w: w, values: map[string]any{}}
 	for _, shape := range shapes {
 		t.Run(shape.name(), func(t *testing.T) {
@@ -117,15 +117,45 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 // underscores, joined by dots ('issue.created', 'settings.repo_project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
-// eventTypesTheShadowsName are the event types that the shadows' SQL names: the types whose events
+// eventTypesTheShadowsName are the event types that the shadows' SQL names, and the bodies of the
+// owner-run functions it calls, which read each row's events (shadowSQL): the types whose events
 // a shadow reads.
-func eventTypesTheShadowsName() map[string]bool {
+func eventTypesTheShadowsName(t *testing.T, w world) map[string]bool {
+	t.Helper()
 	named := map[string]bool{}
-	sql := asof.Shadows(asof.CutAt(time.Now()), asof.ShadowedTables()...)
-	for _, match := range eventTypeLiteral.FindAllStringSubmatch(sql, -1) {
+	for _, match := range eventTypeLiteral.FindAllStringSubmatch(shadowSQL(t, w), -1) {
 		named[match[1]] = true
 	}
 	return named
+}
+
+// ownerLookupCall is a call of an owner-run function of schema public in a shadow's SQL.
+var ownerLookupCall = regexp.MustCompile(`\bpublic\.(dispatch_[a-z_]+)\(`)
+
+// shadowSQL is the SQL of every shadow, followed by the body, as the catalog holds it, of each
+// owner-run function it calls (plan D6, form F2): a shadow reads its rows' events through them.
+func shadowSQL(t *testing.T, w world) string {
+	t.Helper()
+	sql := asof.Shadows(asof.CutAt(time.Now()), asof.ShadowedTables()...)
+	var called []string
+	for _, match := range ownerLookupCall.FindAllStringSubmatch(sql, -1) {
+		if !slices.Contains(called, match[1]) {
+			called = append(called, match[1])
+		}
+	}
+	rows, err := w.database.Pool.Query(context.Background(),
+		`select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($1)`, called)
+	if err != nil {
+		t.Fatalf("read the bodies of the owner-run functions the shadows call: %v", err)
+	}
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the bodies of the owner-run functions the shadows call: %v", err)
+	}
+	if len(bodies) != len(called) {
+		t.Fatalf("the shadows call %d owner-run functions (%s), and the catalog holds %d of them", len(called), strings.Join(called, ", "), len(bodies))
+	}
+	return sql + "\n" + strings.Join(bodies, "\n")
 }
 
 // payloadShape is one row of the shape list.
