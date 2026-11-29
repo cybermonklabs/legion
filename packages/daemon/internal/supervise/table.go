@@ -584,13 +584,36 @@ type RequestReady struct {
 // decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
 // them. A request of the operator or the controller that takes a pause's hold over clears its
 // Pause (holdSuspension).
+//
+// sessionNotHeld is a suspension whose sender read that the claim records a session name it does
+// not hold. Only SuspendSessionNotHeld sets it, and only the boot's suspension of such a claim
+// sends one (internal/daemon's suspendSessionConflicts); no package outside this one can set it,
+// so every other sender leaves it false. A suspension with it sends no clean stop of the claim's
+// Envoy session and asks the store nothing for one (suspendNow, letProcessGoFor,
+// suspendOverADeadProcess): the hold check of that stop (sessionGone) would refuse the stop of
+// such a claim anyway, and it asks the store on Machine.write's own bounds, which neither the
+// boot call's bound nor a stop of the daemon ends. A held suspension keeps it (holdSuspension,
+// holdSuspendUntilReady), and a request that takes a held one over sets it to its own. Keeping it
+// is its one cost: an operator's settle statement that makes the claim the holder of its name
+// before the held suspension runs leaves that suspension sending no clean stop, and the session's
+// registration lapses when its record expires, the outcome sessionGone gives a store that does
+// not answer.
 type RequestSuspend struct {
-	Claim     claim.Token
-	Reason    string
-	By        SuspendSource
-	Deadline  time.Time
-	NeverHold bool
-	Pause     int64
+	Claim          claim.Token
+	Reason         string
+	By             SuspendSource
+	Deadline       time.Time
+	NeverHold      bool
+	Pause          int64
+	sessionNotHeld bool
+}
+
+// SuspendSessionNotHeld is the operator's suspension of claim token for reason, sent by one that
+// read that the claim records a session name it does not hold (RequestSuspend.sessionNotHeld):
+// the boot's suspension of such a claim (internal/daemon's suspendSessionConflicts), its one
+// caller.
+func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
+	return RequestSuspend{Claim: token, Reason: reason, By: SuspendedByOperator, sessionNotHeld: true}
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,

@@ -181,9 +181,10 @@ func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
 			}
 			suspended[token] = true
 			call, done := s.plan.claimCall(ctx, "suspend "+string(token))
-			err := m.Handle(call, supervise.RequestSuspend{
-				Claim: token, Reason: fmt.Sprintf("session name not its own: %s %s", c.Hold.Kind, c.Hold.Name), By: supervise.SuspendedByOperator,
-			})
+			// SessionConflicts has just read that the claim records a name it does not hold, so the
+			// suspension says so, and its stop asks the store no hold and sends no clean stop.
+			err := m.Handle(call, supervise.SuspendSessionNotHeld(token,
+				fmt.Sprintf("session name not its own: %s %s", c.Hold.Kind, c.Hold.Name)))
 			ended := call.Err()
 			done()
 			var refused *supervise.RefusedError

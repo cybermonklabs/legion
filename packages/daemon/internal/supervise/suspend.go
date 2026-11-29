@@ -123,18 +123,21 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(RequestSuspend).By.Holds() {
 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)
 	}
+	// The hold keeps the request's word that the claim holds no name it records
+	// (RequestSuspend.sessionNotHeld), and a request that takes it over sets that word to its own.
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
+		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause,
+			sessionNotHeld: request.sessionNotHeld}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
 	case request.By.Holds() && suspensionRank(request.By) > suspensionRank(m.held.By):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
 			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
-		m.held.By, m.held.Reason, m.held.Pause = request.By, request.Reason, 0
+		m.held.By, m.held.Reason, m.held.Pause, m.held.sessionNotHeld = request.By, request.Reason, 0, request.sessionNotHeld
 	case request.Pause != 0 && m.held.By == SuspendedByReleased:
 		m.log.Info("supervise: the project's pause takes the held suspension over", "pause", request.Pause,
 			"heldPause", m.held.Pause, "held", m.held.Reason)
-		m.held.Pause, m.held.Reason = request.Pause, request.Reason
+		m.held.Pause, m.held.Reason, m.held.sessionNotHeld = request.Pause, request.Reason, request.sessionNotHeld
 	}
 	// The held deadline only moves earlier, and the timer is re-armed only when that deadline comes
 	// before the one already armed: a stop the runtime refused is retried at the probe interval
@@ -388,12 +391,13 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 // suspend row and of suspendHeld, not of every suspension of a live process: a held suspension
 // that a replacement or a wake's turn ends stops through endHeld and letProcessGoFor, and a
 // root's exit stops through exit. It sends the clean stop of the process's Envoy session once the
-// runtime's stop has returned, and none for a stop the runtime refused (stopForSuspension).
+// runtime's stop has returned, and none for a stop the runtime refused (stopForSuspension), nor
+// for a request whose sender read that the claim holds no name it records (noCleanStop).
 // launch is whether the stop meets a launch its caller knows of (suspendedFor); the launch the
 // claim itself owes is read here, before the stop lets its process go (stopOwesLaunch).
 func (m *Machine) suspendNow(ctx context.Context, request RequestSuspend, launch bool) error {
 	launch = launch || m.stopOwesLaunch()
-	if err := m.stopForSuspension(ctx, request.By, stopOwed); err != nil {
+	if err := m.stopForSuspension(ctx, request.By, request.noCleanStop(stopOwed)); err != nil {
 		return fmt.Errorf("suspend %s: %w", m.claim.Token, err)
 	}
 	return m.suspendedFor(ctx, request, launch)
@@ -411,10 +415,11 @@ func (m *Machine) stopOwesLaunch() bool {
 
 // stopForSuspension asks the runtime to stop the claim's process for a suspension by by, and
 // once that stop has returned sends the clean stop of the process's Envoy session (sessionGone),
-// unless cleanStopSent says this decision sent it already. A stop the runtime refused sends
-// nothing, since the process may still run, and its error is returned for the caller to decide
-// on: suspendNow refuses the suspension, while letProcessGoFor and exit suspend the claim all the
-// same. It is the one place a suspension's stop and its clean stop are written together.
+// unless cleanStopSent says this decision sent it already or owes none (noCleanStop). A stop the
+// runtime refused sends nothing, since the process may still run, and its error is returned for
+// the caller to decide on: suspendNow refuses the suspension, while letProcessGoFor and exit
+// suspend the claim all the same. It is the one place a suspension's stop and its clean stop are
+// written together.
 func (m *Machine) stopForSuspension(ctx context.Context, by SuspendSource, cleanStopSent bool) error {
 	if err := m.endProcess(ctx, endSuspended(by)); err != nil {
 		return err
@@ -537,6 +542,14 @@ const (
 	stopOwed = false
 )
 
+// noCleanStop is the cleanStopSent a stop of the claim's process for r is made with
+// (stopForSuspension): sent, the caller's own, or true where r's sender read that the claim holds
+// no session name it records (RequestSuspend.sessionNotHeld). That stop owes no clean stop, and
+// the store is asked no hold for one: sessionGone's check would refuse it.
+func (r RequestSuspend) noCleanStop(sent bool) bool {
+	return sent || r.sessionNotHeld
+}
+
 // suspendOverADeadProcess runs the suspension of a claim stored working that no process stands
 // behind: the daemon's last report of the process it records found it gone, and the relaunch that
 // would have replaced it never ran (holdSuspension, which states when this path is taken). It is
@@ -563,7 +576,8 @@ const (
 // has reported it — this is the one stop that death gets, and without it the listener would keep
 // the dead session's role and issue claims while the fresh session forgets that session's id.
 // Where died did judge the death, the stop goes again for a registration already ended, which
-// tells the listener nothing new.
+// tells the listener nothing new. A request whose sender read that the claim holds no name it
+// records sends none, and asks the store nothing for one (RequestSuspend.sessionNotHeld).
 //
 // What the dead process ended is recorded as its death once the take-back has landed (recordEnd,
 // endDied, under the same goneCause): the take-back's own mark is what tells the record that the
@@ -588,7 +602,9 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 		return err
 	}
 	m.recordEnd(ctx, endDied(m.goneCause))
-	m.sessionGone(ctx)
+	if !request.sessionNotHeld {
+		m.sessionGone(ctx)
+	}
 	return m.letProcessGoFor(ctx, request, false, stopSent)
 }
 
@@ -603,13 +619,14 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 // stallBackstopRecord).
 //
 // Between the two it sends the clean stop of the process's Envoy session once the runtime's stop
-// has returned, unless cleanStopSent says this decision sent it already (stopForSuspension).
+// has returned, unless cleanStopSent says this decision sent it already, or request's sender read
+// that the claim holds no name it records (noCleanStop).
 // launch is suspendNow's: a launch the caller knows the stop meets, beside the launch the claim
 // itself owes, read before the stop lets the process go (stopOwesLaunch).
 func (m *Machine) letProcessGoFor(ctx context.Context, request RequestSuspend, launch, cleanStopSent bool) error {
 	launch = launch || m.stopOwesLaunch()
 	incarnation := m.claim.Locator.Incarnation
-	if err := m.stopForSuspension(ctx, request.By, cleanStopSent); err != nil {
+	if err := m.stopForSuspension(ctx, request.By, request.noCleanStop(cleanStopSent)); err != nil {
 		m.stopUnconfirmed = true
 		m.log.Error("supervise: could not stop the process with the runtime; suspending its claim anyway",
 			"incarnation", incarnation, "error", err)
