@@ -617,7 +617,6 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     expect((await client.listSessions()).map((listed) => listed.session_id)).toContain(
       child.sessionID
     );
-    // What can hang is a wait for a state that never comes.
   });
 
   // Properties 4 and 5. A listener that read the stall as death releases this claim on the first
@@ -689,7 +688,6 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     const back = await roleAnswer(stack.envoyUrl, child.role, ended);
     expect("holder" in back ? back.holder.holder : undefined).toBe(child.sessionID);
     expect(await roleClaim(claims, child.role)).toEqual(claimed);
-    // What can hang is a wait for a state or a message that never comes.
   });
 
   // Property 6. The horizon is the whole point: a listener that read the missed heartbeats as
@@ -763,6 +761,5 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
       return false;
     });
     expect(await roleClaim(claims, child.role)).toBeUndefined();
-    // What can hang is a wait for a state or a release that never comes.
   });
 });

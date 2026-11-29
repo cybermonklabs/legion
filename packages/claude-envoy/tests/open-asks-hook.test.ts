@@ -75,6 +75,31 @@ async function exitOf(child: Subprocess, what: string, wrote: () => string): Pro
   }
 }
 
+/** `run`'s exit code and what it wrote to its two streams, once it has exited and both have ended,
+ *  each waited for until the row's deadline (`exitOf`, `settled`): a failure names `what` and what
+ *  it had written so far. */
+async function hookOutcome(
+  run: Subprocess & {
+    readonly stdout: ReadableStream<Uint8Array>
+    readonly stderr: ReadableStream<Uint8Array>
+  },
+  what: string,
+): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
+  const stdout = collected(run.stdout)
+  const stderr = collected(run.stderr)
+  const exitCode = await exitOf(
+    run,
+    what,
+    () =>
+      `it wrote ${JSON.stringify(stdout.text())} to stdout, ${JSON.stringify(stderr.text())} to stderr`,
+  )
+  const [out, err] = await settled(
+    `${what}'s stdout and stderr to end`,
+    Promise.all([stdout.ended, stderr.ended]),
+  )
+  return { exitCode, stdout: out, stderr: err }
+}
+
 /** Runs the hook as Claude Code does, with `env` as its whole environment (and Bun's transpiler
  * cache off, `./transpiler-cache.ts`) and `options.preload` given to Bun first where set. The
  * session's cwd is the test's scratch HOME unless the input names one: the hook reads
@@ -91,19 +116,7 @@ async function runHook(
     stdout: "pipe",
     stderr: "pipe",
   })
-  const stdout = collected(run.stdout)
-  const stderr = collected(run.stderr)
-  const exitCode = await exitOf(
-    run,
-    "the open-asks hook",
-    () =>
-      `it wrote ${JSON.stringify(stdout.text())} to stdout, ${JSON.stringify(stderr.text())} to stderr`,
-  )
-  const [out, err] = await settled(
-    "the open-asks hook's stdout and stderr to end",
-    Promise.all([stdout.ended, stderr.ended]),
-  )
-  return { exitCode, stdout: out, stderr: err }
+  return hookOutcome(run, "the open-asks hook")
 }
 
 const hookInput = {
@@ -177,7 +190,7 @@ test("summarises the session's open asks into context and records the session id
 // Code's session hooks as claude-envoy-hooks, Codex's session hook (`hooks/codex-hook.ts`, whose
 // session-start reads the open asks) as codex-envoy-hooks, at `@sjawhar/codex-envoy`'s release.
 // The Codex hook is started as `runHook` starts Claude Code's: its transpiler cache off, and its
-// exit and its output waited on until the row's deadline (`exitOf`, `settled`).
+// exit and its output waited on until the row's deadline (`hookOutcome`).
 test.each([
   [
     "claude-envoy-hooks",
@@ -187,30 +200,19 @@ test.each([
   [
     "codex-envoy-hooks",
     codexPackageVersion,
-    async (env: Record<string, string> & { readonly HOME: string }) => {
-      const run = Bun.spawn(
-        ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
-        {
-          env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
-          stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      )
-      const stdout = collected(run.stdout)
-      const stderr = collected(run.stderr)
-      const exitCode = await exitOf(
-        run,
+    (env: Record<string, string> & { readonly HOME: string }) =>
+      hookOutcome(
+        Bun.spawn(
+          ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
+          {
+            env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
+            stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        ),
         "the Codex session-start hook",
-        () =>
-          `it wrote ${JSON.stringify(stdout.text())} to stdout, ${JSON.stringify(stderr.text())} to stderr`,
-      )
-      const [out, err] = await settled(
-        "the Codex session-start hook's stdout and stderr to end",
-        Promise.all([stdout.ended, stderr.ended]),
-      )
-      return { exitCode, stdout: out, stderr: err }
-    },
+      ),
   ],
 ] as const)("names itself to Dispatch as %s and its release", async (program, version, run) => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-agent-"))

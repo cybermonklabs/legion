@@ -25,7 +25,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-/** The last-resort bound for a legacy `waitFor` on a whole server process. Every such wait ends
+/** The last-resort bound of a `waitFor` on a whole server process. Every such wait ends
  *  the moment its fact holds; the bound only names the step of a row that is stuck. A row that took
  *  25.8 s alone took longer than an earlier 15 s bound beside other suites at a load of thousands. */
 export const PROCESS_WAIT_MS = 120_000

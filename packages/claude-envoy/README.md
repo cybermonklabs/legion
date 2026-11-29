@@ -767,7 +767,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun test --timeout=60000 tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 

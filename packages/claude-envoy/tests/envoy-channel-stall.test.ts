@@ -21,6 +21,7 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { type ModCallArguments, modSocketPath } from "../hooks/mod-protocol"
 import { startFakeMod } from "./fake-mod"
+import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -153,12 +154,7 @@ async function startChannelServer(
     if (socketPath === undefined) throw new Error("the session names no mod socket")
     // Read before the probe below, so a server that writes while it starts never blocks on a
     // full pipe.
-    let stderr = ""
-    void (async () => {
-      for await (const chunk of server.stderr.pipeThrough(new TextDecoderStream())) {
-        stderr += chunk
-      }
-    })()
+    const stderr = collected(server.stderr)
     // Every delivery reaches the model as the mod's own write - the row of a turn running, or
     // the prompt of a new turn while the session is idle, which this one is throughout (`show`
     // in `../src/mod-session`) - so the mod is this test's view of what the session was shown.
@@ -166,6 +162,7 @@ async function startChannelServer(
     const mod = await startFakeMod(socketPath, {
       sessionId: sessionID,
       exited: server.exited,
+      wrote: stderr.text,
       signal: ended.signal,
       answers: {
         "session.message": (args) => {
@@ -196,7 +193,7 @@ async function startChannelServer(
     // undefined while all three run.
     const exit = (): string | undefined =>
       server.exitCode !== null || server.signalCode !== null
-        ? `the channel server exited (${server.exitCode ?? server.signalCode}): ${stderr}`
+        ? `the channel server exited (${server.exitCode ?? server.signalCode}): ${stderr.text()}`
         : stack.exited()
     return {
       server,
@@ -220,7 +217,7 @@ async function startChannelServer(
           const exited = exit()
           if (exited !== undefined) throw new Error(`${doing}: ${exited}`)
           if (deadline !== undefined && Date.now() > deadline) {
-            throw new Error(`timed out waiting for ${what}: ${stderr}`)
+            throw new Error(`timed out waiting for ${what}: ${stderr.text()}`)
           }
           return false
         })
@@ -249,8 +246,7 @@ describe.skipIf(!envoyStackEnabled)(
       const start = startStoppableEnvoyStack({ work: stackDirectory })
       stopStack = start.stop
       // What can hang is the stack's start, which builds natsd and the listener with `go build`
-      // and waits for each to serve. It is the start pi-envoy's live describe makes
-      // (`startStoppableEnvoyStack`).
+      // and waits for each to serve.
       stack = await settled("the Envoy stack's start", start.started)
     })
     afterAll(async () => {
@@ -313,7 +309,6 @@ describe.skipIf(!envoyStackEnabled)(
       } finally {
         await stop()
       }
-      // What can hang is a wait for the registration or a message that never comes.
     })
 
     test("a session whose redial once hung still exits on SIGTERM", async () => {
@@ -363,8 +358,6 @@ describe.skipIf(!envoyStackEnabled)(
       } finally {
         await stop()
       }
-      // What can hang is a wait for the registration, for the session to subscribe again, or an
-      // exit that never comes.
     })
   },
 )

@@ -6,15 +6,17 @@
  * and the default guard of `untilTheGuard`, `beforeTheGuard` and `exitBeforeTheGuard`. It matches
  * #4924's `HANG_GUARD_MS`. The slowest row #4955 measured took 39.7 s with its whole file on one
  * CPU shared by 200 busy loops. The MCP dial row passes its own `ROW_TIMEOUT_MS` to
- * `untilTheGuard` instead.
+ * `untilTheGuard` instead, and the open-asks scan its row's `SCAN_ROW_LIMIT_MS`
+ * (`./hook-wait-sites.ts`).
  *
  * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`.
- * `beforeTheGuard` names the fact it waited for and what the child wrote. Converted rows use
- * `@legion/test-fixtures/wait` instead. They can still use `collected` to read child output.
+ * `beforeTheGuard` names the fact it waited for and what the child wrote. Rows on the command's
+ * guard wait through `@legion/test-fixtures/wait` instead, and can still use `collected` to read
+ * child output.
  */
 import type { Subprocess } from "bun"
 
-/** The default hang guard for the legacy waits below. */
+/** The default hang guard of the waits below. */
 export const ROW_GUARD_MS = 120_000
 /** How long before the guard a wait here gives up: room for the row's last steps after it and
  *  for its failure to be printed, where Bun's own timeout line would name nothing. */

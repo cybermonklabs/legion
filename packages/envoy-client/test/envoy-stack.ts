@@ -317,11 +317,8 @@ export async function awaitReady(
   const passed = Promise.withResolvers<false>();
   spent.addEventListener("abort", () => passed.resolve(false), { once: true });
   for (;;) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `${what} exited (${child.exitCode ?? child.signalCode}): ${tail(log, budget.tailLines)}`
-      );
-    }
+    const exited = exitOf(what, child, log, budget.tailLines);
+    if (exited !== undefined) throw new Error(exited);
     if (await Promise.race([ready(spent).catch(() => false), passed.promise])) return;
     if (spent.aborted) {
       const why =

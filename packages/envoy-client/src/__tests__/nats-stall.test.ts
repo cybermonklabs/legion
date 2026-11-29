@@ -211,8 +211,6 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
           `${label} hung redial: accepted ${accepted} after the freeze, closed ${closed} after it was accepted`
         );
       }
-      // What can hang is a wait for the freeze's recovery or for the client's close of a hung
-      // redial.
     });
   }
 });
