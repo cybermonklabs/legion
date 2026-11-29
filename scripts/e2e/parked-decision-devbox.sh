@@ -483,7 +483,14 @@ parked() {
   daemon_state | jq -e --arg k "$1" '.issues[$k].phase == "done" and .issues[$k].slot == null and .issues[$k].architect.state == "suspended"' >/dev/null
 }
 active() { daemon_state | jq -e --arg k "$1" '.admission.active | index($k) != null' >/dev/null; }
-park() { "$work/legion" issue status "$1" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" >/dev/null; }
+# park ISSUE parks the tree ISSUE roots from the operator shell: `legion issue status ISSUE backlog`
+# at the issue's last_seq, read from Dispatch right before the call (--sequence, the reading the
+# daemon fences the write on).
+park() {
+  local sequence
+  sequence=$(dispatch_get "issues/$1" | jq -er .last_seq) || fail "$1 could not be read from Dispatch for its last_seq"
+  "$work/legion" issue status "$1" backlog --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" >/dev/null
+}
 # parked_by ISSUE prints `<kind>:<id>` of the newest status write to backlog on ISSUE.
 parked_by() {
   dispatch_events "$1" | jq -er '[.[] | select(.type == "issue.updated" and .payload.status == "backlog")] | last | "\(.actor.kind):\(.actor.id)"'
