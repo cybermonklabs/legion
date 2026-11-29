@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1532,6 +1533,74 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 		}
 		if links := readTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
 			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
+		}
+	}
+}
+
+// Two patches of two issues that name the same new URLs in opposite orders, run at once, are
+// answered one 200 and one 409 EXTERNAL_LINK_TAKEN, and never 500. Neither read of the links'
+// owners sees the other's uncommitted links, so both reach their inserts; an insert that takes
+// the URLs in the order the request gave them could hold one URL the other waits for while it
+// waits for one the other holds, which Postgres ends by killing one of them (40P01), a valid
+// patch answered 500. Every round names fresh URLs, since only a URL not yet linked is one two
+// inserts wait on each other for.
+func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	keys := []string{create("First").Key, create("Second").Key}
+	const rounds, size = 40, 16
+	for round := range rounds {
+		links := make([]map[string]string, size)
+		for index := range links {
+			links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", round*size+index+1)}
+		}
+		reversed := slices.Clone(links)
+		slices.Reverse(reversed)
+		requests := []*http.Request{
+			newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"external_links": links}, "alice"),
+			newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[1], map[string]any{"external_links": reversed}, "alice"),
+		}
+		answers := make([]*httptest.ResponseRecorder, len(requests))
+		start := make(chan struct{})
+		var patches sync.WaitGroup
+		for index, request := range requests {
+			answers[index] = httptest.NewRecorder()
+			patches.Go(func() {
+				<-start
+				handler.ServeHTTP(answers[index], request)
+			})
+		}
+		close(start)
+		patches.Wait()
+		landed := 0
+		for index, answer := range answers {
+			switch answer.Code {
+			case http.StatusOK:
+				landed++
+			case http.StatusConflict:
+				if code, _ := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" {
+					t.Fatalf("round %d: the patch of %s answered 409 %s, want EXTERNAL_LINK_TAKEN: %s", round, keys[index], code, answer.Body.String())
+				}
+			default:
+				t.Fatalf("round %d: the patch of %s beside one naming the same new links in the opposite order answered %d, want 200 or 409: %s",
+					round, keys[index], answer.Code, answer.Body.String())
+			}
+		}
+		if landed != 1 {
+			t.Fatalf("round %d: %d of the two patches naming the same new links landed, want 1", round, landed)
 		}
 	}
 }
