@@ -81,11 +81,7 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 		t.Fatalf("connect the granted client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return client.Conn, fakeWaitJetStream(t, js, fake)
+	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
 }
 
 // A start that raises a bucket the grant does not let it update ends at once, with the server's
@@ -180,16 +176,54 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 
 // refusedWait is the wait of nats.go's for a request a row expects the grant to refuse or the
 // relay to drop, where nats.go gives the request no context of its own: a legacy bucket handle's
-// reads and writes, which wait the MaxWait of the JetStream context the handle was looked up on,
-// and the stream message reads of a client that takes them (WithStreamMessageReads), which wait
-// the client's request wait (WithRequestWait). It is short, as INFRA-3149 allows for a request the
-// test expects to go unanswered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca,
-// item 1), and the row waits for the error such a request ends with through testwait. A request
-// the server answers that has to share the wait, the lookup that opens the handle, is made again
-// until it is answered (shortWaitKeyValue), so no answer the row needs ends on it. The refusals a
-// row reads must reach the connection's record within it, which takes milliseconds: a record
-// later than that fails the row, and never passes it.
+// reads and writes, which wait the MaxWait of the JetStream context the handle was looked up on and
+// take nothing from that context's own nats.Context (nats.go@v1.55.0 jsm.go getJSContextOpts,
+// js.go PublishMsg), and the stream message reads of a client that takes them
+// (WithStreamMessageReads), which wait the client's request wait (WithRequestWait). It is short, as
+// INFRA-3149 allows for a request the test expects to go unanswered
+// (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1), and the row waits
+// for the error such a request ends with through testwait. A request the server answers that has to
+// share the wait, the lookup that opens the handle, is made again until it is answered
+// (shortWaitKeyValue), so no answer the row needs ends on it. No verdict depends on how short it is:
+// the bus reads the record of a refusal only once such a wait has ended (refusedAfter), so a
+// refusal the connection records after that is, by the bus's design, a plain timeout, and a row
+// whose call ends so, or whose refusals beside the call come only after its wait, makes the call
+// again once those refusals are in the record (refusedInTime, requireUnansweredBesideInTime).
 const refusedWait = 500 * time.Millisecond
+
+// refusedInTime makes call, whose own request to subject the grant refuses and relay counts, until
+// the call ends naming that refusal, and returns its error. The call waits refusedWait for an
+// answer, and the bus reads owner's record of the refusal only once that wait has ended
+// (refusedAfter): an attempt that ends unanswered while owner's record of its refusal came only
+// after that is, by the bus's design, a plain timeout and not yet one the row can judge, and is made
+// again, a fresh call with the relay armed afresh, once the record holds that refusal, so no
+// attempt's refusal or count reaches the next. Each attempt sends subject once. Any other end fails
+// the row at once, and a bus that never names the refusal fails it at the give-up, naming the last
+// attempt's error.
+func refusedInTime(t *testing.T, relay *unansweredRelay, owner *Client, what, subject string, call func() error) error {
+	t.Helper()
+	return testwait.Until(t, "the "+what+" the grant refuses to end naming the refusal of "+subject, func() (error, bool) {
+		relay.arm(0)
+		sentAt := time.Now()
+		called := runCall(func() (struct{}, error) { return struct{}{}, call() })
+		_, err := called.await(t, "the "+what+" the grant refuses to end, at its own wait")
+		refused := errors.Is(err, ErrPublishDenied)
+		switch {
+		case refused:
+		case unanswered(err):
+			testwait.Until(t, "the record of the refusal of "+subject+" that the "+what+" ended without", func() (bool, bool) {
+				held := owner.holdsRefusal(subject, sentAt)
+				return held, held
+			})
+		default:
+			t.Fatalf("the %s, whose own request %s the grant refuses, = %v, want ErrPublishDenied", what, subject, err)
+		}
+		if sends := relay.sent(); sends != 1 {
+			t.Fatalf("sends of %s = %d, want 1: the refused %s is sent once and names its refusal after its own wait", subject, sends, what)
+		}
+		return err, refused
+	})
+}
 
 // shortWaitKeyValue opens bucket's handle on conn, as a rebuild opens one (OpenKeyValue), through a
 // JetStream context of the row's own whose MaxWait is refusedWait, so the handle's reads and writes
@@ -219,66 +253,82 @@ func shortWaitKeyValue(t *testing.T, conn *nats.Conn, bucket string) KeyValue {
 // only when the server left them unanswered (refusedAfterOn), and a call the server answers costs
 // what it cost before. At main each of them reported a bare timeout.
 //
-// Each row has a server of its own whose user may publish to the requests a start of the bucket
-// sends and not to the row's request, and a client of that user through a relay that counts the
-// sends of the row's request, on which the row's start creates the bucket. The watch is given a
-// context that ends only at the test's give-up (testwait.Context), so it ends, if at all, on the
-// refusal. A read and a write wait out their own wait before they read the record: they go through
-// a handle whose wait is refusedWait (shortWaitKeyValue), and each is sent once.
+// The rows share a server whose user may publish to the requests a start of the bucket sends and
+// not to any row's request, and the bucket, which the test creates there once. Each row has a
+// client of that user through a relay of its own that counts the sends of the row's request. The
+// watch, on the handle a start of the row's client opens, is given a context that ends only at the
+// test's give-up (testwait.Context), so it ends, if at all, on the refusal. A read and a write wait
+// out their own wait before they read the record: they go through a handle whose wait is
+// refusedWait (shortWaitKeyValue), and each attempt of theirs is sent once (refusedInTime).
 func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_write"
 	stream := "KV_" + bucket
+	config := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
+	user := WithEnvironment(testnats.SeedOnly(seed))
+	creatorClock := clocktest.New(time.Now())
+	creator, err := Connect([]string{grant.URL}, WithClock(creatorClock), user)
+	if err != nil {
+		t.Fatalf("connect the client that creates the bucket: %v", err)
+	}
+	t.Cleanup(creator.Close)
+	if _, err := EnsureKeyValue(t.Context(), creator.Conn, fakeWaitJetStreamOn(t, creator.Conn, creatorClock), config); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
 	for _, row := range []struct {
 		name    string
 		refused string
-		// counted is whether the relay can count the row's request: a watch's create carries a
-		// name nats.go picks as it sends it.
-		counted bool
-		// call makes the row's request, under ctx, on kv, the handle the start was given, or on
-		// short, a handle on the same bucket whose wait is refusedWait.
-		call func(ctx context.Context, kv, short KeyValue) error
+		// short is whether the row's request goes through a handle whose wait is refusedWait
+		// (shortWaitKeyValue), as a read or a write of a key does, which the relay counts; the
+		// watch's goes through the handle a start opens, and its create carries a name nats.go
+		// picks as it sends it, so the relay cannot count it.
+		short bool
+		// call makes the row's request, under ctx, on kv, the row's handle.
+		call func(ctx context.Context, kv KeyValue) error
 	}{
-		{"watch", jsAPI("CONSUMER.CREATE", stream), false, func(ctx context.Context, kv, _ KeyValue) error {
+		{"watch", jsAPI("CONSUMER.CREATE", stream), false, func(ctx context.Context, kv KeyValue) error {
 			watcher, err := kv.WatchKeys(ctx, "key")
 			if err == nil {
 				_ = watcher.Stop()
 			}
 			return err
 		}},
-		{"put", "$KV." + bucket + ".key", true, func(_ context.Context, _, short KeyValue) error {
-			_, err := short.Put("key", []byte("value"))
+		{"put", "$KV." + bucket + ".key", true, func(_ context.Context, kv KeyValue) error {
+			_, err := kv.Put("key", []byte("value"))
 			return err
 		}},
-		{"get", jsAPI("DIRECT.GET", stream, "$KV."+bucket+".key"), true, func(_ context.Context, _, short KeyValue) error {
-			_, err := short.Get("key")
+		{"get", jsAPI("DIRECT.GET", stream, "$KV."+bucket+".key"), true, func(_ context.Context, kv KeyValue) error {
+			_, err := kv.Get("key")
 			return err
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			seed, public := testnats.User(t)
-			grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
+			fake := clocktest.New(time.Now())
 			relay := startUnansweredRelayOn(t, grant.URL, row.refused)
-			conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()), WithEnvironment(testnats.SeedOnly(seed)))
-			kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-			if err != nil {
-				t.Fatalf("create the bucket: %v", err)
-			}
-			short := shortWaitKeyValue(t, conn, bucket)
+			client := relayedClient(t, relay, WithClock(fake), user)
 			ctx := testwait.Context(t)
 
-			relay.arm(0)
-			called := runCall(func() (struct{}, error) { return struct{}{}, row.call(ctx, kv, short) })
-			_, err = called.await(t, "the "+row.name+" the grant refuses to end")
-			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
+			var err error
+			if row.short {
+				short := shortWaitKeyValue(t, client.Conn, bucket)
+				err = refusedInTime(t, relay, client, row.name, row.refused, func() error { return row.call(ctx, short) })
+			} else {
+				kv, openErr := EnsureKeyValue(t.Context(), client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), config)
+				if openErr != nil {
+					t.Fatalf("open the bucket on the row's client: %v", openErr)
+				}
+				relay.arm(0)
+				called := runCall(func() (struct{}, error) { return struct{}{}, row.call(ctx, kv) })
+				_, err = called.await(t, "the "+row.name+" the grant refuses to end")
+				if !errors.Is(err, ErrPublishDenied) {
+					t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
+				}
 			}
 			if want := `Permissions Violation for Publish to "` + row.refused; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
-			}
-			if sends := relay.sent(); row.counted && sends != 1 {
-				t.Fatalf("sends of %s = %d, want 1: the refused %s is sent once and names its refusal after its own wait", row.refused, sends, row.name)
 			}
 		})
 	}
@@ -448,8 +498,8 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	opened := runCall(func() (KeyValue, error) {
 		return EnsureKeyValue(context.Background(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
-	denial := refusalOfAnotherSubject(t, relay, owner, conn, deleteSubject, opened.ended)
-	lookupsUntilTheGuard(t, fake, relay, start, opened.ended, opened.done)
+	_, denial := refusalOfAnotherSubject(t, relay, owner, conn, deleteSubject, opened.ended)
+	lookupsUntilTheGuard(t, fake, relay, start, opened)
 	_, err := opened.await(t, "the start to end at its hang guard")
 
 	if errors.Is(err, ErrPublishDenied) {
@@ -482,20 +532,21 @@ const (
 )
 
 // refusalOfAnotherSubject has the connection earn the server's refusal of subject, which its grant
-// does not cover, while the step under test waits for an answer, and returns the refusal the client
-// recorded of it: nil when the step ended (ended) before both refusals were in the record, since a
-// refusal recorded once the step was over could not have answered it. It runs on the test's
-// goroutine while the step runs on its own (runCall), and its waits end when the step does
-// (untilOrEnded), so a step that took a refusal it did not earn is judged at once. Its caller reads
-// that answer once it has judged the step's own error: a refusal that was never recorded is one the
-// step could not have read either.
-func refusalOfAnotherSubject(t *testing.T, relay *unansweredRelay, owner *Client, conn *nats.Conn, subject string, ended func() bool) error {
+// does not cover, while the step under test waits for an answer, and returns the moment it
+// published the two refusals, zero when the step ended (ended) before its first send and it
+// published none, and the refusal the client recorded of it: nil when the step ended before both
+// refusals were in the record, since a refusal recorded once the step was over could not have
+// answered it. It runs on the test's goroutine while the step runs on its own (runCall), and its
+// waits end when the step does (untilOrEnded), so a step that took a refusal it did not earn is
+// judged at once. Its caller reads that answer once it has judged the step's own error: a refusal
+// that was never recorded is one the step could not have read either.
+func refusalOfAnotherSubject(t *testing.T, relay *unansweredRelay, owner *Client, conn *nats.Conn, subject string, ended func() bool) (time.Time, error) {
 	t.Helper()
 	// The refusal is published once the step's first send is on the wire, so it is recorded at
 	// or after the moment that send began and deniedPublish's sentAt guard cannot skip it as an
 	// earlier publish's.
 	if !untilOrEnded(t, "the step's first send of "+relay.subject, ended, func() bool { return relay.sent() >= 1 }) {
-		return nil
+		return time.Time{}, nil
 	}
 	sentAt := time.Now()
 	// Two publishes, because the read below takes the violation it reads out of the record
@@ -519,9 +570,9 @@ func refusalOfAnotherSubject(t *testing.T, relay *unansweredRelay, owner *Client
 		return owner.recordedDenials(subject, sentAt) >= 2
 	})
 	if !recorded || ended() {
-		return nil
+		return sentAt, nil
 	}
-	return owner.deniedPublish(subject, sentAt)
+	return sentAt, owner.deniedPublish(subject, sentAt)
 }
 
 // recordedDenials is how many refusals of subject the record holds that were recorded at or after

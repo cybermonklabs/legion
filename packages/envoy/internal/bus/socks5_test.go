@@ -118,21 +118,20 @@ type clientConnect func([]string, ...bus.ConnectOption) (*bus.Client, error)
 // for a Client the replacement its recovery dials once the connection is closed. The name resolves
 // nowhere, so a connection that went around the proxy would reach nothing.
 //
-// nats.go waits reconnectInPlaceWait, not the bus's second, before it redials in place
+// nats.go waits shortReconnectWait, not the bus's second, before it redials in place
 // (WithReconnectWait): the row waits for the redial to reach the proxy and reads no duration. A
 // round trip publishes its marker again at each ask until the marker comes back, since a publish
 // made before the server holds the subscription again is lost, and reads what has come back so far
 // without waiting for more.
 func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	t.Parallel()
-	const reconnectInPlaceWait = 10 * time.Millisecond
 	want := testsocks5.Request{AddressType: 0x03, Address: unresolvable}
 	for name, connect := range map[string]clientConnect{"Connect": bus.Connect, "ConnectOwningStream": bus.ConnectOwningStream} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(reconnectInPlaceWait))
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
@@ -181,7 +180,7 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
 		fake := testsocks5.Start(t, hostOf(t, uri))
-		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.WithReconnectWait(reconnectInPlaceWait))
+		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.WithReconnectWait(shortReconnectWait))
 		if err != nil {
 			t.Fatalf("dial through the proxy: %v", err)
 		}
@@ -370,29 +369,15 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	client.Conn.Close()
 	published := make(chan error, 1)
 	go func() { published <- client.Publish(roleEnvelope("notifications.role.socks5")) }()
-	unanswered := func() {
-		t.Helper()
-		select {
-		case err := <-published:
-			t.Fatalf("the publish ended %s after it began on its clock, before its %s deadline: %v", clock.Now().Sub(start), bus.PublishBound, err)
-		default:
-		}
-	}
 	// The publish arms its deadline as it begins, before the fake moves.
 	deadline := start.Add(bus.PublishBound)
 	clock.AwaitArmedAt(t, "the publish's deadline", deadline)
 	for at := start.Add(bus.ConnectRetryWait); at.Before(deadline); at = at.Add(bus.ConnectRetryWait) {
 		clock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s after the publish began", at.Sub(start)), at)
-		unanswered()
+		bus.RequireNothingYet(t, published, "the publish's end")
 		clock.Set(at)
 	}
-	clock.Set(deadline.Add(-time.Nanosecond))
-	if armed := clock.Armed(); !slices.ContainsFunc(armed, deadline.Equal) {
-		t.Fatalf("the publish's deadline is not pending just before it ends (armed: %v)", armed)
-	}
-	unanswered()
-	clock.Set(deadline)
-	err = testwait.Receive(t, "the publish to end once the fake reached its deadline", published)
+	err = bus.EndsOnlyAt(t, clock, deadline, "the publish's deadline", published)
 	if err == nil {
 		t.Fatal("a publish through a dead proxy succeeded")
 	}

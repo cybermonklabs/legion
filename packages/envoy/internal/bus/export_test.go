@@ -1,6 +1,11 @@
 package bus
 
-import "time"
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+)
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
 // (ensureConnWithContext) goes without reading the connection's status again, for a test outside
@@ -18,6 +23,29 @@ const (
 // PublishAcknowledgementTimeout is the window's wait for a stream acknowledgement. A test can
 // use it to wait for the deadline to arm before moving the client's acknowledgement clock.
 const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
+
+// StandJustBefore, RequireArmed, RequireNothingYet and EndsOnlyAt are standJustBefore,
+// requireArmed, requireNothingYet and endsOnlyAt, the steps of a row that moves a client's clock
+// (WithClock) past a wait only once the code has armed it, for a test outside the package.
+func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	standJustBefore(t, fake, end, what)
+}
+
+func RequireArmed(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	requireArmed(t, fake, end, what)
+}
+
+func RequireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	requireNothingYet(t, ch, what)
+}
+
+func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
+	t.Helper()
+	return endsOnlyAt(t, fake, end, what, ended)
+}
 
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before

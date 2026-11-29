@@ -46,10 +46,25 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 // readAt receives the next read the row's fixture reports on began, requires it to have begun at
 // at on the fake, and, when limit is not zero, requires its limit, limit past at, armed then: a
 // start arms a read's limit before it sends the read (limitedRead), so the limit is pending once the
-// fixture reports the read, as long as the fixture has not answered it. what names the read.
-func readAt(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, at time.Time, limit time.Duration, what string) {
+// fixture reports the read, as long as the fixture has not answered it. what names the read. ended
+// reports whether the call under test has returned (running.ended): one that returns before the
+// read begins fails the row at once (untilOrEnded), and a read the fixture reported before the call
+// returned is still read, since the fixture reports each read before it answers it.
+func readAt(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, ended func() bool, at time.Time, limit time.Duration, what string) {
 	t.Helper()
-	if got := testwait.Receive(t, what+" to begin", began); !got.Equal(at) {
+	var got time.Time
+	received := func() bool {
+		select {
+		case got = <-began:
+			return true
+		default:
+			return false
+		}
+	}
+	if !untilOrEnded(t, what+" to begin", ended, received) && !received() {
+		t.Fatalf("the call returned before %s began", what)
+	}
+	if !got.Equal(at) {
 		t.Fatalf("%s began at %s on the start's clock, want %s", what, got, at)
 	}
 	if limit != 0 {
@@ -151,13 +166,14 @@ func (js *slowReadsJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 // firstReadLimit and twice that after each read given up, until a read whose limit outlasts delay,
 // which is answered delay after it began; the read after an answered one is waited for up to three
 // times that answer's delay. It requires each read to begin where the one before it ended, with that
-// limit armed, until answered reads have been answered, and returns the moment the last answer
-// came, where it leaves fake.
-func driveSlowReads(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, start time.Time, delay time.Duration, answered int) time.Time {
+// limit armed (readAt), until answered reads have been answered, and returns the moment the last
+// answer came, where it leaves fake. ended is the call's (running.ended), so a call that returns
+// before a read it should still make fails the row at once.
+func driveSlowReads(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, ended func() bool, start time.Time, delay time.Duration, answered int) time.Time {
 	t.Helper()
 	at, limit := start, firstReadLimit
 	for read := 1; answered > 0; read++ {
-		readAt(t, fake, began, at, limit, fmt.Sprintf("read %d", read))
+		readAt(t, fake, began, ended, at, limit, fmt.Sprintf("read %d", read))
 		if delay < limit {
 			at = at.Add(delay)
 			limit = min(max(firstReadLimit, 3*delay), RequestTimeout)
@@ -192,7 +208,7 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 		t.Fatalf("readDelay %s must lie between the first read limit %s and RequestTimeout %s for this row to hold anything", readDelay, firstReadLimit, RequestTimeout)
 	}
 	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, slow, config) })
-	driveSlowReads(t, fake, slow.began, start, readDelay, 1)
+	driveSlowReads(t, fake, slow.began, opened.ended, start, readDelay, 1)
 	if _, err := opened.await(t, "the start to open the bucket once a lookup was answered"); err != nil {
 		t.Fatalf("a start whose every lookup is answered %s late = %v, want it to open the bucket", readDelay, err)
 	}
@@ -336,19 +352,19 @@ func TestAnAnsweredReadSetsTheReadLimitBack(t *testing.T) {
 	waited := runCall(func() (struct{}, error) {
 		return struct{}{}, awaitStreamLeader(startReads(t.Context(), fake), slog.Default(), reads, afterOpen, "KV_envoy_limit_back_test")
 	})
-	readAt(t, fake, reads.began, start, firstReadLimit, "the first read, which is lost")
+	readAt(t, fake, reads.began, waited.ended, start, firstReadLimit, "the first read, which is lost")
 	first := start.Add(firstReadLimit)
 	fake.Set(first)
-	readAt(t, fake, reads.began, first, 2*firstReadLimit, "the second read, lost too")
+	readAt(t, fake, reads.began, waited.ended, first, 2*firstReadLimit, "the second read, lost too")
 	second := first.Add(2 * firstReadLimit)
 	fake.Set(second)
-	readAt(t, fake, reads.began, second, 0, "the third read, which finds no leader yet")
-	readAt(t, fake, reads.began, second, firstReadLimit, "the fourth read, lost after an answered one")
+	readAt(t, fake, reads.began, waited.ended, second, 0, "the third read, which finds no leader yet")
+	readAt(t, fake, reads.began, waited.ended, second, firstReadLimit, "the fourth read, lost after an answered one")
 	last := second.Add(firstReadLimit)
 	standJustBefore(t, fake, last, "the last lost read's limit, set back to the first")
 	requireNothingYet(t, reads.began, "the read after the last lost one")
 	fake.Set(last)
-	readAt(t, fake, reads.began, last, 0, "the fifth read, which finds the leader")
+	readAt(t, fake, reads.began, waited.ended, last, 0, "the fifth read, which finds the leader")
 	if _, err := waited.await(t, "the wait to end once the leader was read"); err != nil {
 		t.Fatalf("a wait whose leader came after lost reads = %v, want nil", err)
 	}
@@ -413,13 +429,14 @@ func (s *slowReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo
 
 // A server that answers every read late is waited for at a limit above its delay once it has
 // answered one read, so no later read is cut and read again: the limit after an answered read is
-// three times that read's time. Here every read takes 3 s, the stream has a leader for the reads
-// that begin 6 s in, and the wait has 13 s: the first three reads are cut at 630 ms, 1.26 s and
-// 2.52 s, the fourth, begun at 4.41 s, is answered at 7.41 s and finds no leader, and the next,
-// whose limit is 9 s, is answered at 10.41 s and finds it. A limit set back to 630 ms after that
-// first answer would cut the next three reads (630 ms, 1.26 s, 2.52 s) and answer at about 15 s,
-// after the wait ended. The limits and the server's delay run on one clock, which the row moves
-// from each read's limit or answer to the next, requiring each limit armed as the read begins.
+// three times that read's time. Here every read takes 3 s, and the stream has a leader for the reads
+// that begin 6 s in: the first three reads are cut at 630 ms, 1.26 s and 2.52 s, the fourth, begun
+// at 4.41 s, is answered at 7.41 s and finds no leader, and the next, begun then under a limit of
+// 9 s, is answered at 10.41 s and finds it. A limit set back to 630 ms after that first answer would
+// cut the fifth read 630 ms after it began, which driveSlowReads finds as that read's limit not
+// armed 9 s after it began (readAt). The limits and the server's delay run on one clock, which the
+// row moves from each read's limit or answer to the next, requiring each limit armed as the read
+// begins.
 func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -428,16 +445,9 @@ func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 	waited := runCall(func() (struct{}, error) {
 		return struct{}{}, awaitStreamLeader(startReads(t.Context(), fake), slog.Default(), reads, afterOpen, "KV_envoy_slow_reads_test")
 	})
-	answeredAt := driveSlowReads(t, fake, reads.began, start, reads.delay, 2)
-	took := answeredAt.Sub(start)
+	answeredAt := driveSlowReads(t, fake, reads.began, waited.ended, start, reads.delay, 2)
 	if _, err := waited.await(t, "the wait to end once a read found the leader"); err != nil {
-		t.Fatalf("a wait on a server that answers every read 3 s late = %v after %s, want the leader: the limit after an answered read stays above the server's delay", err, took)
-	}
-	if took > 13*time.Second {
-		t.Fatalf("the wait answered after %s, want within 13 s: the limit after an answered read stays above the server's delay", took)
-	}
-	if took < 7*time.Second {
-		t.Fatalf("the wait answered after %s, before its first answered read could have found no leader: this row holds nothing", took)
+		t.Fatalf("a wait on a server that answers every read 3 s late = %v after %s, want the leader: the limit after an answered read stays above the server's delay", err, answeredAt.Sub(start))
 	}
 }
 
@@ -445,10 +455,11 @@ func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 // measured holds for the next step's first read: here a server answers every read 3 s late, a read
 // sent again until it is answered (readAgain) learns the delay over three cut reads, and the leader
 // wait after it (awaitStreamLeader) waits for its first read at three times that delay and finds the
-// leader in one read, inside a 13 s wait. A step that learnt the delay again would cut three more
-// reads and answer at about 15 s, after the wait ended. The limits and the server's delay run on
-// one clock, the run's, which the row moves from each read's limit or answer to the next, requiring
-// each limit armed as the read begins: the leader wait's first read is armed at 9 s.
+// leader in one read. A step that learnt the delay again would cut its first read firstReadLimit
+// after it began, which driveSlowReads finds as that read's limit not armed 9 s after it began
+// (readAt). The limits and the server's delay run on one clock, the run's, which the row moves from
+// each read's limit or answer to the next, requiring each limit armed as the read begins: the leader
+// wait's first read is armed at 9 s.
 func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -466,12 +477,9 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 		}
 		return struct{}{}, nil
 	})
-	answeredAt := driveSlowReads(t, fake, reads.began, start, reads.delay, 2)
+	answeredAt := driveSlowReads(t, fake, reads.began, steps.ended, start, reads.delay, 2)
 	if _, err := steps.await(t, "the two steps to end once the leader was read"); err != nil {
 		t.Fatalf("%v after %s", err, answeredAt.Sub(start))
-	}
-	if took := answeredAt.Sub(start); took > 13*time.Second {
-		t.Fatalf("the steps answered after %s, want within 13 s: the steps share the run of reads", took)
 	}
 	if readLimitOf(ctx) != readLimitOf(ctx) {
 		t.Fatal("two reads of one context's run of reads found two runs")

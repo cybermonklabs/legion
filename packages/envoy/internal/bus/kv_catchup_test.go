@@ -174,15 +174,14 @@ func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) 
 	fake := clocktest.New(time.Unix(0, 0))
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	member := &behindMember{JetStreamContext: js}
-	ended := errorOf(func() error {
-		_, err := EnsureKeyValue(t.Context(), conn, member, &nats.KeyValueConfig{
+	ended := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), conn, member, &nats.KeyValueConfig{
 			Bucket:   catchupBucket,
 			Storage:  nats.FileStorage,
 			Replicas: 5,
 		})
-		return err
 	})
-	err := testwait.Receive(t, "the start to return the create refusal", ended)
+	_, err := ended.await(t, "the start to return the create refusal")
 	if err == nil {
 		t.Fatalf("ensure a bucket with 5 copies on a 3-member cluster succeeded, want a refusal")
 	}
@@ -371,8 +370,9 @@ func TestARaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T) {
 }
 
 // A raise whose copies never report current fails at the start's hang guard when the caller's
-// context does not end. The error names the bucket's stream and the guard. The row moves the
-// client's clock to the guard's deadline only after the start reads a copy as behind.
+// context does not end. The error names the bucket's stream and the guard. The start's guard runs
+// on the clock its context carries (withWaitClock), the row's fake, which the row moves to the
+// guard's deadline only after the start reads a copy as behind.
 func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -386,13 +386,12 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 	watcher := newRaiseWatcher(js, 3, 1<<30, signalLagged)
 	const guard = 5 * time.Second
 	start := fake.Now()
-	ended := errorOf(func() error {
-		_, err := ensureKeyValue(context.Background(), slog.Default(), guard, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
-		return err
+	ended := runCall(func() (KeyValue, error) {
+		return ensureKeyValue(withWaitClock(context.Background(), fake), slog.Default(), guard, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	})
 	testwait.Receive(t, "the start to read a copy as behind", lagged)
 	moveTo(t, fake, start.Add(guard), "the start's hang guard")
-	err := testwait.Receive(t, "the raise to end at the hang guard", ended)
+	_, err := ended.await(t, "the raise to end at the hang guard")
 	if !errors.Is(err, errHangGuard) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the error = %v, want the start's hang guard, with context.DeadlineExceeded", err)
 	}

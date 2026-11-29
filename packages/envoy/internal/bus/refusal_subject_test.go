@@ -76,7 +76,7 @@ func besideRefusal(t *testing.T, relay *unansweredRelay, client *Client, subject
 	}
 	sentAt := time.Now()
 	called := runCall(func() (struct{}, error) { return struct{}{}, call() })
-	denial := refusalOfAnotherSubject(t, relay, owner, client.Conn, subject, called.ended)
+	_, denial := refusalOfAnotherSubject(t, relay, owner, client.Conn, subject, called.ended)
 	if release != nil {
 		release(called.ended)
 	}
@@ -108,6 +108,56 @@ func requireUnansweredBeside(t *testing.T, relay *unansweredRelay, client *Clien
 		t.Fatalf("the %s, whose own request drew no answer, = %v, want its own unanswered request", what, err)
 	}
 	requireLeft(what)
+}
+
+// requireUnansweredBesideInTime is requireUnansweredBeside, release nil, for a call whose own
+// request the relay drops and whose wait is refusedWait, which nats.go runs on the wall clock and
+// gives no context the row could end on a fake. The call reads the record only once that wait has
+// ended (refusedAfter), so the two refusals of subject the row earns beside it must be in the record
+// by then, or the call meets none and the attempt holds nothing: an attempt whose call ends
+// unanswered before they are in is not yet one the row can judge, and is made again, a fresh call
+// with the relay armed afresh, once the refusals it earned are in the record, so none of them
+// reaches the next attempt's count. Each attempt sends the call's own request once. A call that
+// takes a refusal, or ends other than unanswered, fails the row at once; an attempt whose refusals
+// came in time is judged as requireUnansweredBeside judges one; and a row whose refusals never come
+// in time fails at the give-up, naming the last attempt's error.
+func requireUnansweredBesideInTime(t *testing.T, relay *unansweredRelay, client *Client, what, subject string, call func() error) {
+	t.Helper()
+	owner := clientOwning(client.Conn)
+	if owner == nil {
+		t.Fatal("no client owns the connection, so nothing records the server's refusals")
+	}
+	testwait.Until(t, "the "+what+", whose own request the relay drops, to end with both refusals of "+subject+" recorded within its wait", func() (error, bool) {
+		relay.arm(1)
+		sentAt := time.Now()
+		called := runCall(func() (struct{}, error) { return struct{}{}, call() })
+		earnedAt, denial := refusalOfAnotherSubject(t, relay, owner, client.Conn, subject, called.ended)
+		_, err := called.await(t, "the call beside the refusals of "+subject+" to end")
+		if errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the %s, whose own request drew no answer, ended with %v, the refusal of %s, which it did not send then; want its own unanswered request",
+				what, err, subject)
+		}
+		if !unanswered(err) {
+			t.Fatalf("the %s, whose own request drew no answer, = %v, want its own unanswered request", what, err)
+		}
+		relay.awaitSent(t, 1, "the "+what+"'s own request at the relay")
+		if sends := relay.sent(); sends != 1 {
+			t.Fatalf("sends of %s = %d, want 1: the %s sends that request and no other", relay.subject, sends, what)
+		}
+		if denial == nil {
+			if !earnedAt.IsZero() {
+				testwait.Until(t, "both refusals of "+subject+" that the "+what+" ended without in the record", func() (int, bool) {
+					recorded := owner.recordedDenials(subject, earnedAt)
+					return recorded, recorded >= 2
+				})
+			}
+			return err, false
+		}
+		if left := owner.deniedPublish(subject, sentAt); left == nil {
+			t.Fatalf("the record holds no refusal of %s after the %s: the %s took it", subject, what, what)
+		}
+		return err, true
+	})
 }
 
 // lostWaitEnds is a release for besideRefusal that moves fake to the end of the wait of the request
@@ -169,8 +219,10 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // relay's count of that request is the row's proof of which request the handle sent. A read the
 // relay drops or the grant refuses ends at the end of its own wait, which nats.go gives it from the
 // handle's JetStream context, or from the client's request wait for stream message reads, and which
-// takes no context of the read's own: that wait is refusedWait here, and a read the row needs
-// answered, the one the relay lets through, is made again until it is answered.
+// takes no context of the read's own: that wait is refusedWait here. A read the row needs answered,
+// the one the relay lets through, is made again until it is answered, and a read whose refusal, or
+// the refusals beside it, the record holds only after its wait is made again until it holds them
+// within it (requireUnansweredBesideInTime, refusedInTime).
 func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 	t.Parallel()
 	const bucket, key = "envoy_read_mode", "key"
@@ -213,31 +265,22 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 				return nil, true
 			})
 
-			relay.arm(1)
-			requireUnansweredBeside(t, relay, client, read.name, read.other, nil, func() error {
+			requireUnansweredBesideInTime(t, relay, client, read.name, read.other, func() error {
 				_, err := read.call(kv, revision)
 				return err
 			})
-			if sends := relay.sent(); sends != 1 {
-				t.Fatalf("sends of %s = %d, want 1: the row's read sends that request and no other", read.own, sends)
-			}
 		})
 		t.Run(read.name+" whose own request is refused", func(t *testing.T) {
 			t.Parallel()
 			admin, client, relay := deniedRelayedClientWith(t, options, read.own, read.own)
 			kv, revision := readModeBucket(t, admin, client, bucket, key, read.direct)
 
-			relay.arm(0)
-			called := runCall(func() (nats.KeyValueEntry, error) { return read.call(kv, revision) })
-			_, err := called.await(t, "the "+read.name+" the grant refuses to end, at its own wait")
-			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("the %s, whose own request %s the grant refuses, = %v, want ErrPublishDenied", read.name, read.own, err)
-			}
+			err := refusedInTime(t, relay, client, read.name, read.own, func() error {
+				_, err := read.call(kv, revision)
+				return err
+			})
 			if want := `Permissions Violation for Publish to "` + read.own + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", read.name, err, want)
-			}
-			if sends := relay.sent(); sends != 1 {
-				t.Fatalf("sends of %s = %d, want 1: the row's read sends that request once", read.own, sends)
 			}
 		})
 	}
@@ -453,11 +496,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 			start := time.Now()
 			fake := clocktest.New(start)
 			_, client, relay := deniedRelayedClientWith(t, []ConnectOption{WithClock(fake)}, row.lost(row.bucket), update)
-			raw, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-			if err != nil {
-				t.Fatalf("open JetStream: %v", err)
-			}
-			js := fakeWaitJetStream(t, raw, fake)
+			js := fakeWaitJetStreamOn(t, client.Conn, fake)
 
 			relay.arm(1)
 			requireLeft, err := besideRefusal(t, relay, client, update, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {
