@@ -20,8 +20,8 @@ import (
 // Query, QueryRow or Exec under a cut runs in a read-only transaction of its own, on one pooled
 // connection, and so does a batch. The pool ends that transaction with a rollback when the
 // statement or the batch is done (rollbackBounded). On a request pool under a viewer, each of
-// these transactions sends the viewer's settings first (beginOwn), so a read at a past time sees
-// only what the viewer sees.
+// these transactions begins with the viewer's settings in the round trip of its begin (beginOwn),
+// so a read at a past time sees only what the viewer sees.
 //
 // A statement that Bind changes holds its cut in its text, so each new cut makes each of its
 // statements a new text. The pool sends such a statement with pgx.QueryExecModeCacheDescribe
@@ -31,11 +31,14 @@ import (
 // time, each with its own mode (cutBatchResults).
 //
 // This costs round trips. A statement of Query, QueryRow or Exec under a cut takes two more than
-// at the present: the begin and the rollback of its transaction. A batch under a cut takes one
-// round trip for each of its statements, where pgx sends a whole batch in one. A batch that the
-// pool sends takes two more for its own transaction; a batch of a transaction runs in that
-// transaction. A described statement that the connection has not seen takes one more round trip
-// for its description, at a cut as at the present.
+// at the present: the begin and the rollback of its transaction. Under a viewer at the present the
+// begin and the commit go with the statement as one pipeline (viewer.go), but a bound statement
+// takes a mode of its own (boundArgs), which pgx reads for no statement of a batch, so at a cut
+// they take round trips of their own. A batch under a cut takes one round trip for each of its
+// statements, where pgx sends a whole batch in one. A batch that the pool sends takes two more for
+// its own transaction; a batch of a transaction runs in that transaction. A described statement
+// that the connection has not seen takes one more round trip for its description, at a cut as at
+// the present.
 
 // readAtCut is the options of each transaction that the pool opens of its own under a cut.
 var readAtCut = pgx.TxOptions{AccessMode: pgx.ReadOnly}

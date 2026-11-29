@@ -344,14 +344,18 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	var laterEventTrigger exemptionsOff
 	// changedBy names, by table, the first pending migration that touches the table with anything
 	// but bounded writes or a concurrent index build (ConcurrentIndex), or a catalog-only
-	// migration that only adds plain columns (addsPlainColumns) or only references the table by
-	// its primary key (referencedByItsPrimaryKey): after it, the keys, rules and triggers the
-	// census reads of the table are not certain to be the ones a later migration's writes meet,
-	// so no later migration is admitted for bounded writes of it (boundedWrites). None of the
-	// three left out changes what boundedWrites decides by, of what it reads of the table
+	// migration that only adds plain columns (addsPlainColumns), only references the table by its
+	// primary key (referencedByItsPrimaryKey), or only enables row security on the table and
+	// creates policies on it (rowSecurityOnly): after it, the keys, rules and triggers the census
+	// reads of the table are not certain to be the ones a later migration's writes meet, so no
+	// later migration is admitted for bounded writes of it (boundedWrites). None of the four left
+	// out changes what boundedWrites decides by, of what it reads of the table
 	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
-	// reference, its rules, its row-level security, its child tables and its enabled triggers.
+	// reference, its rules, its row-level security, its child tables and its enabled triggers;
+	// but for the row security the fourth enables, which rowSecuredBy names the first migration of,
+	// by table, and which boundedWrites reads as set.
 	changedBy := map[string]string{}
+	rowSecuredBy := map[string]string{}
 	for _, migration := range migrations {
 		if recorded[migration.Version] {
 			continue
@@ -396,7 +400,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, rowSecuredBy: rowSecuredBy, reviewed: options.reviewedTriggers}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -443,6 +447,12 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// Postgres makes for the key are internal, which the census leaves out. It is judged only
 		// where the migration's own statements leave the catalog reads on (readsOff) and Census
 		// gives it a catalog, in which referencedByItsPrimaryKey reads the primary key.
+		// A catalog-only migration whose every statement that touches a table enables row security
+		// on it, without forcing it, or creates a policy on it (rowSecurityOnly) changes none of
+		// its keys, rules, child tables and triggers, and the row security it enables is the one
+		// thing it changes that the verdict reads: boundedWrites reads it as set (rowSecuredBy), so
+		// it admits a later write only where the migrating login owns the table and the table does
+		// not force row security, where Postgres applies no policy to the write.
 		plainColumns := entry.TableSizeExemption != "" && classified.addsPlainColumns
 		judgeKeys := entry.TableSizeExemption != "" && !classified.readsOff
 		for _, table := range entry.Tables {
@@ -453,6 +463,18 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 						return nil, fmt.Errorf("census: %s: read the foreign keys to %s: %w", migration.Name, table.Name, err)
 					}
 					if referenced {
+						continue
+					}
+				}
+				if entry.TableSizeExemption != "" {
+					only, enables, err := writes.rowSecurityOnly(ctx, table.Name)
+					if err != nil {
+						return nil, fmt.Errorf("census: %s: read the statements that touch %s: %w", migration.Name, table.Name, err)
+					}
+					if only {
+						if enables && rowSecuredBy[table.Name] == "" {
+							rowSecuredBy[table.Name] = migration.Name
+						}
 						continue
 					}
 				}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -107,7 +108,7 @@ func TestAccessAnswerForServiceIdentities(t *testing.T) {
 					default:
 						res = agentRequest(t, server, http.MethodGet, target, nil, row.bearer)
 					}
-					requireAccessTokenStatus(t, res, http.StatusForbidden, codeAccessAccountRequired)
+					requireAccessTokenStatus(t, res, http.StatusForbidden, apicode.AccessAccountRequired.V1Name())
 				}
 			}
 		})

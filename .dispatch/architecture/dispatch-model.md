@@ -20,3 +20,5 @@ The admin `Member` also carries `signed_in`, so a pre-registered row does not re
 `model.Credential.Projects` carries the project keys a personal or broker token lists.
 `model.AgentToken` and `model.ProjectAgentToken` report the visible part of a personal token's list, including for read-only tokens.
 The token owner's browser receives `projects_hidden` in the personal token read when a key was omitted.
+
+`identity.Refusal` names an identity error's code from the API's code list (`api/apicode`). A `/api/v2` route, served from the first `legion-envoy` release that carries pull request #4274, answers it. `WriteError` answers it outside the API's routes under the name and status `/api/v1` gives it, and `/api/v1` is deprecated from that release.

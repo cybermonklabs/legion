@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1142,6 +1143,72 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
+	// One statement under a viewer is one round trip: its begin, the viewer's settings and its
+	// commit go with it as one pipeline. A statement that fails answers its error, and the pool
+	// rolls back the transaction it left failed on the same connection before it gives the
+	// connection back, so the connection is idle, and the next statement runs on it. The pools
+	// hold one connection each, so the next statement takes the same one.
+	t.Run("a_statement_under_a_viewer_is_one_round_trip_and_an_error_leaves_no_open_transaction", func(t *testing.T) {
+		trips := &tracedRoundTrips{}
+		config := f.system.Pool.Config()
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trips
+		opened, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a traced system pool of one connection: %v", err)
+		}
+		system := NewPool(opened)
+		t.Cleanup(system.Close)
+		request, err := OpenRequestPoolForTest(ctx, system)
+		if err != nil {
+			t.Fatalf("open a request pool beside the traced system pool: %v", err)
+		}
+		t.Cleanup(request.Close)
+		viewed := WithViewer(ctx, seesPublic)
+		const counted = `select count(*) from issues where key = 'PUB-1'`
+		// The connection's first pipeline also prepares the statements it has not seen, in a round
+		// trip before it; the one counted is sent on a connection that has seen them.
+		var backend uint32
+		if err := request.QueryRow(viewed, `select pg_backend_pid()`).Scan(&backend); err != nil {
+			t.Fatalf("read the request pool's backend under a viewer: %v", err)
+		}
+		if _, err := request.Exec(viewed, counted); err != nil {
+			t.Fatalf("Exec under a viewer: %v", err)
+		}
+		trips.take()
+		if _, err := request.Exec(viewed, counted); err != nil {
+			t.Fatalf("Exec under a viewer: %v", err)
+		}
+		pipeline := "batch: begin; " + requestSettingsSQL + "; " + counted + "; commit"
+		if sent := trips.take(); !slices.Equal(sent, []string{pipeline}) {
+			t.Errorf("one Exec under a viewer sent %q, want the one batch %q", sent, pipeline)
+		}
+
+		const failing = `select count(*) / 0 from issues`
+		_, err = request.Exec(viewed, failing)
+		var failed *pgconn.PgError
+		if !errors.As(err, &failed) || failed.Code != "22012" {
+			t.Fatalf("Exec of a statement that divides by zero under a viewer answered %v, want its division_by_zero error (22012)", err)
+		}
+		if sent := trips.take(); len(sent) != 2 || sent[1] != "rollback" {
+			t.Errorf("the failed Exec sent %q, want its pipeline and then a rollback", sent)
+		}
+		var state string
+		if err := f.system.Pool.QueryRow(ctx, `select state from pg_stat_activity where pid = $1`, backend).Scan(&state); err != nil {
+			t.Fatalf("read the state of backend %d, the request pool's connection: %v", backend, err)
+		}
+		if state != "idle" {
+			t.Errorf("after a failed statement the request pool's connection is %q, want idle: no connection goes back to the pool inside a transaction", state)
+		}
+		var next uint32
+		if err := request.QueryRow(viewed, `select pg_backend_pid()`).Scan(&next); err != nil {
+			t.Fatalf("read under a viewer after the failed statement: %v", err)
+		}
+		if next != backend {
+			t.Errorf("the statement after the failed one ran on backend %d, want %d: the pool closed the connection rather than roll it back", next, backend)
+		}
+	})
+
 	t.Run("acquire_copy_and_side_pools_are_refused_on_the_request_pool", func(t *testing.T) {
 		request := f.requestPool(t)
 		viewed := WithViewer(ctx, seesBoth)
@@ -1400,3 +1467,45 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 }
+
+// tracedRoundTrips records each round trip a pool it traces sends: a statement sent on its own by
+// its SQL, and a batch as "batch: " and its statements' SQL, separated by "; ".
+type tracedRoundTrips struct {
+	mu    sync.Mutex
+	trips []string
+}
+
+func (r *tracedRoundTrips) add(trip string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.trips = append(r.trips, trip)
+}
+
+// take answers the round trips recorded since the last take.
+func (r *tracedRoundTrips) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	taken := r.trips
+	r.trips = nil
+	return taken
+}
+
+func (r *tracedRoundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.add(data.SQL)
+	return ctx
+}
+
+func (r *tracedRoundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *tracedRoundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, len(data.Batch.QueuedQueries))
+	for index, queued := range data.Batch.QueuedQueries {
+		statements[index] = queued.SQL
+	}
+	r.add("batch: " + strings.Join(statements, "; "))
+	return ctx
+}
+
+func (r *tracedRoundTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *tracedRoundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

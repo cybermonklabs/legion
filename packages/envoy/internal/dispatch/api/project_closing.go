@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -57,7 +58,7 @@ func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // appended, alongside any refusal or other failure.
 func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor) (model.ProjectAccess, []model.Event, error) {
 	if s.deps.AgentSecrets == nil {
-		return model.ProjectAccess{}, nil, errorf(http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE",
+		return model.ProjectAccess{}, nil, errorf(apicode.DeveloperBoxTokensUnavailable,
 			"this Dispatch names no secrets broker (DISPATCH_AGENT_SECRETS_URL), so nothing counts the developer-box tokens that list %s: nothing was changed", key)
 	}
 	pool, err := s.readyPool()
@@ -96,7 +97,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	count, err := s.deps.AgentSecrets.DeveloperBoxTokens(ctx, key)
 	if err != nil {
 		slog.Warn("dispatch: the secrets broker did not answer the developer-box token count", "project", key, "error", err)
-		return current, committed, errorf(http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE",
+		return current, committed, errorf(apicode.DeveloperBoxTokensUnavailable,
 			"the switch to private waits for the secrets broker's count of the developer-box tokens that list the project, and the broker did not answer it: %s stays closing, and a later switch completes it", key)
 	}
 	earliest := since.Add(developerBoxSettle)
@@ -105,7 +106,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if count.LastExpiresAt != nil {
 			last = ", the last expiring at " + count.LastExpiresAt.UTC().Format(time.RFC3339)
 		}
-		return current, committed, errorf(http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the switch to private completes only once no developer-box token lists the project: %s has been closing since %s, the secrets broker counts %d live developer-box tokens that list it%s, and the switch completes once that count is 0 and no sooner than %s",
+		return current, committed, errorf(apicode.DeveloperBoxTokensLive, "the switch to private completes only once no developer-box token lists the project: %s has been closing since %s, the secrets broker counts %d live developer-box tokens that list it%s, and the switch completes once that count is 0 and no sooner than %s",
 			key, since.UTC().Format(time.RFC3339), count.Live, last, earliest.UTC().Format(time.RFC3339))
 	}
 
@@ -116,7 +117,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 			return err
 		}
 		if latest.Access.ClosingSince == nil || !latest.Access.ClosingSince.Equal(since) {
-			return errorf(http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the switch to private completes only once no developer-box token lists the project: the closing state of %s changed while the secrets broker counted its tokens; switch again", key)
+			return errorf(apicode.DeveloperBoxTokensLive, "the switch to private completes only once no developer-box token lists the project: the closing state of %s changed while the secrets broker counted its tokens; switch again", key)
 		}
 		written, completed, err := access.SetVisibility(ctx, tx, s.deps.Events, key, model.ProjectPrivate, by)
 		if err != nil {
@@ -141,7 +142,7 @@ func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, k
 	s.publish(ctx, committed...)
 	if err != nil {
 		slog.Info("dispatch: a switch to private was refused", "project", key, "error", err)
-		s.writeAccessError(w, err)
+		s.writeAccessError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, current)

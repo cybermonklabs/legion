@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -88,7 +89,7 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		check(response, row.method, row.path, http.StatusForbidden, codeScopeRequired)
+		check(response, row.method, row.path, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 		if got := response.Header().Get("WWW-Authenticate"); got != insufficientScopeChallenge(model.ScopeApprove) {
 			t.Fatalf("%s challenge = %q, want it to name approve", row.method, got)
 		}
@@ -162,7 +163,11 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	call(http.MethodPut, secondMemberGroup, map[string]any{"members": []string{}}, target, http.StatusOK, "")
 	call(http.MethodGet, "/api/v1/projects/HIDDEN/access", nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	refused := call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
-	message := decodeBody[refusalAnswer](t, refused).Error
+	ownership := decodeBody[memberOwnsBody](t, refused)
+	if !slices.Equal(ownership.Projects, []string{"OPEN"}) || !slices.Equal(ownership.Groups, []string{"member-crew", "release-crew"}) {
+		t.Errorf("owner downgrade refusal names projects %v and groups %v", ownership.Projects, ownership.Groups)
+	}
+	message := ownership.Error
 	for _, want := range []string{"OPEN", "member-crew", "release-crew", "and 1 project you cannot see", "another full member"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("owner downgrade refusal %q does not contain %q", message, want)
@@ -177,7 +182,11 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	call(http.MethodGet, open, nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
 	call(http.MethodGet, "/api/v1/access-groups", nil, admin, http.StatusForbidden, "FULL_MEMBER_REQUIRED")
 	refused = call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
-	message = decodeBody[refusalAnswer](t, refused).Error
+	ownership = decodeBody[memberOwnsBody](t, refused)
+	if ownership.Projects == nil || len(ownership.Projects) > 0 || ownership.Groups == nil || len(ownership.Groups) > 0 {
+		t.Errorf("limited admin's refusal lists projects %v and groups %v, want empty lists", ownership.Projects, ownership.Groups)
+	}
+	message = ownership.Error
 	if !strings.Contains(message, "2 projects you cannot see and 2 groups you cannot list") {
 		t.Errorf("limited admin's refusal does not count hidden ownership: %q", message)
 	}

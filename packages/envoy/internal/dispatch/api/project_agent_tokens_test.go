@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -82,7 +83,7 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 	badMint := func(send rlsSend, projects []string) *httptest.ResponseRecorder {
 		t.Helper()
 		res := send(t, http.MethodPost, mine, map[string]any{"name": "refused", "projects": projects})
-		requireAccessTokenStatus(t, res, http.StatusBadRequest, codeTokenProjectsInput)
+		requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
 		return res
 	}
 	hidden := badMint(bob, []string{rlsHush})
@@ -98,10 +99,10 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 	patch := func(send rlsSend, token createAgentTokenResponse, body map[string]any) *httptest.ResponseRecorder {
 		return send(t, http.MethodPatch, mine+"/"+token.ID, body)
 	}
-	requireAccessTokenStatus(t, patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsVeil}}), http.StatusBadRequest, codeTokenProjectsInput)
-	requireAccessTokenStatus(t, patch(oneCaller, both, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, codeTokenProjectsInput)
-	requireAccessTokenStatus(t, patch(alice, one, map[string]any{}), http.StatusBadRequest, codeTokenScopesInput)
-	requireAccessTokenStatus(t, patch(alice, read, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, codeTokenScopesInput)
+	requireAccessTokenStatus(t, patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsVeil}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	requireAccessTokenStatus(t, patch(oneCaller, both, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenProjectsInput.V1Name())
+	requireAccessTokenStatus(t, patch(alice, one, map[string]any{}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+	requireAccessTokenStatus(t, patch(alice, read, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 	sees(one, rlsHush)
 	changed := patch(alice, none, map[string]any{"projects": []string{rlsVeil, rlsHush}})
 	requireAccessTokenStatus(t, changed, http.StatusOK, "")
@@ -191,6 +192,48 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 	if !cut.ProjectsHidden {
 		t.Fatal("browser was not told the list omits projects")
 	}
+
+	t.Run("v2 shares project validation and visibility", func(t *testing.T) {
+		const v2 = "/api/v2/me/agent-tokens"
+		res := bob(t, http.MethodPost, v2, map[string]any{"name": "refused", "projects": []string{rlsHush}})
+		requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenProjectsInput.Name())
+		res = alice(t, http.MethodPost, v2, map[string]any{"name": "v2 token", "projects": []string{rlsHush}})
+		requireAccessTokenStatus(t, res, http.StatusCreated, "")
+		token := decodeBody[createAgentTokenResponse](t, res)
+		checkProjects("v2 mint", token.Projects, []string{rlsHush})
+
+		path := v2 + "/" + token.ID
+		res = alice(t, http.MethodPatch, path, map[string]any{"projects": []string{rlsVeil}})
+		requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenScopesInput.Name())
+		res = alice(t, http.MethodPatch, path, map[string]any{
+			"scopes": []string{model.ScopePerson}, "projects": []string{rlsVeil},
+		})
+		requireAccessTokenStatus(t, res, http.StatusOK, "")
+		checkProjects("v2 patch", decodeBody[model.AgentToken](t, res).Projects, []string{rlsVeil})
+
+		find := func(send rlsSend, id string) model.AgentToken {
+			t.Helper()
+			res := send(t, http.MethodGet, v2, nil)
+			requireAccessTokenStatus(t, res, http.StatusOK, "")
+			for _, row := range decodeBody[page[model.AgentToken]](t, res).Items {
+				if row.ID == id {
+					return row
+				}
+			}
+			t.Fatalf("v2 list did not include token %s", id)
+			return model.AgentToken{}
+		}
+		cut := find(oneCaller, token.ID)
+		checkProjects("v2 list through HUSH token", cut.Projects, []string{})
+		if cut.ProjectsHidden {
+			t.Error("v2 list tells a personal token about another hidden project")
+		}
+		cut = find(bob, other.ID)
+		checkProjects("v2 browser list after access removal", cut.Projects, []string{})
+		if !cut.ProjectsHidden {
+			t.Error("v2 list did not tell the browser that projects were omitted")
+		}
+	})
 }
 
 func requireAccessTokenStatus(t *testing.T, res *httptest.ResponseRecorder, want int, wantCode string) {
