@@ -70,19 +70,23 @@ func markedDocuments(t *testing.T, database *store.Store) []string {
 	return marked
 }
 
-// windowMarkers is every marker standing in the database, each with the moment it was set, so a
-// run that re-stamps a row it has already marked is a difference here. The time is read as text
-// because what this compares is whether the stored value changed at all.
+// windowMarkers is every marker standing in the database, each with the moment it was set and
+// the xmin of the row that carries it. The xmin is what proves a marked row was left alone: any
+// write of the row moves it, so an unchanged xmin proves the row was not rewritten, whatever the
+// clock did between two readings - a run that rewrites a row it has already marked is a
+// difference here even when it writes back the moment the row carried. The moment is read as
+// text so a difference shows what such a write did to the stored value, and the rows listed show
+// a marker a run set or cleared.
 func windowMarkers(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'comment/' || comment_id::text || ' ' || windows_owed_at::text from comment_block_state where windows_owed_at is not null
+		select 'comment/' || comment_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from comment_block_state where windows_owed_at is not null
 		union all
-		select 'message/' || message_id::text || ' ' || windows_owed_at::text from message_block_state where windows_owed_at is not null
+		select 'message/' || message_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from message_block_state where windows_owed_at is not null
 		union all
-		select 'ask/' || ask_id::text || ' ' || windows_owed_at::text from ask_block_state where windows_owed_at is not null
+		select 'ask/' || ask_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from ask_block_state where windows_owed_at is not null
 		union all
-		select 'document/' || artifact_id::text || ' ' || windows_owed_at::text from document_block_versions where windows_owed_at is not null
+		select 'document/' || artifact_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from document_block_versions where windows_owed_at is not null
 		order by 1`)
 	if err != nil {
 		t.Fatalf("read the window markers: %v", err)
@@ -234,9 +238,13 @@ func TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake(t *testing.T) 
 }
 
 // A backfill run twice leaves every row it marked exactly as it found it: a marker carries the
-// moment the work was owed, so re-stamping it is a rewrite of a value a reader had. Without the
-// `windows_owed_at is null` guard the items' backfill answered UPDATE 7 over rows it had just
-// marked itself (INFRA-988).
+// moment the work was owed, so re-stamping it is a rewrite of a value a reader had. Each marked
+// row is compared by its xmin, which any write of the row moves, so an unchanged xmin proves the
+// second run did not rewrite it; the verdict does not wait on the database clock moving between
+// the two runs, which is all a comparison of the moments alone saw a rewrite by. The moment is
+// compared too, so a failure shows what the rewrite did to it. Without the `windows_owed_at is
+// null` guard the items' backfill answered UPDATE 7 over rows it had just marked itself
+// (INFRA-988).
 func TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowBackfillStates)
