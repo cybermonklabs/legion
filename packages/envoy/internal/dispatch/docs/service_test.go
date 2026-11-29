@@ -24,8 +24,10 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,16 +98,26 @@ func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 	return newTestServiceOnTo(t, database, nil)
 }
 
-// newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
-// (Deps.Logger); nil writes them where the default logger points as each is written.
+// newTestServiceOnTo is newTestServiceOnDatabaseOnClock on the real clock.
 func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
+	return newTestServiceOnDatabaseOnClock(t, database, logger, nil)
+}
+
+// newTestServiceOnDatabaseOnClock is newTestServiceOn with the service writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceOnDatabaseOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) *Service {
+	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Logger = logger
+	deps.Logger, deps.Clock = logger, serviceClock
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -117,13 +129,19 @@ func newTestService(t *testing.T) (*Service, string) {
 	return newTestServiceTo(t, nil)
 }
 
-// newTestServiceTo is newTestService with the service writing its lines to logger
-// (newTestServiceOnTo).
+// newTestServiceTo is newTestServiceOnClock on the real clock.
 func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
+	t.Helper()
+	return newTestServiceOnClock(t, logger, nil)
+}
+
+// newTestServiceOnClock is newTestService with the service writing its lines to logger and
+// running on serviceClock (newTestServiceOnDatabaseOnClock).
+func newTestServiceOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	return newTestServiceOnTo(t, database, logger), artifactID
+	return newTestServiceOnDatabaseOnClock(t, database, logger, serviceClock), artifactID
 }
 
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {

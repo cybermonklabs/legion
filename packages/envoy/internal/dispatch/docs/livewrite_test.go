@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -94,7 +96,8 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 // discarding its write makes the room reload whatever the durable document holds.
 func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()

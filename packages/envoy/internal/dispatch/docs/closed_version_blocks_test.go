@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -114,7 +116,8 @@ const closedSpec = "Ship it after dispatch://CORE-2.\n\n:::ask{#region urgency=\
 // included, and the ask block holds the version's text of it, not the state the sweep wrote.
 func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
+	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", closedSpec, "")
 	if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'CORE-1'`); err != nil {
@@ -174,7 +177,8 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 // its id with version 1's text, and no block holds the edit, which no version holds.
 func TestHeldVersionBlocksGivesAnEditedUntypedBlockItsRowWithTheVersionsText(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
+	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", "Ship it after dispatch://CORE-2.\n\nPlain paragraph.\n", "")
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
 		t.Fatalf("indexing version 1: tick = %#v", tick)
@@ -211,7 +215,8 @@ func TestHeldVersionBlocksGivesAnEditedUntypedBlockItsRowWithTheVersionsText(t *
 // takes none.
 func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
+	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", "Same.\n\nSame.\n\nOther.\n\nSame.\n", "")
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
@@ -328,7 +333,8 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 	for _, mode := range []string{"rows", "deploy"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			database, service := blockIndexService(t)
+			// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
+			database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 			ctx := context.Background()
 			spec := createOwedDocument(t, database, service, "CORE-1", "", "spec",
 				"Intro.\n\nMoved.\n\nSame.\n\nSame.\n\nRetyped.\n\nMiddle.\n\nSame.\n\nEnd.\n", "")

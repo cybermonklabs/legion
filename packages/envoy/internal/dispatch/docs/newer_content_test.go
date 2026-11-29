@@ -8,20 +8,25 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // newerContentDocument is a document holding "before" and, after it, an element this build does
 // not know (InjectUnknownElementForTest), resident in the service it returns. The service settles
-// only when a test calls for it.
+// only when a test calls for it, and runs on a fake clock of its own that nothing moves
+// (newTestServiceOnClock), so each test built on it - the reads, the settlement, the replacement
+// and each of the socket's subtests - runs its service on a fake of its own.
 func newerContentDocument(t *testing.T) (*Service, string) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends a test's folds.
+	service, artifactID := newTestServiceOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.InjectUnknownElementForTest(context.Background(), artifactID); err != nil {
