@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -477,7 +478,7 @@ func (s *server) keyedWrites(method, pattern string, handler http.HandlerFunc, r
 		}
 		s.detached.start()
 		defer s.detached.done()
-		detached, stop := context.WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
+		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
 		answer := &keyedAnswer{w: w}
@@ -540,11 +541,8 @@ var keyedUploads = map[string]bool{
 }
 
 // keyLease is how long a keyed request holds its key without a renewal before a repeat presumes
-// its process died (IdempotencyLease; requestKeyLease in a test).
+// its process died.
 func (s *server) keyLease() time.Duration {
-	if s.requestKeyLease > 0 {
-		return s.requestKeyLease
-	}
 	return contracts.IdempotencyLease
 }
 
@@ -572,7 +570,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 	stopped, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
-		ticker := time.NewTicker(every)
+		ticker := clock.NewTicker(s.clock(), every, false)
 		defer ticker.Stop()
 		for {
 			select {
@@ -580,10 +578,12 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 				return
 			case <-run.Done():
 				return
-			case <-ticker.C:
+			case <-ticker.C():
+				ticker.Took()
 				if !s.renewRequestKey(claim) {
 					return
 				}
+				ticker.Next()
 			}
 		}
 	}()

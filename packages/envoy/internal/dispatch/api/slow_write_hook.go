@@ -90,10 +90,11 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 func (s *server) waitSlowWrite(ctx context.Context, route string, delay time.Duration) bool {
 	held, _ := s.slowWriteRuns.LoadOrStore(route, &slowWriteRecord{})
 	record := held.(*slowWriteRecord)
-	entered := time.Now()
-	waited := waitFor(ctx, delay)
+	clock := s.clock()
+	entered := clock.Now()
+	waited := clock.Sleep(ctx, delay) == nil
 	record.runs.Add(1)
-	record.waited.Add(int64(time.Since(entered)))
+	record.waited.Add(int64(clock.Now().Sub(entered)))
 	return waited
 }
 
