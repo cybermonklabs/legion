@@ -124,6 +124,11 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireMember("limited", true)
+	projectInput := map[string]string{"key": "HIDDEN", "name": "Hidden", "default_assignee": target}
+	refusedCreate := call(http.MethodPost, "/api/v1/projects", projectInput, owner, http.StatusBadRequest, "OWNER_NOT_ALLOWED")
+	if !strings.Contains(refusedCreate.Body.String(), "default assignee becomes the project's owner") {
+		t.Fatalf("project creation refusal does not explain ownership: %s", refusedCreate.Body)
+	}
 	userListed(true)
 	if got := readAccess(); len(got.NotSignedIn) != 0 {
 		t.Fatalf("LISTED not_signed_in after sign-in = %v, want none", got.NotSignedIn)
@@ -150,6 +155,30 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 	set(memberPath, "full", true)
 	call(http.MethodGet, open, nil, target, http.StatusOK, "")
 	requireMember("full", true)
+
+	// A refused create leaves the project key free. The same request works after promotion.
+	call(http.MethodPost, "/api/v1/projects", projectInput, owner, http.StatusCreated, "")
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'HIDDEN'`); err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPatch, open, map[string]string{"owner": target}, owner, http.StatusOK, "")
+	const memberGroup = "/api/v1/access-groups/member-crew"
+	call(http.MethodPut, memberGroup, map[string]any{"members": []string{}}, target, http.StatusOK, "")
+	call(http.MethodGet, "/api/v1/projects/HIDDEN/access", nil, admin, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	refused := call(http.MethodPut, memberPath, memberInput{MemberKind: "limited"}, admin, http.StatusConflict, "MEMBER_OWNS")
+	message := decodeBody[refusalAnswer](t, refused).Error
+	for _, want := range []string{"OPEN", "member-crew", "and 1 project you cannot see", "another full member"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("owner downgrade refusal %q does not contain %q", message, want)
+		}
+	}
+	if strings.Contains(message, "HIDDEN") {
+		t.Errorf("owner downgrade refusal names a hidden project: %q", message)
+	}
+	requireMember("full", true)
+	call(http.MethodPatch, open, map[string]string{"owner": owner}, target, http.StatusOK, "")
+	call(http.MethodPatch, "/api/v1/projects/HIDDEN/access", map[string]string{"owner": owner}, target, http.StatusOK, "")
+	call(http.MethodPut, memberGroup, map[string]any{"owner": owner, "members": []string{}}, target, http.StatusOK, "")
 
 	// The target's session keeps only the project the downgrade takes from it, even when the
 	// admin cannot see that project. The downgrade records a new machine-login revocation.

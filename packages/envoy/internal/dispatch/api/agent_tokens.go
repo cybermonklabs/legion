@@ -165,8 +165,8 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, createAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
-// updateAgentTokenInput names the fields to replace. A missing field keeps its current value.
-type updateAgentTokenInput struct {
+// updateAgentTokenScopesInput names the fields to replace. A missing field keeps its current value.
+type updateAgentTokenScopesInput struct {
 	Scopes   *[]string `json:"scopes" enum:"person,approve,p0"`
 	Projects *[]string `json:"projects"`
 }
@@ -186,7 +186,7 @@ func (s *server) updateAgentToken(w http.ResponseWriter, r *http.Request) {
 	if !requireUUIDPath(w, r, "token") {
 		return
 	}
-	var input updateAgentTokenInput
+	var input updateAgentTokenScopesInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, err)
 		return

@@ -122,6 +122,23 @@ test("shows a server refusal without changing the displayed kind", async () => {
   }
 });
 
+test("shows the owner downgrade refusal and keeps the owner full", async () => {
+  const page = renderMembers();
+  const user = userEvent.setup();
+  const error =
+    "Cannot make this member limited. They own projects: CORE and groups: crew. Give these projects or groups to another full member first.";
+  page.put.mockRejectedValue(new ApiError(409, { code: "MEMBER_OWNS", error }));
+  try {
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${alice.email}` });
+    await user.selectOptions(kind, "limited");
+    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(kind).toHaveValue("full");
+    expect(page.put).toHaveBeenCalledWith(alice.email, { member_kind: "limited" }, keyedAttempt);
+  } finally {
+    page.dispose();
+  }
+});
+
 test("does not show Members or request the list for a non-admin", async () => {
   const page = renderMembers(false);
   try {

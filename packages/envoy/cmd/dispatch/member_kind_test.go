@@ -51,13 +51,36 @@ func TestMemberKindCommand(t *testing.T) {
 	if got := state(member, "full", true); !got.Equal(at) {
 		t.Errorf("member-kind changed the sign-in timestamp from %v to %v", at, got)
 	}
-	run(0, "set newbie@example.com to limited", newbie, "limited")
-	state(newbie, "restricted", false)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('OWNED', 'Owned', $1)
+	`, member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into access_groups (name, owner) values ('member-crew', $1)`, member); err != nil {
+		t.Fatal(err)
+	}
+	run(2, "projects: OWNED and groups: member-crew", member, "limited")
+	state(member, "full", true)
+	// Move both kinds of ownership to a different signed-in full member and retry.
+	if _, err := database.Pool.Exec(ctx, `insert into people (email) values ($1)`, newbie); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set owner = $1 where key = 'OWNED'`, newbie); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update access_groups set owner = $1 where name = 'member-crew'`, newbie); err != nil {
+		t.Fatal(err)
+	}
+	run(0, "set member@example.com to limited", member, "limited")
+	state(member, "restricted", true)
+	const preregistered = "preregistered@example.com"
+	run(0, "set preregistered@example.com to limited", preregistered, "limited")
+	state(preregistered, "restricted", false)
 	run(2, "must be full or limited", "wrong-kind@example.com", "restricted")
 	run(2, memberKindUsage, "missing-kind@example.com")
 	run(2, "email", "not-email", "full")
 	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&count); err != nil || count != 2 {
-		t.Fatalf("after refused commands: %d people (%v), want just the two members", count, err)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("after refused commands: %d people (%v), want just the three members", count, err)
 	}
 }

@@ -51,7 +51,9 @@ export type DispatchWritingBox =
   | "issue-title"
   | "delivery-production-jobs"
   | "delivery-population-authors"
-  | "delivery-excluded-repos";
+  | "delivery-excluded-repos"
+  | "access-group-create-members"
+  | "access-group-edit-members";
 
 /**
  * What a box's write makes:
@@ -82,6 +84,7 @@ export type DispatchWritingBox =
  * - `priority-title`: a priority's title.
  * - `issue-title`: an issue's title.
  * - `delivery-settings`: the delivery settings of this Dispatch.
+ * - `access-group-members`: the email addresses that make up an access group's member list.
  */
 export type DispatchWriting =
   | "comment"
@@ -102,7 +105,8 @@ export type DispatchWriting =
   | "priority-description"
   | "priority-title"
   | "issue-title"
-  | "delivery-settings";
+  | "delivery-settings"
+  | "access-group-members";
 
 /** One row of DISPATCH_WRITING_BOXES: one write of one box. */
 export interface DispatchWritingBoxRow {
@@ -140,6 +144,10 @@ export interface DispatchWritingBoxRow {
 /** Why the delivery settings boxes have no picker. */
 const SETTINGS_REASON =
   "One setting per line rather than prose: a job name, a login or an owner/repo, which a reference would not name.";
+
+/** Why the access group member lists have no picker. */
+const GROUP_MEMBERS_REASON =
+  "This field takes email addresses separated by commas or lines, not prose or references.";
 
 export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   // The issue's Conversation tab, above the list, and the same composer as a phone's thread
@@ -626,6 +634,26 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Excluded repositories",
     reason: SETTINGS_REASON,
     write: "delivery-settings",
+  },
+  {
+    box: "access-group-create-members",
+    covered: false,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/settings/GroupsSection.tsx"],
+    issueRows: false,
+    reach: "Member emails (separate with commas or lines)",
+    reason: GROUP_MEMBERS_REASON,
+    write: "access-group-members",
+  },
+  {
+    box: "access-group-edit-members",
+    covered: false,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/settings/GroupsSection.tsx"],
+    issueRows: false,
+    reach: "[data-access-group-edit-members]",
+    reason: GROUP_MEMBERS_REASON,
+    write: "access-group-members",
   },
 ];
 

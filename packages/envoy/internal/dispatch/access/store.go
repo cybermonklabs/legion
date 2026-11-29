@@ -22,6 +22,7 @@ var (
 	ErrProjectNotFound    = errors.New("no project has this key")
 	ErrGroupNotFound      = errors.New("no group has this name")
 	ErrOwnerNotAllowed    = errors.New("an owner is a full member who has signed in")
+	ErrMemberOwns         = errors.New("a limited member cannot own projects or groups")
 	ErrPrincipalInput     = errors.New("a person is named by their email, and a group by its name")
 	ErrVisibilityInput    = errors.New("a project is public or private")
 	ErrListFull           = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
@@ -88,6 +89,42 @@ func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind,
 	return model.MemberKind(kind), nil
 }
 
+// MemberOwns describes the projects and groups that prevent a member from becoming limited.
+type MemberOwns struct {
+	Projects []string
+	Groups   []string
+}
+
+func (e *MemberOwns) Unwrap() error { return ErrMemberOwns }
+
+func (e *MemberOwns) Error() string { return e.Message(nil) }
+
+// Message describes the ownership conflict. A nil sees function names every project.
+func (e *MemberOwns) Message(sees func(string) bool) string {
+	var projects []string
+	for _, key := range e.Projects {
+		if sees == nil || sees(key) {
+			projects = append(projects, key)
+		}
+	}
+	var owned []string
+	if len(projects) > 0 {
+		owned = append(owned, "projects: "+strings.Join(projects, ", "))
+	}
+	if hidden := len(e.Projects) - len(projects); hidden > 0 {
+		noun := "projects"
+		if hidden == 1 {
+			noun = "project"
+		}
+		owned = append(owned, fmt.Sprintf("%d %s you cannot see", hidden, noun))
+	}
+	if len(e.Groups) > 0 {
+		owned = append(owned, "groups: "+strings.Join(e.Groups, ", "))
+	}
+	return "Cannot make this member limited. They own " + strings.Join(owned, " and ") +
+		". Give these projects or groups to another full member first."
+}
+
 // SetMemberKind registers an email or changes its membership. It reports whether it wrote a row.
 // The transaction must see all projects, not only the acting admin's.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind) (model.Member, bool, error) {
@@ -98,8 +135,13 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	if kind != model.MemberFull && kind != model.MemberRestricted {
 		return model.Member{}, false, ErrMemberKindInput
 	}
+	var publicProjects []string
 	if kind == model.MemberRestricted {
 		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
+			return model.Member{}, false, err
+		}
+		publicProjects, err = lockDowngradeProjects(ctx, tx, login)
+		if err != nil {
 			return model.Member{}, false, err
 		}
 	}
@@ -116,15 +158,22 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if err := tx.QueryRow(ctx, `select member_kind, signed_in_at is not null from people where email = $1 for update`, login).Scan(&previous, &answer.SignedIn); err != nil {
 			return model.Member{}, false, fmt.Errorf("lock a member's row: %w", err)
 		}
+		if kind == model.MemberRestricted {
+			// Use a fresh snapshot after taking the row lock: a grant may have committed
+			// while we waited, including one for a project outside our initial lock set.
+			var owned MemberOwns
+			if err := tx.QueryRow(ctx, `
+				select array(select key from projects where owner = $1 order by key),
+					array(select name from access_groups where owner = $1 order by name)
+			`, login).Scan(&owned.Projects, &owned.Groups); err != nil {
+				return model.Member{}, false, fmt.Errorf("read a member's projects and groups: %w", err)
+			}
+			if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
+				return model.Member{}, false, &owned
+			}
+		}
 		if previous == kind {
 			return answer, false, nil
-		}
-		var publicProjects []string
-		if previous == model.MemberFull && kind == model.MemberRestricted {
-			publicProjects, err = lockPublicProjects(ctx, tx)
-			if err != nil {
-				return model.Member{}, false, err
-			}
 		}
 		if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, kind); err != nil {
 			return model.Member{}, false, fmt.Errorf("write a person's member kind: %w", err)
@@ -162,17 +211,17 @@ func recordDowngradeLosses(ctx context.Context, tx pgx.Tx, login string, kind mo
 	return nil
 }
 
-// lockPublicProjects locks the projects a downgrade can take away: a full member sees every
-// public project, while neither membership kind gives access to a private project on its own.
-// A project-list writer takes the same owner lock before deciding whether its change takes access.
-func lockPublicProjects(ctx context.Context, tx pgx.Tx) ([]string, error) {
-	rows, err := tx.Query(ctx, `select key from projects where visibility = 'public'`)
+// lockDowngradeProjects takes the owner locks of public projects and projects the member owns.
+// The later ownership check uses the people row lock, not this list, to serialize with grants.
+// The returned public projects are the locked projects the downgrade can take away.
+func lockDowngradeProjects(ctx context.Context, tx pgx.Tx, login string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select key from projects where visibility = 'public' or owner = $1`, login)
 	if err != nil {
-		return nil, fmt.Errorf("read public projects before a member kind change: %w", err)
+		return nil, fmt.Errorf("read projects to lock before a member kind change: %w", err)
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read public projects before a member kind change: %w", err)
+		return nil, fmt.Errorf("read projects to lock before a member kind change: %w", err)
 	}
 	if len(keys) == 0 {
 		return nil, nil
@@ -193,7 +242,11 @@ func lockPublicProjects(ctx context.Context, tx pgx.Tx) ([]string, error) {
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
-// lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
+// lock (store.LockOwner), then the prospective owner's people row for grants or the member's
+// people row for a downgrade. Group grants take the people row after the group name and take no
+// project owner lock. A downgrade takes no group lock and takes all project owner locks before
+// the people row. Grants hold the people row in share mode, so a downgrade waits for their
+// commit or makes them read the new kind and refuse. A removal of a person takes that
 // person's approval lock before any of the others, since it may wait there for an approve the
 // secrets broker has not answered, and so holds no project's lock while it does; an approval of the
 // person's takes that lock alone, so no cycle forms through it. It takes it only where a read that
@@ -358,12 +411,9 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 	return access, nil
 }
 
-// OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
-// group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
-// signed in with - is ErrOwnerNotAllowed. Every write of this package that names an owner holds it
-// to this: a transfer (SetOwner) and a group's write (PutGroup). The access migration's fill and the
-// insert trigger store a default assignee as owner without it (projects_owner_from_default); no
-// route reads owner yet, and the slice whose reads first do holds what they read to this rule.
+// OwnerAllowed returns the canonical login of a signed-in full member and holds a share lock
+// on their people row until the caller's transaction ends. A grant must keep this lock until
+// it commits so it cannot give ownership to a person who has become limited.
 func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
 	allowed, err := store.SignedInFullMember(ctx, q, login)
@@ -383,13 +433,13 @@ func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) 
 // every session tied to them keeps it as a project it reached (store.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	login, err := OwnerAllowed(ctx, tx, owner)
-	if err != nil {
-		return model.ProjectAccess{}, model.Event{}, err
-	}
 	// The previous owner is read under the project's owner lock, the lock updateProject takes
 	// before the row, so it is the owner the write replaces.
 	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	login, err := OwnerAllowed(ctx, tx, owner)
+	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var previous string
