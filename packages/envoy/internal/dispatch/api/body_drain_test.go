@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -521,6 +522,75 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}
 }
 
+// The values servedAsV1 puts on every request's answer, as the router's endAPIV1 puts the version's
+// own (routes/router.go): Deprecation, and Sunset while an end is set and ahead.
+const (
+	servedAsV1Deprecation = "@1767225600"
+	servedAsV1Sunset      = "Fri, 01 Jan 2027 00:00:00 GMT"
+)
+
+// servedAsV1 is handler with the two headers the router sets on a /api/v1 answer before the mux
+// runs (routes/router.go, endAPIV1), so a test of the api package reads the headers of the
+// version an answer is in as a deployment's caller reads them; the Link to the successor is the
+// mount's own (linkSuccessor).
+func servedAsV1(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Deprecation", servedAsV1Deprecation)
+		w.Header().Set("Sunset", servedAsV1Sunset)
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// requireEveryAnswersHeaders fails unless header carries what every answer of this server carries,
+// whichever writer wrote it: X-Content-Type-Options: nosniff and Vary: Accept-Encoding
+// (compressAnswers), and Vary: Dispatch-Trees (varyOnDisplayTrees); and, for an answer of /api/v1
+// served as the router serves it (servedAsV1), the headers of that version (versionHeaders).
+func requireEveryAnswersHeaders(t *testing.T, header http.Header, what string) {
+	t.Helper()
+	if got := header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("%s: X-Content-Type-Options = %q, want nosniff", what, got)
+	}
+	if got := slices.Sorted(slices.Values(header.Values("Vary"))); !slices.Equal(got, []string{"Accept-Encoding", displayTreesHeader}) {
+		t.Errorf("%s: Vary = %q, want Accept-Encoding and %s", what, got, displayTreesHeader)
+	}
+	if got := header.Get("Deprecation"); got != servedAsV1Deprecation {
+		t.Errorf("%s: Deprecation = %q, want the router's %q", what, got, servedAsV1Deprecation)
+	}
+	if got := header.Get("Sunset"); got != servedAsV1Sunset {
+		t.Errorf("%s: Sunset = %q, want the router's %q", what, got, servedAsV1Sunset)
+	}
+	if got := header.Get("Link"); !strings.Contains(got, `rel="successor-version"`) {
+		t.Errorf("%s: Link = %q, want the successor's", what, got)
+	}
+}
+
+// dispatch://INFRA-179. The limit's 413, put in place of an early answer to a body that runs past
+// its route's limit (drainingWriter), keeps the headers every answer of this server carries: the
+// nosniff, both Vary values and the version's own. A replacement that emptied the header of all
+// but the version's answered a caller whose body ran past the limit with neither the sniffing
+// protection nor the Vary a cache between it and Dispatch needs. The answer is read over a real
+// connection, as net/http writes it: the client sends the limit and one byte more of a body twice
+// the limit's length - what the drain reads before it answers - and holds back the rest, which is
+// more than net/http discards on its own after an answer, so nothing waits for it.
+func TestTheLimitsAnswerToABodyPastItKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	server := httptest.NewServer(servedAsV1(handler))
+	t.Cleanup(server.Close)
+	issue := createArtifactIssue(t, handler)
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	header.Set("X-Dispatch-User", "alice")
+	header.Set(contracts.DispatchLoginHeader, "bob")
+	drained := bytes.Repeat([]byte("a"), int(maxJSONRequestBytes)+1)
+	held := sendPartOfBody(t, server.Listener.Addr().String(), "/api/v1/issues/"+issue.Key+"/messages", header, 2*int(maxJSONRequestBytes), drained)
+	response, answer := held.answer()
+	if response.StatusCode != http.StatusRequestEntityTooLarge || refusalCode(answer) != apicode.RequestTooLarge.V1Name() {
+		t.Fatalf("a message pressed by another login, past the JSON limit, was answered %d %s, want 413 %s", response.StatusCode, answer, apicode.RequestTooLarge.V1Name())
+	}
+	requireEveryAnswersHeaders(t, response.Header, "the 413 of a body past the JSON limit")
+}
+
 // holdKeyInFlight leaves login's key held by a first request to path that is still running: a row
 // in flight, inside its lease, judged by digest.
 func holdKeyInFlight(t *testing.T, database *store.Store, login, key, path, digest string) {
@@ -716,7 +786,9 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
 // after it, rather than the request held open for as long as its client cares to. Both drains: the
 // one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
-// message pressed by another login, and the keyed layer's reading of a repeat found in flight.
+// message pressed by another login, and the keyed layer's reading of a repeat found in flight,
+// which reads under the write limit's idle deadline on the body (deadlinedBody), drainReadLimit
+// after its last bytes here, where that layer put one, as it does for every caller it resolves.
 //
 // The drain's deadline stays on the connection once a drain ends short of the body's end, whether
 // its read failed or the body ran past the route's limit: net/http itself reads on after the
@@ -727,11 +799,12 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
 // deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
 //
-// The drain's bound is judged by value, not by how long the answer took: the server's drains report
-// each deadline they compute and the moment they began (server.drainDeadlineSet), the connection
-// records the deadline in effect each time a read on it ends at its deadline (deadlineConn), and
-// every such deadline must be one a drain computed, drainLimit past its beginning. A deadline
-// replaced after the drain set it, or a drain that chose another bound, fails however loaded the
+// The bound is judged by value, not by how long the answer took: the server's drains, and the
+// write limit's body each time it sets its deadline, report each deadline they compute and the
+// moment they computed it from (server.drainDeadlineSet), the connection records the deadline in
+// effect each time a read on it ends at its deadline (deadlineConn), and every such deadline must
+// be one the server computed, drainLimit past that moment. A deadline replaced after the server
+// set it, or a drain that chose another bound, fails however loaded the
 // machine is, and a right one passes however long the machine took. A 409 answered before
 // drainLimit had passed still fails too: load only lengthens a step. The connection keeps each
 // deadline off its socket until the server has read every byte the client sent (deadlineConn), so

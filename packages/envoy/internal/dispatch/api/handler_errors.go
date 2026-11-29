@@ -341,10 +341,65 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	// A call whose error is its own context's end is the service unable to serve it in time, not
+	// a fault: the same 503 DOC_SERVICE_UNAVAILABLE, with the same reason and the same retry
+	// contract, as the document service's own busy refusal (docs.ErrServiceUnavailable). A burst
+	// of concurrent API writes meets this wherever a request's context ends: opening a
+	// transaction while every pooled connection is held, taking the owner's row, reading the
+	// stored history. Each of those was answered 500, which names a fault of the server's and
+	// tells the caller not to repeat a write the server never made (dispatch://INFRA-179). The
+	// check comes after the document codes, so a failed room or an unloadable history keeps the
+	// answer its own state earns, whatever cancelled this request.
+	//
+	// A request its own client closed meets both this and closedByClient: closedByClient decided,
+	// at the top, what the operator reads - the request line's 499 and a debug line in place of the
+	// ERROR line - and this decides what a client still reading is answered, the 503 its retry
+	// contract names rather than the 500 of a fault. Neither writes the ERROR line.
+	if s.endedWithACancelledContext(r, err) {
+		writeError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
+		return
+	}
 	writeError(w, r, apicode.InternalError, "internal server error")
 	if !closed {
 		slog.Error("dispatch: API handler failed", "error", err)
 	}
+}
+
+// endedWithACancelledContext reports whether err is the end of the call r is rather than a fault
+// of the server's: err carries a context's end (context.Canceled or context.DeadlineExceeded) and
+// one of the call's own contexts has ended. Those are the context the call runs on (r's: the
+// request's, which its client or net/http ends, or inside a keyed run the run's own, which
+// keyedRunLimit bounds, since the keyed layer hands its handler the request on that context),
+// the bound Join puts on the call's whole document write from its request's start
+// (docs.WriteRequestBoundPassed), and the server's lifetime, which ends at a shutdown. Each says
+// the same thing to the caller - the server could not serve this call in time, and the call may
+// be made again - so each is refused alike. A cold read's bound (docs' coldReadTimeout) is not
+// read here: the document service answers it docs.ErrServiceUnavailable, which documentErrorCode
+// has answered before this runs.
+//
+// The end of any other context is a failure like any other and stays a 500: a statement whose own
+// context a pool or a tracer ended while the call's was live
+// (TestAReplyWhoseRouteReadFailsIsNotRefused), a context a handler's server cancelled under a
+// live request, or a bound a handler put on one of its waits
+// (TestAServerCancelStillAnswers500WithItsErrorLine). A nil r - a test hook's acknowledgement,
+// which answers for no request (runTestHook) - leaves only the server's lifetime to read.
+func (s *server) endedWithACancelledContext(r *http.Request, err error) bool {
+	deadline := errors.Is(err, context.DeadlineExceeded)
+	if !deadline && !errors.Is(err, context.Canceled) {
+		return false
+	}
+	if s.lifetime != nil && s.lifetime.Err() != nil {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	call := r.Context()
+	// A call past WriteRequestBound has every DeadlineExceeded answered 503, a bound a handler put
+	// on one of its own waits included, since the error names no deadline. That edge stays: by
+	// then the call's own bound has passed too, and the answer turns what would be a 500 into the
+	// retryable 503 the call would be owed for that bound.
+	return call.Err() != nil || (deadline && docs.WriteRequestBoundPassed(call))
 }
 
 // errorAnswer records what an error writer (writeHandlerError, writeAuthenticationError) writes:

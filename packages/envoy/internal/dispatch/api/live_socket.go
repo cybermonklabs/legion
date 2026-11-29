@@ -426,6 +426,11 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
+		// A request whose own context ended while its credential was read is answered 503
+		// DOC_SERVICE_UNAVAILABLE, as a row of the table is: writeAuthenticationError hands r on to
+		// writeHandlerError, which reads the request's context (endedWithACancelledContext). A
+		// request whose context ended is one whose client has gone, which reads nothing of the
+		// answer.
 		s.writeAuthenticationError(w, r, err)
 		return
 	}

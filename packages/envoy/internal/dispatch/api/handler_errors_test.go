@@ -65,11 +65,12 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 
 // A search whose client closes it while its meaning statement waits, as the web bar closes each
 // search it replaces while a person types, is no server fault: its request line reads 499, it
-// writes one debug line and no level=ERROR line, and it is still answered the 500 it met, which a
-// client still reading takes for the failure it is. The line names the search's key and shape,
-// noted before the statement ran. The statement waits on embeddings, which the test holds
-// (holdMeaningStatements), so the close lands while the statement runs, which is when the bar's
-// did.
+// writes one debug line and no level=ERROR line, and it is answered 503 DOC_SERVICE_UNAVAILABLE,
+// the refusal of a call the server could not serve in time (endedWithACancelledContext), which a
+// client still reading takes for the failure it is, retryable as the 500 it met before was not.
+// The line names the search's key and shape, noted before the statement ran. The statement waits
+// on embeddings, which the test holds (holdMeaningStatements), so the close lands while the
+// statement runs, which is when the bar's did.
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -121,8 +122,8 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	if closed, _ := handlerErrorLines(logged); len(closed) != 1 {
 		t.Errorf("logged %q, want one debug line for a request its client closed", closed)
 	}
-	if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
-		t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
+	if unavailable := apicode.DocServiceUnavailable.V1Name(); response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"`+unavailable+`"`) {
+		t.Errorf("answered %d %q, want the 503 %s of a call its own client ended", response.Code, response.Body.String(), unavailable)
 	}
 }
 
@@ -130,9 +131,10 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 // still answers it 500 with its ERROR line and the request line reads 500: a handler's context
 // the server cancelled, a handler's own deadline, and a failure of the handler's own after its
 // client closed, which is no cancel at all. A request its own client closed, the last row, is the
-// one that reads 499 with the debug line in place of the ERROR line. Each request is served
-// through the line's recorder and the compression layer, as a route's error is, so the walk to
-// the recorder crosses a layer, with and without a body being compressed.
+// one that reads 499 with the debug line in place of the ERROR line, and the one answered 503
+// DOC_SERVICE_UNAVAILABLE, since its error is its own context's end (endedWithACancelledContext).
+// Each request is served through the line's recorder and the compression layer, as a route's
+// error is, so the walk to the recorder crosses a layer, with and without a body being compressed.
 func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	for _, test := range []struct {
@@ -141,8 +143,9 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 		// goes, has ended by the time the handler fails.
 		closed bool
 		err    error
-		// fault is whether the failure is a server fault: line 500 and its ERROR line, against
-		// line 499 and the debug line. Every row is answered 500 INTERNAL.
+		// fault is whether the failure is a server fault: line 500, its ERROR line and the answer
+		// 500 INTERNAL, against line 499, the debug line and the answer 503
+		// DOC_SERVICE_UNAVAILABLE.
 		fault bool
 	}{
 		{name: "the server cancelled the handler's context", err: fmt.Errorf("list projects: %w", context.Canceled), fault: true},
@@ -168,15 +171,15 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 
-				want := http.StatusInternalServerError
+				want, answered, code := http.StatusInternalServerError, http.StatusInternalServerError, apicode.InternalError.V1Name()
 				if !test.fault {
-					want = accesslog.StatusClientClosed
+					want, answered, code = accesslog.StatusClientClosed, http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()
 				}
 				if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", want)) {
 					t.Errorf("request lines %q, want one with status=%d", lines, want)
 				}
-				if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
-					t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
+				if response.Code != answered || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+					t.Errorf("answered %d %q, want %d %s", response.Code, response.Body.String(), answered, code)
 				}
 				closed, failures := handlerErrorLines(logged)
 				if test.fault {

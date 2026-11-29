@@ -1,0 +1,118 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The two transactions of the server's own that write an issue's asks and documents on a context
+// Join puts no bound on (docs' boundCallerWrite) each end docs.WriteRequestBound after they begin:
+// each issue's transaction of the ask repair's pass (repairIssueAsksOf), and the close's sweep on
+// the context an unkeyed close detaches from its request (sweepClosedIssueAsks,
+// outlivingTheClient). Each waits here on the issue's owner lock, which a transaction of the test
+// holds as another writer of the issue would. Before the bound, nothing but the pass's own bound -
+// none at all for this pass - and nothing at all for the sweep ended that wait, and each kept its
+// connection and its slot of the write limit for as long as the lock was held.
+//
+// Each ends at the bound and rolls back: the closed issue's open ask is still open after it, and
+// the end is logged naming the issue, the repair's also in the error its pass answers. Once the
+// lock is let go, the repair's next pass withdraws the ask as the close would have.
+func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	f := newRepairFixture(t)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Repaired while another writer holds it", "Context\n")
+	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	awaitSettled(t, f.database, issue.PrimaryArtifactID)
+	closer := repairActor("session-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+
+	ctx := store.WithTransactionTracking(context.Background())
+	holder, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+
+	logs := captureLogs(t)
+	meter := testwait.StartStallMeter(t)
+	repairStarted := time.Now()
+	repaired := make(chan error, 1)
+	go func() {
+		_, err := RepairIssueAsks(context.Background(), f.deps, nil)
+		repaired <- err
+	}()
+	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "the ask repair's transaction", repaired); answered {
+		t.Fatalf("the ask repair's pass answered (%v) before its transaction waited on the issue's owner lock", early)
+	}
+
+	// The close's sweep runs on the context an unkeyed close hands it: a row's request context
+	// (routeContext, which marks it as a live caller's request), detached from its client
+	// (outlivingTheClient), whose client has then gone away.
+	client, leave := context.WithCancel(context.Background())
+	var outliving context.Context
+	routeContext(func(_ http.ResponseWriter, r *http.Request) { outliving = outlivingTheClient(r) })(
+		httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/api/v1/issues/"+issue.Key, nil).WithContext(client))
+	leave()
+	sweepStarted := time.Now()
+	swept := make(chan struct{}, 1)
+	go func() {
+		(&server{deps: f.deps}).sweepClosedIssueAsks(outliving, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- struct{}{}
+	}()
+	testwait.Until(t, "the close's sweep to wait on the issue's owner lock beside the repair's transaction (the owner-lock waiters last read)", func() (int, bool) {
+		select {
+		case <-swept:
+			t.Fatal("the close's sweep returned before it waited on the issue's owner lock")
+		default:
+		}
+		waiting, _ := storetest.OwnerLockWaiters(t, f.database)
+		return waiting, waiting >= 2
+	})
+
+	err = testwait.EndsByItsDeadline(t, meter, "the ask repair's transaction", repairStarted, docs.WriteRequestBound, repaired)
+	if took := time.Since(repairStarted); took < docs.WriteRequestBound {
+		t.Fatalf("the ask repair's pass answered %s after it began, before docs.WriteRequestBound %s: something other than its bound ended it (%v)", took, docs.WriteRequestBound, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), issue.Key) || !strings.Contains(err.Error(), "the issue's write bound of "+docs.WriteRequestBound.String()+" ended its transaction") {
+		t.Fatalf("the repair pass answered %v, want the issue %s ended at its write bound", err, issue.Key)
+	}
+	testwait.EndsByItsDeadline(t, meter, "the close's sweep", sweepStarted, docs.WriteRequestBound, swept)
+	if took := time.Since(sweepStarted); took < docs.WriteRequestBound {
+		t.Fatalf("the close's sweep returned %s after it began, before docs.WriteRequestBound %s: something other than its bound ended it", took, docs.WriteRequestBound)
+	}
+
+	logged := logs.String()
+	for _, end := range []struct{ line, says string }{
+		{`msg="dispatch: repair the asks of an issue"`, "the issue's write bound of " + docs.WriteRequestBound.String() + " ended its transaction"},
+		{`msg="dispatch: sweep the ask blocks of a closed issue"`, "a write bound ended the sweep's transaction"},
+	} {
+		if !strings.Contains(logged, end.line) || !strings.Contains(logged, "issue="+issue.Key) || !strings.Contains(logged, end.says) {
+			t.Fatalf("logged:\n%s\nwant %s saying %q, naming %s", logged, end.line, end.says, issue.Key)
+		}
+	}
+	// Both rolled back: the ask the repair would withdraw is open still.
+	if got := readBlockAsk(t, f.handler, ask); got.State != "open" {
+		t.Fatalf("ask %s = %s after the transactions the bound ended, want open: one of them committed", ask, got.State)
+	}
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of the issue's owner lock: %v", err)
+	}
+	if repair := repairNow(t, f); repair.Withdrawn != 1 || repair.Restored != 0 {
+		t.Fatalf("the next repair pass = %+v, want the closed issue's one open ask withdrawn", repair)
+	}
+	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
+}

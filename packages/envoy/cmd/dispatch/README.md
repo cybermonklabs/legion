@@ -2629,7 +2629,7 @@ A close by a release before the withdrawal left its issue's asks open, and a reo
 No migration writes the withdrawals, since the census refuses one that rewrites rows (Pre-deploy census, below);
 code repairs them instead (`api.RepairIssueAsks`).
 Every boot runs a pass, bounded at 30 s, and then every 10 minutes (`api.IssueAskRepairInterval`) one process runs another under the lease `issue-ask-repair`, bounded at 5 minutes, for the life of the process.
-Each issue is repaired in its own transaction holding the issue's row:
+Each issue is repaired in its own transaction holding the issue's row (one still running 45 seconds after it began, `docs.WriteRequestBound`, rolls back, and the next pass repairs that issue):
 a closed issue holding open asks gets them withdrawn exactly as a close withdraws them, attributed to the actor of its latest `issue.closed` (an issue with no such event is logged and skipped), so the asks left open on issues closed before the release are withdrawn naming each issue's earlier closer;
 an open issue holding `withdrawn` asks gets them restored, attributed to the actor of the event that reopened it;
 and a closed issue that holds open asks, or whose documents owe a settlement marked since the last pass (at boot, the last 10 minutes;
@@ -5099,7 +5099,11 @@ Every other answer Dispatch gives before it has read a request's body - `KEY_INV
 A browser that sends a whole upload before it reads the answer (WebKit, Firefox) otherwise met the connection's close as a reset and never saw the answer.
 A body past the limit is answered `413 CAP_EXCEEDED` (the upload routes and the handoff write) or `413 REQUEST_TOO_LARGE` in that answer's place, and the connection closes;
 a `401` is the one early answer that stands, since a caller nobody resolves is refused before any limit is judged.
-Both reads wait at most a minute for a body: one that stops arriving is given its answer with `Connection: close`.
+An early answer's drain waits at most a minute for the rest of a body, counted from when the drain begins.
+The key layer's read of a repeat's body, its spool of a first request's body, the body decoder's read and a handler's read wait, for a caller Dispatch resolves, at most 20 seconds for the body's next bytes and at most a minute from their first read.
+A body that stops arriving, or is still arriving at the minute, is given its answer with `Connection: close`:
+a repeat's answer is `409 KEY_IN_FLIGHT`, what the key said;
+and where a spool, a decoder's or a handler's read was cut, the `400` answered for a body it never had whole becomes `503 BODY_STALLED` for a body that stopped arriving for 20 seconds and `503 BODY_TOO_SLOW` for one still arriving at the minute, which the caller retries.
 An `Expect: 100-continue` request answered early is never asked for its body: Dispatch sends no `100 Continue`, sends the answer and closes the connection.
 
 Each item below names a status and code, then its meaning.
@@ -8126,6 +8130,25 @@ Each item below names a status and code, then its meaning.
   The ids this covers are an ask's, a comment's, a message's, a document's and a document block's;
   an id in a request body (`reply_to`, `ask_id`, `in_reply_to`) and the `artifact=` filters are read whole, since the programs that write them hold the whole id.
 
+- `503 SERVICE_BUSY`
+
+  A write (a request on any route but a `GET`) found none of the API's write slots free: at most 48 of the API's transactions are open at once, of the shared pool's 64 connections, so the other 16 stay free for the work that takes a connection without such a transaction, the document rooms' appends among it.
+  A write whose caller Dispatch resolves is refused at its entry, before its body is read or anything is opened, when no slot is free;
+  a request whose caller does not resolve takes nothing and is answered its own refusal.
+  A transaction a request opens while every slot is held waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that; a free slot is taken without a wait however long the request has run.
+  Nothing was written, and the caller sends the write again.
+
+- `503 BODY_STALLED`
+
+  A write's body, from a caller Dispatch resolves, stopped arriving for 20 seconds while the key layer's spool, the body decoder or the route's handler read it, so the read was cut, and this is answered in place of the `400` a read that never had the whole body makes; the connection closes after it.
+  Send the write again with the whole of its body.
+
+- `503 BODY_TOO_SLOW`
+
+  A write's body, from a caller Dispatch resolves, was still arriving a minute after its first bytes were read, however steadily, so the read was cut as for `BODY_STALLED`.
+  A body that stops arriving in that minute's last 20 seconds meets the minute first and is answered this code too.
+  Send it over a faster link, or in smaller writes.
+
 ## Document errors
 
 Each item below names a status and code, then its meaning.
@@ -8269,6 +8292,13 @@ Each item below names a status and code, then its meaning.
   Nothing was deleted.
   The message names the latest saved version, says that Dispatch rebuilds only a document whose stored history cannot load, and tells the caller to stop and ask a person what to do with the document;
   it offers no repair.
+
+- `503 DOC_SERVICE_UNAVAILABLE`
+
+  The document service could not serve the call in time: a room or store that could not serve the document, whatever failed it, so a retry once the room is evicted meets the document itself.
+  A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's document write still running 45 seconds after its request arrived (`docs.WriteRequestBound`), which is ended there and commits nothing;
+  each of these was answered `500 INTERNAL`, which names a fault of the server's.
+  The call is sent again, never rebuilt.
 
 ## Comment errors
 

@@ -180,6 +180,9 @@ type testServerOptions struct {
 	// persistence is an optional document-store seam for API handlers that need the document
 	// service to observe a persistence boundary condition.
 	persistence func(*store.Store) docs.VersionedStore
+	// documents wraps the document service the server's routes call, for a test that watches what
+	// a route hands one of its operations; nil serves the service itself.
+	documents func(*docs.Service) docs.API
 	// documentSocket gives the document service the header identity, so a browser peer
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
@@ -411,6 +414,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
+	var documentAPI docs.API = documentService
+	if options.documents != nil {
+		documentAPI = options.documents(documentService)
+	}
 	seedPeople(t, database, "alice", "bob")
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
@@ -437,7 +444,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		ServerURL:        testServerURL,
 		ServedOrigins:    options.servedOrigins,
 		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
+		Docs:             documentAPI,
 		Events:           broker,
 		Renames:          options.renames,
 		App:              options.app,

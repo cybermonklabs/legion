@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,11 +86,12 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // is invented. Every record is dated when the pass writes it. Each issue is repaired in a
 // transaction of its own that holds the issue's owner lock and reads its state and asks again
 // under it, so two passes running at once serialise on that lock and the second finds nothing
-// left; a pass that finds nothing writes nothing and appends no event. One issue's failure is
-// logged and the pass goes on to the next; the returned error names how many failed. A restore
-// judges an approval request's form as a reopen does (spec_form.go), so deps are the routes' own
-// (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
-// beside them.
+// left; a pass that finds nothing writes nothing and appends no event. Each issue's transaction
+// ends docs.WriteRequestBound after it begins (repairIssueAsksOf). One issue's failure, an end at
+// that bound among them, is logged and the pass goes on to the next; the returned error names how
+// many failed. A restore judges an approval request's form as a reopen does (spec_form.go), so
+// deps are the routes' own (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec
+// included, never a set built beside them.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	s := &server{deps: deps}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
@@ -210,6 +212,9 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 		}
 		repair, err := s.repairIssueAsksOf(ctx, issueKey)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = fmt.Errorf("the issue's write bound of %s ended its transaction, which rolled back, and the next pass repairs the issue: %w", docs.WriteRequestBound, err)
+			}
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", err)
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
 			unrepaired = append(unrepaired, issueKey)
@@ -225,8 +230,21 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 
 // repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
 // it commits through the document ledger before publishing the events it appended.
+//
+// The transaction ends docs.WriteRequestBound after it begins, inside the pass's own bound. The
+// pass is the server's own work, which carries no caller's mark, so Join puts no bound on it
+// (docs' boundCallerWrite), and a transaction waiting on a lock another writer holds - the
+// issue's owner lock, or a lock of one of its documents - would hold its connection and its slot
+// of the write limit (apiWriteLimit) until the pass's own bound ended it, if the pass has one:
+// 30 s at boot (cmd/dispatch), 5 minutes for an interval pass (issueAskRepairTimeout), spending
+// the time of every issue after it. A transaction the bound ends rolls back, and the next pass
+// repairs the issue (repairIssueAsks). The publish after the commit runs under the pass's context,
+// which the transaction's bound does not end.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
+	pass := ctx
+	ctx, cancel := context.WithTimeout(ctx, docs.WriteRequestBound)
+	defer cancel()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return repair, err
@@ -323,7 +341,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 	if err := ledger.Commit(ctx); err != nil {
 		return IssueAskRepair{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.publish(pass, appendedEvents(events...)...)
 	if repair.Changed() {
 		slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}

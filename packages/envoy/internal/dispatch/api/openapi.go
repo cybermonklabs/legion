@@ -997,8 +997,11 @@ var callerCodes = []apicode.Code{
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
-//     by the row's class, and the drain's 413 for a body past the route's bound, a write that
-//     reads no body among them;
+//     by the row's class, the drain's 413 for a body past the route's bound, and the write
+//     limit's SERVICE_BUSY (holdWriteLimit, server.begin), a write that reads no body among them;
+//   - a write whose body a layer or its handler reads (a body it declares, or the keyed layer's
+//     spool): BODY_STALLED and BODY_TOO_SLOW, the refusals of a read its deadline cut
+//     (deadlinedBody);
 //   - a write into one session's rows, by its path or by its body: the session check's
 //     SESSION_SCOPE;
 //   - a route that reads a JSON body or an upload: the body decoder's;
@@ -1016,7 +1019,12 @@ var callerCodes = []apicode.Code{
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
 // guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
-// with no store answers.
+// with no store answers. So do two answers of a call the server could not serve in time, which a
+// route meets beside its own refusals: DOC_SERVICE_UNAVAILABLE on a route that declares no
+// document refusal, which it answers only a call whose own context ended - its client gone, or
+// the server shutting down (endedWithACancelledContext) - and SERVICE_BUSY on a read whose handler
+// opens a transaction and waits past docs.WriteWaitBound for a slot of the write limit
+// (writeLimiter.take).
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
@@ -1064,7 +1072,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {
-		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired)
+		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.ServiceBusy)
 		switch route.Scope {
 		case scopeProject:
 			// The project layer's refusal for the class it mounts. A row that names its project in
@@ -1097,6 +1105,11 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	}
 	if tooLarge != nil && route.Body.Kind != bodyNone {
 		codes = append(codes, tooLarge.code)
+	}
+	if route.Method != http.MethodGet && (route.Body.Kind != bodyNone || keyedMethod(route)) {
+		// A body read under the write limit's deadline (holdWriteLimit) whose cut the drain
+		// answers in place of the 400 the read's failure makes (drainingWriter).
+		codes = append(codes, apicode.BodyStalled, apicode.BodyTooSlow)
 	}
 	if route.RefusesClosedOwner {
 		codes = append(codes, apicode.IssueClosed, apicode.IssueNotFound)

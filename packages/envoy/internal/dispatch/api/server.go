@@ -639,6 +639,9 @@ type server struct {
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
 	rosters rosterCache
+	// writes is how many of this server's transactions may be open at once, held from before
+	// each one takes a connection (apiWriteLimit, begin).
+	writes writeLimiter
 	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
 	// each answers with, so a warm read of either writes bytes instead of making them again
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
@@ -696,10 +699,12 @@ type server struct {
 	// leaves them, keeps those. Only a test sets them, so a handler that outlives its lease or its
 	// limit is the test's choice rather than minutes of wall clock.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
-	// drainReadLimit replaces how long a drain waits for the rest of a request's body
-	// (bodyDrainLimit, a minute); zero, which every server the deployment builds leaves it, keeps
-	// that. Only a test sets it, so a body that stalls is the test's choice rather than a minute of
-	// wall clock.
+	// drainReadLimit replaces both of the server's waits on a body that has stopped arriving: how
+	// long a drain waits for the rest of a request's body (drainBound; bodyDrainLimit, a minute)
+	// and how long a handler's read waits for the body's next bytes (idleBound; bodyIdleLimit,
+	// 20 s). It leaves the ceiling on a handler's read (bodyDrainLimit) as it is. Zero, which every
+	// server the deployment builds leaves it, keeps those. Only a test sets it, so a body that
+	// stalls is the test's choice rather than seconds of wall clock.
 	drainReadLimit time.Duration
 	// resultsClock replaces the clock a results read (GET /api/v1/issues/{key}/results, GET
 	// /api/v2/issues/{key}/checks) reads each moment from (resultsNow); nil, which every server
@@ -708,10 +713,11 @@ type server struct {
 	// clock.
 	resultsClock func() time.Time
 	// drainDeadlineSet is called with the moment a drain began and the read deadline it computed
-	// from that moment, before the drain sets the deadline on the connection (readFor); nil, which
-	// every server the deployment builds leaves it, calls nothing. Only a test sets it, to judge the
-	// deadline in effect when a stalled read ended against the bound the drain chose, which no
-	// clock the test reads afterwards can name.
+	// from that moment, before the drain sets the deadline on the connection (readFor), and so is
+	// it each time a handler's read of a body sets its own deadline (deadlinedBody.rearm), with
+	// that moment and that deadline; nil, which every server the deployment builds leaves it,
+	// calls nothing. Only a test sets it, to judge the deadline in effect when a stalled read ended
+	// against the bound the server chose, which no clock the test reads afterwards can name.
 	drainDeadlineSet func(began, deadline time.Time)
 	// repeatFoundInFlight is called when the keyed layer finds a repeat's key held by a first
 	// request still running, before it reads a byte of the repeat's body; nil, which every server
@@ -1204,6 +1210,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// on Accept-Encoding, is added outside it, where the encoding is chosen (compressAnswers).
 	handler = varyOnDisplayTrees(handler)
 	if route.Method != http.MethodGet {
+		// The write limit, outside everything the handler does: a write the pod has no room for
+		// is refused before it reads its body, resolves its artifact or opens anything
+		// (holdWriteLimit). It is directly inside the drain below, whose writer it hands a cut
+		// body's refusal to, so a client waiting to continue is answered as it is for every other
+		// early answer.
+		handler = s.holdWriteLimit(handler)
 		// Every layer above may answer before the body is read; the answer waits for the body.
 		//
 		// A client that asked to be told to continue before it sends its body (Expect:
@@ -1219,8 +1231,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
+	// The row's request context is made once, with its transaction tracking, its calls to GitHub
+	// tagged as the API's and the mark of a live caller's request (routeContext).
 	handler = s.decideBrokerToken(routeContext(handler))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
@@ -1277,19 +1289,30 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
-// (store.WithTransactionTracking), for a mount beside the route table: the websockets.
+// (store.WithTransactionTracking) and as a live caller's request beginning now
+// (docs.WithCallerRequest, as routeContext marks a row's), for a mount beside the route table:
+// the websockets.
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(store.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(docs.WithCallerRequest(store.WithTransactionTracking(r.Context()))))
 	}
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it.
+// request: transaction tracking, as trackTransactions marks it, every call to GitHub the row
+// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and the mark of a live
+// caller's request beginning now (docs.WithCallerRequest). The mark is what bounds the time a
+// write of the request may spend waiting for a slot of the write limit (docs.BoundWriteWait,
+// writeLimiter.take) and the whole of its document write (docs' Service.Join,
+// docs.WriteRequestBound), each measured from it. Every row passes through here, which is why the
+// mark is put here rather than in each write's handler. A request whose work a handler detaches
+// to outlive it keeps the mark and loses its cancellation, and is the server's own work from then
+// on (docs.BoundWriteWait), until it takes a deadline of its own again, as the close's sweep does
+// (sweepClosedIssueAsksTx).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		marked := docs.WithCallerRequest(store.WithTransactionTracking(r.Context()))
+		handler(w, r.WithContext(githubrate.WithCaller(marked, GitHubCaller)))
 	}
 }
 
@@ -2682,15 +2705,27 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
+// begin opens one of the API's transactions on a slot of the API's write limit, which the
+// transaction holds until it ends (limitedTx) - a request that opens two in turn holds one at a
+// time. The slot is taken before any connection and before any lock, so a caller the pool has no
+// room for waits holding nothing and the connections the limit leaves stay free for the callers
+// that take one without a transaction - the room workers' durable appends among them
+// (apiWriteLimit). A request's entry only probed the limit, holding nothing of it, so a request
+// whose body is still arriving holds no slot (holdWriteLimit).
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
+	release, err := s.writes.take(ctx)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	return tx, nil
+	return &limitedTx{Tx: tx, release: release}, nil
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
