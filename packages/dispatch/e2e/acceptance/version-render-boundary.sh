@@ -16,9 +16,13 @@
 # boots this head over the same database with the hold of R6's step, waits for the backfill, and
 # from then on writes nothing through the API.
 #
-# It prints the two counts of R19 over that corpus, each with the database's time: the
-# artifact_versions rows with a markdown body, and the standing approvals (the newest review of a
-# document an approval of its newest version); a count of zero fails. Before it renders anything it
+# Before it stops the earlier release it reads what that release stored: each artifact_versions row
+# with a markdown body, with the digest of its bytes, and each standing approval (the newest review
+# of a document an approval of its newest version), with the version and the digest it pins. It
+# prints the two counts of R19 over that corpus, each with the database's time: the
+# artifact_versions rows with a markdown body, and the standing approvals; a count of zero fails,
+# and so does a reading of those rows that is not, line for line, the one the earlier release
+# stored, so the upgrade lost, added or changed none of them. Before it renders anything it
 # makes #author-only a block written author-only: the earlier release writes every block at the
 # visibility `project` and refuses a `visibility` attribute (seed-corpus.sh's head comment), so the
 # driver sets that block's graph_nodes row to visibility author in the store, its one write after
@@ -37,11 +41,15 @@
 # pre-cutover side. For each standing approval over a rendered version it recomputes the digest
 # artifact_version_text_sha256 takes of the stored markdown (the sha256 of its UTF-8 bytes) and
 # compares it with artifact_reviews.content_sha256; one difference fails. It reads the update
-# trigger on that column, artifact_reviews_content_sha256_update, out of the catalog. It reads the
-# version whose markdown is null, the image's, and finds it served as plain file bytes (the image's
-# own, as image/png) with no Dispatch-Render-Source header, rather than rendered as an empty
-# document (Verification v231). Last it renders each version that holds the block written
-# author-only for bob, with that block absent and the rest of the version byte for byte as stored.
+# trigger on that column, artifact_reviews_content_sha256_update, out of the catalog, enabled and
+# firing before each update of content_sha256, for each row, through
+# artifact_review_content_sha256_update(). It reads the version whose markdown is null, the image's,
+# and finds it served as plain file bytes (the image's own, as image/png) with no
+# Dispatch-Render-Source header, rather than rendered as an empty document (Verification v231).
+# Last it renders each version that holds the block written author-only for bob, with that block
+# absent and the rest of the version byte for byte as stored: the text the version's record of
+# block texts gives #author-only must be the whole block the corpus wrote, its opening fence, its
+# paragraph and its closing fence, and the bytes left out are that text's.
 #
 # Inputs: DATABASE_URL (infra_1253_upgrade on this machine), DISPATCH_TOKEN (e2e-token), PROJECT
 # (CORE), DEV_SIGNIN_LOGIN (alice), BASELINE_SHA or BASELINE_BINARY, and `envoy-dispatch` on PATH,
@@ -142,6 +150,44 @@ version_render_boundary_first_difference() {
   fi
 }
 
+# The standing approvals: the newest review of each document, where it is an approval of the
+# document's newest version, with the version and the digest it pins.
+readonly standing_sql="with newest as (
+    select distinct on (artifact_id) artifact_id, state, version, content_sha256
+    from artifact_reviews
+    order by artifact_id, event_seq desc nulls last, created_at desc, id desc
+  )
+  select n.artifact_id, n.version, n.content_sha256 from newest n
+  where n.state = 'approved'
+    and n.version = (select max(number) from artifact_versions v where v.artifact_id = n.artifact_id)"
+# The rows R19 counts, one line each, read the same way before the upgrade and after it: each
+# version with a markdown body and the digest of its bytes, and each standing approval with the
+# version and the digest it pins.
+readonly versions_sql="select coalesce(string_agg(artifact_id || ' v' || number || ' ' ||
+    encode(sha256(convert_to(markdown, 'UTF8')), 'hex'), E'\n' order by artifact_id, number), '')
+  from artifact_versions where markdown is not null"
+readonly approvals_sql="select coalesce(string_agg(artifact_id || ' v' || version || ' ' || coalesce(content_sha256, 'null'),
+    E'\n' order by artifact_id), '')
+  from ($standing_sql) standing"
+
+# version_render_boundary_kept SECTION WHAT BEFORE NOW COUNT: NOW, this head's reading of rows, is
+# BEFORE, the release before's reading of the same rows, line for line; else it fails, printing
+# COUNT, this head's count of them, beside the release before's, and each line the upgrade lost or
+# changed and each it added.
+version_render_boundary_kept() {
+  local section="$1" what="$2" before="$3" now="$4" count="$5" before_count line gone="" added=""
+  [[ "$before" != "$now" ]] || return 0
+  before_count="$(grep -c . <<<"$before")" || true
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || grep -qxF -- "$line" <<<"$now" || gone+=" [$line]"
+  done <<<"$before"
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || grep -qxF -- "$line" <<<"$before" || added+=" [$line]"
+  done <<<"$now"
+  fail "$section" "$what" \
+    "this head counts $count, and the release before stored $before_count; lost or changed:${gone:- none}; added:${added:- none}"
+}
+
 # --- setup and the corpus, through the earlier release ----------------------------------------------
 
 tree_reset_database "$database_url" infra_1253_upgrade setup
@@ -200,6 +246,7 @@ readonly image="$corpus_doc"
 pass "$section" "wrote $issue: its spec, verification.md and notes.md in three versions each, its plan.md in two, and the image $image"
 # The document holding the block the hidden section makes author-only, written by the person, who
 # may see it.
+printf '%s\n%s\n:::' "$author_only_open" "$author_only_words" >"$work/author-only-block"
 printf '# Private\n\nA paragraph every reader reads.\n\n%s\n%s\n:::\n\nA closing paragraph every reader reads.\n' \
   "$author_only_open" "$author_only_words" >"$work/private.md"
 tree_person_send POST "/api/v1/issues/$issue/artifacts" "$(jq -cn --rawfile c "$work/private.md" '{name: "private.md", content: $c}')"
@@ -216,6 +263,18 @@ corpus_revise "$section" "$plan" plan.md 3
 unset 'corpus_approved[$plan]'
 corpus_wait_settled "$section"
 corpus_approvals_stand "$section"
+# What the release before stored, read before this head boots: the counts section holds this
+# head's reading of the same rows to it.
+query "$section" "read the versions with a markdown body the release before stored" "$versions_sql"
+readonly versions_before="$answer"
+query "$section" "read the standing approvals the release before stored" "$approvals_sql"
+readonly approvals_before="$answer"
+approvals_before_count="$(grep -c . <<<"$approvals_before")" || true
+readonly approvals_before_count
+[[ "$approvals_before_count" == "${#corpus_approved[@]}" ]] ||
+  fail "$section" "the release before stores each approval the corpus wrote as standing" \
+    "it stores $approvals_before_count standing approvals, and ${#corpus_approved[@]} the corpus wrote stand: $approvals_before"
+pass "$section" "the release before stores $(grep -c . <<<"$versions_before") versions with a markdown body and the $approvals_before_count standing approvals the corpus wrote"
 baseline_stop_server
 
 # --- upgrade: this head over those rows, writing nothing ---------------------------------------------
@@ -233,19 +292,20 @@ query "$section" "count the versions with a markdown body" \
 IFS='|' read -r at versions <<<"$answer"
 corpus_count pre_cutover_versions "$versions" "$at"
 ((versions > 0)) || fail "$section" "the corpus holds versions with a markdown body" "the count reads $versions"
-readonly standing_sql="with newest as (
-    select distinct on (artifact_id) artifact_id, state, version, content_sha256
-    from artifact_reviews
-    order by artifact_id, event_seq desc nulls last, created_at desc, id desc
-  )
-  select n.artifact_id, n.version, n.content_sha256 from newest n
-  where n.state = 'approved'
-    and n.version = (select max(number) from artifact_versions v where v.artifact_id = n.artifact_id)"
 query "$section" "count the standing approvals" "select clock_timestamp(), (select count(*) from ($standing_sql) standing)"
 IFS='|' read -r at approvals <<<"$answer"
 corpus_count standing_approvals "$approvals" "$at"
 ((approvals > 0)) || fail "$section" "the corpus holds standing approvals" "the count reads $approvals"
 pass "$section" "the corpus holds $versions versions with a markdown body and $approvals standing approvals"
+# Each counted row is one the release before stored, as it stored it: no version the upgrade lost,
+# added or changed, and no standing approval it ended, added or moved.
+query "$section" "read the versions with a markdown body this head holds" "$versions_sql"
+version_render_boundary_kept "$section" "the upgrade kept each version with a markdown body the release before stored, byte for byte" \
+  "$versions_before" "$answer" "$versions"
+query "$section" "read the standing approvals this head holds" "$approvals_sql"
+version_render_boundary_kept "$section" "the upgrade kept each standing approval the release before stored, on the version and the digest it pinned" \
+  "$approvals_before" "$answer" "$approvals"
+pass "$section" "the $versions versions and the $approvals standing approvals are the ones the release before stored, each as it stored it"
 
 # --- render: every version with a markdown body, byte for byte ---------------------------------------
 
@@ -344,6 +404,24 @@ query "$section" "read the update trigger on artifact_reviews.content_sha256 out
 [[ "$answer" == 1 ]] ||
   fail "$section" "the update trigger artifact_reviews_content_sha256_update stands on artifact_reviews" "the catalog holds $answer such enabled triggers"
 pass "$section" "the update trigger artifact_reviews_content_sha256_update stands on artifact_reviews"
+# The trigger in place, as its migration (20261105084017) declares it: enabled, before each update
+# of content_sha256, for each row, through artifact_review_content_sha256_update(). Its name alone
+# would read the same of a trigger on another event or column, or through another function.
+query "$section" "read what the update trigger artifact_reviews_content_sha256_update fires on out of the catalog" "
+  select coalesce((select pg_get_triggerdef(t.oid) from pg_trigger t
+                   where t.tgrelid = 'artifact_reviews'::regclass and t.tgname = 'artifact_reviews_content_sha256_update'), '(none)')
+    || '|' || (select count(*) from pg_trigger t
+               where t.tgrelid = 'artifact_reviews'::regclass and t.tgname = 'artifact_reviews_content_sha256_update'
+                 and not t.tgisinternal and t.tgenabled <> 'D'
+                 and t.tgtype & 16 = 16 and t.tgtype & 3 = 3
+                 and (select a.attnum from pg_attribute a
+                      where a.attrelid = 'artifact_reviews'::regclass and a.attname = 'content_sha256') = any(t.tgattr::int2[])
+                 and (select p.proname from pg_proc p where p.oid = t.tgfoid) = 'artifact_review_content_sha256_update')"
+trigger_definition="${answer%|*}"
+[[ "${answer##*|}" == 1 ]] ||
+  fail "$section" "the update trigger artifact_reviews_content_sha256_update fires before each update of artifact_reviews.content_sha256, for each row, through artifact_review_content_sha256_update()" \
+    "the catalog reads it as: $trigger_definition"
+pass "$section" "the update trigger artifact_reviews_content_sha256_update fires before each update of artifact_reviews.content_sha256, for each row: $trigger_definition"
 
 # --- none: a version that holds no markdown ------------------------------------------------------------
 
@@ -384,6 +462,11 @@ while read -r id number; do
     fail "$section" "read the text version $number of $id records of #author-only" "base64 could not decode it"
   [[ -s "$work/hidden-block" ]] ||
     fail "$section" "version $number of $id records the text of #author-only" "document_block_texts holds none at or before it"
+  # That text is the whole block the corpus section wrote, its opening fence, its paragraph and
+  # its closing fence: a record short of it would leave the rest of the block in the cut below.
+  cmp -s "$work/author-only-block" "$work/hidden-block" ||
+    fail "$section" "version $number of $id records #author-only as the whole block the corpus section wrote" \
+      "it records $(wc -c <"$work/hidden-block") bytes, $(jq -Rsc . <"$work/hidden-block"), want the $(wc -c <"$work/author-only-block") bytes $(jq -Rsc . <"$work/author-only-block")"
   jq -R -s -j --rawfile block "$work/hidden-block" \
     '(index($block)) as $from | if $from == null then error("no such block") else .[:$from] + .[$from + ($block | length):] end' \
     "$work/stored" >"$work/expected" ||
