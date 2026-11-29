@@ -183,7 +183,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 }
 
 // seedWindowHead writes an open pull request's head row, head-<n> on branch-<n>, as its events
-// would have: the reconcile reads pull_request_heads and writes it no row.
+// would have, so the reconcile finds it open and writes it none (headRow).
 func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, base string) {
 	t.Helper()
 	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base, State: "open"}
@@ -308,10 +308,10 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 	}
 }
 
-// A pass's pace, against the plan's sensitivity case: queries GitHub takes 11.1 s per 9 to
-// answer, 9 search pages of one repository and 8 of the other, 36 pages of direct reads of 720
-// retained approvals, and the two queue reads, 55 queries in all. Each is followed by twice its
-// duration, and the complete pass takes no more than 204 s.
+// A pass's pace in a heavy case: queries GitHub takes 11.1 s per 9 to answer, 9 search pages of
+// one repository and 8 of the other, 36 pages of direct reads of 720 retained approvals, and the
+// two queue reads, 55 queries in all. Each is followed by twice its duration, and the complete
+// pass takes no more than 204 s.
 func TestWindowReconcilePacesWithinThePassBound(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

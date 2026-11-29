@@ -39,11 +39,11 @@ type PullRequestReview struct {
 }
 
 // WindowFacts is a pull request's row of pull_request_window_facts. HeadSHA is the head the
-// row's draft and queue facts were read at; FailedChecks holds every failed check name at
-// ChecksHead; the stack is known at a head when StackHead and StackBase are that head and its
-// base_ref, and StackNumber nil there means no stack. Unread names each fact
-// (mergewindow.UnreadState and the rest) whose last read failed, until a read or an event carries
-// it again.
+// row's draft flag was read at; FailedChecks holds every failed check name at ChecksHead; the
+// stack is known at a head when StackHead and StackBase are that head and its base_ref, and
+// StackNumber nil there means no stack. Unread names each fact (mergewindow.UnreadState and the
+// rest) whose last read failed, or, in a row an event created, that no event or read has given
+// yet, until a read or an event carries it.
 type WindowFacts struct {
 	HeadSHA              string
 	Draft                *bool
@@ -107,11 +107,11 @@ func windowNames(names ...string) []string {
 // kinds pr, review, checks, merge_group and push (the default branch). It answers whether it wrote
 // a row. Intake.route records the payload it has decoded already (recordWindowFields).
 //
-// Every pr, review and checks envelope touches the pull request's facts row, so its updated_at
-// is the time of the newest event and a reconcile read that began before it writes nothing
-// over it (WindowReconcile); a close, a reopen or a retarget touches it too, which wakes the
-// evaluator through the trigger. A row an event creates has its state unread until an event or
-// a read gives its draft flag: a review or a settlement says nothing of it.
+// A pr event that applies, and every review and checks settlement the window records, touches the
+// pull request's facts row (writeWindowFacts), so its updated_at is the time of the newest event
+// and a reconcile read that began before it writes nothing over it (WindowReconcile). A row an
+// event creates has its state unread until an event or a read gives its draft flag: a review or a
+// settlement says nothing of it.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -120,7 +120,7 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(ctx, pool, repos, fields)
+	return recordWindowFields(ctx, pool, repos, nil, fields)
 }
 
 // windowEnvelope is one envelope a repository of the window's sent: the repository as the setting
@@ -140,12 +140,15 @@ func (e windowEnvelope) number() (int, error) {
 	return number, nil
 }
 
-// recordWindowFields is RecordWindowEnvelope over a payload already decoded into its fields.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, fields map[string]json.RawMessage) (bool, error) {
+// recordWindowFields is RecordWindowEnvelope over a payload already decoded into its fields. p is
+// their flat string map (flatPayload) when the caller has built it already, and nil when it has not.
+func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
 	}
-	p := flatPayload(fields)
+	if p == nil {
+		p = flatPayload(fields)
+	}
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -169,9 +172,10 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, f
 // writeWindowFacts runs write in one transaction after creating a pull request's facts row at
 // head where none is, with its state unread. touch has an existing row's updated_at set to now
 // first, which orders the event against the reconcile's reads (WindowReconcile): a review or a
-// settlement always applies, so it always touches. A pull_request event can be refused as too
-// old, so its write touches the row itself, and only when it applies; a refused event leaves
-// the reconcile's pass in flight free to write the row. write answers whether it wrote.
+// settlement always touches, also one its write then keeps out (an older review, a settlement of
+// another head). A pull_request event can be refused as too old, so its write touches the row
+// itself, and only when it applies; a refused event leaves the reconcile's pass in flight free to
+// write the row. write answers whether it wrote.
 func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -216,26 +220,22 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 	}
 	switch e.p["action"] {
 	case "ready_for_review":
-		draft = new(bool)
+		draft = new(false)
 	case "converted_to_draft":
-		yes := true
-		draft = &yes
+		draft = new(true)
 	case "enqueued":
-		yes := true
-		queued = &yes
+		queued = new(true)
 	case "dequeued", "synchronize", "closed":
-		queued = new(bool)
+		queued = new(false)
 	}
 	if headRepo := e.p["head_repo"]; headRepo != "" {
-		fork := !strings.EqualFold(headRepo, e.p["repo"])
-		cross = &fork
+		cross = new(!headInOwnRepository(e.p["repo"], headRepo))
 	}
 	stackRead := e.p["stack_read"] == "true"
 	var stack *int
 	var trunk *string
 	if value, err := strconv.Atoi(e.p["stack_number"]); err == nil && value > 0 {
-		base := e.p["stack_base_ref"]
-		stack, trunk = &value, &base
+		stack, trunk = &value, new(e.p["stack_base_ref"])
 	}
 	clear := windowNames()
 	if draft != nil {
@@ -428,11 +428,11 @@ func windowReviewer(login string) string {
 // ReadWindow answers every open pull_request_heads row of repo whose base_ref is the default
 // branch, whose facts' stack_base_ref is, or whose stack is not known at its head and base, and
 // that has an APPROVED review or is queued; and every open row a chain from one of those
-// reaches by head_ref, up to the default branch. A chain steps only onto a pull request whose
-// head branch is in the repository itself: a fork's branch of the same name is no layer. Before
-// the reconcile's first complete read the default branch is unknown: every approved or queued
-// row is then a subject, and no chain is walked. It closes each cursor before asking for the
-// next, so it works on a transaction too.
+// reaches by head_ref, up to the default branch. A chain never steps onto a fork's pull request:
+// a fork's branch of the same name is no layer (windowLayers). Before the reconcile's first
+// complete read the default branch is unknown: every approved or queued row is then a subject,
+// and no chain is walked. It closes each cursor before asking for the next, so it works on a
+// transaction too.
 func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, error) {
 	var read WindowRead
 	var repository WindowRepository
@@ -456,9 +456,9 @@ func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, e
 		if !windowSubject(p, read.Repository) {
 			continue
 		}
-		for !selected[i] {
-			selected[i] = true
-			base := all[i].Head.BaseRef
+		for layer := i; !selected[layer]; {
+			selected[layer] = true
+			base := all[layer].Head.BaseRef
 			if read.Repository == nil || base == read.Repository.DefaultBranch {
 				break
 			}
@@ -466,7 +466,7 @@ func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, e
 			if !ok {
 				break
 			}
-			i = below
+			layer = below
 		}
 	}
 	for i, p := range all {

@@ -190,23 +190,26 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		}
 	}
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
+	var payload map[string]string
 	switch kind {
 	case "pr":
 		handle = in.handlePullRequestEnvelope
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		err = in.handlePushEnvelope(ctx, flatPayload(fields))
+		payload = flatPayload(fields)
+		err = in.handlePushEnvelope(ctx, payload)
 	}
 	if handle != nil {
+		payload = flatPayload(fields)
 		var wrote bool
-		wrote, err = handle(ctx, settings, flatPayload(fields))
+		wrote, err = handle(ctx, settings, payload)
 		if wrote {
 			in.recordDeployed(ctx, *settings)
 		}
 		handled = settings != nil
 	}
-	if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, fields); windowErr != nil {
+	if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
 		in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 			"kind", kind, "error", windowErr)
 	}
