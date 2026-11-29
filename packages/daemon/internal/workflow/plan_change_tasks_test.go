@@ -6,7 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -116,13 +120,27 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	}
 }
 
+// seedAToE writes the plan of root, standing at admitted with its admission slot: tasks a to e of
+// one step each, each step its own agent's, where c needs b, d needs a and c, and e needs d, so e
+// is the task that merges, each waiting. Its first step then starts a and b.
+func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+	t.Helper()
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting},
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
+}
+
 // A stop holds only the tasks that need the stopped task: tasks a to e of one step each, each step
-// its own agent's, where c needs b, d needs a and c, and e needs d, so e is the task that merges.
-// The first step starts a and b, and b's implementation leaves b done and starts c. The owner's
-// stop of c while a runs stops c and the step of c's agent, a goes on, d and e, which need c, stay
-// waiting, and the issue is not held, since a runs. The owner is told the stop, and which tasks
-// wait on it: `Tasks d, e need it and wait; each other task goes on.` Once a is done nothing runs,
-// and the issue is held from c's phase for the stopped task.
+// its own agent's, where c needs b, d needs a and c, and e needs d, so e is the task that merges
+// (seedAToE). The first step starts a and b, and b's implementation leaves b done and starts c. The
+// owner's stop of c while a runs stops c and the step of c's agent, a goes on, d and e, which need
+// c, stay waiting, and the issue is not held, since a runs. The owner is told the stop, and which
+// tasks wait on it: `Tasks d, e need it and wait; each other task goes on.` Once a is done nothing
+// runs, and the issue is held from c's phase for the stopped task.
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
 // task of a plan of several holding the issue, as a plan of one task's stop does, which leaves the
@@ -132,13 +150,7 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	pool := migratedPool(t)
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Admitted)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
-		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
+	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
@@ -173,4 +185,201 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 		*issue.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) {
 		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from implementing, c's phase, for the stopped task", root.Key, issue.Phase, issue.Hold)
 	}
+}
+
+// keyed is the plan_task block of task id as a version gives it: "Do <id>." with text added, its
+// steps as words, `role` or `role:key`, and needs.
+func keyed(t *testing.T, id, text string, words []string, needs ...string) plan.Task {
+	t.Helper()
+	steps, err := plan.ParseSteps(strings.Join(words, " "))
+	if err != nil {
+		t.Fatalf("the steps %v: %v", words, err)
+	}
+	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: steps}
+}
+
+// stepWords is the stored steps of task of key's plan at its generation, each `role:key`.
+func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) []string {
+	t.Helper()
+	stored := planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan
+	var words []string
+	for _, step := range stored.Steps[task] {
+		words = append(words, step.Role+":"+step.AgentKey)
+	}
+	return words
+}
+
+// A later version adds, changes and removes tasks by the state of each. Of tasks a (`implementer
+// reviewer`, running at its implementer's step), g (`implementer`, needing a), k (`tester`,
+// needing a) and z (`implementer`, needing g and k, the task that merges), each step its own
+// agent's, version 2 adds f (`implementer`, needing nothing, which z now needs in place of k),
+// changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
+// takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
+// started. Version 3 changes the steps of the running a and is refused with the one reason that
+// names a, and a keeps the steps it started with: its review approved, a is done at step 2, its
+// last. g, whose need is done, starts and runs its changed steps, its implementation moving it to
+// its new review under its own reviewer; no tester ever starts.
+//
+// The fault it catches is a version that changes what runs, or that loses a task it adds or
+// changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
+// assertion of the refusal fails).
+func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "g", steps: []string{"implementer:g"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-c"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+	apply := applyFacts(t, pool, engine)
+	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
+	fBlock := keyed(t, "f", "", []string{"implementer:f"})
+	gChanged := keyed(t, "g", "", []string{"implementer:g", "reviewer:gr"}, "a")
+	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f", "g")
+
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "f", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "g", record.TaskWaiting, record.TaskPlace{})
+	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
+	if _, ok := tasks["k"]; ok {
+		t.Fatalf("the plan of %s holds k after version 2 removed it", root.Key)
+	}
+	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"implementer:g", "reviewer:gr"}) {
+		t.Fatalf("task g's steps after version 2 = %v, want implementer:g reviewer:gr", got)
+	}
+
+	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+
+	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+	}
+	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
+		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
+	}
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, atStep(2))
+	assertTask(t, tasks, "g", record.TaskRunning, atStep(1))
+	taskMoves(t, pool, engine, root.Key, "g", TriggerImplementationReady, "")
+
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "g", record.TaskRunning, atStep(2))
+	if _, ok := tasks["k"]; ok {
+		t.Fatalf("the plan of %s holds k once a is done", root.Key)
+	}
+	want := []claim.Token{agentClaim(t, root.Key, "rev-x"), agentClaim(t, root.Key, "reviewer")}
+	if got := startClaims(t, pool, root.Key, claim.RoleReviewer); !slices.Equal(got, want) {
+		t.Fatalf("the reviewer's starts of %s name the claims %v, want %v: a's review, then g's on its changed steps", root.Key, got, want)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
+		t.Fatalf("the tester's starts of %s = %+v, want none: k never started", root.Key, starts)
+	}
+}
+
+// A version that changes the stopped task of a held issue starts that task again at its first
+// step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done
+// and c stopped by its owner, a's implementation leaves a done and nothing running, so the issue
+// is held from implementing for the stopped task. A version that changes c's text starts c again
+// at its step, under its own agent, d waits for it, and the issue stands in implementing with no
+// hold.
+//
+// The fault it catches is a held issue that a change of its stopped task leaves held (its control:
+// afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
+func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Admitted)
+	seedAToE(t, pool, root)
+	firstStep(t, pool, engine, root.Key)
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	apply := applyFacts(t, pool, engine)
+	mustSpend(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
+		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
+	}
+	starts := len(startClaims(t, pool, root.Key, claim.RoleImplementer))
+
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		block("a", ""), block("b", ""), block("c", " Again.", "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "c", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s after version 2 changed the stopped c stands in %s (hold %+v), want implementing with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); len(got) != starts+1 || got[starts] != agentClaim(t, root.Key, "impl-c") {
+		t.Fatalf("the implementer's starts of %s after version 2 name the claims %v, want one more than %d, c's agent impl-c's", root.Key, got, starts)
+	}
+}
+
+// A version that moves the merge away from a running task is refused: of tasks a, done, and c,
+// which needs a and so is the task that merges, running at its implementer's step, a version that
+// adds d, which needs c, would make d the task that merges and end c's line at its last step. It is
+// refused with the one reason of c, which names d, and writes nothing: the plan holds no d, and a
+// and c stand as they stood. The same holds while c is held at its step, which is read as a running
+// task. The twin: while a runs and c waits, the same version is taken, d waits for c, and c, which
+// has not started, starts later on the plan that version gave.
+//
+// The fault it catches is a version that gives the merge of a running task to another task (its
+// control: compareVersion comparing only the blocks of the running tasks, under which the version
+// is taken), and a refusal of the version whatever the state of the task that merges (the twin).
+func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
+	t.Parallel()
+	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
+		keyed(t, "d", "", []string{"tester:d"}, "c")}
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := definingAgents(returnEngine())
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: atStep(1)},
+				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: atStep(1)})
+			if held {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
+				})
+			}
+			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+
+			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
+
+			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
+				"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it."}})
+			if !reflect.DeepEqual(result.Refusal, want) {
+				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
+			}
+			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
+				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
+				t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
+					after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+			}
+		})
+	}
+	t.Run("the twin: c waits", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := definingAgents(returnEngine())
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
+			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+
+		mustTake(t, "the version that adds d while c waits", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...)))
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+	})
 }

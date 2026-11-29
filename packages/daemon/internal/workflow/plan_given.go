@@ -133,11 +133,14 @@ func (g givenVersion) retakesDefault() bool {
 // A later version is compared, task by task, with the version in force as its owner gave it
 // (heldPlan, plan.ChangedTasks). A version of another document than the one the version in force
 // was read from is refused, but over version 0 of the default steps, which no document wrote, and
-// so is a version below it (laterVersionRefusal). A task the version changes or removes must wait
-// or be stopped, but for a running task whose text alone it changes, which it takes
-// (plan.RunningChange): every other change of a running task is refused, one reason for each, and
-// so is any change of a task that is done or left the workflow. A plan given in a lingering tree
-// is refused too, the version in force among them.
+// so is a version below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
+// version adds waits, and each task it changes or removes must wait or be stopped, but for a
+// running task whose text alone it changes, which it takes (plan.RunningChange): every other change
+// of a running task, a held one among them, is refused, one reason for each, and so is a version
+// that moves the merge away from a running task (mergeMovedFromRunning) and any change of a task
+// that is done or left the workflow. A refusal of one task refuses the version whole, so a version
+// that changes the text of one running task and the steps of another writes nothing. A plan given
+// in a lingering tree is refused too, the version in force among them.
 //
 // Each step of the version is named from every row of the issue as it stands now
 // (record.NameAgents, Store.PlanStepsOf), before anything is written, since the write deletes the
@@ -273,10 +276,44 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
+	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	if len(running) > 0 {
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
+}
+
+// mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
+// stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
+// runs or is held, read as a running task as compareVersion reads it: next keeps that task and
+// makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
+// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
+// Walk.Merges), and it took the issue's own branch at its first start, whose pull request is the
+// issue's merge (record.StoredPlan.TaskOfBranch); the version would end its line at its last step
+// and give the merge to a task that started on none of that. A task that waits, and a stopped
+// task that starts again, start on whatever the plan in force gives them then (startReady,
+// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
+// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
+// text, plan.RunningChange), so no task is named twice.
+func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
+	merging, ok := stored.MergingTask()
+	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
+		return nil
+	}
+	if task, _ := stored.TaskOf(merging); task.State != record.TaskRunning && task.State != record.TaskHeld {
+		return nil
+	}
+	var needers []string
+	for _, task := range next.Tasks {
+		if slices.Contains(task.Needs, merging) {
+			needers = append(needers, task.ID)
+		}
+	}
+	if len(needers) == 0 {
+		return nil
+	}
+	slices.Sort(needers)
+	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error
@@ -345,7 +382,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
-// stored one among them, takes the text at its send (supervise's Deps.TaskText).
+// stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
+// SentTask). Each other running task the version leaves as it was goes on as it stood too.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
@@ -394,6 +432,53 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	}
 	_, err = e.startReady(ctx, tx, *now, stored, "")
 	return err
+}
+
+// SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
+// force of its run: with the text of the block of its own task as stored gives it now, in place of
+// the text it was composed with (WithTaskText), the one rewrite of a start's task for a later text
+// (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is the
+// task held names (heldTask), the task of the step it was made for, whatever the plan's count of
+// tasks: a version that changes the text of another task, or that replaces its task with a task of
+// another id, gives it no text of that other task. A task whose own task stored no longer holds
+// keeps the text its step was composed with, and so does a task that holds no owner's part
+// (HoldsTaskText): the task of an issue with no plan rows, of the merge, an operator's own.
+func SentTask(held string, stored *record.StoredPlan) string {
+	id, ok := heldTask(held, stored.Version.Issue)
+	if !ok {
+		return held
+	}
+	task, ok := stored.TaskOf(id)
+	if !ok {
+		return held
+	}
+	return WithTaskText(held, task.BlockText)
+}
+
+// heldTask is the id of the task that held, a start's task of a step, the retro or the merge of
+// issue key, names: the ` Task: <id>.` line standingText writes first of a planned run's lines,
+// right after the continue line, so the first such line after the first place that line's ending
+// stands (continueEnding), which is where the title ends. It is read from the daemon's lines before
+// the owner's part (ownersPart), so no text of the owner's is read as it; a reason, which a person
+// may write, stands after it. false for a task that holds no owner's part or names no task.
+func heldTask(held, key string) (string, bool) {
+	before, _, _, ok := ownersPart(held)
+	if !ok {
+		return "", false
+	}
+	ending := continueEnding(key)
+	at := strings.Index(before, ending)
+	if at < 0 {
+		return "", false
+	}
+	label := " " + planTaskLabel + ": "
+	rest := before[at+len(ending):]
+	line := strings.Index(rest, label)
+	if line < 0 {
+		return "", false
+	}
+	id, _, ok := strings.Cut(rest[line+len(label):], ".")
+	return id, ok && id != ""
 }
 
 // endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of
