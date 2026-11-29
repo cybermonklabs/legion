@@ -109,9 +109,7 @@ func entryOfFence(head string, fence []byte) (Settlement, error) {
 }
 
 // loadSettledHeads reads what pr remembers of its settled heads, the rows of its issue and its
-// branch, both kinds in one query and each in its order: the pull request's own into SettledHeads,
-// and its open run's into Run.Settled. A row of a run where pr has no run open is one a write left
-// before the run closed, which the next write deletes, and is passed over. No row is a nil list.
+// branch, both kinds in one query and each in its order (keepSettledHead).
 func loadSettledHeads(ctx context.Context, tx pgx.Tx, pr *PullRequest) error {
 	rows, err := tx.Query(ctx, `select kind, head, fence from pull_request_settled_heads where issue = $1 and branch = $2 order by kind, position`,
 		pr.Issue, pr.Branch)
@@ -125,24 +123,74 @@ func loadSettledHeads(ctx context.Context, tx pgx.Tx, pr *PullRequest) error {
 		if err := rows.Scan(&kind, &head, &fence); err != nil {
 			return fmt.Errorf("read the settled heads: %w", err)
 		}
-		var list *[]Settlement
-		switch {
-		case kind == settledOfPullRequest:
-			list = &pr.SettledHeads
-		case kind == settledOfHeadRun && pr.Run != nil:
-			list = &pr.Run.Settled
-		default:
-			continue
-		}
-		entry, err := entryOfFence(head, fence)
-		if err != nil {
+		if err := keepSettledHead(pr, kind, head, fence); err != nil {
 			return err
 		}
-		*list = append(*list, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the settled heads: %w", err)
 	}
+	return nil
+}
+
+// loadEachSettledHeads reads what each of prs, pull requests of issue, remembers of its settled
+// heads in one query for all of them: each gets the rows of its own branch, in the order
+// loadSettledHeads reads them. A row of a branch none of prs is on, a pull request written after
+// prs were read, is passed over, as a read of each of prs alone would never see it. No prs reads
+// nothing.
+func loadEachSettledHeads(ctx context.Context, tx pgx.Tx, issue string, prs []PullRequest) error {
+	if len(prs) == 0 {
+		return nil
+	}
+	onBranch := make(map[string]*PullRequest, len(prs))
+	for i := range prs {
+		onBranch[prs[i].Branch] = &prs[i]
+	}
+	rows, err := tx.Query(ctx, `select branch, kind, head, fence from pull_request_settled_heads where issue = $1 order by branch, kind, position`, issue)
+	if err != nil {
+		return fmt.Errorf("read the settled heads: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var branch, kind, head string
+		var fence []byte
+		if err := rows.Scan(&branch, &kind, &head, &fence); err != nil {
+			return fmt.Errorf("read the settled heads: %w", err)
+		}
+		pr := onBranch[branch]
+		if pr == nil {
+			continue
+		}
+		if err := keepSettledHead(pr, kind, head, fence); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the settled heads: %w", err)
+	}
+	return nil
+}
+
+// keepSettledHead puts the settled head of kind, head and fence, a row of
+// pull_request_settled_heads of pr's issue and branch, where pr keeps it: the pull request's own
+// into SettledHeads, and its open run's into Run.Settled. A row of a run where pr has no run open
+// is one a write left before the run closed, which the next write deletes, and is passed over. No
+// row is a nil list.
+func keepSettledHead(pr *PullRequest, kind, head string, fence []byte) error {
+	var list *[]Settlement
+	switch {
+	case kind == settledOfPullRequest:
+		list = &pr.SettledHeads
+	case kind == settledOfHeadRun && pr.Run != nil:
+		list = &pr.Run.Settled
+	default:
+		return nil
+	}
+	entry, err := entryOfFence(head, fence)
+	if err != nil {
+		return err
+	}
+	*list = append(*list, entry)
 	return nil
 }
 

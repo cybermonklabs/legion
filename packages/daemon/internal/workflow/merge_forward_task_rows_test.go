@@ -118,9 +118,7 @@ func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.Pul
 // ask, and the implementer's ask of b's head names #42: it is judged on #42 and delivered. In the
 // second, a and b have no implementation step and stand at their need's head, and both were asked
 // to merge that head: a's ask landed, b's did not, and the implementer's ask that names #42 is
-// judged on b's #42 and delivered, not on a's landed ask. In the third, a message that names no
-// number, a row queued before the messages named one, is judged on the row of the task that
-// merges, a's #41, whose ask landed, so it is not delivered.
+// judged on b's #42 and delivered, not on a's landed ask.
 //
 // The fault it catches is the lookup of the row by head (its control: the second row judges a's
 // #41, which landed, and the ask to b is not delivered).
@@ -138,8 +136,6 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			number: 42, head: "head-b", want: 42, delivered: true},
 		{name: "a and b asked for one head", a: taskRow{head: taskRowsHead, forward: askOf(taskRowsHead, "landed-a")},
 			b: taskRow{head: taskRowsHead, forward: askOf(taskRowsHead, "")}, number: 42, head: taskRowsHead, want: 42, delivered: true},
-		{name: "a message with no number", a: taskRow{head: taskRowsHead, forward: askOf(taskRowsHead, "landed-a")},
-			b: taskRow{head: taskRowsHead, forward: askOf(taskRowsHead, "")}, number: 0, head: taskRowsHead, want: 41, delivered: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -19,8 +19,8 @@ func taskPullRequest(issue, task, branch string, number int) PullRequest {
 		Failing: []string{}, State: PullRequestOpen}
 }
 
-// numbersOf is the task of each of prs and its branch without legion/, in order.
-func numbersOf(prs []PullRequest) []string {
+// tasksAndBranchesOf is the task of each of prs and its branch without legion/, in order.
+func tasksAndBranchesOf(prs []PullRequest) []string {
 	var got []string
 	for _, pr := range prs {
 		got = append(got, pr.Task+"#"+strings.TrimPrefix(pr.Branch, "legion/"))
@@ -84,7 +84,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 		}
 		every, err := records.TaskPullRequests(ctx, tx, planIssue)
 		must(t, err)
-		if got, want := numbersOf(every), []string{"a#LEGION-208", "b#LEGION-208.b"}; !reflect.DeepEqual(got, want) {
+		if got, want := tasksAndBranchesOf(every), []string{"a#LEGION-208", "b#LEGION-208.b"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the pull requests of %s = %v, want %v: each task's, in task order", planIssue, got, want)
 		}
 		merges, err := records.PullRequestsOf(ctx, tx, []string{planIssue, noPlan.Key})
@@ -141,7 +141,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			prs, err := records.TaskPullRequests(ctx, tx, planIssue)
 			must(t, err)
-			if got := numbersOf(prs); !reflect.DeepEqual(got, want) {
+			if got := tasksAndBranchesOf(prs); !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s: the pull requests of %s = %v, want %v", what, planIssue, got, want)
 			}
 		})

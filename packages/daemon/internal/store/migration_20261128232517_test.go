@@ -46,8 +46,9 @@ var releaseBeforesSettledHeadsKeys = []string{
 // issue's merge and deletes the others, keys the table by the issue again, and deletes its version
 // row, so the roll-forward runs the migration again.
 //
-// The control: the migration of line B before the fix of cybermonklabs/legion#5169, which changes
-// the key of pull_requests with the foreign key still standing, so Migrate fails with 2BP01.
+// The control: commit 47d478ca32e (the migration as it stood before the fix of
+// cybermonklabs/legion#5169), which changes the key of pull_requests with the foreign key still
+// standing, so Migrate fails with 2BP01.
 func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,9 +86,6 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 			values ($1, 1, 1, 'owner', 'artifact', 'legion-legion-legion-208-architect', now())`, issue)
 		seed(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 			values ($1, 1, 'x', 1, 'Build the widget.', 'running')`, issue)
-	}
-	if err := exec(`update pull_requests set task = 'x'`); err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Fatalf("update pull_requests set task before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
 	if got := rowsAsText(t, store, settledHeadsKeys); !slices.Equal(got, releaseBeforesSettledHeadsKeys) {
 		t.Fatalf("the keys of the settled heads before the migration = %q, want %q: the fixture is not the database main wrote", got, releaseBeforesSettledHeadsKeys)

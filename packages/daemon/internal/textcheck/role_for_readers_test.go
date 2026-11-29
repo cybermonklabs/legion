@@ -26,10 +26,11 @@ import (
 // that set for TestEveryCreatedDatabaseIsAFileCopy, and the check needs nothing a product package
 // compiles: it parses source.
 
-// roleForSite is one function of the daemon that reads phase.RoleFor, or internal/workflow's
-// forwarder of it: the file it is in, relative to the module root, and its name, a method's
-// prefixed with its receiver type.
-type roleForSite struct{ file, fn string }
+// readerSite is one function of the daemon that a reader list of this package holds - a reader of
+// phase.RoleFor or internal/workflow's forwarder of it, or a reader of an issue's pull request
+// (pull_request_readers_test.go): the file it is in, relative to the module root, and its name, a
+// method's prefixed with its receiver type.
+type readerSite struct{ file, fn string }
 
 // roleForReader is what the reader list pins for one site: how many times the function reads
 // RoleFor, and the behaviour test that holds what the site does with the answer today.
@@ -77,7 +78,7 @@ type roleForReader struct {
 //
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
-var roleForReaders = map[roleForSite]roleForReader{
+var roleForReaders = map[readerSite]roleForReader{
 	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                                 {calls: 1, test: "TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"},
 	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}:           {calls: 1, test: "TestReadmissionStartsTheTreesMidPhaseChildren"},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:                      {calls: 1, test: "TestAWaitByDesignIsNeverToldAsAStall"},
@@ -126,63 +127,18 @@ var roleForReaders = map[roleForSite]roleForReader{
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The
-// daemon's packages are parsed from the module root, which is this package's own directory with
-// the two last elements removed; test files are left out of the reader list and read for the
-// test names the list points at.
+// daemon's packages are parsed from the module root (walkDaemonSources); test files are left out of
+// the reader list and read for the test names the list points at.
 func TestEveryReaderOfRoleForLeavesTheArchitectUnchanged(t *testing.T) {
-	root := filepath.Join("..", "..")
-	found := map[roleForSite]int{}
-	declared := map[string]bool{}
-	fset := token.NewFileSet()
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if path != root && strings.HasPrefix(entry.Name(), ".") {
-				return fs.SkipDir
+	found := map[readerSite]int{}
+	declared := walkDaemonSources(t, func(site readerSite, node ast.Node) {
+		ast.Inspect(node, func(node ast.Node) bool {
+			if readsRoleFor(node) {
+				found[site]++
 			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			return err
-		}
-		if strings.HasSuffix(path, "_test.go") {
-			for _, decl := range file.Decls {
-				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") {
-					declared[fn.Name.Name] = true
-				}
-			}
-			return nil
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		for _, decl := range file.Decls {
-			site := roleForSite{file: filepath.ToSlash(relative), fn: "(package level)"}
-			node := ast.Node(decl)
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				if fn.Body == nil {
-					continue
-				}
-				site.fn, node = functionName(fn), fn.Body
-			}
-			ast.Inspect(node, func(node ast.Node) bool {
-				if readsRoleFor(node) {
-					found[site]++
-				}
-				return true
-			})
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the daemon's packages: %v", err)
-	}
+			return true
+		})
+	})
 
 	for _, site := range sortedSites(roleForReaders) {
 		pinned := roleForReaders[site]
@@ -203,6 +159,64 @@ func TestEveryReaderOfRoleForLeavesTheArchitectUnchanged(t *testing.T) {
 				site.file, site.fn)
 		}
 	}
+}
+
+// walkDaemonSources parses every Go file of packages/daemon from the module root, which is this
+// package's own directory with the two last elements removed, passing over each directory whose
+// name starts with a dot. It answers the name of each test function the test files declare, and
+// calls visit with each declaration of every other file: a function's body under the function's
+// site, a declaration at package level whole under the site "(package level)", and a function with
+// no body not at all. A reader list reads syntax alone, no position and no resolved object, so
+// each file is parsed with a file set of its own and no object resolution.
+func walkDaemonSources(t *testing.T, visit func(site readerSite, node ast.Node)) map[string]bool {
+	t.Helper()
+	root := filepath.Join("..", "..")
+	declared := map[string]bool{}
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && strings.HasPrefix(entry.Name(), ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(path, "_test.go") {
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") {
+					declared[fn.Name.Name] = true
+				}
+			}
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		for _, decl := range file.Decls {
+			site := readerSite{file: filepath.ToSlash(relative), fn: "(package level)"}
+			node := ast.Node(decl)
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Body == nil {
+					continue
+				}
+				site.fn, node = functionName(fn), fn.Body
+			}
+			visit(site, node)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the daemon's packages: %v", err)
+	}
+	return declared
 }
 
 // functionName is fn's name, a method's prefixed with its receiver type.
@@ -239,12 +253,12 @@ func readsRoleFor(node ast.Node) bool {
 
 // sortedSites is every key of sites, by file and then by function, so a failure lists the sites
 // in one order whatever order the map walk gives.
-func sortedSites[V any](sites map[roleForSite]V) []roleForSite {
-	keys := make([]roleForSite, 0, len(sites))
+func sortedSites[V any](sites map[readerSite]V) []readerSite {
+	keys := make([]readerSite, 0, len(sites))
 	for site := range sites {
 		keys = append(keys, site)
 	}
-	slices.SortFunc(keys, func(a, b roleForSite) int {
+	slices.SortFunc(keys, func(a, b readerSite) int {
 		if a.file != b.file {
 			return strings.Compare(a.file, b.file)
 		}

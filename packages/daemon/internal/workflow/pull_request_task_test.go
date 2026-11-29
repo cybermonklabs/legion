@@ -15,10 +15,10 @@ import (
 
 // A pull request opened on a branch is recorded for the task whose branch it is
 // (record.StoredPlan.TaskOfBranch): each of two tasks that started on a branch of its own keeps its
-// pull request beside the other's, the one task of a plan that started before tasks had branches
-// of their own takes the pull request on the issue's branch, and an issue with no plan rows records
-// its pull request under the task "". A reopen of a task's pull request is that task's again and
-// leaves the other task's row as it was.
+// pull request beside the other's, the one task of a plan, which waits with no branch and so takes
+// the issue's branch at its first start, takes the pull request on the issue's branch, and an issue
+// with no plan rows records its pull request under the task "". A reopen of a task's pull request
+// is that task's again and leaves the other task's row as it was.
 //
 // The fault it catches is a write keyed by the issue alone (its control: PutPullRequest replaces
 // each row of the issue, so b's #42 takes the place of a's #41).
@@ -35,7 +35,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
 	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// one task, x, whose row holds no branch, as a task the release before started holds none;
+	// one task, x, which waits with no branch and so takes the issue's branch at its first start;
 	// LEGION-211 has no plan rows.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"x"}} {

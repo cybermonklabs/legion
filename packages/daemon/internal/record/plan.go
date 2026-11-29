@@ -291,16 +291,27 @@ func (p StoredPlan) TasksOfBranch(issueKey, branch string) []string {
 	if branch == "" {
 		return nil
 	}
+	issueBranch := claim.IssueBranch(issueKey)
 	var started, unstarted []string
+	// merging and merges are p's task that merges (MergingTask), read the first time a task asks
+	// for them (read), since the answer depends on the plan alone.
+	var merging string
+	var merges, read bool
 	for _, task := range p.Tasks {
 		switch {
 		case task.Branch == branch:
 			return []string{task.Task}
-		case task.Branch != "" || branch != claim.IssueBranch(issueKey):
+		case task.Branch != "" || branch != issueBranch:
 		case !task.unstarted():
 			started = append(started, task.Task)
-		case p.takesIssueBranch(task):
-			unstarted = append(unstarted, task.Task)
+		default:
+			if !read {
+				merging, merges = p.MergingTask()
+				read = true
+			}
+			if takesIssueBranch(task, merging, merges) {
+				unstarted = append(unstarted, task.Task)
+			}
 		}
 	}
 	if len(started) > 0 {
@@ -309,13 +320,13 @@ func (p StoredPlan) TasksOfBranch(issueKey, branch string) []string {
 	return unstarted
 }
 
-// takesIssueBranch says whether task, a task of p, takes the issue's own branch at its first start
-// before any other task can start: it is the task that merges (MergingTask) and needs none, so it
-// is the whole of the issue's work and its first start is the generation's first, which
-// AssignTaskBranch gives the issue's branch. A plan whose task that merges needs another starts
-// that other first, and which of its tasks starts first is not known before then.
-func (p StoredPlan) takesIssueBranch(task PlanTask) bool {
-	merging, ok := p.MergingTask()
+// takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false
+// where it holds none, StoredPlan.MergingTask), takes the issue's own branch at its first start
+// before any other task can start: it is the task that merges and needs none, so it is the whole
+// of the issue's work and its first start is the generation's first, which AssignTaskBranch gives
+// the issue's branch. A plan whose task that merges needs another starts that other first, and
+// which of its tasks starts first is not known before then.
+func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
 	return ok && merging == task.Task && len(task.Needs) == 0
 }
 
