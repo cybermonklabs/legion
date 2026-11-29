@@ -184,11 +184,11 @@ export function rowCheck(): () => boolean {
 /**
  * Throws once the row `ownRow` checks has ended (`rowCheck`), saying what the caller was at.
  * This is what every helper a row's body awaits does on an ended row: the probe of each `until`
- * (`rowProbe`), `heartbeatTicks`, the clock helpers (`onFakeTimers`, `onPassClock`),
- * `withEnvoyTimings` and the live stack's `waitFor`. The throw ends the abandoned body there, and
- * bun 1.4.4 reports it between the rows, beside the guard's failure of the row that already
- * failed. The harness's `setUpRow` has put shared state back for the row after it, so a `finally`
- * of the ended row skips its restore.
+ * (`rowProbe`), `heartbeatTicks`, the clock helpers (`onFakeTimers`, `onPassClock`) and
+ * `withEnvoyTimings`. The throw ends the abandoned body there, and bun 1.4.4 reports it between
+ * the rows, beside the guard's failure of the row that already failed. The harness's `setUpRow`
+ * has put shared state back for the row after it, so a `finally` of the ended row skips its
+ * restore.
  * The code under test drops what an ended row's session publishes or sets (`fromEndedRow`), and
  * `recordingFetch` refuses its fetches; that refusal lands in the session as a failed request, not
  * in the body.
@@ -234,11 +234,6 @@ export { rowBody as rowScope, rowGeneration as currentRow };
 export function test(name: string, body: () => Promise<unknown>, timeout?: number): void {
   bunTest(name, () => rowBody.run(rowGeneration, body), timeout);
 }
-/** Registers a row as `test` does, or as skipped when `skip` holds: a skipped body never runs. */
-test.skipIf = (
-  skip: boolean
-): ((name: string, body: () => Promise<unknown>, timeout?: number) => void) =>
-  skip ? bunTest.skip : test;
 
 /**
  * Hands the session a frame published on `subject`, as the listener's relay of the session's

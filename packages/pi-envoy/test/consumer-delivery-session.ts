@@ -275,14 +275,16 @@ export async function bootConsumer(
     ui: { ...base.ui, notify: (message) => notifications.push(message) },
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
+  // Waits until `fact` holds, naming it `what`: with `until`, or, in a row on the test's clock
+  // (`onPassClock`), held on that `clock`, since `until` is for real timers only.
+  const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
+    clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
   const stop = rowSessionShutdown(fixture, context);
   const started = fixture.handlers.get("session_start")?.({}, context);
   if (options.clock === undefined) await started;
   else await options.clock.stepping("the boot", started, 1_000);
   if (options.withoutRelay !== true) {
-    const registered = () => registrations.length > 0;
-    if (options.clock === undefined) await until("the first registration", rowProbe(registered));
-    else await options.clock.hold("the first registration", registered);
+    await untilFact("the first registration", () => registrations.length > 0, options.clock);
   }
   await settle();
   let inboxes = 0;
@@ -372,9 +374,7 @@ export async function bootConsumer(
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const before = registrations.length;
       for (const interval of intervals) interval();
-      const sent = () => registrations.length > before;
-      if (clock === undefined) await until("the heartbeat's registration", rowProbe(sent));
-      else await clock.hold("the heartbeat's registration", sent);
+      await untilFact("the heartbeat's registration", () => registrations.length > before, clock);
       await settle();
     },
     /** One heartbeat tick, not waited on: its pass may queue behind another. */
@@ -410,7 +410,7 @@ export async function bootConsumer(
     /** The streaming turn takes every card it holds: the host writes each, in order. */
     take: async () => {
       for (const message of held.splice(0)) {
-        stillOn(rowCheck(), "writing the next held card");
+        stillOn(ownRow, "writing the next held card");
         await write(message);
       }
       await settle();
