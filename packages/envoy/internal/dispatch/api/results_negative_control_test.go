@@ -210,6 +210,7 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 			storedBefore, after)
 	}
 	requireNoMigrationRewritesAPassStoredBeforeTheRule(t)
+	requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t, handler, database, issue.Key)
 }
 
 // releasedBeforeTheRule is the newest of this tree's migrations below the first one this branch
@@ -324,5 +325,69 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 			t.Fatalf("a pass of %s with no negative_control on a closed issue: status=%d body=%s, want 201",
 				check, recorded.Code, recorded.Body.String())
 		}
+	}
+}
+
+// requireDryRunRefusesABeforeMergePassWithNoNegativeControl holds that POST .../results/dry-run
+// refuses a pass of a before_merge check with an absent, empty or whitespace negative_control
+// with 400 NEGATIVE_CONTROL_REQUIRED naming the field and the check, answers 200 with a line when
+// a negative control is stated or the check is after_merge, default_branch or a fail, and writes
+// nothing.
+func requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t *testing.T, handler http.Handler, database *store.Store, issueKey string) {
+	target := "/api/v1/issues/" + issueKey + "/results/dry-run"
+	eventsBefore := resultEventsOn(t, database, issueKey)
+
+	for _, check := range []string{"nc-default", "nc-before"} {
+		rowsBefore := checkResultRowsOf(t, database, check)
+		for _, control := range emptyNegativeControls {
+			refused := dispatchRequest(t, handler, http.MethodPost, target, negativeControlBody(check, "pass", control, nil), "alice")
+			if refused.Code != http.StatusBadRequest {
+				t.Fatalf("dry-run a pass of before_merge check %s with %s: status=%d body=%s, want 400 %s",
+					check, control.name, refused.Code, refused.Body.String(), codeNegativeControlRequired)
+			}
+			code, message := refusalOf(t, refused)
+			if code != codeNegativeControlRequired {
+				t.Fatalf("dry-run a pass of before_merge check %s with %s: code=%s body=%s, want %s",
+					check, control.name, code, refused.Body.String(), codeNegativeControlRequired)
+			}
+			if !strings.Contains(message, "negative_control") || !strings.Contains(message, check) {
+				t.Fatalf("the dry-run refusal of a pass of %s with %s says %q, want it to name the field negative_control and the check %s",
+					check, control.name, message, check)
+			}
+		}
+		stated := dispatchRequest(t, handler, http.MethodPost, target,
+			negativeControlBody(check, "pass", negativeControlInput{sent: true, value: statedNegativeControl}, nil), "alice")
+		if stated.Code != http.StatusOK {
+			t.Fatalf("dry-run a pass of before_merge check %s stating its negative control: status=%d body=%s, want 200",
+				check, stated.Code, stated.Body.String())
+		}
+		if line := decodeBody[resultDryRun](t, stated).Line; !strings.Contains(line, "pass at "+headCommit) {
+			t.Fatalf("dry-run a pass of %s stating its negative control answered line %q, want it to name pass at %s", check, line, headCommit)
+		}
+		if rows := checkResultRowsOf(t, database, check); rows != rowsBefore {
+			t.Fatalf("dry-run passes of %s took its rows from %d to %d, want none stored", check, rowsBefore, rows)
+		}
+	}
+
+	for _, row := range []struct {
+		what    string
+		check   string
+		verdict string
+		fields  map[string]any
+	}{
+		{what: "dry-run a pass of the after_merge check", check: "nc-after", verdict: "pass"},
+		{what: "dry-run a pass of the default_branch check", check: "nc-trunk", verdict: "pass"},
+		{what: "dry-run a fail of the check that runs before the merge by default", check: "nc-default", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "dry-run a fail of the check that names before_merge", check: "nc-before", verdict: "fail", fields: map[string]any{"failed": 1}},
+	} {
+		for _, control := range emptyNegativeControls {
+			ok := dispatchRequest(t, handler, http.MethodPost, target, negativeControlBody(row.check, row.verdict, control, row.fields), "alice")
+			if ok.Code != http.StatusOK {
+				t.Fatalf("%s with %s: status=%d body=%s, want 200", row.what, control.name, ok.Code, ok.Body.String())
+			}
+		}
+	}
+	if events := resultEventsOn(t, database, issueKey); events != eventsBefore {
+		t.Fatalf("dry-run calls on %s moved result.recorded events from %d to %d, want none appended", issueKey, eventsBefore, events)
 	}
 }

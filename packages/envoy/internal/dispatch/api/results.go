@@ -213,21 +213,39 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
 //
 // The record's dry run: it takes the record's body, makes every refusal the record makes before
-// it opens its transaction (readResultRequest), and answers the pull-request body line the record
-// would answer, writing nothing. The refusals the record makes under its locks - a closed issue,
-// a screenshot of another issue, a check a document version rewords at every attempt - are the
-// record's alone. It is a path of its own, not a flag on the record's, because a release that
-// does not serve it answers a path it does not know 404, where it would drop a flag it does not
-// know and record the result.
+// it opens its transaction (readResultRequest) and refuses a pass of a before_merge check whose
+// negative_control is empty or whitespace (refuseMissingNegativeControl, which the record judges
+// again under its locks after the closed-issue refusal), and answers the pull-request body line
+// the record would answer, writing nothing. The refusals the record makes under its locks alone -
+// a closed issue, a screenshot of another issue, a check a document version rewords at every
+// attempt - stay the record's. It is a path of its own, not a flag on the record's, because a
+// release that does not serve it answers a path it does not know 404, where it would drop a flag
+// it does not know and record the result.
 func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 	request, ok := s.readResultRequest(w, r)
 	if !ok {
+		return
+	}
+	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
+		s.writeHandlerError(w, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, model.CheckResult{
 		Role: request.input.Role, Observed: request.input.Observed,
 		CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
+}
+
+// refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
+// absent, empty or whitespace alone. The dry run asks it of the resolved check, and the record
+// asks it again under its locks, after the closed-issue refusal, against the check version those
+// locks confirm.
+func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
+	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+		return errorf(http.StatusBadRequest, codeNegativeControlRequired,
+			"negative_control is required: a pass of %s, a before_merge check, states the negative control that would have caught its failure (the deliberately broken input and the refusal seen)", blockID)
+	}
+	return nil
 }
 
 // readResultRequest decodes a result's body and judges it as far as the record goes before it
@@ -531,9 +549,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	// default_branch check and any fail may leave it empty, and a row stored with an empty one
 	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
 	// so a closed issue answers ISSUE_CLOSED whatever the result states.
-	if input.Verdict == "pass" && resolved.Attributes.When == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
-		return recordedCheckResult{}, indexedCheck{}, errorf(http.StatusBadRequest, codeNegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states the negative control that would have caught its failure (the deliberately broken input and the refusal seen)", check.BlockID)
+	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	screenshots, err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots)
 	if err != nil {
