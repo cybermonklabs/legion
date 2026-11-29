@@ -4,13 +4,13 @@
 // they stand beside. The corpus both are measured over is one build (priority_speed_seed_test.go),
 // and what each number is held to is written at the test that holds it.
 //
-// # One corpus, two tests
+// # One corpus, three tests
 //
 // A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. The corpus is therefore built once,
-// by whichever of the two runs first, and both sets of readings are taken over it in that run;
-// the other test reads its own out of what that run left here. Every number either test prints
-// is a reading taken against the one corpus, in the one run, minutes apart at most.
+// are three tests, so a later one could not read an earlier one's. The corpus is therefore built
+// once, by whichever of them runs first, and every set of readings is taken over it in that run;
+// the others read their own out of what that run left here. Every number any of them prints is a
+// reading taken against the one corpus, in the one run, minutes apart at most.
 //
 // # What these numbers are, and what they are not
 //
@@ -43,8 +43,14 @@
 // them, put it at 8.26 times (135.9 ms against 16.5 ms, 2026-11-22), over the bound, though the
 // read did the same work in both. The Go side of the read, which was inside those times, is held
 // in what it allocates for each relation the store holds more (speedPriorityGrowth); the encoding
-// of its body, its fixed costs and any spill of a statement to temporary files are held by no
-// test.
+// of its body, its fixed costs and any spill of a statement to temporary files are in no count.
+//
+// Those times are a service level a person reads, so they are benchtime's timing lane's
+// (benchtime.TimingEnv), which CI never opens: a reading of a shared runner's clock is the
+// runner's load as much as the read's work. Where the lane is open, the run that builds the corpus
+// also times the three requests over it (timeSpeedOperations), and TestPrioritiesReadTimeOnTheClock
+// holds those times (priority_speed_timing_test.go); every other run counts what it counts and
+// times nothing.
 package api
 
 import (
@@ -54,6 +60,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +70,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -82,8 +90,8 @@ const speedCustomPlans = 5
 // at a cost of a few explains a statement.
 const speedSettleReads = 5
 
-// The bounds the two tests hold their readings to, from the issue's own checks: the relation
-// read at no more than twice the same page without it, in rows and in buffer accesses (its scan's
+// The bounds the tests hold their readings to, from the issue's own checks: the relation read at
+// no more than twice the same page without it, in rows and in buffer accesses (its scan's
 // allocations are held closer, speedScanAllocsPerID); the whole priorities body at no more than
 // five times the buffer accesses of the paged listing of every open issue, and the summary the
 // navigation rail draws on every page at no more than that listing's, which a reader already
@@ -91,11 +99,15 @@ const speedSettleReads = 5
 // and under two seconds, the summary under 300 ms. Counted, the summary is held to the listing,
 // the read the page beside it already waits for, rather than to a number of its own; and the two
 // seconds has no count of its own: the body is a fixed number of statements
-// (priorityBodyStatements) whose work is held to the listing's.
+// (priorityBodyStatements) whose work is held to the listing's. The times themselves, the five
+// times the listing included, are held in the timing lane alone (speedPrioritiesBound,
+// speedPrioritySummary, TestPrioritiesReadTimeOnTheClock).
 const (
 	speedAdvancesRatio    = 2.0
 	speedPrioritiesRatio  = 5.0
 	speedSummaryRatio     = 1.0
+	speedPrioritiesBound  = 2 * time.Second
+	speedPrioritySummary  = 300 * time.Millisecond
 	speedPriorityFullName = "the whole priorities body"
 )
 
@@ -146,10 +158,12 @@ func (w speedWork) String() string {
 	return fmt.Sprintf("%s: %.0f rows and %.0f buffer accesses over %d plan nodes", w.name, w.rows, w.buffers, w.nodes)
 }
 
-// speedReadings is every reading the two tests report, taken over the one corpus: the page with
+// speedReadings is every reading the tests report, taken over the one corpus: the page with
 // the relation read under each of its two plans and the page without it under its own, the Go
 // side of reading each (speedScanAllocs), the three requests the priorities read is held by
-// (speedRequestWork), and the Go side of the body and of the summary (speedPriorityAllocs).
+// (speedRequestWork), the Go side of the body and of the summary (speedPriorityAllocs), and,
+// where benchtime's timing lane is open, the times of the three requests (speedTimings; nil
+// elsewhere).
 type speedReadings struct {
 	advancesCustom  speedWork
 	advancesGeneric speedWork
@@ -160,6 +174,7 @@ type speedReadings struct {
 	prioritiesFull  speedRequestWork
 	prioritiesLite  speedRequestWork
 	priorityGrowth  speedPriorityGrowth
+	timings         *speedTimings
 }
 
 // speedScanRuns is how many scans of the page testing.AllocsPerRun averages, after the one it does
@@ -206,8 +221,8 @@ const (
 	speedSummaryAllocsPerRelation = 9.5
 )
 
-// measuredSpeedReadings is what the first of the two tests to run left behind. It is written and
-// read by tests of one package, which the testing package runs one after another; neither calls
+// measuredSpeedReadings is what the first of the three tests to run left behind. It is written
+// and read by tests of one package, which the testing package runs one after another; none calls
 // t.Parallel, so nothing reads it while it is being written.
 var measuredSpeedReadings *speedReadings
 
@@ -370,7 +385,8 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 
 // measureSpeedCorpus builds the corpus, holds the reads to what they answer over it, and counts
 // the work of each: the two listing texts under their plans and the Go side of each, and the
-// three requests the priorities read is held by.
+// three requests the priorities read is held by. Where benchtime's timing lane is open it then
+// times those three requests (timeSpeedOperations).
 func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
@@ -399,6 +415,9 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 			t.Fatalf("%s holds %d walks and the page without the relation %d, want one more, the relation's own: the plan was not read whole, so nothing was measured",
 				read.name, read.walks, readings.advancesUnread.walks)
 		}
+	}
+	if os.Getenv(benchtime.TimingEnv) != "" {
+		readings.timings = timeSpeedOperations(t, corpus)
 	}
 	// Last, since it writes more relations into the corpus every reading above was taken over.
 	readings.priorityGrowth = growSpeedPriorities(t, corpus)

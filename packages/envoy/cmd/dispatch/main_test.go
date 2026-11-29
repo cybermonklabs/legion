@@ -33,9 +33,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -2898,25 +2900,19 @@ var quickSearchFillEnv = map[string]string{
 // admits it, and still no backend waits for the lock. Every read here, the process's included,
 // runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
 // is on a fake clock the row never moves, and the process's is staged past the run
-// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
+// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read. How
+// soon the read ends at a deployment's bounds is a service level, which
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock holds in benchtime's timing lane.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the transaction that holds the lock: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_text_versions_fill: %v", err)
-	}
+	lockKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
 
 	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
@@ -2939,24 +2935,18 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 // admits it. Every read here, the process's included, runs at quickSearchFill's lock and statement
 // timeouts. The client's deadline of each read here is on a fake clock the row never moves, and
 // the process's is staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only
-// Postgres's own timeout can end a read.
+// Postgres's own timeout can end a read. How soon the read ends at a deployment's bounds is a
+// service level, which TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock holds in
+// benchtime's timing lane.
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	for _, statement := range []string{
-		`drop table public.search_text_versions_fill`,
-		`create view public.search_text_versions_fill as select 1 as id from pg_sleep(30)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+	slowKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
 	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
@@ -2967,20 +2957,94 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock is the two rows above in
+// benchtime's timing lane (benchtime.TimedRow), at a deployment's bounds (searchFillBounds(0): a
+// 5 s lock timeout, a 6 s statement timeout and a 10 s client deadline) and with the client's
+// deadline on the real clock a deployment arms: a read Postgres ends on its own lock timeout, and
+// one it ends on its statement timeout, each ends before the client's deadline on the machine's
+// clock. Those rows hold that Postgres ends each read on its own timeout, at quickSearchFill's
+// bounds and with the client's deadline on a fake clock; this one holds how soon, at a
+// deployment's. Each reading is the machine's load as much as the read's work, so CI never runs
+// this row.
+func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
+	// Not parallel: it holds each read's time on the machine's clock to the client's deadline, which
+	// the load of the package's parallel tests could push past.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
+}
+
+// keywordFillTableReadsAtADeploymentsBounds is the timed twin's scene: the locked and the slow
+// cursor table of the two rows above, each read once by requireTheServerEndsTheRead at a
+// deployment's bounds; lane says whether the read's time is held to the client's deadline.
+func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane) {
+	for _, row := range []struct {
+		name, code, timeout string
+		prepare             func(t *testing.T, database *store.Store)
+	}{
+		{"a locked cursor table", "55P03", "lock timeout", lockKeywordFillCursorTable},
+		{"a cursor table read that runs on", "57014", "statement timeout", slowKeywordFillCursorTable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			row.prepare(t, database)
+			requireTheServerEndsTheRead(t, lane, database, "search_text_versions_fill", row.code, row.timeout, searchFillBounds(0))
+		})
+	}
+}
+
+// lockKeywordFillCursorTable holds ACCESS EXCLUSIVE on search_text_versions_fill in a transaction
+// another connection keeps open until the test ends, so every read of the cursor's table waits
+// for the lock.
+func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction that holds the lock: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_text_versions_fill: %v", err)
+	}
+}
+
+// slowKeywordFillCursorTable replaces search_text_versions_fill with a view whose select sleeps
+// 30 s, past any client deadline of the reads, so a read of the cursor's table runs on with no
+// lock to wait for.
+func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`drop table public.search_text_versions_fill`,
+		`create view public.search_text_versions_fill as select 1 as id from pg_sleep(30)`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
 // requireTheServerEndsTheRead reads table alone at bounds, as searchFillTableRows reads each table,
 // on a store of the database's own that traces the read (readBounds), and fails the test unless
-// Postgres itself ends the read. The client's deadline is on a fake clock the row never moves, so
-// nothing but the server or the shared wait's end (testwait.Context) can end the read here; two
-// facts say that the server's bound comes first wherever the client's deadline runs. The setting of
-// that timeout (lock_timeout, statement_timeout) the read runs under, read in the read's own session
-// as the read begins, is set and shorter than bounds' client deadline. And the read ends with an
-// error of the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
-// statement timeout): a cancel from the client is one Postgres reports as due to user request, or
-// the context's own error, and fails it.
-func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
+// Postgres itself ends the read. On every run (benchtime.EveryRun) the client's deadline is on a
+// fake clock the row never moves, so nothing but the server or the shared wait's end
+// (testwait.Context) can end the read here; two facts say that the server's bound comes first
+// wherever the client's deadline runs. The setting of that timeout (lock_timeout,
+// statement_timeout) the read runs under, read in the read's own session as the read begins, is
+// set and shorter than bounds' client deadline. And the read ends with an error of the SQLSTATE
+// code whose message cancels the statement due to that timeout (lock timeout, statement timeout):
+// a cancel from the client is one Postgres reports as due to user request, or the context's own
+// error, and fails it. On the clock (benchtime.OnTheClock) the client's deadline is the real
+// clock a deployment arms (clock.Real), and the read is held to ending before that deadline on
+// the machine's clock as well. Every run logs how long the read took.
+func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, clocktest.New(time.Now()), table, bounds)
+	var deadline bootClock = clocktest.New(time.Now())
+	if lane == benchtime.OnTheClock {
+		deadline = clock.Real()
+	}
+	started := time.Now()
+	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
+	took := time.Since(started)
 	switch {
 	case !traced.seen:
 		t.Errorf("the read of %s never sent %q; want the read searchFillTableHoldsRow sends", table, traced.read)
@@ -2993,6 +3057,10 @@ func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, cod
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
+	}
+	t.Logf("the read of %s ended after %v under a %s of %q", table, took.Round(time.Millisecond), traced.setting, traced.value)
+	if lane == benchtime.OnTheClock && took >= bounds.client {
+		t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
 	}
 }
 

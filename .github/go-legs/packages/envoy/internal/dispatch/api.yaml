@@ -773,6 +773,7 @@
   - TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID  # 0.2 s
   - TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured  # 0.7 s
   - TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing  # 0.6 s
+  - TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled  # 0.0 s
   - TestSearchAskBlockOptionDescription  # 1.0 s
   - TestSearchBroadensToTheRarestWordsNotTheFirstOnes  # 1.1 s
   - TestSearchByKindRanksAndCountsThatKindAlone  # 0.9 s
@@ -2044,6 +2045,7 @@
   - TestAPriorityListAnswersAsTheMergeBaseAnswers  # 111.6 s
   - TestAProductionJobFlipsTheWaitingPullRequestsItShips  # 1.0 s
   - TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling  # 1.6 s
+  - TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound  # 0.0 s
   - TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow  # 0.5 s
   - TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds  # 1.1 s
   - TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight  # 0.8 s
@@ -2639,6 +2641,7 @@
   - TestPipelineNextExpiryIsTheFailingWindowEdge  # 0.0 s
   - TestPrioritiesRead  # 5.6 s
   - TestPrioritiesReadSpeed  # 0.0 s
+  - TestPrioritiesReadTimeOnTheClock  # 0.0 s
   - TestPriorityHistory  # 0.8 s
   - TestPriorityIDRefusesTheAnyKeyword  # 0.4 s
   - TestPriorityNode  # 0.9 s
@@ -2907,6 +2910,7 @@
   - TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage  # 0.6 s
   - TestWriteAdviceLimitsOpenAsksToTwoOldest  # 0.9 s
   - TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed  # 0.0 s
+  - TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds  # 0.0 s
   - TestWriteAdviceOnIdempotentExternalIssueCreate  # 0.6 s
   - TestWriteAdviceStaysBoundedOnLongIssueHistory  # 0.6 s
   - TestWritesOfReadsAnUpdateByItsSetClause  # 0.0 s

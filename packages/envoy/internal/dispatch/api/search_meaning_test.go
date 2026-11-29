@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -349,9 +351,28 @@ func askPartID(t *testing.T, database *store.Store, askID string, position int) 
 // searches answering while the drain is held in its call to the model service, with everything
 // it holds there: its claim on the pending rows, its share of the token budget and its limiter's
 // slot. A search that waited behind that work would not answer until the drain was let go, which
-// happens only once every search has answered.
+// happens only once every search has answered. How soon each search answers is a service level,
+// which TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled holds in benchtime's timing lane.
 func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 	t.Parallel()
+	searchWhileEmbedqueueIsThrottled(t, benchtime.EveryRun)
+}
+
+// TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is the row above in benchtime's timing
+// lane (benchtime.TimedRow): each of its five live searches, made while the background drain is
+// held in its call of the model service, answers within a second of its request. That second is
+// a reading of the machine's clock, which a shared runner's load moves as much as the search's own
+// work, so only this twin holds it; that each search answers at all while the drain is held is
+// the row above's, which every run proves.
+func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
+	// Not parallel: it holds each search's time on the machine's clock to a second, which the load
+	// of the package's parallel tests could push past.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), searchWhileEmbedqueueIsThrottled)
+}
+
+// searchWhileEmbedqueueIsThrottled is the scene of the two rows above; lane says whether each
+// search's time on the machine's clock is held to a second (benchtime.Lane). Every run logs it.
+func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
@@ -419,10 +440,16 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 
 	for i := range 5 {
 		answered := make(chan *httptest.ResponseRecorder, 1)
+		requested := time.Now()
 		go func() { answered <- searchRequestOn(t, handler, "/api/v1/search", "q=wibbleflorp") }()
 		raw := testwait.Receive(t, fmt.Sprintf("live search request %d to answer while the background drain is held in its call of the model service", i), answered)
+		took := time.Since(requested)
 		if embedder.holding.Load() == 0 {
 			t.Fatalf("search request %d answered once the background drain's call was no longer held, which shows nothing", i)
+		}
+		t.Logf("search request %d answered %v after it was made, while the background drain was held", i, took.Round(time.Millisecond))
+		if lane == benchtime.OnTheClock && took > time.Second {
+			t.Errorf("search request %d took %v while embedqueue was throttled and its drain held, want within 1s: a live search never waits behind background work", i, took.Round(time.Millisecond))
 		}
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())
@@ -1629,9 +1656,31 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 // The page is asserted too, because a short answer that lost the project's rows would be no
 // better than a slow one. Which bound ended the read is the one the read's own failure names: a
 // read that gave up at its lock bound fails with lock_not_available (SQLSTATE 55P03), and one that
-// waited the statement bound out with query_canceled (57014), however loaded the server is.
+// waited the statement bound out with query_canceled (57014), however loaded the server is. How
+// soon the search answers is a service level, which
+// TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound holds in benchtime's
+// timing lane.
 func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	scopedSearchBehindALockedProgressRow(t, benchtime.EveryRun)
+}
+
+// TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is the row above in
+// benchtime's timing lane (benchtime.TimedRow): the scoped search behind the ACCESS EXCLUSIVE lock
+// answers within 5 s on the machine's clock. That bound is far looser than the lock bound and far
+// tighter than the statement bound it replaces: a search that answers inside it is one that gave
+// up waiting, and a search that waits the 15 s statement bound out cannot pass it. It is a reading
+// of the machine's clock, which a shared runner's load moves as much as the search's own work, so
+// only this twin holds it; which bound ended the read is the row above's, which every run proves.
+func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), and it holds the search's
+	// time on the machine's clock to 5 s.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)
+}
+
+// scopedSearchBehindALockedProgressRow is the scene of the two rows above; lane says whether the
+// search's time on the machine's clock is held to 5 s (benchtime.Lane). Every run logs it.
+func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	const project = "LCKD"
 	handler, database, _, issueKey, commentID := unlabelledFillWindow(t, project)
 	ctx := context.Background()
@@ -1650,7 +1699,14 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
+	searched := time.Now()
 	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
+	took := time.Since(searched)
+	t.Logf("the scoped search behind the lock on the fill's progress row answered in %v", took.Round(time.Millisecond))
+	if lane == benchtime.OnTheClock && took > 5*time.Second {
+		t.Errorf("the scoped search behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s, far less than the 15 s the server allows a meaning statement: the read waits out the statement bound instead of its own lock bound",
+			took.Round(time.Millisecond))
+	}
 	var ended []string
 	for _, record := range records.Records() {
 		if !strings.HasPrefix(record.Message, "dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress") {
