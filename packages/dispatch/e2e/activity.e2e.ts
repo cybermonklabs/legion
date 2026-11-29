@@ -14,6 +14,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { expectNoneOf } from "./none-of";
 import { setEventCreatedAt } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -237,11 +238,12 @@ async function expectFormattedAtOneLine(
   quoted: string,
   sources: readonly string[]
 ): Promise<void> {
-  expect(sources.length, "no source character to look for").toBeGreaterThan(0);
-  expect(
-    sources.filter((source) => !quoted.includes(source)),
-    "a source character the quoted text does not hold, whose absence could not fail"
-  ).toEqual([]);
+  expectNoneOf(sources, {
+    amongAtLeast: 1,
+    are: (source) => !quoted.includes(source),
+    matched: "source characters the quoted text does not hold, whose absence could not fail",
+    measured: "source characters to look for",
+  });
   for (const source of sources) await expect(where).not.toContainText(source);
   // One line, cut by the browser rather than by the words: the quote is a clamped preview.
   await expect(where.locator("[data-markdown-preview]")).toHaveCSS("-webkit-line-clamp", "1");

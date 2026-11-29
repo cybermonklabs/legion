@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
@@ -102,34 +102,36 @@ export function SentenceParts({
   const drawn = parts.map((part, index) => {
     if (isProse(part)) {
       return (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-        <Fragment key={index}>
-          <MarkdownPreview
-            className="min-w-0"
-            lines={1}
-            markdown={part.prose}
-            source={part.source}
-            surface="event-line"
-            tree={part.tree}
-          />
-        </Fragment>
+        <MarkdownPreview
+          className="min-w-0"
+          // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+          key={index}
+          lines={1}
+          markdown={part.prose}
+          source={part.source}
+          surface="event-line"
+          tree={part.tree}
+        />
       );
     }
-    const words = (
+    if (quotes && typeof part === "string") {
+      return (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+        <span className="whitespace-pre-wrap" key={index}>
+          <AgentParts
+            parts={[part]}
+            text={text === undefined ? undefined : (written) => text(written, index)}
+          />
+        </span>
+      );
+    }
+    return (
       <AgentParts
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+        key={index}
         parts={[part]}
         text={text === undefined ? undefined : (written) => text(written, index)}
       />
-    );
-    return (
-      // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-      <Fragment key={index}>
-        {quotes && typeof part === "string" ? (
-          <span className="whitespace-pre-wrap">{words}</span>
-        ) : (
-          words
-        )}
-      </Fragment>
     );
   });
   return quotes ? <span className="inline-flex max-w-full items-baseline">{drawn}</span> : drawn;

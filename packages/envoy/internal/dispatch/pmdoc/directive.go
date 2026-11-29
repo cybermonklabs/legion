@@ -502,8 +502,9 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 	return "", false
 }
 
-// jsWhitespace reports whether JavaScript's String.prototype.trimStart takes char off: its white
-// space and line terminators.
+// jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the
+// ECMAScript WhiteSpace and LineTerminator code points. Go's unicode.IsSpace is a different set:
+// it takes U+0085, which trim keeps, and leaves U+FEFF, which trim takes.
 func jsWhitespace(char rune) bool {
 	switch char {
 	case '\t', '\n', '\v', '\f', '\r', '\ufeff', '\u2028', '\u2029':

@@ -228,7 +228,8 @@ export function RefRowLabel({
  * time on its `title` (dispatch://INFRA-341, R7). Where the line has a `title`, it ends in the
  * same relative words, so the line follows the tick `<Timestamp>` follows (`useRelativeTimeTick`)
  * and hands its `<Timestamp>` the clock reading the line's `title` is measured from: the two say
- * the same thing, on one subscription. A row with no detail draws no line.
+ * the same thing, on one subscription. A row with no detail draws its time alone, and one with
+ * neither draws no line.
  */
 export function RefRowDetail({
   className,
@@ -242,8 +243,8 @@ export function RefRowDetail({
   row: RefPickerRow;
 }): ReactNode {
   const tooltips = useTooltips();
-  useRelativeTimeTick(row.detail !== "" && row.seen !== undefined);
-  if (row.detail === "") return null;
+  useRelativeTimeTick(row.seen !== undefined);
+  if (row.detail === "" && row.seen === undefined) return null;
   const now = Date.now();
   const words = (
     <>
@@ -257,7 +258,7 @@ export function RefRowDetail({
       )}
       {row.seen === undefined ? null : (
         <>
-          {" · "}
+          {row.detail === "" ? null : " · "}
           <Timestamp at={row.seen} now={now} />
         </>
       )}
@@ -276,11 +277,12 @@ export function RefRowDetail({
   return (
     <TruncatedText
       className={className === undefined ? look : `${className} ${look}`}
-      title={
-        row.seen === undefined
-          ? row.detail
-          : `${row.detail} · ${relativeTimeLabel(new Date(row.seen), now) ?? row.seen}`
-      }
+      title={[
+        row.detail,
+        row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
+      ]
+        .filter((part) => part !== "")
+        .join(" · ")}
     >
       {words}
     </TruncatedText>

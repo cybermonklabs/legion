@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -56,6 +57,13 @@ func For(st *store.Store) Table {
 // errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
+// Key is one row's key in text_trees at this build's parser version: the text's sum and the
+// display mode it was read in.
+type Key struct {
+	Sum  [32]byte
+	Mode pmdoc.DisplayMode
+}
+
 // Tree is one text's display tree ready to store: the sum the row is keyed by (pmdoc.TextSum)
 // and the bytes of the reading. A caller that has just read a text for display holds both
 // already - a read fills its answer's fields from them - so it stores them as they stand
@@ -63,6 +71,21 @@ var errNoPool = errors.New("texttrees: no database pool")
 type Tree struct {
 	Sum  [32]byte
 	Tree json.RawMessage
+}
+
+// ModeTree is Tree carrying its own display mode, so a caller whose batch spans more than one
+// mode - a publish of events holding both latest-mode texts and body-mode bodies - stores every
+// row in one statement (Table.StoreModeTrees).
+type ModeTree struct {
+	Key
+	Tree json.RawMessage
+}
+
+// ModeText is a text paired with the display mode it is read and stored in (Table.StoreModes,
+// StoreModesFor).
+type ModeText struct {
+	Mode pmdoc.DisplayMode
+	Text string
 }
 
 // StoreFor stores the display trees of texts read in mode through st's pool, under the one policy
@@ -85,6 +108,15 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 	return For(st).Store(ctx, mode, texts...)
 }
 
+// StoreModesFor is StoreFor for a batch whose texts span more than one display mode, storing
+// every row in one statement (Table.StoreModes).
+func StoreModesFor(ctx context.Context, st *store.Store, texts []ModeText) error {
+	if len(texts) == 0 || store.HoldsPooledConnection(ctx) {
+		return nil
+	}
+	return For(st).StoreModes(ctx, texts)
+}
+
 // Store reads each of texts for display in mode and stores the trees (StoreTrees).
 //
 // An empty text has no tree (pmdoc.DisplayJSON) and no row, and neither has one whose encoding
@@ -105,6 +137,26 @@ func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...strin
 	return t.StoreTrees(ctx, mode, trees)
 }
 
+// StoreModes reads each of texts in its own mode and stores the trees in one statement
+// (StoreModeTrees).
+func (t Table) StoreModes(ctx context.Context, texts []ModeText) error {
+	if t.pool == nil {
+		return errNoPool
+	}
+	trees := make([]ModeTree, 0, len(texts))
+	for _, text := range texts {
+		tree := pmdoc.DisplayTreeToStore(text.Text, text.Mode)
+		if tree == nil {
+			continue
+		}
+		trees = append(trees, ModeTree{
+			Key:  Key{Sum: pmdoc.TextSum(text.Text), Mode: text.Mode},
+			Tree: tree,
+		})
+	}
+	return t.StoreModeTrees(ctx, trees)
+}
+
 // StoreTrees stores each of trees, keyed by its sum, the mode it was read in and the display
 // parser version this process runs at (pmdoc.DisplayTreeVersionNow). A text whose tree is
 // already stored keeps the stored one: the key is the reading, so two rows for one key would
@@ -117,19 +169,37 @@ func (t Table) StoreTrees(ctx context.Context, mode pmdoc.DisplayMode, trees []T
 	if t.pool == nil {
 		return errNoPool
 	}
+	modeTrees := make([]ModeTree, len(trees))
+	for index, tree := range trees {
+		modeTrees[index] = ModeTree{
+			Key:  Key{Sum: tree.Sum, Mode: mode},
+			Tree: tree.Tree,
+		}
+	}
+	return t.StoreModeTrees(ctx, modeTrees)
+}
+
+// StoreModeTrees is StoreTrees where each row carries its own display mode, so a batch that spans
+// more than one mode is still one statement.
+func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
+	if t.pool == nil {
+		return errNoPool
+	}
 	sums := make([][]byte, 0, len(trees))
+	modes := make([]int16, 0, len(trees))
 	encoded := make([][]byte, 0, len(trees))
-	seen := make(map[[32]byte]struct{}, len(trees))
+	seen := make(map[Key]struct{}, len(trees))
 	for _, tree := range trees {
 		if len(tree.Tree) == 0 {
 			continue
 		}
-		if _, repeated := seen[tree.Sum]; repeated {
+		if _, repeated := seen[tree.Key]; repeated {
 			continue
 		}
-		seen[tree.Sum] = struct{}{}
+		seen[tree.Key] = struct{}{}
 		sum := tree.Sum
 		sums = append(sums, sum[:])
+		modes = append(modes, int16(tree.Mode))
 		encoded = append(encoded, tree.Tree)
 	}
 	if len(sums) == 0 {
@@ -137,10 +207,10 @@ func (t Table) StoreTrees(ctx context.Context, mode pmdoc.DisplayMode, trees []T
 	}
 	if _, err := t.pool.Exec(ctx, `
 		insert into text_trees (sum, mode, version, tree)
-		select stored.sum, $1, $2, stored.tree
-		from unnest($3::bytea[], $4::bytea[]) as stored (sum, tree)
+		select stored.sum, stored.mode, $1, stored.tree
+		from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, tree)
 		on conflict do nothing
-	`, int16(mode), pmdoc.DisplayTreeVersionNow(), sums, encoded); err != nil {
+	`, pmdoc.DisplayTreeVersionNow(), sums, modes, encoded); err != nil {
 		return fmt.Errorf("store %d display trees: %w", len(sums), err)
 	}
 	return nil
@@ -188,6 +258,61 @@ func (t Table) Read(ctx context.Context, mode pmdoc.DisplayMode, sums [][32]byte
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(sums), err)
+	}
+	return stored, nil
+}
+
+// ReadKeys is Read for a set of (sum, mode) keys that may span more than one display mode, in one
+// query. Only keys present in keys are returned: the query asks for the union of the modes and the
+// sums, and filters the rows back to the exact pairs asked.
+func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
+	if t.pool == nil {
+		return nil, errNoPool
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	wanted := make(map[Key]struct{}, len(keys))
+	modes := make([]int16, 0, 2)
+	sums := make([][]byte, 0, len(keys))
+	seenSums := make(map[[32]byte]struct{}, len(keys))
+	for index := range keys {
+		key := keys[index]
+		wanted[key] = struct{}{}
+		if mode := int16(key.Mode); !slices.Contains(modes, mode) {
+			modes = append(modes, mode)
+		}
+		if _, held := seenSums[key.Sum]; !held {
+			seenSums[key.Sum] = struct{}{}
+			sums = append(sums, keys[index].Sum[:])
+		}
+	}
+	rows, err := t.pool.Query(ctx, `
+		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
+	`, pmdoc.DisplayTreeVersionNow(), modes, sums)
+	if err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+	}
+	defer rows.Close()
+	stored := make(map[Key]json.RawMessage, len(wanted))
+	for rows.Next() {
+		var sum []byte
+		var mode int16
+		var tree pgtype.DriverBytes
+		if err := rows.Scan(&sum, &mode, &tree); err != nil {
+			return nil, fmt.Errorf("read a stored display tree: %w", err)
+		}
+		if len(sum) != sha256.Size {
+			continue
+		}
+		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
+		if _, ask := wanted[key]; !ask {
+			continue
+		}
+		stored[key] = append(json.RawMessage(nil), tree...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
 	return stored, nil
 }

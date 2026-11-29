@@ -137,14 +137,14 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	}
 	// Every text of the page is a comment's body, which is read and stored in the body mode, so
 	// each step below reads that mode; a text of another mode would be one the steps leave out.
-	others, texts := eventDisplayTexts(nil, nil, events...)
-	if len(others) != 0 {
-		b.Fatalf("the feed of %s carries %d texts that are no body, which these steps do not read", key, len(others))
-	}
-	sums := make([][32]byte, 0, len(texts))
-	seen := make(map[[32]byte]struct{}, len(texts))
-	for _, text := range texts {
-		sum := pmdoc.TextSum(text)
+	entries := eventDisplayTexts(nil, events...)
+	sums := make([][32]byte, 0, len(entries))
+	seen := make(map[[32]byte]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.Mode != pmdoc.DisplayBody {
+			b.Fatalf("the feed of %s carries a non-body text (mode %d), which these steps do not read", key, entry.Mode)
+		}
+		sum := pmdoc.TextSum(entry.Text)
 		if _, repeated := seen[sum]; repeated {
 			continue
 		}
@@ -266,9 +266,9 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			round++
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
-			for _, text := range texts {
-				if tree := pmdoc.DisplayTreeToStore(text, pmdoc.DisplayBody); tree == nil {
-					b.Fatalf("no tree of %q", text)
+			for _, entry := range entries {
+				if tree := pmdoc.DisplayTreeToStore(entry.Text, pmdoc.DisplayBody); tree == nil {
+					b.Fatalf("no tree of %q", entry.Text)
 				}
 			}
 		}

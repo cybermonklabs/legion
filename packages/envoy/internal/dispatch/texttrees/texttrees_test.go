@@ -263,3 +263,54 @@ func TestATableWithNoPoolAnswersAnError(t *testing.T) {
 		t.Error("the read on a table with no pool answered no error")
 	}
 }
+
+// StoreModes stores rows across modes in one statement, and ReadKeys reads rows across modes in
+// one query while returning only the exact (sum, mode) pairs asked - not another mode's row for a
+// sum asked in one mode.
+func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	table := texttrees.New(database.Pool)
+	const docText = "Keep <!-- comment --> here."
+	const bodyText = "Drop <!-- comment --> here."
+	const shared = "Both <!-- comment --> modes."
+	if err := table.StoreModes(ctx, []texttrees.ModeText{
+		{Mode: pmdoc.DisplayLatest, Text: docText},
+		{Mode: pmdoc.DisplayBody, Text: bodyText},
+		{Mode: pmdoc.DisplayLatest, Text: shared},
+		{Mode: pmdoc.DisplayBody, Text: shared},
+	}); err != nil {
+		t.Fatalf("store across modes: %v", err)
+	}
+	// Ask for docText in latest, bodyText in body, and shared in body only (leaving shared in
+	// latest unasked even though its row exists and both modes and the sum appear in the query).
+	asked := []texttrees.Key{
+		{Sum: pmdoc.TextSum(docText), Mode: pmdoc.DisplayLatest},
+		{Sum: pmdoc.TextSum(bodyText), Mode: pmdoc.DisplayBody},
+		{Sum: pmdoc.TextSum(shared), Mode: pmdoc.DisplayBody},
+	}
+	got, err := table.ReadKeys(ctx, asked)
+	if err != nil {
+		t.Fatalf("read across modes: %v", err)
+	}
+	if len(got) != len(asked) {
+		t.Fatalf("ReadKeys returned %d rows, want %d (unasked (sum, mode) pairs must be filtered out)", len(got), len(asked))
+	}
+	for _, check := range []struct {
+		key  texttrees.Key
+		text string
+	}{
+		{asked[0], docText},
+		{asked[1], bodyText},
+		{asked[2], shared},
+	} {
+		want := pmdoc.DisplayJSON(check.text, check.key.Mode)
+		if string(got[check.key]) != string(want) {
+			t.Errorf("ReadKeys[%+v] = %s, want %s", check.key, got[check.key], want)
+		}
+	}
+	unasked := texttrees.Key{Sum: pmdoc.TextSum(shared), Mode: pmdoc.DisplayLatest}
+	if _, held := got[unasked]; held {
+		t.Errorf("ReadKeys returned unasked key %+v", unasked)
+	}
+}

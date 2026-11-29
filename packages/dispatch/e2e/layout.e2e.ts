@@ -3,16 +3,10 @@
  * are drawn from what the server answers for that issue, which a recording does not replay. It
  * reads that load on every frame of two resizes across 1280 px.
  */
-import { expect, type Page, test } from "@playwright/test";
-
 import { createIssue, createProject } from "./api";
 import { nextFrames } from "./frames";
-import { resetDatabase } from "./seed";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
-
-test.beforeEach(async () => {
-  await resetDatabase();
-});
 
 /** What one animation frame laid out, as the resize row below reads it. */
 interface ResizeFrame {

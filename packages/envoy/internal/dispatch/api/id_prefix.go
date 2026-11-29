@@ -23,8 +23,9 @@ import (
 // own to read them from.
 //
 // A caller that asked for the trees (wantsDisplayTrees) is given each candidate's first line with
-// its tree beside it, as every other stored text is given: the head of an ask's question, of a
-// comment's or a message's body, or of a block's text. A document's first line is its file's
+// its tree beside it, as every other stored text is given: the head of an ask's question or a
+// block's text in the latest mode, and the head of a comment's or a message's body in the body
+// mode so an HTML comment on that line draws as nothing. A document's first line is its file's
 // name, which the dashboard draws as the characters it is, so it has none. A first line is a cut,
 // which the table holds no row of, so the ten candidates at most are read where they stand
 // (shapeBuilt).
@@ -32,7 +33,12 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
-			if candidate := &candidates[index]; candidate.Kind != "artifact" {
+			candidate := &candidates[index]
+			switch candidate.Kind {
+			case "artifact":
+			case "comment", "message":
+				reader.body(&candidate.FirstLineTree, candidate.FirstLine)
+			default:
 				reader.text(&candidate.FirstLineTree, candidate.FirstLine)
 			}
 		}

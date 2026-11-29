@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "prosemirror-model";
 import * as Y from "yjs";
 
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, type RawHtml, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   ADDED_WORDS_CLASS,
   CHANGED_BLOCK_CLASS,
@@ -16,19 +16,11 @@ import { createEditor } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 /** The document the editor would render for `markdown`: `changeMarksAgainst` reads the editor's
- *  own document, and the headless engine builds the same one. */
-function render(markdown: string): ProseMirrorNode {
-  const doc = loadedEngine()?.parse(markdown);
+ *  own document, and the headless engine builds the same one. Passing `rawHtml: "text"` reads the
+ *  source as a body renderer (`MarkdownBody`) draws it, where an HTML comment draws as nothing. */
+function render(markdown: string, rawHtml: RawHtml = "refuse"): ProseMirrorNode {
+  const doc = loadedEngine()?.parse(markdown, undefined, rawHtml);
   if (doc === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
-  return doc;
-}
-
-/** The same source as a body renderer draws it (`MarkdownBody`, `rawHtml: "text"`): an HTML
- *  comment draws as nothing there, so a comment on a line of its own is one block fewer than
- *  the document the editor holds. Only the raw-HTML policy differs from `render` above. */
-function renderAsABody(markdown: string): ProseMirrorNode {
-  const doc = loadedEngine()?.parse(markdown, undefined, "text");
-  if (doc === undefined) throw new Error(`the engine drew nothing for "${markdown}"`);
   return doc;
 }
 
@@ -274,7 +266,7 @@ test("an unchanged version holding an inline HTML comment keeps it in the baseli
 
   // And the baseline is the document's own parse rather than a body's: a body holds one block
   // fewer for this source, and the marks against that draw are the removed block it dropped.
-  const asABodyDrawsIt = renderAsABody(markdown);
+  const asABodyDrawsIt = render(markdown, "text");
   expect(asABodyDrawsIt.childCount).toBe(baseline.childCount - 1);
   expect(changeMarksAgainst(baselineOf(markdown), asABodyDrawsIt)).toEqual({
     text: [],

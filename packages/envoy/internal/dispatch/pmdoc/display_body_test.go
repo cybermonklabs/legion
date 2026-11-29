@@ -26,23 +26,12 @@ func bodyHTMLValues(doc *Node) []string {
 	return values
 }
 
-// bodyTextOf is the text node's under node, in document order: ProseMirror's textContent, which
-// an `html` atom adds nothing to.
-func bodyTextOf(node *Node) string {
-	var text strings.Builder
-	Walk(node, func(node *Node) bool {
-		text.WriteString(node.Text)
-		return true
-	})
-	return text.String()
-}
-
 // bodyBlocks is each of doc's blocks as the text it reads, raw HTML included: what a reader sees
 // (raw-html-import.test.ts's blocksOf, which this is held to row for row).
 func bodyBlocks(doc *Node) []string {
 	blocks := make([]string, 0, len(doc.Children))
 	for _, block := range doc.Children {
-		blocks = append(blocks, bodyTextOf(block)+strings.Join(bodyHTMLValues(block), ""))
+		blocks = append(blocks, flatText(block)+strings.Join(bodyHTMLValues(block), ""))
 	}
 	return blocks
 }
@@ -157,7 +146,7 @@ func TestDisplayBodyReadsEachAskReplyWithoutItsFooter(t *testing.T) {
 		if got := bodyHTMLValues(doc); len(got) != 0 {
 			t.Errorf("the body reading of %.40q holds the raw HTML %q, want none", reply, got)
 		}
-		text := bodyTextOf(doc)
+		text := flatText(doc)
 		if strings.Contains(text, "legion:") || text == "" {
 			t.Errorf("the body reading of %.40q reads %q, want its words and no footer", reply, text)
 		}
@@ -238,8 +227,8 @@ func TestDisplayBodyDropsCommentsAsTheBrowsersScanDoes(t *testing.T) {
 	}
 }
 
-// The trim is JavaScript's String.prototype.trim, not Go's unicode.IsSpace: U+FEFF goes and U+0085
-// stays, and every space of the category Zs goes.
+// The trim is JavaScript's String.prototype.trim (jsWhitespace), not Go's unicode.IsSpace: U+FEFF
+// goes and U+0085 stays, and every space of the category Zs goes.
 func TestDisplayBodyTrimsAsJavaScriptTrims(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ value, want string }{

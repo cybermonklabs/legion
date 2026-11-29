@@ -754,12 +754,20 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// Each row's subject carries the reading of its own line, for the caller that asked for the
 	// trees. The Inbox draws that line through the one renderer every body is drawn with
 	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-	// parses it. A subject is the thread root's first line cut by refs.FirstLine, which no writer
-	// stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
-	// stored in it.
+	// parses it. A subject cut from a comment's or a message's body (a comment, message or agent
+	// row) is read in the body mode so an HTML comment on that first line draws as nothing; an
+	// ask's question keeps the latest mode. A subject is the thread root's first line cut by
+	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
+	// (shapeBuilt), neither asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
-			reader.text(&response.Rows[index].SubjectTree, response.Rows[index].Subject)
+			row := &response.Rows[index]
+			switch row.Kind {
+			case "comment", "message", myReplyKindAgent:
+				reader.body(&row.SubjectTree, row.Subject)
+			default:
+				reader.text(&row.SubjectTree, row.Subject)
+			}
 		}
 	})
 	return response, nil

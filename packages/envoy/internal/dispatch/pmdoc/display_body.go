@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"strings"
-	"unicode"
-)
+import "strings"
 
 // This file is the one step DisplayBody adds to DisplayLatest: raw HTML read as the text a body
 // shows for it. It is the browser's own rule ported line for line - remarkRawHtmlAsText,
@@ -37,22 +34,7 @@ const htmlCommentDashes = "--"
 // The trim is the browser's for every value, one with no comment in it too: a block of HTML whose
 // last line ends in spaces draws without them in a body.
 func bodyRawHTML(value string) string {
-	return strings.TrimFunc(withoutHTMLComments(value), isJSWhitespace)
-}
-
-// isJSWhitespace reports whether char is one JavaScript's String.prototype.trim takes off either
-// end of a string: the ECMAScript WhiteSpace and LineTerminator code points, which are tab, line
-// tabulation, form feed, the zero width no-break space, every character of the Unicode category
-// Zs (the space and the no-break space among them), line feed, carriage return, and the line and
-// paragraph separators. Go's unicode.IsSpace is a different set: it takes U+0085, which trim
-// keeps, and leaves U+FEFF, which trim takes, so a value holding either at its end would read
-// otherwise than the browser reads it.
-func isJSWhitespace(char rune) bool {
-	switch char {
-	case '\t', '\v', '\f', '\uFEFF', '\n', '\r', '\u2028', '\u2029':
-		return true
-	}
-	return unicode.Is(unicode.Zs, char)
+	return strings.TrimFunc(withoutHTMLComments(value), jsWhitespace)
 }
 
 // withoutHTMLComments is value with the HTML comments in it gone: the browser's withoutComments
@@ -165,11 +147,11 @@ func htmlCommentEnd(value string, at int) int {
 // in the browser's tree too, when the parser adds the second (Milkdown's addText) and when the
 // dashboard builds a node from the server's tree (Fragment.fromArray).
 //
-// A node none of whose children changes keeps the slice it had: this runs over every node of every
-// body read, and almost every body holds no raw HTML at all.
+// A node none of whose children is dropped keeps the slice it had (a kept `html` child has its
+// value rewritten in place): this runs over every node of every body read, and almost every body
+// holds no raw HTML at all.
 func readAsBody(node *Node) {
 	var kept []*Node
-	dropped := false
 	for index, child := range node.Children {
 		if child.Type != "html" {
 			readAsBody(child)
@@ -180,27 +162,20 @@ func readAsBody(node *Node) {
 		}
 		value, _ := child.Attrs["value"].(string)
 		shown := bodyRawHTML(value)
-		if shown != "" && shown == value {
-			if kept != nil {
-				kept = append(kept, child)
+		if shown == "" {
+			if kept == nil {
+				kept = append(make([]*Node, 0, len(node.Children)), node.Children[:index]...)
 			}
 			continue
 		}
-		if kept == nil {
-			kept = append(make([]*Node, 0, len(node.Children)), node.Children[:index]...)
+		if shown != value {
+			child.Attrs["value"] = shown
 		}
-		if shown == "" {
-			dropped = true
-			continue
+		if kept != nil {
+			kept = append(kept, child)
 		}
-		child.Attrs["value"] = shown
-		kept = append(kept, child)
 	}
-	if kept == nil {
-		return
+	if kept != nil {
+		node.Children = joinTexts(kept)
 	}
-	if dropped {
-		kept = joinTexts(kept)
-	}
-	node.Children = kept
 }

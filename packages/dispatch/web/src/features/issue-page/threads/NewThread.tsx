@@ -16,6 +16,7 @@ import { useAgents } from "../../conversation/useAgents";
 import { useAgentText } from "../../refs/AgentName";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { Timestamp } from "../../refs/Timestamp";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { MessageBox } from "./MessageBox";
@@ -34,11 +35,13 @@ interface Party {
  * The chooser lists the parties the `@` picker offers on `main` (`useRefPicker.ts`): the live
  * sessions and the roles they hold (`mentionOptions`), then the issue's Legion roles that no live
  * session holds (`stoppedRoleOptions`), which a list that is not current leaves out, as the picker
- * does. Each is drawn by its name and its detail, both values of the registry, and a field above
- * them filters them. It reads what the picker reads for its parties and nothing else (R15): the
- * agent registry (`useAgents`, kept fresh by the shell's poller while New thread is open) and the
- * issue's collaborators. Both go out as New thread opens, not before, and the chooser draws its
- * parties once both have answered, so it never lists the live ones alone.
+ * does. Each is drawn by its name and its detail, both values of the registry, and a live party,
+ * after them, by when its session was last seen, the `<Timestamp>` the `@` picker draws there
+ * (`RefRowDetail`). A field above them filters them by the name and the detail. It reads what the
+ * picker reads for its parties and nothing else (R15): the agent registry (`useAgents`, kept fresh
+ * by the shell's poller while New thread is open) and the issue's collaborators. Both go out as
+ * New thread opens, not before, and the chooser draws its parties once both have answered, so it
+ * never lists the live ones alone.
  *
  * The box is this part's own `MessageBox` (`threads-new-thread` in `DISPATCH_WRITING_BOXES`), so
  * `@` offers nothing and stores no mention (R11). It offers Send once an agent is chosen and it
@@ -133,6 +136,12 @@ export function NewThread({
                   {...authorText}
                 >
                   {option.detail}
+                  {option.lastSeen === undefined ? null : (
+                    <>
+                      {option.detail === "" ? null : " · "}
+                      <Timestamp at={option.lastSeen} />
+                    </>
+                  )}
                 </span>
               </button>
             ))}

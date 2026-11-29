@@ -177,8 +177,8 @@ function withoutComments(value: string): string {
 function rewrite(node: MdastNode): void {
   const children = node.children;
   if (children === undefined) return;
-  /** The rewritten children, once one of them differs from what stood there; until then the
-   *  node's own array is still right. */
+  /** The rewritten children, once one of them is dropped; until then the node's own array is
+   *  still right (a kept `html` child has its `value` rewritten in place). */
   let kept: MdastNode[] | undefined;
   for (const [index, child] of children.entries()) {
     if (child.type !== "html") {
@@ -186,13 +186,18 @@ function rewrite(node: MdastNode): void {
       kept?.push(child);
       continue;
     }
-    kept ??= children.slice(0, index);
     // What the raw HTML shows: itself without the comments in it, which draw as nothing. Raw
     // HTML that was nothing but comments shows nothing, so its node goes.
-    const shown = withoutComments(child.value ?? "").trim();
-    if (shown === "") continue;
-    child.value = shown;
-    kept.push(child);
+    const value = child.value ?? "";
+    const shown = withoutComments(value).trim();
+    if (shown === "") {
+      kept ??= children.slice(0, index);
+      continue;
+    }
+    if (shown !== value) {
+      child.value = shown;
+    }
+    kept?.push(child);
   }
   if (kept !== undefined) {
     node.children = kept;

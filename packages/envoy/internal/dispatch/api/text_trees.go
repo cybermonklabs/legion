@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"slices"
 	"strconv"
 	"time"
 
@@ -60,9 +59,9 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 //
 // A request's shaping registers each tree field it is about to fill beside the text that fills
 // it (text, textOf, textInto, and body and bodyInto for a body), hashing that text once; resolve
-// then runs one query for each mode of the sums the process does not already hold, fills every
-// registered field - from the stored bytes where the table had them and from a reading of the
-// markdown where it did not - and starts the store of what was read:
+// then runs one query for all of the (mode, sum) pairs the process does not already hold, fills
+// every registered field - from the stored bytes where the table had them and from a reading of
+// the markdown where it did not - and starts the store of what was read:
 //
 //	reader := s.readDisplayTrees(r.Context(), trees)
 //	rows := shapedComments(comments, reader)
@@ -282,11 +281,11 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 //     is neither asked for nor stored, which costs this read learning whether the table holds its
 //     row - a tree this process built and failed to store waits for the fill pass (texttreefill)
 //     or a restart - and saves it the only query it would otherwise make.
-//   - The rest are one query for each mode they are read in, however many texts the answer
-//     carries: a comment list of two hundred bodies after a restart is one round trip, not one per
-//     body and not two hundred markdown parses, and a list of comments that reply to document
-//     blocks is two, its bodies' and its excerpts'. What the table answers is put in the display
-//     cache as well as into the fields, so the next request for the same text asks nothing.
+//   - The rest are one query, however many texts or modes the answer carries: a comment list of
+//     two hundred bodies after a restart is one round trip, and a list of comments that reply to
+//     document blocks is one round trip too, bodies and excerpts together. What the table answers
+//     is put in the display cache as well as into the fields, so the next request for the same
+//     text asks nothing.
 //   - What the table did not hold is read for display in its own mode, on as many processors as
 //     the process may use, exactly as every read did before there was a table, and stored
 //     afterwards in that mode on a connection of its own and outside any transaction of the
@@ -309,42 +308,31 @@ func (r *displayTreeReader) resolve() {
 	if r == nil || len(r.texts) == 0 {
 		return
 	}
-	// modes are the modes of the texts the process holds no tree of, in the order a text first
-	// asked for each: one for almost every request, two where a body and a text read in another
-	// mode share one. asked is how many such texts there are, which sizes the lists below once.
-	var modes []pmdoc.DisplayMode
-	asked := 0
+	// ask holds the (sum, mode) keys this process does not already hold, so every mode the request
+	// missed is read from text_trees in one query.
+	var ask []texttrees.Key
 	for index := range r.texts {
 		slot := &r.texts[index]
 		if tree, held := pmdoc.HeldDisplayTree(slot.sum, slot.mode); held {
 			slot.tree = tree
 			continue
 		}
-		asked++
-		if !slices.Contains(modes, slot.mode) {
-			modes = append(modes, slot.mode)
+		if ask == nil {
+			ask = make([]texttrees.Key, 0, len(r.texts)-index)
 		}
+		ask = append(ask, texttrees.Key{Sum: slot.sum, Mode: slot.mode})
 	}
-	// missing is gathered a mode at a time, so the texts of one mode stand together in it and
-	// storeOf stores each mode in one statement.
-	missing := make([]int, 0, asked)
-	ask := make([][32]byte, 0, asked)
-	for _, mode := range modes {
-		ask = ask[:0]
-		for index := range r.texts {
-			if slot := &r.texts[index]; slot.tree == nil && slot.mode == mode {
-				ask = append(ask, slot.sum)
-			}
-		}
-		stored := r.storedTrees(mode, ask)
+	missing := make([]int, 0, len(ask))
+	if len(ask) > 0 {
+		stored := r.storedTrees(ask)
 		for index := range r.texts {
 			slot := &r.texts[index]
-			if slot.tree != nil || slot.mode != mode {
+			if slot.tree != nil {
 				continue
 			}
-			if tree, held := stored[slot.sum]; held {
+			if tree, held := stored[texttrees.Key{Sum: slot.sum, Mode: slot.mode}]; held {
 				slot.tree = tree
-				pmdoc.PutStoredDisplayTree(slot.sum, mode, tree)
+				pmdoc.PutStoredDisplayTree(slot.sum, slot.mode, tree)
 				continue
 			}
 			missing = append(missing, index)
@@ -388,16 +376,17 @@ func (r *displayTreeReader) resolve() {
 	r.storeOf(missing)
 }
 
-// storedTrees is the table's tree of each of sums read in mode, and nothing at all where there is
-// no table to ask, where a connection of the caller's is already held, or where the query failed -
-// each of which leaves every text to be read for display, as it was before there was a table.
-func (r *displayTreeReader) storedTrees(mode pmdoc.DisplayMode, sums [][32]byte) map[[32]byte]json.RawMessage {
-	if r.server == nil || len(sums) == 0 || store.HoldsPooledConnection(r.ctx) {
+// storedTrees is the table's tree of each (sum, mode) key in keys, and nothing at all where there
+// is no table to ask, where a connection of the caller's is already held, or where the query
+// failed - each of which leaves every text to be read for display, as it was before there was a
+// table.
+func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
+	if r.server == nil || len(keys) == 0 || store.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
-	stored, err := texttrees.For(r.server.deps.Store).Read(r.ctx, mode, sums)
+	stored, err := texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
 	if err != nil {
-		slog.Warn("dispatch: read display trees failed", "mode", int(mode), "texts", len(sums), "error", err)
+		slog.Warn("dispatch: read display trees failed", "texts", len(keys), "error", err)
 		return nil
 	}
 	return stored
@@ -406,9 +395,8 @@ func (r *displayTreeReader) storedTrees(mode pmdoc.DisplayMode, sums [][32]byte)
 // storeOf is the store of the trees the request read for itself, each in the mode it was read in,
 // and nothing at all for a reader that reads no table, that missed on nothing, or that holds a
 // pooled connection of its own. The trees are stored as they were read: the texts are neither
-// hashed nor read a second time. resolve gathered missing a mode at a time, so each mode's trees
-// are one run of it and one statement.
-//
+// hashed nor read a second time. All modes' trees share one backing slice, each mode's run a
+// sub-slice of it.
 // The store is never the request's own work: it is a goroutine of the server's background work
 // (backgroundWork.goDetached), which runs beside the rest of the request and which shutdown
 // waits for as it waits for a broadcast's delivery. Run on the request's own goroutine it would
@@ -436,25 +424,61 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if _, atCut := asof.CutFrom(r.ctx); atCut {
 		return
 	}
-	// storedRun is one mode's trees, stored in one statement.
+	// storedRun is one mode's trees, a sub-slice of the one trees slice shared by every mode.
 	type storedRun struct {
 		mode  pmdoc.DisplayMode
 		trees []texttrees.Tree
 	}
-	var runs []storedRun
+	// Count each mode present in missing so all modes share one []texttrees.Tree backing slice,
+	// each mode's run placed contiguously in it.
+	type modeCount struct {
+		mode  pmdoc.DisplayMode
+		count int
+	}
+	var counts []modeCount
+	total := 0
 	for _, index := range missing {
 		slot := &r.texts[index]
 		if slot.tree == nil {
 			continue
 		}
-		if len(runs) == 0 || runs[len(runs)-1].mode != slot.mode {
-			runs = append(runs, storedRun{mode: slot.mode, trees: make([]texttrees.Tree, 0, len(missing))})
+		total++
+		found := false
+		for i := range counts {
+			if counts[i].mode == slot.mode {
+				counts[i].count++
+				found = true
+				break
+			}
 		}
-		run := &runs[len(runs)-1]
-		run.trees = append(run.trees, texttrees.Tree{Sum: slot.sum, Tree: slot.tree})
+		if !found {
+			counts = append(counts, modeCount{mode: slot.mode, count: 1})
+		}
 	}
-	if len(runs) == 0 {
+	if total == 0 {
 		return
+	}
+	all := make([]texttrees.Tree, total)
+	runs := make([]storedRun, len(counts))
+	offsets := make([]int, len(counts))
+	offset := 0
+	for i, mc := range counts {
+		runs[i] = storedRun{mode: mc.mode, trees: all[offset : offset+mc.count]}
+		offsets[i] = offset
+		offset += mc.count
+	}
+	for _, index := range missing {
+		slot := &r.texts[index]
+		if slot.tree == nil {
+			continue
+		}
+		for i := range counts {
+			if counts[i].mode == slot.mode {
+				all[offsets[i]] = texttrees.Tree{Sum: slot.sum, Tree: slot.tree}
+				offsets[i]++
+				break
+			}
+		}
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
 	r.server.detached.goDetached(func() {
@@ -494,31 +518,31 @@ const storeTreesTimeout = 30 * time.Second
 // It runs after the broker has the events: a live socket's frame is a reader waiting, and it is
 // not held for a write whose only effect is to save that reader's next read a markdown parse.
 func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Event) {
-	var texts, bodies []string
+	var texts []texttrees.ModeText
 	var subject string
 	for _, event := range events {
-		texts, bodies = eventDisplayTexts(texts, bodies, event)
-		if subject == "" && len(texts)+len(bodies) > 0 {
+		texts = eventDisplayTexts(texts, event)
+		if subject == "" && len(texts) > 0 {
 			subject = event.Type + " " + strconv.FormatInt(event.ID, 10)
 		}
 	}
-	s.storeDisplayTrees(ctx, subject, texts...)
-	s.storeBodyDisplayTrees(ctx, subject, bodies...)
+	if err := texttrees.StoreModesFor(ctx, s.deps.Store, texts); err != nil {
+		slog.Warn("dispatch: store display trees failed", "subject", subject, "error", err)
+	}
 }
 
 // eventDisplayTexts appends every stored text the events carry a tree for, found by the reader
 // the shaping uses (eventPayloadTexts), so what the publish path stores is exactly what a read
-// of those events answers: each body to bodies, which is read in the body mode, and every other
-// text to texts, which is read in the latest one.
-func eventDisplayTexts(texts, bodies []string, events ...model.Event) ([]string, []string) {
+// of those events answers: each body in the body mode, and every other text in the latest one.
+func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []texttrees.ModeText {
 	for _, event := range events {
 		eventPayloadTexts(event, func(_, text string, body bool) {
+			mode := pmdoc.DisplayLatest
 			if body {
-				bodies = append(bodies, text)
-				return
+				mode = pmdoc.DisplayBody
 			}
-			texts = append(texts, text)
+			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
 		})
 	}
-	return texts, bodies
+	return texts
 }
