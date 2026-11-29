@@ -37,6 +37,8 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // TB is the part of *testing.T this package uses. Taking the interface keeps
@@ -132,8 +134,10 @@ type codeFlow struct {
 	token           tokenFailure
 	// tokenRequests is each token request's client authentication (TokenRequests).
 	tokenRequests []string
-	// tokenDelay is the token endpoint's wait before it answers (DelayToken).
+	// tokenDelay and tokenClock are how long the token endpoint waits before it answers and
+	// the clock it waits on (DelayTokenOn).
 	tokenDelay time.Duration
+	tokenClock clock.Clock
 	revocation revocation
 	// omitRefresh makes a code exchange answer with no refresh token
 	// (OmitRefreshTokens).
@@ -555,13 +559,17 @@ func (i *Issuer) StallToken(status int) {
 	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
 }
 
-// DelayToken makes the token endpoint wait d before it answers each grant, or until the client
-// hangs up: an issuer slow to answer. The answer, a grant or a refusal, is the one the issuer's
-// state gives once the wait is over.
+// DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
 func (i *Issuer) DelayToken(d time.Duration) {
+	i.DelayTokenOn(clock.Real(), d)
+}
+
+// DelayTokenOn makes the token endpoint wait d on c before it answers each grant, or until the
+// client hangs up. The answer is the grant or refusal the issuer's state gives once the wait ends.
+func (i *Issuer) DelayTokenOn(c clock.Clock, d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.tokenDelay = d
+	i.codeFlow.tokenClock, i.codeFlow.tokenDelay = c, d
 }
 
 // TokenRequests is how every request the token endpoint has received authenticated its client,
@@ -794,7 +802,7 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
 	tokenAuthMethods := i.tokenAuthMethods
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) {
 		return
 	}
 	if status != 0 {
@@ -926,18 +934,10 @@ func tokenError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-// wait holds an answer back for delay, or until the client hangs up, and reports whether the
-// client is still there to answer.
-func wait(r *http.Request, delay time.Duration) bool {
-	if delay <= 0 {
-		return true
-	}
-	select {
-	case <-time.After(delay):
-		return true
-	case <-r.Context().Done():
-		return false
-	}
+// wait holds an answer back for delay on c, or until the client hangs up, and reports whether the
+// delay passed without cancellation. With no delay, it does not read c.
+func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
+	return delay <= 0 || c.Sleep(r.Context(), delay) == nil
 }
 
 func randomValue() string {
