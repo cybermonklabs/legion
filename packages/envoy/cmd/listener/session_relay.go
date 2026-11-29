@@ -1395,15 +1395,16 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				// down - is kept subscribed instead. nats.go sends no unsubscribe while it
 				// reconnects and keeps the subscription, which the reconnect subscribes again on
 				// the new connection, and the drain then ends on the client alone (nats.go v1.55.0
-				// nats.go:5626-5637, 6179-6212, 5539-5542). Detached there, the pull left the
-				// server a subscription on an inbox nobody reads until that connection dropped
-				// again, and a reconnect longer than the wait Detach gives the drain failed the
-				// detach, a failure Detach keeps: a run that then lost its session wrote the
-				// failed hand-over line although it gave every message back. Kept subscribed, the
-				// pull is detached on the connection that came back by the next restart, before
-				// that restart reads the consumer (sessionRelays.restart), so a message a pull
-				// request of it the server still holds took on that connection awaits an ack at
-				// the read and is delivered again at once; or it is detached there by a hand-over.
+				// nats.go:5626-5637, 6179-6212, 5539-5542). Detached there, the pull would leave
+				// the server a subscription on an inbox nobody reads until that connection dropped
+				// again, and a reconnect longer than the wait Detach gives the drain would fail
+				// the detach, a failure Detach keeps, so a run that then lost its session would
+				// write the failed hand-over line although it gave every message back. Kept
+				// subscribed, the pull is detached on the connection that came back by the next
+				// restart, before that restart reads the consumer (sessionRelays.restart), so a
+				// message a pull request of it the server still holds took on that connection
+				// awaits an ack at the read and is delivered again at once; or it is detached
+				// there by a hand-over.
 				// The restart that starts the next pull then stops it (run.lost.Stop above).
 				if pull.Connected() {
 					_ = pull.Detach()
