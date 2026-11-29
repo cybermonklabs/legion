@@ -2,7 +2,9 @@
 # Tests for `release-push.sh version`, the one version step every build job
 # calls: the tag an earlier attempt pushed, the bump release-bump.sh computes
 # since the newest tag, the npm fallback for a first release, --expect and the
-# refusals; for `release-push.sh tagged`, which finds the tag an earlier
+# refusals; for `release-push.sh version-paths`, which prints the paths of the
+# same arguments, and refuses what `version` refuses; for
+# `release-push.sh tagged`, which finds the tag an earlier
 # attempt pushed and refuses one whose name is not <prefix>X.Y.Z; for
 # `release-push.sh tag`, which makes the release tag on $GITHUB_SHA, commits
 # nothing and pushes nothing; for `release-push.sh pair-version`, which prints
@@ -22,6 +24,8 @@
 # directories with a checked build and refuses a bad one untouched; for
 # `release-push.sh handed`, which checks the version and the files a build job
 # hands a publish job and prints the release tag; for `release-push.sh
+# legion-targets`, with release.yaml's legion archive check and
+# go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
 # `fold-check` and `fold-orphans`, the changelog fragments; and for
 # release.yaml's worker_image_release step, which needs the checkout this
@@ -50,9 +54,9 @@
 # released version wins, a released version that is not X.Y.Z is refused
 # rather than falling through, a package that released nothing takes its
 # newest tag, and a newest tag that is no release prints nothing.
-# The `release` cases run against a stub `gh` first on PATH, which answers `gh
-# release view` for a release that does not exist, is a draft or is published,
-# can fail an upload, an edit or a create, and logs every call it gets. The
+# The `release` cases run against a stub `gh` first on PATH, which answers the
+# GraphQL release lookup for a release that does not exist, is a draft or is
+# published, can fail an upload, an edit or a create, and logs every call it gets. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -169,10 +173,10 @@ leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
 # The rule file the leak guard reads out of the checkout the script under test runs from, and
 # leak_rules_into <tree>, which puts a copy of it where a copy of that script at
 # <tree>/.github/scripts/release-push.sh looks for it, as a real checkout holds both.
-leak_rules_file="$script_dir/../../packages/daemon/internal/leakguard/private-names.toml"
+leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
-  mkdir -p "$1/packages/daemon/internal/leakguard"
-  cp "$leak_rules_file" "$1/packages/daemon/internal/leakguard/private-names.toml"
+  mkdir -p "$1/.github"
+  cp "$leak_rules_file" "$1/.github/private-names.toml"
 }
 
 identity() {
@@ -497,7 +501,7 @@ check "no tag, npm's 0.0.0 placeholder: logs the bump from the placeholder" "$(c
 version_run "$work/v/c" pkg-v -- packages/pkg/
 check "no tag, no --first-npm: exits 1 printing nothing" "$(is "$rc|$out" "1|")"
 check "no tag, no --first-npm: the error says a release line starts from a tag" \
-  "$(contains "$err" '^::error::release-push.sh version: no pkg-v\* tag; a release line starts from a tag (push pkg-v0\.0\.0 on the commit before its first release)$')"
+  "$(contains "$err" "^::error::release-push.sh version: no pkg-v\* tag; a release line starts from a tag (push pkg-v0\.0\.0 on the first release's parent commit)$")"
 # --expect: what the build job handed against what the tags give now. Another
 # run that took the tag first leaves nothing on stdout, no ::error:: and one
 # ::notice, and exits 3 when nothing of this checkout is left to release or 4
@@ -590,6 +594,44 @@ check "--expect abc: exits 2 printing nothing" "$(is "$rc|$out" "2|")"
 check "--expect abc: the error names it" "$(contains "$err" '^::error::release-push.sh version: --expect abc is not X\.Y\.Z')"
 version_run "$clone" pkg-v --bogus -- packages/pkg/
 check "an unknown option: exits 2 printing nothing, with the usage" "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version: unknown option --bogus; usage: release-push.sh version ')" "2||true")"
+
+echo
+echo "Case 10b2: version-paths prints the paths version reads, after the options version takes"
+# version_paths_run <arg>...: runs `release-push.sh version-paths <arg>...` from $work, which is
+# no repository, since the command reads none; leaves its exit code in rc, its stdout with each
+# NUL shown as a | in out, and its stderr in err.
+version_paths_run() {
+  set +e
+  (cd "$work" && "$release_push" version-paths "$@" >"$work/version-paths.out" 2>"$work/version-paths.err")
+  rc=$?
+  set -e
+  out=$(tr '\0' '|' <"$work/version-paths.out")
+  err=$(<"$work/version-paths.err")
+}
+version_paths_run pkg-v --first-npm @example/pkg --expect 1.0.1 --patch-path docs/ -- packages/pkg/ 'a path' docs/ '*'
+check "paths: exits 0, saying nothing on stderr" "$(is "$rc|$err" '0|')"
+check "paths: prints each word after --, each ended by a NUL, and none of the options" "$(is "$out" 'packages/pkg/|a path|docs/|*|')"
+version_paths_run pkg-v --patch-path docs/ --
+check "no word after --: exits 0 printing nothing, not even a NUL" \
+  "$(is "$rc|$([ -s "$work/version-paths.out" ] && echo printed || echo empty)" '0|empty')"
+version_paths_run pkg-v --bogus -- packages/pkg/
+check "an unknown option: exits 2 printing nothing, with the usage, as version refuses it" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version-paths: unknown option --bogus; usage: release-push.sh version-paths ')" "2||true")"
+version_paths_run pkg-v packages/pkg/
+check "a path with no -- before it: exits 2 printing nothing, an unknown option as version reads it" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version-paths: unknown option packages/pkg/; usage: ')" "2||true")"
+version_paths_run pkg-v --patch-path
+check "an option without its value: exits 2 printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version-paths: --patch-path needs a value; usage: ')" "2||true")"
+version_paths_run pkg-v --expect abc -- packages/pkg/
+check "--expect abc: exits 2 printing nothing, as version refuses it" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version-paths: --expect abc is not X\.Y\.Z')" "2||true")"
+version_paths_run 'pkg v' -- packages/pkg/
+check "a prefix with a space: exits 2 printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version-paths: tag prefix pkg\\ v holds more than letters, digits')" "2||true")"
+version_paths_run
+check "no tag prefix: exits 2 printing nothing" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push.sh version-paths: a tag prefix is needed; usage: ')" "2||true")"
 
 echo
 echo "Case 10c: tag makes the release tag on \$GITHUB_SHA, committing nothing and pushing nothing"
@@ -843,37 +885,71 @@ echo
 echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
 # The stub gh, first on PATH. It logs each call to $GH_TEST_DIR/calls as one
 # line, each argument in brackets, so an argument the script splits or joins
-# shows up as a different log line. `gh release view <tag> ... --json isDraft
-# -q .isDraft` answers for $GH_TEST_RELEASE: none (exit 1, as gh does for a
-# missing release), draft or published (true or false), or odd (a value gh
-# never prints); `--json body -q .body` prints $GH_TEST_DIR/body.md, the
+# shows up as a different log line. The REST tag route (`gh api
+# repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
+# release (false, what its --jq prints) and a 404 otherwise, as GitHub serves a
+# published release alone there. The GraphQL release lookup (`gh api graphql
+# ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
+# none (GitHub answers a release that does not exist with null), draft or
+# published (true or false), or odd (a value the lookup never prints), and is
+# refused as GitHub refuses a GraphQL call where $GH_TEST_GRAPHQL_SPENT is set;
+# `gh release view --json body -q .body` prints $GH_TEST_DIR/body.md, the
 # release's body as the case left it, for the release-section cases below, and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
 # when $GH_TEST_FAIL names it, and the file an
 # edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
 # edit would write. Any other call fails as unexpected, so a call the command
-# should not make shows up as an error.
+# should not make shows up as an error. gh-read.sh's own read of the rate_limit
+# route, which it makes after a command whose answer it cannot read exits 1, is
+# answered apart, as its --jq filter reads a document with both budgets whole,
+# or the graphql budget spent where $GH_TEST_GRAPHQL_SPENT is set, and logged
+# to $GH_TEST_DIR/rate-calls.
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
+if [ "$1 $2" = "api rate_limit" ]; then
+  printf '%s\n' "$*" >> "$GH_TEST_DIR/rate-calls"
+  graphql=5000
+  [ -z "${GH_TEST_GRAPHQL_SPENT:-}" ] || graphql=0
+  jq -n --argjson graphql "$graphql" --argjson reset "$(($(date +%s) + 3600))" \
+    '{resources: {core: {remaining: 5000, reset: $reset}, graphql: {remaining: $graphql, reset: $reset}}}' |
+    jq -r "$4"
+  exit 0
+fi
 { printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
 case "$1 $2" in
-  "release view")
-    if [[ " $* " == *" --json name,body "* ]]; then
-      cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
-    elif [[ " $* " == *" --json body -q .body "* ]]; then
-      cat "$GH_TEST_DIR/body.md"
-    elif [[ " $* " == *" --json isDraft -q .isDraft "* ]]; then
+  "api repos/example/repo/releases/tags/"*)
+    if [ "$GH_TEST_RELEASE" = published ]; then
+      echo false
+    else
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi ;;
+  "api graphql")
+    if [[ " $* " != *" -f tag="* ]]; then
+      echo "a GraphQL call that is no release lookup: $*" >&2
+      exit 3
+    elif [ -n "${GH_TEST_GRAPHQL_SPENT:-}" ]; then
+      echo '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 1."}]}'
+      echo "gh: API rate limit already exceeded for installation ID 1." >&2
+      exit 1
+    else
       case $GH_TEST_RELEASE in
-        none) echo "release not found" >&2; exit 1 ;;
+        none) echo none ;;
         draft) echo true ;;
         published) echo false ;;
         odd) echo null ;;
         *) echo "unknown GH_TEST_RELEASE $GH_TEST_RELEASE" >&2; exit 3 ;;
       esac
+    fi ;;
+  "release view")
+    if [[ " $* " == *" --json name,body "* ]]; then
+      cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
+    elif [[ " $* " == *" --json body -q .body "* ]]; then
+      cat "$GH_TEST_DIR/body.md"
     else
-      echo "view without --json isDraft or --json body: $*" >&2
+      echo "view without --json name,body or --json body: $*" >&2
       exit 3
     fi ;;
   "release upload" | "release edit" | "release create")
@@ -896,16 +972,23 @@ release_run() {
   local state=$1 fail=$2
   shift 2
   : > "$work/calls"
+  : > "$work/rate-calls"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
-    GH_TEST_FAIL="$fail" LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" release "$@" 2>&1)
+    GH_TEST_FAIL="$fail" GH_TEST_GRAPHQL_SPENT="${graphql_spent:-}" LEAK_REFUSE="$leak_refuse" \
+    PATH="$work/bin:$PATH" "$release_push" release "$@" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
 }
 # argv <arg>...: one call as the stub logs it.
 argv() { printf '[%s]' "$@"; }
-view=$(argv release view pkg-v1.0.1 --repo example/repo --json isDraft -q .isDraft)
+# The release lookups release-push.sh makes, as the stub logs them: the REST tag route, then, where
+# that answers no published release, the GraphQL lookup. A published release takes the first alone.
+lookup_query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }'
+lookup_jq='.data.repository.release | if . == null then "none" else .isDraft end'
+rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
+view=$rest_view$'\n'$(argv api graphql -f "query=$lookup_query" -f owner=example -f name=repo -f tag=pkg-v1.0.1 --jq "$lookup_jq")
 upload=$(argv release upload pkg-v1.0.1 a.tgz b.tgz --repo example/repo --clobber)
 publish=$(argv release edit pkg-v1.0.1 --repo example/repo --draft=false)
 # The assets these cases name, as the files they are: the leak guard lists an
@@ -923,6 +1006,14 @@ release_run none "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "none: exits 0" "$(is "$rc" 0)"
 check "none: creates it from the pushed tag, with generated notes" "$(is "$calls" "$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz b.tgz --repo example/repo --title "Pkg v1.0.1" --generate-notes --verify-tag)")"
 check "none: the title reaches gh as one argument" "$(contains "$calls" '\[--title\]\[Pkg v1\.0\.1\]\[')"
+# A re-run of a published release while the graphql budget is spent (another job spent it): the
+# REST tag route answers it on the core budget, so the release is reused with no GraphQL call and
+# no rate_limit read. A GraphQL lookup alone was refused there and read the spent budget.
+graphql_spent=yes
+release_run published "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
+graphql_spent=''
+check "published, the graphql budget spent: reused after the REST read alone, with no rate_limit read" \
+  "$(is "$rc|$calls|$(wc -l < "$work/rate-calls" | tr -d ' ')" "0|$rest_view|0")"
 release_run none "" --notes "Fixed notes, in a few words." pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "none, --notes: creates it with those notes" "$(is "$calls" "$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz b.tgz --repo example/repo --title "Pkg v1.0.1" --notes "Fixed notes, in a few words." --verify-tag)")"
 check "none, --notes: the notes reach gh as one argument" "$(contains "$calls" '\[--notes\]\[Fixed notes, in a few words\.\]\[')"
@@ -932,11 +1023,11 @@ check "draft: uploads this run's assets over its own, reads the draft back, then
 check "draft: says it published the draft" "$(contains "$out" '^Published the draft release pkg-v1\.0\.1 with this run.s assets$')"
 release_run published "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "published: exits 0" "$(is "$rc" 0)"
-check "published: reuses it, touching nothing" "$(is "$calls" "$view")"
+check "published: reuses it, touching nothing" "$(is "$calls" "$rest_view")"
 check "published: says it reused it" "$(contains "$out" '^Release pkg-v1\.0\.1 already exists; reusing it$')"
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "published, --upload-to-published: exits 0" "$(is "$rc" 0)"
-check "published, --upload-to-published: uploads this run's assets over its own, and edits nothing" "$(is "$calls" "$view"$'\n'"$upload")"
+check "published, --upload-to-published: uploads this run's assets over its own, and edits nothing" "$(is "$calls" "$rest_view"$'\n'"$upload")"
 release_run draft upload pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "draft, upload fails: exits 1" "$(is "$rc" 1)"
 check "draft, upload fails: never publishes the draft" "$(is "$calls" "$view"$'\n'"$upload")"
@@ -953,7 +1044,7 @@ check "published, --upload-to-published, upload fails: exits 1" "$(is "$rc" 1)"
 check "published, --upload-to-published, upload fails: says so" "$(contains "$out" "^::error::Uploading this run's assets to the published release pkg-v1\.0\.1 failed\.$")"
 release_run odd "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "a view answer that is neither true nor false: exits 1, uploading and creating nothing" "$(is "$rc|$calls" "1|$view")"
-check "a view answer that is neither true nor false: the error names it" "$(contains "$out" '^::error::gh release view pkg-v1\.0\.1 printed null for isDraft, not true or false$')"
+check "a view answer that is neither true nor false: the error names it" "$(contains "$out" "^::error::GitHub's release lookup for pkg-v1\.0\.1 answered null for isDraft, not true or false$")"
 release_run none "" pkg-v1.0.1 "Pkg v1.0.1"
 check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 release_run none "" --draft pkg-v1.0.1 "Pkg v1.0.1" a.tgz
@@ -1138,10 +1229,12 @@ echo "Case 11b: restart leaves the release to a later unfinished run that holds 
 # lands a merge on origin's main from that clone, as a merge landing while the runs are listed
 # does, and lists that merge's queued run, number 101. `gh workflow run` prints a run URL, as gh
 # 2.102.0 does (nothing when $GH_TEST_QUIET is set). Either fails when $GH_TEST_FAIL names it
-# (list or run). Any other call fails as unexpected.
+# (list or run). Any other call fails as unexpected; gh-read.sh's read of the rate_limit route
+# after a call that exits 1 is answered apart, as in the stub above.
 mkdir -p "$work/restart-bin"
 cat > "$work/restart-bin/gh" <<'GH'
 #!/usr/bin/env bash
+[ "$1 $2" != "api rate_limit" ] || { echo 0; exit 0; }
 { printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
 case "$1 $2" in
   "run list")
@@ -1369,11 +1462,11 @@ printf 'Pkg v1.0.1\n' > "$work/name.md"
 leak_refuse=$leak_host
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, refused over an asset's file name: exits 1, the stub logged the view alone" \
-  "$(is "$rc|$calls" "1|$view")"
+  "$(is "$rc|$calls" "1|$rest_view")"
 leak_refuse=''
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, a passing engine: uploaded" \
-  "$(is "$rc|$calls" "0|$view"$'\n'"$leaky_name_upload")"
+  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
 # An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
 # a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
 # failure, named by its position so the log carries no name of its own.
@@ -1491,12 +1584,12 @@ echo "Case: a rule file that is absent, and one that does not parse, each refuse
 # of the script under test in a tree holding no rule file at all, and one in a tree whose rule
 # file is no TOML. Each refuses the write as a setup failure of its own and says which it met.
 k7="$work/k7"
-mkdir -p "$k7/none/.github/scripts" "$k7/bad/.github/scripts" "$k7/bad/packages/daemon/internal/leakguard"
+mkdir -p "$k7/none/.github/scripts" "$k7/bad/.github/scripts"
 cp "$release_push" "$k7/none/.github/scripts/release-push.sh"
 cp "$release_push" "$k7/bad/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$k7/none/.github/scripts/gh-read.sh"
 cp "$script_dir/gh-read.sh" "$k7/bad/.github/scripts/gh-read.sh"
-printf 'this file is no TOML at all {{{\n' > "$k7/bad/packages/daemon/internal/leakguard/private-names.toml"
+printf 'this file is no TOML at all {{{\n' > "$k7/bad/.github/private-names.toml"
 # k7_run <tree>: the `release` create from that tree's copy of the script, against the stub gh.
 k7_run() {
   : > "$work/calls"
@@ -1512,7 +1605,7 @@ k7_run "$k7/none"
 check "the rule file absent: exits 1, the stub logged the view alone and no create" \
   "$(is "$rc|$calls" "1|$view")"
 check "the rule file absent: says the guard could not run and names the file it did not find" \
-  "$(is "$(contains "$out" 'the leak guard could not run, so the release create is refused')|$(contains "$out" 'packages/daemon/internal/leakguard/private-names\.toml is not in this checkout')" 'true|true')"
+  "$(is "$(contains "$out" 'the leak guard could not run, so the release create is refused')|$(contains "$out" '\.github/private-names\.toml is not in this checkout')" 'true|true')"
 k7_run "$k7/bad"
 check "the rule file unparseable: exits 1, the stub logged the view alone and no create" \
   "$(is "$rc|$calls" "1|$view")"
@@ -1838,6 +1931,129 @@ out=$("$release_push" handed envoy-infra-v 0.1.0 "$hd/real" 2>"$hd/no-files.err"
 rc=$?
 set -e
 refused "no file to check"
+
+echo
+echo "Case: legion-targets prints the legion targets, one a line, and refuses one that is not <os>/<arch>"
+# A copy of the script reads the list beside it, at ../go-release-targets.json, as the checkout's
+# own copy does.
+lt="$work/legion-targets"
+mkdir -p "$lt/.github/scripts"
+cp "$release_push" "$lt/.github/scripts/release-push.sh"
+# legion_targets_run <legion value>: the copy's target list with <legion value> as its legion key,
+# then legion-targets; leaves rc, out (stdout) and err (stderr).
+legion_targets_run() {
+  printf '{\n  "legion": %s,\n  "envoy": ["amd64"]\n}\n' "$1" > "$lt/.github/go-release-targets.json"
+  set +e
+  out=$("$lt/.github/scripts/release-push.sh" legion-targets 2>"$lt/err")
+  rc=$?
+  set -e
+  err=$(<"$lt/err")
+}
+legion_targets_run '["linux/amd64", "darwin/arm64"]'
+check "the real shape: exits 0, printing each target on a line of its own in the list's order" \
+  "$(is "$rc|$out|$err" $'0|linux/amd64\ndarwin/arm64|')"
+# The one message an empty list gets, at every caller.
+empty_list='::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list'
+legion_targets_run '[]'
+check "an empty list: exits 1 printing nothing, saying so" "$(is "$rc|$out|$err" "1||$empty_list")"
+# Each entry is named as JSON, so an empty one, a padded one and one holding a newline are seen.
+for entry in '""' '" darwin/arm64"' '"darwin/arm64 "' '"/arm64"' '"darwin/"' '"linux/amd64/v3"' \
+  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '1' 'null' '["darwin/arm64"]'; do
+  legion_targets_run "[\"linux/amd64\", $entry]"
+  check "the entry $entry: exits 1 printing nothing, naming it" \
+    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list")"
+done
+legion_targets_run '"linux/amd64"'
+check "a legion key that is no list: exits 1 printing nothing, saying it could not read it" \
+  "$(is "$rc|$out|$(contains "$err" '^::error file=\.github/go-release-targets\.json::release-push\.sh legion-targets: could not read the legion targets of .*its legion key is no list')" '1||true')"
+# A file jq cannot read and a file with no legion key are refused as a missing file is.
+for form in 'not json' '{"envoy": ["amd64"]}'; do
+  printf '%s\n' "$form" > "$lt/.github/go-release-targets.json"
+  set +e
+  out=$("$lt/.github/scripts/release-push.sh" legion-targets 2>"$lt/err")
+  rc=$?
+  set -e
+  check "a target list of $form: exits 1 printing nothing, saying it could not read it" \
+    "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error file=\.github/go-release-targets\.json::release-push\.sh legion-targets: could not read the legion targets of ')" '1||true')"
+done
+rm "$lt/.github/go-release-targets.json"
+set +e
+out=$("$lt/.github/scripts/release-push.sh" legion-targets 2>"$lt/err")
+rc=$?
+set -e
+check "no target list: exits 1 printing nothing, saying it could not read it" \
+  "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error file=\.github/go-release-targets\.json::release-push\.sh legion-targets: could not read the legion targets of ')" '1||true')"
+set +e
+out=$("$lt/.github/scripts/release-push.sh" legion-targets extra 2>"$lt/err")
+rc=$?
+set -e
+check "an argument: exits 1 printing nothing, with the usage" \
+  "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets$')" '1||true')"
+
+echo
+echo "Case: release.yaml's legion archive check names the archives after legion-targets"
+# The step's own run: text, run as the publish job runs it: from a checkout of the run's commit,
+# with the archives the build job handed over in $RUNNER_TEMP/legion-assets. Each list is
+# committed, since the step checks the commit out again before it reads it.
+archive_step=$(workflow_step_run publish "\"legion: Check build's archives and write SHA256SUMS\"")
+check "the step reads the targets through the checkout's release-push.sh legion-targets" \
+  "$(contains "$archive_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" legion-targets')"
+pub="$work/legion-archives"
+mkdir -p "$pub/repo/.github/scripts"
+git init -q -b main "$pub/repo"
+identity "$pub/repo"
+cp "$release_push" "$pub/repo/.github/scripts/release-push.sh"
+# archive_step_run <legion value>: commits the target list with <legion value> as its legion key,
+# then runs the step over a handed linux/amd64 and darwin/arm64 archive; leaves rc, out (combined)
+# and what it wrote to $GITHUB_OUTPUT in outputs.
+archive_step_run() {
+  local archive
+  printf '{\n  "legion": %s,\n  "envoy": ["amd64"]\n}\n' "$1" > "$pub/repo/.github/go-release-targets.json"
+  git -C "$pub/repo" add -A
+  git -C "$pub/repo" commit -q --allow-empty -m "targets $1"
+  rm -rf "$pub/temp"
+  mkdir -p "$pub/temp/legion-assets"
+  for archive in legion-linux-amd64.tar.gz legion-darwin-arm64.tar.gz; do
+    printf 'archive %s\n' "$archive" > "$pub/temp/legion-assets/$archive"
+  done
+  : > "$pub/output"
+  set +e
+  out=$(cd "$pub/repo" && env GITHUB_WORKSPACE="$pub/repo" GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" \
+    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION=1.2.3 bash -e -o pipefail -c "$archive_step" 2>&1)
+  rc=$?
+  set -e
+  outputs=$(<"$pub/output")
+}
+archive_step_run '["linux/amd64", "darwin/arm64"]'
+check "the real list: exits 0 with the tag, both archives as subjects and SHA256SUMS over them" \
+  "$(is "$rc|$(sed -n 1p <<<"$outputs")|$(sed -n '3,4p' <<<"$outputs")|$(cut -d' ' -f3 "$pub/temp/legion-assets/SHA256SUMS" | tr '\n' ' ')" \
+    "0|tag=legion-v1.2.3|$pub/temp/legion-assets/legion-linux-amd64.tar.gz"$'\n'"$pub/temp/legion-assets/legion-darwin-arm64.tar.gz|legion-linux-amd64.tar.gz legion-darwin-arm64.tar.gz ")"
+archive_step_run '["linux/amd64", " darwin/arm64"]'
+check "a padded target: exits 1 naming it, with no output" \
+  "$(is "$rc|$(contains "$out" 'release-push.sh legion-targets: the legion target " darwin/arm64" is not <os>/<arch>')|$outputs" '1|true|')"
+archive_step_run '["linux/amd64", "", "darwin/arm64"]'
+check "an empty target: exits 1 naming it, with no output" \
+  "$(is "$rc|$(contains "$out" 'release-push.sh legion-targets: the legion target "" is not <os>/<arch>')|$outputs" '1|true|')"
+archive_step_run '[]'
+check "no legion target: exits 1 with legion-targets' message, with no output" \
+  "$(is "$rc|$(contains "$out" "^$empty_list\$")|$outputs" '1|true|')"
+
+echo
+echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
+# The script, and release-push.sh beside it, symlinked into a tree whose legion list is empty: it
+# stops with legion-targets' refusal before it writes a notice. (The notices themselves need Go
+# and the modules; lint's notices step writes them on every pull request the filter selects.)
+nf="$work/notices-empty"
+mkdir -p "$nf/.github/scripts"
+ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
+ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
+printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
+set +e
+out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
+rc=$?
+set -e
+check "an empty legion list: exits 1 with legion-targets' message, writing no notice" \
+  "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
@@ -2411,4 +2627,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's worker_image_release step, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read, and the image read of release-envoy-listener.yaml's Determine latest step"

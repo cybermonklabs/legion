@@ -102,10 +102,29 @@ release archives and worker image, so any change to one needs a new tag rather t
 rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches
 through the module's `replace` on ../envoy, public and internal, so a change to any of them
 changes the binary and must release one, and the envoy module's own go.mod and go.sum decide
-which versions of their dependencies it links. That list is written here by hand; this is the
-command that prints it, to be run from packages/daemon whenever what the binary links moves:
-  go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
+which versions of their dependencies it links. The build runs in the workspace the root go.work
+binds (`go env GOWORK` in packages/daemon names it, and release.yaml sets no GOWORK), so its go,
+godebug, use and replace lines set what the binary builds with: one `godebug` line added to it
+changed the binary's default GODEBUG and its bytes. go.work and go.work.sum are in the list for
+that. The list is written here by hand; this is the command that prints its envoy packages, to be
+run from packages/daemon, once for each target .github/go-release-targets.json lists (a file a
+build constraint keeps to one target links its imports into that target's binary alone), whenever
+what the binary links moves:
+  CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
+Two checks hold the list. packages/daemon/cmd/legion/release_list_test.go
+(TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
+and fails naming each package the list misses, with the targets that link it, or that no target
+links any longer. It fails too naming each module file the build reads that no listed path
+covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
+list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
+every change the go_notices filter selects, which names release.yaml, the target list, the check
+and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
+runs it after the module cache that filter restores: it reads the step that
+expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
+and the files git reads them as, so it also holds go.work, the release scripts and the target list,
+which no `go list` names. The check's header says which program it asks each question of, and
+what it fails on.
 
 ## Why GOPROXY falls through to direct
 
@@ -136,7 +155,7 @@ attested on main when asked for `refs/heads/Main`, so a deployment's check, whic
 `refs/heads/main`, refuses an attestation made on `Main`. The npm publishes and the GitHub
 releases and tags check nothing of the kind; the listener's `latest` step alone also checks that
 its commit is on main. The `github.ref` comparisons that stay, in cache conditions
-(setup-bun's `no-cache`, worker-image.yaml's `cache-to`, the `restore-keys` lines) and in
+(setup-bun's `no-cache`, `.github/workflows/worker-image.yaml#cache-to`, the `restore-keys` lines) and in
 worker_image_attest's `skip_attest`, still take `Main` for main. On `Main`, `no-cache` and
 `cache-to` write only `Main`'s own cache scope, the `restore-keys` lines write nothing and only
 restore less, and `skip_attest` skips an attestation.
@@ -214,7 +233,7 @@ GitHub release. Nothing is committed: the tag records the version.
 ## Why only main publishes a plugin
 
 Only main publishes: a workflow_dispatch from another branch skips this job and publish, so
-no branch build ever reaches npm or moves `latest` (AGENTS.md, "Deploys come only from
+no branch build ever reaches npm or moves `latest` (CONTRIBUTING.md, "Deploys come only from
 main"). A workflow_dispatch on main runs it as a push does.
 
 ## Why pi_envoy_build reads the tags before setup-bun, and what a re-run releases
@@ -321,7 +340,7 @@ program, only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of
 tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), so the scopes and the deploy key it holds never meet the
 code the build jobs ran. release-push.sh itself also runs curl, tar and one binary of its own:
 the gitleaks release it fetches and holds to a pinned sha256, which runs this repository's
-private-name rules (packages/daemon/internal/leakguard/private-names.toml, from this checkout)
+private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
 binary reads what is about to be published and nothing else, and it is a pinned upstream
 release, not code from a build job.
@@ -420,10 +439,10 @@ that pair from npm on a stale-plugin relaunch.
 
 legion_build chooses the archives' bytes, and hands over only them and the version. This
 step puts the checkout back on the run's commit, then names the archives itself, from that
-version and that commit's target list; release-push.sh handed refuses a version that is not
-X.Y.Z and an artifact that is not exactly those archives, each a regular file, and prints the
-tag. SHA256SUMS is then written over them, and the tag and the explicit lists go to the
-steps after it, from "legion: Tag release" on.
+version and that commit's target list, which it reads through `release-push.sh legion-targets`;
+release-push.sh handed refuses a version that is not X.Y.Z and an artifact that is not exactly
+those archives, each a regular file, and prints the tag. SHA256SUMS is then written over them,
+and the tag and the explicit lists go to the steps after it, from "legion: Tag release" on.
 
 ## Why the deploy key reaches legion's tag step alone
 
@@ -448,9 +467,9 @@ another commit) leaves no attestation for archives no release carries.
 
 ## What legion's GitHub release step does on a re-run
 
-release-push.sh `release`: creates the release, reuses a published one, or publishes a draft
-an earlier attempt left, with the files the "legion: Check build's archives and write SHA256SUMS" step listed. Its version and tag are the
-job's outputs, which worker_image_release names the worker image on.
+`.github/scripts/release-push.sh#release)`: creates the release, reuses a published one, or publishes a draft an
+earlier attempt left, with the files the "legion: Check build's archives and write SHA256SUMS" step listed. Its
+version and tag are the job's outputs, which worker_image_release names the worker image on.
 
 ## What the worker image build is given and what it pushes
 
@@ -466,8 +485,7 @@ released it.
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
 `inherit` would hand DEPLOY_KEY and every other repository secret to a job that runs a
-PR-authored Dockerfile. This job's permissions must cover every scope worker-image.yaml's
-`permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
+PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:
 write, for the image's GitHub attestation). The release note, which needs contents: write,

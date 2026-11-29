@@ -1,14 +1,14 @@
 // e2e_test.go is the acceptance proof for the secrets broker: the whole credential-request story
 // driven as real HTTP against the mux built by api.Register, on a real Postgres store and a fake
 // Secrets Manager. Every step below drives HTTP; none calls a service method directly
-// (Machine.ApplyDecision and friends are exercised only through the routes that wrap them). A
+// (Machine.ApplyPageDecision and friends are exercised only through the routes that wrap them). A
 // machine login's decision is a UI-route call naming the approver's login with the login's code,
 // the body Dispatch's server sends on the person's behalf; a secret request's decision is made on
 // the broker's own approval page, by a browser signed in to the broker at the test's provider.
 //
 // Unlike internal/cipher/api/api_test.go's per-route unit coverage, this test's wiring mirrors
-// cmd/cipherd/main.go exactly: policy.NewCurrent runs a real policy.Loader over the fake Secrets
-// Manager and reloads it on a real ticker, so step 8 edits a secret's tags in that store and waits
+// cmd/cipherd/main.go exactly: policy.NewCurrent runs a real policy.Loader over the memory store
+// and reloads it on a real ticker, so step 8 edits a secret's tags in that store and waits
 // for the live ticker to pick the edit up rather than standing up a second policy.Current to fake
 // "a reload happened".
 //
@@ -60,14 +60,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// dispatchAccount is the ServiceAccount this broker's BROKER_API_ACCOUNTS names as the caller
+// "dispatch": the identity that reaches the routes Dispatch's server calls.
 const (
 	// dispatchAccount is the ServiceAccount this broker's BROKER_API_ACCOUNTS names as the caller
 	// "dispatch": the identity that reaches the routes Dispatch's server calls.
@@ -84,11 +90,11 @@ const (
 	// step 11.
 	otherPerson = "ben@example.com"
 
-	// reloadInterval is policy.NewCurrent's own ticker period for this test: short enough that
-	// step 8's bounded wait (reloadTimeout) sees the real reload path run several times without
-	// slowing the suite down.
-	reloadInterval = 40 * time.Millisecond
-	reloadTimeout  = 5 * time.Second
+	// reloadInterval is the policy's reload period for this test, as a deployment's: its ticker
+	// runs on the broker's reload clock, a fake that step 8 moves just past each next tick
+	// (awaitStatus), so the real reload path runs at the moments the test chooses and no real
+	// time passes for it.
+	reloadInterval = 5 * time.Minute
 )
 
 // --- harness ---
@@ -99,7 +105,7 @@ const (
 type e2eServer struct {
 	URL     string
 	Store   *store.Store
-	Secrets *secrets.Local
+	Secrets *memory.Store
 	Log     fmt.Stringer
 	// Groups is the broker's one group reader, which the policy, the request machine, its chain
 	// check and the approval page all ask who is a member of a group.
@@ -109,20 +115,34 @@ type e2eServer struct {
 	uiToken string
 	// issuer is the provider people sign in to the broker's approval page at.
 	issuer *oidctest.Issuer
+	// reloads is the clock the policy's reload ticker and each reload's bound run on
+	// (policy.NewCurrentOn), which only the test moves.
+	reloads *clocktest.Fake
 }
 
 // e2eOptions are what a test points the broker's upstreams at, each what main.go reads from a
-// setting: the namespace's secrets; the Directory API (BROKER_DIRECTORY_URL) and the reader
-// account (BROKER_DIRECTORY_ACCOUNT); IAM Service Account Credentials, Google's in production;
-// Anthropic's token exchange; the bindings of BROKER_SERVICE_ACCOUNT_SECRETS; and the clock the
-// group reader dates its reads by, time.Now when nil.
+// setting: the namespace's secrets; the profiles file (BROKER_PROFILES_FILE), "" for none; the
+// Directory API (BROKER_DIRECTORY_URL) and the reader account (BROKER_DIRECTORY_ACCOUNT); IAM
+// Service Account Credentials, Google's in production; Anthropic's token exchange; the bindings
+// of BROKER_SERVICE_ACCOUNT_SECRETS; and the clock the group reader dates its reads by, time.Now
+// when nil.
 type e2eOptions struct {
-	secrets                                []secrets.LocalSecret
+	secrets                                []memory.Secret
+	profiles                               string
 	directoryURL, directoryAccount, iamURL string
 	anthropicURL                           string
 	serviceAccounts                        map[string]string
 	now                                    func() time.Time
 }
+
+// The airlock's proxy URL and certificate every e2e broker's releases carry
+// (BROKER_AIRLOCK_PROXY_URL, BROKER_AIRLOCK_CA_CERT_FILE): strings the release hands over unread,
+// since no e2e test dials the proxy. Only a name its profiles file puts behind a kind is
+// released with them.
+const (
+	e2eProxyURL      = "http://127.0.0.1:13381"
+	e2eCACertificate = "-----BEGIN CERTIFICATE-----\ne2e-airlock-ca\n-----END CERTIFICATE-----\n"
+)
 
 // newE2EServer is newE2EServerWith over e2eSecrets, with no group reader account, as a
 // deployment that names none.
@@ -131,7 +151,7 @@ func newE2EServer(t *testing.T) *e2eServer {
 	return newE2EServerWith(t, e2eOptions{secrets: e2eSecrets})
 }
 
-// newE2EServerWith holds o's secrets in a fake Secrets Manager and wires the full service graph —
+// newE2EServerWith holds o's secrets in the memory store and wires the full service graph —
 // enroll.Service (+ ChainVerifier), the group reader, requests.Machine, machine.Service,
 // policy.NewCurrent — the same way main.go does, minus the HTTP listener and signal handling
 // (api.Register mounts on an httptest.Server instead of a real net/http.Server, as api_test.go's
@@ -149,7 +169,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	enr := &enroll.Service{Store: st, Lease: time.Hour}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 
-	local := secrets.NewLocal(o.secrets...)
+	local := memory.New(o.secrets...)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	// The group reader as main.go's newGroupReader builds it, started on the serving context.
@@ -164,16 +184,22 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	reader.Start(ctx)
 	loader := policytest.Loader(local)
 	loader.Groups = reader
-	current, err := policy.NewCurrent(ctx, loader, reloadInterval)
+	if o.profiles != "" {
+		loader.Profiles = policytest.Profiles(t, o.profiles)
+	}
+	reloads := clocktest.New(time.Now())
+	current, err := policy.NewCurrentOn(ctx, loader, reloadInterval, reloads)
 	if err != nil {
-		t.Fatalf("policy.NewCurrent: %v", err)
+		t.Fatalf("policy.NewCurrentOn: %v", err)
 	}
 
 	reqMachine := &requests.Machine{
-		Store: st, Policy: current, Secrets: policytest.Store(local),
+		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
-		Groups: reader,
+		Groups:          reader,
+		AirlockProxyURL: e2eProxyURL,
+		ProxyRoots:      func() string { return e2eCACertificate },
 		Minters: map[string]requests.Minter{
 			policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
 				Accounts:      o.serviceAccounts,
@@ -182,7 +208,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 			}).Mint,
 		},
 	}
-	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Airlock)
+	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	reqMachine.Chain.Groups = reader
 	// The caller of the routes Dispatch's server calls presents its own projected ServiceAccount
 	// token, verified against a local OIDC issuer standing in for the cluster's, as the broker
@@ -207,7 +233,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		Policy: current, SecretsStore: secrets.StoreAWS, SecretsPrefix: policytest.Prefix, SecretsKMSKey: policytest.KeyARN,
+		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
 		// People sign in to the page at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), srv.URL, st, reqMachine),
 	})
@@ -217,18 +243,18 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	callerClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return &e2eServer{
 		URL: srv.URL, Store: st, Secrets: local, Log: logged, Groups: reader,
-		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer,
+		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer, reloads: reloads,
 	}
 }
 
-// e2eSecrets are the fake Secrets Manager's secrets. Every one testApprover owns is human-tier but
+// e2eSecrets are the memory store's secrets. Every one testApprover owns is human-tier but
 // AUTO_READ_TOKEN, so it needs their approval, and each approval-needing secret used across the
 // steps gets its own distinct name: requests.Machine.Create's reuseLiveGrant check reuses any
 // still-live grant for an exact name-set match against the same enrollment before ever evaluating
 // the policy, so two steps sharing one secret name would make a later "fresh pending request"
 // silently resolve to an earlier step's already-decided grant instead of creating the new record
 // the step means to test.
-var e2eSecrets = []secrets.LocalSecret{
+var e2eSecrets = []memory.Secret{
 	policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"),
 	policytest.Secret("SLACK_MCP_XOXP_TOKEN", testApprover, policy.TierHuman, "slack-v1"),
 	policytest.Secret("GITHUB_TOKEN", testApprover, policy.TierHuman, "github-v1"),
@@ -492,6 +518,8 @@ func TestEndToEnd(t *testing.T) {
 		launcherCredentialID := *approved.CredentialID
 
 		config, ctx := ts.deviceClient(machineKey)
+		// x/oauth2's own poll interval between token requests, which no clock of Envoy's
+		// reaches: the code is already approved, so the first poll is the only one.
 		da.Interval = 1
 		tok, err := config.DeviceAccessToken(ctx, da)
 		if err != nil {
@@ -773,24 +801,24 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
-// awaitStatus asks for name from a fresh session until the create route answers status (and, for
-// an error, code), failing after reloadTimeout: the reload ticker applies a tag edit on its next
-// tick.
+// awaitStatus moves the policy's reload clock to its next tick, which reloads the policy and so
+// applies a tag edit, and asks for name from a fresh session until the create route answers status
+// (and, for an error, code). The move goes a second past the tick: the reload takes its bound
+// (reloadInterval) at the moment it took the tick, so that bound falls due a second after the
+// next tick rather than with it. awaitStatus returns once that next tick is armed, which the
+// ticker does only after the reload has returned and released its bound, so the next call's move
+// fires that tick and never the bound of a reload still running.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
-	deadline := time.Now().Add(reloadTimeout)
-	for {
+	tick := s.reloads.AwaitArmed(t, "the policy's next reload tick", 1)
+	s.reloads.Set(tick[0].Add(time.Second))
+	testwait.Until(t, fmt.Sprintf("POST /v1/requests (%s) to answer %d %s once the reload has run", name, status, code), func() (string, bool) {
 		got, body := s.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": signAgentSecretRequest(t, key, s.URL, "reload", name), "session_id": nil})
-		if got == status && (code == "" || decode[wireError](t, body).Code == code) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("POST /v1/requests (%s) = %d %s; want %d %s within %s", name, got, body, status, code, reloadTimeout)
-		}
-		time.Sleep(reloadInterval)
-	}
+		return fmt.Sprintf("%d %s", got, body), got == status && (code == "" || decode[wireError](t, body).Code == code)
+	})
+	s.reloads.AwaitArmedAt(t, "the policy's reload tick after this one, once the reload has returned", tick[0].Add(reloadInterval))
 }
 
 // pendingListsFor answers whether GET /v1/pending?approver=<person> lists recordID, with the

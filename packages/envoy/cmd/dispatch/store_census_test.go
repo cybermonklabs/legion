@@ -1,17 +1,29 @@
 //go:build basebuild
 
-// The three acceptance tests of this tag are this change's acceptance runs:
-// TestTheStoreCensusReadsZeroDifferences in this file, and TestNoWritePathThisChildChangesGetsSlower
-// (write_cost_test.go) and TestNoReadThisChildChangesGetsSlowerAndNoEventOutrunsItsNode
-// (read_cost_test.go), which share graph_cost_test.go. Each builds the server at the commit
-// BASELINE_SHA names (baseBuild, testbaseline.Commit) and compares it with this build, so each
-// needs a checkout that holds that commit, and each takes from 2 to 45 minutes on an issue pod.
-// The tag also holds TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise, a unit test of
-// one bound that needs neither a database nor that commit and takes milliseconds.
-// They carry a build tag of their own and no CI job runs it: they are run on the pod, one at a
+// The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
+// against a base its Verification document names, never on its own as a check of main: this
+// file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
+// INFRA-1098 tree's branches (predicate_lens_read_cost_test.go, which only those branches carry).
+// Each builds the server at the commit BASELINE_SHA names (baseBuild, testbaseline.Commit) and
+// compares it with this build, so it needs a checkout that holds that commit, and takes from 2 to
+// 45 minutes on an issue pod. graph_cost_test.go holds the two arms, the clock and the order
+// statistic a cost tool builds on, and read_cost_test.go and write_cost_test.go the corpora and
+// readers; the cost tests of #3178 that drove them are gone from main (no Verification of an open
+// child names them), and the helpers stay for the INFRA-1098 tree's branches.
+//
+// The census tool refuses by name at its first step (requireTheSizingRunsBeforeTheMigration)
+// against any base that already holds the store, whatever the head: on such a base the census
+// reads graph_nodes as a store, and finds no row of the kinds the older build cannot write
+// (graphcensus's verdict). That is every fork point with main after #3178 until
+// cybermonklabs/legion#4173 lands, which lets the census read the store only over a database
+// migrated to the build under test (graphcensus.storeAbsence). Until then, give the census tool a
+// base from before the store: 62110c253b58ea2c852b60b85a7cd371f4951eac, the parent of #3178. A
+// branch that carries #4173 can use its own fork point with main, as the INFRA-1098 tree's do.
+//
+// They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
 // time and by name, as
 //
-//	BASELINE_SHA=$(git merge-base origin/main HEAD) go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
+//	BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 
 package main
 
@@ -21,8 +33,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +48,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -51,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // censusSigningKey is the one DISPATCH_SIGNING_KEY every process of this run carries: the older
@@ -130,7 +140,10 @@ type inventoryRow struct {
 // answers agree and prove nothing either.
 func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	ctx := context.Background()
-	databaseURL := censusDatabase(t)
+	// The run's database is empty (storetest.Empty) and not storetest's clone of a migrated
+	// template, because the older build has to run its own migrations on it: a database already
+	// carrying this branch's schema would never prove that the migration kept what was there.
+	databaseURL := storetest.Empty(t)
 	older := baseBuild(t)
 
 	// ───── before the migration: the older build writes the rows ─────
@@ -140,13 +153,13 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	})
 	before.waitHealthy(t)
 	seeded := seedThroughTheOlderBuild(t, before)
-	waitForTheCensusDelivery(t, ctx, before, databaseURL)
+	waitForTheCensusDelivery(t, before, databaseURL)
 	inventory := readInventory(t, ctx, databaseURL)
 	keepInventory(t, inventory)
 	requireInventoryCarriesEveryKind(t, inventory)
 	sessions := readSessionInventory(t, ctx, databaseURL)
 	before.Cmd.Process.Signal(os.Interrupt)
-	<-before.Exited
+	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheSizingRunsBeforeTheMigration(t, databaseURL)
 
 	// ───── this build migrates the same database and backfills it ─────
@@ -156,7 +169,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	})
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
-	waitForTheBlockIndex(t, ctx, databaseURL)
+	waitForTheBlockIndex(t, databaseURL)
 	addressTheRole(t, now, seeded.issue)
 	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
@@ -205,70 +218,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 }
 
 // ───── the database of this run's own ─────────────────────────────────────
-
-// censusDatabase creates an empty database on the test server for this run alone and answers its
-// URL. It is empty and not storetest's clone of a migrated template, because the older build has
-// to run its own migrations on it: a database already carrying this branch's schema would never
-// prove that the migration kept what was there.
-func censusDatabase(t *testing.T) string {
-	t.Helper()
-	raw := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
-	if raw == "" {
-		t.Skipf("%s is unset", storetest.DatabaseURLEnv)
-	}
-	server, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("read %s: %v", storetest.DatabaseURLEnv, err)
-	}
-	suffix := make([]byte, 6)
-	if _, err := rand.Read(suffix); err != nil {
-		t.Fatalf("name the census database: %v", err)
-	}
-	name := "dispatch_census_" + hex.EncodeToString(suffix)
-	admin := *server
-	admin.Path = "/postgres"
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, admin.String())
-	if err != nil {
-		t.Fatalf("connect to the test server: %v", err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
-		t.Fatalf("create the census database: %v", err)
-	}
-	t.Cleanup(func() { dropCensusDatabase(t, admin.String(), name) })
-	own := *server
-	own.Path = "/" + name
-	return own.String()
-}
-
-// dropCensusDatabase drops the run's database once every process on it has gone. Postgres tears a
-// backend down after its client has closed the socket, so a drop can find a connection that is on
-// its way out; it is tried again while Postgres answers object_in_use (55006), as storetest's own
-// drop is.
-func dropCensusDatabase(t *testing.T, adminURL, name string) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, adminURL)
-	if err != nil {
-		t.Logf("drop the census database %s: connect: %v", name, err)
-		return
-	}
-	defer conn.Close(ctx)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		_, err := conn.Exec(ctx, "drop database if exists "+name)
-		if err == nil {
-			return
-		}
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != "55006" || time.Now().After(deadline) {
-			t.Logf("drop the census database %s: %v", name, err)
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
 
 // censusConnect opens one connection to the run's database for a read of the test's own.
 func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.Conn {
@@ -537,26 +486,21 @@ func seedCensusDelivery(t *testing.T, server *dispatchProcess, issue string) {
 }
 
 // waitForTheCensusDelivery waits until the older build has settled the attempt that delivered a
-// comment to censusReached sent.
-func waitForTheCensusDelivery(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
+// comment to censusReached sent. The wait is the shared wait: an attempt that never settles sent
+// fails the test naming the session, with the older build's output after it.
+func waitForTheCensusDelivery(t *testing.T, server *dispatchProcess, databaseURL string) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("the older build to deliver the comment to %s, its attempt settled sent", censusReached), func() (withOutput[string], bool) {
 		var sent bool
 		if err := conn.QueryRow(ctx, `
 			select exists (select 1 from comment_deliveries where session_id = $1 and state = 'sent')
 		`, censusReached).Scan(&sent); err != nil {
 			t.Fatalf("read the delivery to %s: %v", censusReached, err)
 		}
-		if sent {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the older build did not deliver the comment to %s:\n%s", censusReached, server.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith("no attempt to "+censusReached+" settled sent; the older build's output:", server.Output), sent
+	})
 }
 
 // censusListener is a stand-in Envoy listener for the older build: every session it is asked
@@ -740,28 +684,23 @@ func runBackfill(t *testing.T, databaseURL string) {
 // reconciliation states the part_of tuple, writes parent_block_id and clears the mark. The census
 // reads a difference on every backfilled block until that mark is drained, so this run waits for
 // it, and for every document owed a block index by a null version, rather than reading either as
-// a difference.
-func waitForTheBlockIndex(t *testing.T, ctx context.Context, databaseURL string) {
+// a difference. The wait is the shared wait: a mark that never drains fails the test naming how
+// many documents are still owed.
+func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
-	deadline := time.Now().Add(3 * time.Minute)
-	ticks := 0
-	for {
+	reads := 0
+	testwait.Until(t, "the reconciliation to drain the owed mark the backfill left and index every document a null version owes", func() (string, bool) {
+		reads++
 		var owed int
 		if err := conn.QueryRow(ctx,
 			`select count(*) from document_block_versions where version is null or store_owed_at is not null`).Scan(&owed); err != nil {
 			t.Fatalf("read the documents owed a block index: %v", err)
 		}
-		if owed == 0 {
-			t.Logf("the reconciliation drained the owed mark after %d read(s)", ticks)
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d document(s) are still owed a block index", owed)
-		}
-		ticks++
-		time.Sleep(500 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d document(s) still owed a block index", owed), owed == 0
+	})
+	t.Logf("the reconciliation drained the owed mark after %d read(s)", reads)
 }
 
 // addressTheRole routes an issue to a role through this build and writes a comment on it, so the
@@ -801,13 +740,13 @@ func addressALongRole(t *testing.T, server *dispatchProcess) {
 // projected by one. The document is written here and not by the older build, because the edit
 // would otherwise move rows the inventory already holds.
 //
-// It waits for the block index to settle the edit and then reads the deletion back: a row of
-// document_blocks is gone and its node stands, held gone.
+// It waits for the block index to settle the edit and then reads the deletion back, through the
+// shared wait: a row of document_blocks is gone and its node stands, held gone.
 func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
 	t.Helper()
 	_, artifact := createCensusIssue(t, server, "CENSUS", "The issue whose block is deleted",
 		"# Doomed\n\nThe block that stays.\n\n## Deleted\n\nThe block this run deletes.\n")
-	waitForTheBlockIndex(t, ctx, databaseURL)
+	waitForTheBlockIndex(t, databaseURL)
 	conn := censusConnect(t, ctx, databaseURL)
 	var before int
 	var block string
@@ -822,27 +761,21 @@ func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dis
 	// the block that held it and leaves its row where it was.
 	server.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
 		`{"ops":[{"op":"delete","block":"`+block+`"}]}`, http.StatusOK)
-	waitForTheBlockIndex(t, ctx, databaseURL)
-	deadline := time.Now().Add(time.Minute)
-	for {
-		var after, gone int
-		if err := conn.QueryRow(ctx, `
+	waitForTheBlockIndex(t, databaseURL)
+	reading := testwait.Context(t)
+	var after, gone int
+	testwait.Until(t, fmt.Sprintf("the edit to delete a block row of %s and the store to hold its node gone: the run needs a deleted block", artifact), func() (withOutput[string], bool) {
+		if err := conn.QueryRow(reading, `
 			select (select count(*) from document_blocks where artifact_id = $1::uuid),
 			       (select count(*) from graph_nodes where kind = 'block' and state = 'gone')
 		`, artifact).Scan(&after, &gone); err != nil {
 			t.Fatalf("read the deletion back: %v", err)
 		}
-		if after < before && gone > 0 {
-			t.Logf("the edit deleted %d block row(s) of %s, and the store holds %d block node(s) gone",
-				before-after, artifact, gone)
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the edit left %d block rows (it found %d) and %d gone block node(s): the run needs a deleted block",
-				after, before, gone)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("the edit left %d block rows (it found %d) and %d gone block node(s); this build's output:", after, before, gone), server.Output),
+			after < before && gone > 0
+	})
+	t.Logf("the edit deleted %d block row(s) of %s, and the store holds %d block node(s) gone",
+		before-after, artifact, gone)
 }
 
 // ───── the two comparisons ────────────────────────────────────────────────

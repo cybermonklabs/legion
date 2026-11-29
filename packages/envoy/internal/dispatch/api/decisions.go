@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -35,17 +37,16 @@ import (
 // A new decision therefore marks nothing, and neither does the block index's first pass over a
 // document, which gives every block and every pair one version.
 //
-// The links are read through refs.BlockLinks, the read GET /api/v1/block-links already serves, and
-// each block's own changed version through refs.BlockChanges: this view writes no query for a link
-// the block graph already answers.
+// The links are read through refs.BlockLinks, the read GET /api/v1/block-links and GET
+// /api/v2/block-links already serve, and each block's own changed version through
+// refs.BlockChanges: this view writes no query for a link the block graph already answers.
 
 const (
-	// decisionsDocumentName is the document an issue's decisions live in, and
-	// decisionsDocumentSlug the slug its reference names
-	// (`dispatch://KEY/artifact/decisions-md`). The view reads the slug first and falls back to
-	// the filename, as every document reference resolves.
+	// decisionsDocumentName is the document an issue's decisions live in; the slug its
+	// reference names (`dispatch://KEY/artifact/decisions-md`) is its role's,
+	// model.RoleDocumentSlugs[model.ArtifactRoleDecisions]. The view reads the slug first and
+	// falls back to the filename, as every document reference resolves.
 	decisionsDocumentName = "decisions.md"
-	decisionsDocumentSlug = "decisions-md"
 	// replacedHeading is the section that holds replaced decisions; its own `###` sections are
 	// the replaced ones, and it is no decision itself.
 	replacedHeading = "Replaced"
@@ -64,8 +65,9 @@ type issueDecisions struct {
 }
 
 // decisionSection is one decision as the document's own blocks give it, before the links, asks and
-// keeps that complete it are read. Start and End are its first and last block's bounds in the
-// document's canonical markdown.
+// keeps that complete it are read. start is where its heading block starts in the document's
+// canonical markdown, and end the furthest end of its blocks there, an empty paragraph's included,
+// which ends where it starts.
 type decisionSection struct {
 	headingBlock string
 	heading      string
@@ -90,37 +92,48 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}, Decisions: []model.Decision{}}
 	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if specFound {
 		if answer.OpenQuestions, err = s.specOpenQuestions(r.Context(), who, key, spec.ID, reader); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	document, found, err := s.issueDecisionsDocument(r.Context(), key)
+	answer.Document, answer.Decisions, err = s.issueDecisionsOf(r.Context(), who, key, spec, specFound, reader)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	if !found {
-		reader.resolve()
-		WriteJSON(w, http.StatusOK, answer)
-		return
-	}
-	reference := artifactReference(document)
-	answer.Document = &reference
-	specID := ""
-	if specFound {
-		specID = spec.ID
-	}
-	if answer.Decisions, err = s.readDecisions(r.Context(), who, document, reference, specID, reader); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// issueDecisionsOf is the issue's decisions document, its dispatch:// address or nil where the
+// issue has none, and each decision it holds in document order, as both versions of GET
+// decisions read them for who: an issue with no decisions.md answers nil and no decision. spec is
+// the issue's spec where specFound, which the decisions' links point into.
+func (s *server) issueDecisionsOf(
+	ctx context.Context, who model.Actor, key string, spec model.Artifact, specFound bool, reader *displayTreeReader,
+) (*string, []model.Decision, error) {
+	document, found, err := s.issueDecisionsDocument(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
+		return nil, []model.Decision{}, nil
+	}
+	reference := artifactReference(document)
+	specID := ""
+	if specFound {
+		specID = spec.ID
+	}
+	decisions, err := s.readDecisions(ctx, who, document, reference, specID, reader, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &reference, decisions, nil
 }
 
 // artifactReference is a document's own dispatch:// address.
@@ -134,7 +147,7 @@ func artifactReference(document model.Artifact) string {
 // an issue with no spec simply holds no decision link.
 func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
 	artifact, err := s.loadArtifactRow(ctx, s.deps.Store.Pool, s.deps.Store.Pool.QueryRow(ctx, `
-		select `+artifactColumns+`
+		select `+docs.ArtifactColumns+`
 		from artifacts where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
 	if err != nil {
@@ -150,7 +163,7 @@ func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artif
 // names, else the one whose filename it is, as every document reference resolves.
 func (s *server) issueDecisionsDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
 	target := artifactTarget{IssueKey: &key}
-	document, err := s.loadArtifactByRefKey(ctx, s.deps.Store.Pool, target.refPrefix()+"/"+decisionsDocumentSlug)
+	document, err := s.loadArtifactByRefKey(ctx, s.deps.Store.Pool, target.refPrefix()+"/"+model.RoleDocumentSlugs[model.ArtifactRoleDecisions])
 	if err == nil {
 		return document, true, nil
 	}
@@ -175,7 +188,7 @@ func artifactMissing(err error) bool {
 	if !errors.As(err, &apiErr) {
 		return false
 	}
-	return apiErr.code == "ARTIFACT_NOT_FOUND" || apiErr.code == "ARTIFACT_REFERENCE_AMBIGUOUS"
+	return apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.ArtifactReferenceAmbiguous
 }
 
 // specOpenQuestions are the issue's open asks whose block is in its spec, oldest first, in the
@@ -225,16 +238,38 @@ func (s *server) specOpenQuestions(
 
 // readDecisions builds every decision of the decisions document: its sections from the document's
 // own blocks, its links from the block graph (refs.BlockLinks), its asks from the block mentions
-// its blocks hold, and its keeps from decision_keeps. specID is "" when the issue has no spec, and
-// every decision then has no links.
+// its blocks hold, and its keeps from decision_keeps, a keep's text read through the version it
+// names where its sum is not the decision's (markKeptAcrossRenderers). specID is "" when the
+// issue has no spec, and every decision then has no links.
+//
+// The document is cut into its decisions at most once a view (decisionCuts), and that cut is the
+// one reader of the document as it stands for both the keeps and the links (markStaleLinks): each
+// decision is its cut that starts where its heading block does, named by that cut's key, the same
+// key a stored version's cut gives it. A decision whose heading stands in a list item, a quote or
+// a footnote definition has no cut, since such a heading opens none (decisionCuts); its key names
+// no cut of any version (noCut), so it is never read as another decision of its heading. The cut
+// parses the whole document, so it is made only where a mark can change a decision - some
+// decision links the spec, or waits for review under a keep - and neither mark changes any other
+// decision. It is taken from the cuts the process keeps (documentCuts) under the document's live
+// key, which names no stored version, so a view of a markdown an earlier view cut parses none of
+// it again. Each stored version the marks read is cut by scanStoredDecisions.
 //
 // reader is the answer's own, and each decision registers its text with it once the slice has
 // stopped growing, as the open questions beside them do (specOpenQuestions): a shaping registers
 // a pointer into the row, and an append that moved the backing array would leave the reader
 // filling a tree into memory the answer no longer holds. Keep reads the decisions to compare one
-// sum and answers none of them, so it passes no reader and no tree is read for it.
+// sum and answers none of them, so it passes no reader and no tree is read for it. It passes mark
+// false too, since it reads no field either mark sets: neither the cut nor the marks are made for
+// it, and a Keep parses no markdown and makes no read of the versions its keeps name
+// (markKeptAcrossRenderers), so no failure of that read fails a Keep.
+//
+// Each decision's text is registered with the footnotes it calls that the document defines
+// outside it (decisionFootnotes, registerBlockTree), as the batched reference read registers a
+// block's, so its tree reads each call as the document does. The labels are read from what the
+// process keeps of the document's parse by the markdown's sum (footnoteParses), so a view of a
+// markdown an earlier read parsed parses none of it again for them either.
 func (s *server) readDecisions(
-	ctx context.Context, who model.Actor, document model.Artifact, reference, specID string, reader *displayTreeReader,
+	ctx context.Context, who model.Actor, document model.Artifact, reference, specID string, reader *displayTreeReader, mark bool,
 ) ([]model.Decision, error) {
 	markdown, sections, err := s.decisionSections(ctx, document.ID)
 	if err != nil {
@@ -259,11 +294,10 @@ func (s *server) readDecisions(
 		return nil, err
 	}
 	decisions := make([]model.Decision, 0, len(sections))
-	keys := make([]sectionKey, 0, len(sections))
-	seen := map[string]int{}
+	// markable is whether a mark can change some decision: one that links the spec
+	// (markStaleLinks), or one that waits for review under a keep (markKeptAcrossRenderers).
+	markable := false
 	for _, section := range sections {
-		keys = append(keys, sectionKey{heading: section.heading, occurrence: seen[section.heading]})
-		seen[section.heading]++
 		decision := model.Decision{
 			BlockID:  section.headingBlock,
 			Heading:  section.heading,
@@ -305,14 +339,73 @@ func (s *server) readDecisions(
 		decision.WaitingReview = decision.Kind == "agent" && !decision.Replaced &&
 			(decision.Kept == nil || decision.Kept.TextSHA256 != decision.TextSHA256)
 		decisions = append(decisions, decision)
+		markable = markable || len(decision.Links) > 0 || decision.WaitingReview && decision.Kept != nil
 	}
-	for index := range decisions {
-		reader.text(&decisions[index].TextTree, decisions[index].Text)
+	if reader != nil {
+		// Keep passes no reader: it answers no tree, so no footnote is read for it.
+		called := decisionFootnotes(document.ID, markdown, decisions)
+		for index := range decisions {
+			registerBlockTree(reader, &decisions[index].TextTree, decisions[index].Text, called[index])
+		}
 	}
-	if err := s.markStaleLinks(ctx, document.ID, markdown, decisions, keys); err != nil {
+	if !mark || !markable {
+		return decisions, nil
+	}
+	current := documentCuts.cut(documentCutKey{artifactID: document.ID, live: true}, markdown)
+	keyAt := make(map[int]sectionKey, len(current.cuts))
+	for key, cut := range current.cuts {
+		keyAt[cut.start] = key
+	}
+	keys := make([]sectionKey, len(sections))
+	for i, section := range sections {
+		key, found := keyAt[section.start]
+		if !found {
+			key = sectionKey{heading: section.heading, occurrence: noCut}
+		}
+		keys[i] = key
+	}
+	versions, err := s.markKeptAcrossRenderers(ctx, document.ID, decisions, keys, current)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.markStaleLinks(ctx, document.ID, decisions, keys, current, versions); err != nil {
 		return nil, err
 	}
 	return decisions, nil
+}
+
+// decisionFootnotes is, by each decision's index in decisions, the source of the tree of its text
+// (blockTreeSource), the footnotes its text calls that the document artifactID defines outside
+// the decision. A decision's text is its section of markdown, the document's markdown the view
+// cut it from, so it holds no definition the document writes outside the section, and read alone
+// it reads a call of such a label as text, where the document reads, and the browser editor
+// holds, a reference. The labels are read from the parse of markdown as the batched reference
+// read reads a block's (footnotesCalledIn): a decision's heading is no typed block, so the
+// rendering writes no id for it and no node of the parse holds it, and its labels are each label
+// the document defines that its text writes as a call, up to case. markdown is the document as it
+// stands, and this read reads no block's containers from its parse, so that parse works out no
+// ranges of its nested blocks, which only a pin's read and a read of an ambiguous block, or of
+// one whose placement passed its request's budget, read (footnoteParseOf). markdown's parse is
+// read only where some decision's text holds a call at all (`[^`), since a decision that calls
+// no footnote has no labels to read, and what the labels are read from is kept, so this read
+// parses again no markdown an earlier read parsed (footnoteParses). A markdown the parser refuses
+// leaves every decision the tree of its text alone; the failure is logged.
+func decisionFootnotes(artifactID, markdown string, decisions []model.Decision) map[int]blockTreeSource {
+	var texts map[int]drawnText
+	for index := range decisions {
+		if !strings.Contains(decisions[index].Text, "[^") {
+			continue
+		}
+		if texts == nil {
+			texts = map[int]drawnText{}
+		}
+		block := refs.DocumentBlock{ArtifactID: artifactID, BlockID: decisions[index].BlockID}
+		texts[index] = drawnText{block: block, text: decisions[index].Text}
+	}
+	if texts == nil {
+		return nil
+	}
+	return footnotesCalledIn(footnoteParseOf(markdown, artifactID, false), texts)
 }
 
 // markStaleLinks decides each link's `stale`: the decision's own text changed after it first
@@ -325,13 +418,22 @@ func (s *server) readDecisions(
 // whether the decision changed since; the text at the version current when the spec block last
 // changed says whether it changed since that, which is what clears a link the spec answered.
 //
-// A version this document does not hold, and a spec block Dispatch records no change for, each
-// leave the link as it is: the view marks nothing it cannot read, as the block index's first
-// pass over a document marks nothing. Each decision is named across versions by its heading and
-// its occurrence among the decisions of that heading (sectionKey), the same pair the view's own
-// walk gives it, so a document that carries one heading twice still names each of them.
+// A version this document does not hold, a version whose markdown the parser refuses
+// (storedDecisions.refused), and a spec block Dispatch records no change for, each leave the link
+// as it is: the view marks nothing it cannot read, as the block index's first pass over a
+// document marks nothing. Each decision is named across versions by its heading and its
+// occurrence among the cuts of that heading (sectionKey), and current is the document as it
+// stands cut by the same rule (readDecisions), so a document that carries one heading twice still
+// names each of them, and a decision with no cut leaves its links as they are. A version another
+// renderer version stored, or none stamped, holds the decision's text where this build reads its
+// text of the decision as the text now, both alone (storedDecisions.holds), so a renderer change,
+// which leaves every version stored before it in its renderer's spelling, marks no link. A text
+// that does not stand alone then or now (decisionCut.alone), or that holds `[^`
+// (pmdoc.FragmentReadsAs), is compared by its sum alone. keepsRead is the versions the keeps' pass
+// read (markKeptAcrossRenderers), which storedDecisionsAt takes rather than reading them again.
 func (s *server) markStaleLinks(
-	ctx context.Context, artifactID, markdown string, decisions []model.Decision, keys []sectionKey,
+	ctx context.Context, artifactID string, decisions []model.Decision, keys []sectionKey,
+	current documentCut, keepsRead map[int]storedDecisions,
 ) error {
 	times := map[int64]time.Time{}
 	numbers := map[int]bool{}
@@ -353,40 +455,51 @@ func (s *server) markStaleLinks(
 	for _, number := range atTime {
 		numbers[number] = true
 	}
-	sums, err := s.decisionSumsAt(ctx, artifactID, sortedNumbers(numbers))
+	versions, err := s.storedDecisionsAt(ctx, artifactID, sortedNumbers(numbers), current, keepsRead)
 	if err != nil {
 		return err
 	}
-	current := decisionSums(markdown)
 	for i := range decisions {
 		decision := &decisions[i]
-		now, ok := current[keys[i]]
-		if !ok {
+		now, ok := current.cuts[keys[i]]
+		if !ok || len(decision.Links) == 0 {
 			continue
 		}
+		// One decision's links mostly name the same few versions, and comparing a version another
+		// renderer version stored can pay pmdoc.FragmentReadsAs (storedDecisions.holds), so each
+		// version is compared with the decision once.
+		compared := map[int]bool{}
+		heldAt := func(number int) (bool, bool) {
+			version, read := versions[number]
+			if !read || version.refused {
+				return false, false
+			}
+			held, done := compared[number]
+			if !done {
+				held = version.holds(keys[i], now)
+				compared[number] = held
+			}
+			return true, held
+		}
 		for j := range decision.Links {
-			decision.Links[j].Stale = staleLink(now, keys[i], decision.Links[j], sums, atTime)
+			decision.Links[j].Stale = staleLink(decision.Links[j], heldAt, atTime)
 		}
 	}
 	return nil
 }
 
-// staleLink is that rule for one link, over the sums markStaleLinks read. A time keys those
-// reads by its own instant (UnixNano), since a time read back from Postgres is the same instant
-// in another `time.Time` value, which no map matches.
+// staleLink is that rule for one link, over the versions markStaleLinks read: heldAt reports
+// whether the view read the version of that number - the document holds it, and the parser reads
+// its markdown - and whether that version holds the decision's text now (storedDecisions.holds).
+// A time keys atTime by its own instant (UnixNano), since a time read back from Postgres is the
+// same instant in another `time.Time` value, which no map matches.
 //
-// A version this document does not hold leaves the link as it is. A version it holds that gives
-// this decision no sum - its heading was renamed since, or that version carried fewer decisions
-// of that heading - is text that differs from the text now, which it is.
-func staleLink(
-	now string,
-	key sectionKey,
-	link model.DecisionLink,
-	sums map[int]map[sectionKey]string,
-	atTime map[int64]int,
-) bool {
-	atCreated, read := sums[link.CreatedVersion]
-	if !read || atCreated[key] == now {
+// A version the view did not read leaves the link as it is. A version it read that gives this
+// decision no text - its heading was renamed since, or that version carried fewer decisions of
+// that heading - holds text that differs from the text now, which it does.
+func staleLink(link model.DecisionLink, heldAt func(number int) (read, held bool), atTime map[int64]int) bool {
+	read, held := heldAt(link.CreatedVersion)
+	if !read || held {
 		return false
 	}
 	if link.To.ChangedAt == nil {
@@ -401,8 +514,8 @@ func staleLink(
 		// change of the decision came after it.
 		return true
 	}
-	atChange, read := sums[number]
-	return read && atChange[key] != now
+	read, held = heldAt(number)
+	return read && !held
 }
 
 // versionsAtTimes is, for each time, the document's greatest version written at or before it:
@@ -443,136 +556,6 @@ func (s *server) versionsAtTimes(
 		}
 	}
 	return at, rows.Err()
-}
-
-// decisionSumsAt is each named version's decisions, with the sum of each one's text: the
-// version's own stored markdown (versionsMarkdown), cut by the same rule as the document as it
-// stands.
-func (s *server) decisionSumsAt(
-	ctx context.Context, artifactID string, numbers []int,
-) (map[int]map[sectionKey]string, error) {
-	sums := map[int]map[sectionKey]string{}
-	if len(numbers) == 0 {
-		return sums, nil
-	}
-	markdown, err := s.versionsMarkdown(ctx, artifactID, numbers)
-	if err != nil {
-		return nil, err
-	}
-	for number, text := range markdown {
-		sums[number] = decisionSums(text)
-	}
-	return sums, nil
-}
-
-// decisionSums cuts a document's markdown into its decisions and sums each one's text. It cuts
-// by the rule the block walk cuts the document that stands by (decisionSections): a `##` heading
-// outside `## Replaced` and a `###` heading under it opens a decision, a heading of its own
-// level or higher closes it - `#` included, which opens none - and a deeper heading is text of
-// the decision it stands in.
-//
-// A stored version holds no block id, so a decision is keyed by its heading and by how many
-// decisions before it carry that heading (sectionKey): a document that carries one heading twice,
-// which a replaced decision made again does, is two decisions here as it is two in the view,
-// rather than one the sum cannot name. Its sum is taken over the section's text with the blank
-// lines at its end removed, so the same section of two versions sums alike whatever follows it.
-func decisionSums(markdown string) map[sectionKey]string {
-	sums := map[sectionKey]string{}
-	seen := map[string]int{}
-	type section struct {
-		key   sectionKey
-		level int
-		start int
-	}
-	var open *section
-	inReplaced := false
-	fenced := ""
-	offset := 0
-	closeAt := func(end int) {
-		if open == nil {
-			return
-		}
-		sums[open.key] = decisionTextSum(strings.TrimRight(markdown[open.start:end], "\n"))
-		open = nil
-	}
-	for _, line := range strings.SplitAfter(markdown, "\n") {
-		if line == "" {
-			break
-		}
-		trimmed := strings.TrimRight(line, "\n")
-		if fence := codeFence(trimmed); fence != "" {
-			if fenced == "" {
-				fenced = fence
-			} else if strings.HasPrefix(fence, fenced[:1]) && len(fence) >= len(fenced) {
-				fenced = ""
-			}
-			offset += len(line)
-			continue
-		}
-		if fenced == "" {
-			if level, heading := markdownHeading(trimmed); level > 0 {
-				if open != nil && level <= open.level {
-					closeAt(offset)
-				}
-				if level <= 2 {
-					inReplaced = level == 2 && heading == replacedHeading
-				}
-				if open == nil && isDecisionHeading(level, inReplaced) {
-					occurrence := seen[heading]
-					seen[heading] = occurrence + 1
-					open = &section{
-						key:   sectionKey{heading: heading, occurrence: occurrence},
-						level: level,
-						start: offset,
-					}
-				}
-			}
-		}
-		offset += len(line)
-	}
-	closeAt(len(markdown))
-	return sums
-}
-
-// sectionKey names one decision of a document across its versions: its heading, and how many
-// decisions before it carry that heading.
-type sectionKey struct {
-	heading    string
-	occurrence int
-}
-
-// codeFence is the fence a line opens or closes a fenced code block with (three or more
-// backticks or tildes, at most three spaces in), else "". A heading inside such a block is the
-// code's own text.
-func codeFence(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			run := 0
-			for run < len(trimmed) && trimmed[run] == marker[0] {
-				run++
-			}
-			return trimmed[:run]
-		}
-	}
-	return ""
-}
-
-// markdownHeading is a line's ATX heading level and title, or level 0 for a line that is no
-// heading. It reads a title as `headingOf` reads one off a heading block's own markdown, closing
-// hashes and all, so the heading a version is keyed by is the heading the view names.
-func markdownHeading(line string) (int, string) {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 || level >= len(line) || line[level] != ' ' {
-		return 0, ""
-	}
-	return level, strings.TrimSpace(line[level:])
 }
 
 // sortedNumbers and sortedTimes are the keys of a set, in order, so one read asks for each once.
@@ -759,38 +742,58 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	var input keepDecisionInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.TextSHA256 == "" {
-		writeError(w, "INVALID_KEEP", http.StatusBadRequest,
+		writeError(w, r, apicode.InvalidKeep,
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
 	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
+	}
+	// The keep's /api/v2 route is under the document's issue, which the v1 path does not name
+	// (dispatch://INFRA-4071/spec R3.1); a document of no issue is refused below.
+	if document.IssueKey != nil {
+		successorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
 	decision, err := s.keptDecision(r.Context(), actor, document, blockID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if decision.TextSHA256 != input.TextSHA256 {
-		writeError(w, "DECISION_CHANGED", http.StatusConflict,
+		writeError(w, r, apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	keep, err := s.writeDecisionKeep(r.Context(), actor, document, blockID, decision)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	WriteJSON(w, http.StatusOK, keep)
+}
+
+// writeDecisionKeep records that actor keeps decision, which keptDecision found blockID opens in
+// document, as its text stands: the one keep row of that decision, moved to actor and to now on
+// a repeat, and decision.kept appended on the document's issue and published once the write
+// commits. Both versions' keeps write it, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and
+// PUT /api/v2/issues/{key}/decisions/{block_id}/state.
+func (s *server) writeDecisionKeep(
+	ctx context.Context, actor model.Actor, document model.Artifact, blockID string, decision model.Decision,
+) (model.DecisionKeep, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.DecisionKeep{}, err
+	}
+	defer tx.Rollback(ctx)
 	keep := model.DecisionKeep{ArtifactID: document.ID}
-	if err := tx.QueryRow(r.Context(), `
+	if err := tx.QueryRow(ctx, `
 		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
 		values ($1::uuid, $2, $3, $4, $5)
 		on conflict (artifact_id, block_id) do update
@@ -800,32 +803,31 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 	`, document.ID, blockID, decisionTextSum(decision.Text), decision.ChangedVersion,
 		model.CanonicalLogin(actor.ID)).
 		Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return model.DecisionKeep{}, err
 	}
-	event, err := s.appendEvent(r.Context(), tx, issueOwner(*document.IssueKey).event("decision.kept", actor, map[string]any{
+	event, err := s.appendEvent(ctx, tx, issueOwner(*document.IssueKey).event("decision.kept", actor, map[string]any{
 		"artifact_id":     document.ID,
 		"block_id":        blockID,
 		"changed_version": keep.ChangedVersion,
 	}))
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return model.DecisionKeep{}, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	if err := tx.Commit(ctx); err != nil {
+		return model.DecisionKeep{}, err
 	}
-	s.publish(r.Context(), event)
-	WriteJSON(w, http.StatusOK, keep)
+	s.publish(ctx, event)
+	return keep, nil
 }
 
 // keptDecision is the decision blockID opens in document, refused unless document is the
 // decisions.md of its issue - resolved as the view resolves it, by slug and then by filename, so
 // Keep and the view never disagree about which document holds the decisions - and that block is
-// the heading of a decision outside `## Replaced`.
+// the heading of a decision outside `## Replaced`, as who may see it. Any other block is the block
+// the path names that holds no decision: 404 BLOCK_NOT_FOUND under /api/v2, which /api/v1 names
+// TARGET_NOT_FOUND (dispatch://INFRA-4071/spec R7).
 func (s *server) keptDecision(ctx context.Context, who model.Actor, document model.Artifact, blockID string) (model.Decision, error) {
-	notFound := errorf(http.StatusNotFound, "TARGET_NOT_FOUND", "no decision %q in %s", blockID, document.Name)
+	notFound := errorf(apicode.BlockNotFound, "no decision %q in %s", blockID, document.Name)
 	if document.IssueKey == nil {
 		return model.Decision{}, notFound
 	}
@@ -836,7 +838,7 @@ func (s *server) keptDecision(ctx context.Context, who model.Actor, document mod
 	if !found || decisionsDocument.ID != document.ID {
 		return model.Decision{}, notFound
 	}
-	decisions, err := s.readDecisions(ctx, who, document, artifactReference(document), "", nil)
+	decisions, err := s.readDecisions(ctx, who, document, artifactReference(document), "", nil, false)
 	if err != nil {
 		return model.Decision{}, err
 	}
@@ -857,7 +859,7 @@ func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	}
 	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read := model.DocumentRead{ArtifactID: document.ID}
@@ -867,7 +869,7 @@ func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 		select version, read_at from user_document_reads where login = $1 and artifact_id = $2::uuid
 	`, model.CanonicalLogin(actor.ID), document.ID).Scan(&version, &at)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read.Version, read.ReadAt = version, at
@@ -891,30 +893,41 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 	}
 	var input documentReadInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Version == nil || *input.Version < 0 || !fitsIntegerColumn(*input.Version) {
-		writeError(w, "INVALID_STATE", http.StatusBadRequest,
-			fmt.Sprintf("version must be a whole number from 0 to %d", maxIntegerColumn))
+		writeError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", maxIntegerColumn))
 		return
 	}
 	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	read := model.DocumentRead{ArtifactID: document.ID}
-	var version int
+	read, err := writeDocumentRead(r.Context(), s.deps.Store.Pool, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+// writeDocumentRead records, through q, that login has read the document artifactID names through
+// version, replacing the read it held, and answers the read as stored: the work of PUT
+// /api/v1/me/documents/{id}/read, through the pool, and of a document mark's write under /api/v2,
+// in the transaction of the request's every mark.
+func writeDocumentRead(ctx context.Context, q queryer, login, artifactID string, version int) (model.DocumentRead, error) {
+	read := model.DocumentRead{ArtifactID: artifactID}
+	var stored int
 	var at time.Time
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+	if err := q.QueryRow(ctx, `
 		insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, $3)
 		on conflict (login, artifact_id) do update set version = excluded.version, read_at = now()
 		returning version, read_at
-	`, model.CanonicalLogin(actor.ID), document.ID, *input.Version).Scan(&version, &at); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	`, login, artifactID, version).Scan(&stored, &at); err != nil {
+		return model.DocumentRead{}, err
 	}
-	read.Version, read.ReadAt = &version, &at
-	WriteJSON(w, http.StatusOK, read)
+	read.Version, read.ReadAt = &stored, &at
+	return read, nil
 }

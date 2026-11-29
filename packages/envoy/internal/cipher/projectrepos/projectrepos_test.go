@@ -3,8 +3,10 @@ package projectrepos_test
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +17,8 @@ import (
 )
 
 // standIn serves PRIV, whose issues resolve to acme/pub and acme/two, and EMPTY, whose issues
-// resolve to none. Each also has the membership answer's own list, which the repository answer
-// must not carry: a client that read it would answer acme/member.
+// resolve to none. Each also has a mapped list of its own, which no answer carries and the
+// repository answer must not: a client that read it would answer acme/member.
 func standIn(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -27,6 +29,41 @@ func standIn(t *testing.T) *projectaccesstest.Server {
 
 func clientOf(server *projectaccesstest.Server) *projectrepos.Client {
 	return projectrepos.New(server.URL, server.Account, nil)
+}
+
+// TestTheReadNamesItself: every read names the repository client and the broker's build in its
+// User-Agent, so Dispatch's access log tells this client's reads from other callers'; a
+// broker whose build names no commit sends `(devel)`. The reads stay on /api/v1.
+func TestTheReadNamesItself(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct{ commit, want string }{
+		{commit, "envoy-broker-project-repositories/" + commit},
+		{"", "envoy-broker-project-repositories/(devel)"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []string
+			recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				sent = append(sent, r.URL.Path+" "+r.UserAgent())
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"project":"PRIV","repositories":["acme/pub"]}`))
+			}))
+			t.Cleanup(recorder.Close)
+			client := projectrepos.New(recorder.URL, projectaccesstest.StaticAccount("token"), nil)
+			client.Commit = tc.commit
+			if _, err := client.Repositories(t.Context(), "PRIV"); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := []string{"/api/v1/access/projects/PRIV/repositories " + tc.want}
+			if !reflect.DeepEqual(sent, want) {
+				t.Fatalf("the client asked %q, want %q", sent, want)
+			}
+		})
+	}
 }
 
 // TestProjectRepositoriesClientReadsDispatchsList: the list Dispatch answers for the project, read
@@ -177,13 +214,13 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	}
 }
 
-// TestTheRepositoryAnswerIsTheIssuesListNotTheMembershipList: one Dispatch, read by both of the
-// broker's clients with one account as cmd/cipherd wires them, keeps two lists of a project's
-// repositories apart. The repository client answers the list the project's issues resolve to, and
-// never the membership answer's own list, which the membership client is answered on the same
-// Dispatch; a project none of whose issues resolves to a repository is [], whatever that list
-// holds.
-func TestTheRepositoryAnswerIsTheIssuesListNotTheMembershipList(t *testing.T) {
+// TestTheRepositoryAnswerIsTheIssuesListNotTheMappedOne: one Dispatch, read by both of the broker's
+// clients with one account as cmd/cipherd wires them, keeps two lists of a project's repositories
+// apart. The repository client answers the list the project's issues resolve to, and never the
+// list Dispatch maps to the project; the membership client is answered on the same Dispatch with
+// the same account, and its answer names no repositories at all; a project none of whose issues
+// resolves to a repository is [], whatever is mapped to it.
+func TestTheRepositoryAnswerIsTheIssuesListNotTheMappedOne(t *testing.T) {
 	server := standIn(t)
 	for project, want := range map[string][]string{"PRIV": {"acme/pub", "acme/two"}, "EMPTY": {}} {
 		got, err := clientOf(server).Repositories(t.Context(), project)
@@ -191,8 +228,8 @@ func TestTheRepositoryAnswerIsTheIssuesListNotTheMembershipList(t *testing.T) {
 			t.Fatalf("Repositories(%s) = %q, %v; want the issues' list %q, not the membership answer's own list", project, got, err, want)
 		}
 		answer, err := projectaccess.New(server.URL, server.Account, nil).Access(t.Context(), project, "")
-		if err != nil || !reflect.DeepEqual(answer.Repositories, []string{"acme/member"}) {
-			t.Fatalf("Access(%s) from the same Dispatch with the same account = %q, %v; want the membership answer's own list acme/member", project, answer.Repositories, err)
+		if err != nil || answer.Project != project {
+			t.Fatalf("Access(%s) from the same Dispatch with the same account = %+v, %v; want that project's answer", project, answer, err)
 		}
 	}
 }

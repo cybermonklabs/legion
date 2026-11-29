@@ -1,8 +1,10 @@
 package api
 
-// status_change.go is POST /api/v1/issues/{key}/status-change: a status change of one issue that
-// names, with an option, what happens to the open issues under it or to the issues above it, so
-// that every parent's status stays in line with its children's (R24, parent_status_rule.go).
+// status_change.go is POST /api/v1/issues/{key}/status-change and the status-change form of PATCH
+// /api/v2/issues/{key} (a body carrying include_children, unlink_children, include_parent or
+// dry_run): a status change of one issue that names, with an option, what happens to the open
+// issues under it or to the issues above it, so that every parent's status stays in line with its
+// children's (R24, parent_status_rule.go).
 //
 // The call is a sequence of single-issue writes, each one the PATCH's own write (writeIssue) in a
 // transaction of its own, in an order where every write keeps the rule: the ancestors that
@@ -43,6 +45,8 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -63,7 +67,8 @@ const (
 const statusChangeRuleSentence = "Dispatch keeps a parent's status in line with its children's: a parent is done only when " +
 	"each child is done, and while a child is in work its parent is in work too."
 
-// statusChangeInput is the body of POST /api/v1/issues/{key}/status-change.
+// statusChangeInput is the body of POST /api/v1/issues/{key}/status-change, and what the
+// status-change form of PATCH /api/v2/issues/{key} carries (patchIssueV2Input.statusChangeInput).
 type statusChangeInput struct {
 	// Status is the status the call writes on the issue it names.
 	Status string `json:"status" required:"true"`
@@ -131,10 +136,10 @@ type statusChangeConflict struct {
 
 // statusChange is a status change's body as the route checked it.
 type statusChange struct {
-	status                                         string
-	includeChildren, unlinkChildren, includeParent bool
-	dryRun                                         bool
-	expectedSeq                                    *int64
+	status string
+	statusChangeOptions
+	dryRun      bool
+	expectedSeq *int64
 }
 
 // parseStatusChange checks the body: a status of the lifecycle, and at most one of the two
@@ -142,60 +147,70 @@ type statusChange struct {
 func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	status := strings.TrimSpace(input.Status)
 	if status == "" {
-		return statusChange{}, errorf(http.StatusBadRequest, "STATUS_CHANGE_INPUT", "status is required")
+		return statusChange{}, errorf(apicode.StatusChangeInput, "status is required")
 	}
 	if !model.IsIssueStatus(status) {
-		return statusChange{}, errorf(http.StatusBadRequest, "INVALID_STATUS", "status is not in the Legion lifecycle")
+		return statusChange{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
 	}
 	if input.IncludeChildren && input.UnlinkChildren {
-		return statusChange{}, errorf(http.StatusBadRequest, "STATUS_CHANGE_INPUT",
+		return statusChange{}, errorf(apicode.StatusChangeInput,
 			"include_children and unlink_children cannot both be set: pick what happens to the open issues under the issue")
 	}
 	return statusChange{
-		status:          status,
-		includeChildren: input.IncludeChildren,
-		unlinkChildren:  input.UnlinkChildren,
-		includeParent:   input.IncludeParent,
-		dryRun:          input.DryRun,
-		expectedSeq:     input.ExpectedSeq,
+		status: status,
+		statusChangeOptions: statusChangeOptions{
+			includeChildren: input.IncludeChildren,
+			unlinkChildren:  input.UnlinkChildren,
+			includeParent:   input.IncludeParent,
+		},
+		dryRun:      input.DryRun,
+		expectedSeq: input.ExpectedSeq,
 	}, nil
 }
 
-// changeIssueStatus is POST /api/v1/issues/{key}/status-change. It plans the call and checks the
+// changeIssueStatus answers POST /api/v1/issues/{key}/status-change: the call changeIssueStatusFrom
+// makes, once the body is read.
+func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
+	none := []statusChangeEntry{}
+	var input statusChangeInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeStatusChangeRefusal(w, r, err, none)
+		return
+	}
+	s.changeIssueStatusFrom(w, r, input)
+}
+
+// changeIssueStatusFrom is a status change, the work of POST /api/v1/issues/{key}/status-change
+// and of the status-change form of PATCH /api/v2/issues/{key}. It plans the call and checks the
 // plan under its owner locks (planStatusChange), answers a dry run from that plan, and otherwise
 // runs each step through the PATCH's write core. A refused step stops the call: no later step
 // runs, and the refusal carries the entries of the steps that committed before it. An attempt
 // that took over a key an earlier attempt left unanswered resumes the call from that attempt's
 // recovery point (resumedStatusChange).
-func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
+func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
 	none := []statusChangeEntry{}
-	var input statusChangeInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeStatusChangeRefusal(w, err, none)
-		return
-	}
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeStatusChangeRefusal(w, err, none)
+		s.writeStatusChangeRefusal(w, r, err, none)
 		return
 	}
 	change, err := parseStatusChange(input)
 	if err != nil {
-		s.writeStatusChangeRefusal(w, err, none)
+		s.writeStatusChangeRefusal(w, r, err, none)
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	resumed, err := s.resumedStatusChange(ctx)
 	if err != nil {
-		s.writeStatusChangeRefusal(w, err, none)
+		s.writeStatusChangeRefusal(w, r, err, none)
 		return
 	}
-	callerProject, _ := s.callerProject(r)
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
-		callerProject: callerProject, outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
+		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
+		adviceRoute: routeName(r.Context()),
 	}
-	plan, err := s.planStatusChange(ctx, key, change, writer, callerProject, resumed)
+	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	// A dry run answers what the call answers with the rule on, whatever the setting.
 	if err == nil && plan.conflict != nil && (change.dryRun || s.deps.ParentStatusRule.On()) {
 		err = plan.conflict
@@ -208,7 +223,7 @@ func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		ran, err = run.steps(ctx, plan.steps)
 	}
-	run.answer(w, ran, err)
+	run.answer(w, r, ran, err)
 }
 
 // statusChangeStep is one step of a status change's plan: the write of one issue, the option that
@@ -345,22 +360,69 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 	return steps
 }
 
+// walked is the key of the issue the call names and of every issue that the cascade over read
+// walks from it: its ancestors and the issues under it. It holds the issue of each step.
+func (read statusChangeRead) walked() []string {
+	keys := make([]string, 0, 1+len(read.ancestors)+len(read.descendants))
+	keys = append(keys, read.named.key)
+	for _, ancestor := range read.ancestors {
+		keys = append(keys, ancestor.key)
+	}
+	for _, descendant := range read.descendants {
+		keys = append(keys, descendant.Key)
+	}
+	return keys
+}
+
+// leftOut is the issues of read (walked) that a status change leaves out of its plan, where hidden
+// reports each issue in a private project that the request's credential does not name: each such
+// ancestor and descendant, and each issue that the cascade reaches only through one, an ancestor
+// above it or a descendant below it. It does not judge the issue the call names:
+// planStatusChangeUnderLocks decides that issue's scope once, under the same locks, before it
+// answers anything about it. The ancestors come parent first and the descendants nearest first,
+// so each issue is judged after the issue the cascade reaches it through.
+func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bool {
+	out := map[string]bool{}
+	judge := func(key string, through bool) {
+		if through || hidden(key) {
+			out[key] = true
+		}
+	}
+	below := read.named.key
+	for _, ancestor := range read.ancestors {
+		judge(ancestor.key, out[below])
+		below = ancestor.key
+	}
+	for _, descendant := range read.descendants {
+		judge(descendant.Key, out[descendant.Parent])
+	}
+	return out
+}
+
 // planStatusChange is the plan of change on the issue key, checked under its owner locks before
 // any step writes. It reads the plan with plain reads, then, in a transaction of its own that
 // writes nothing, takes the owner locks of every step's issue and of each step's current and
-// new parent in one store.LockOwners call. Under them it loads the issue the call names and
-// decides expected_sequence first (409 ISSUE_CHANGED), then the closed-issue gate as the PATCH has
-// it (409 ISSUE_CLOSED), reads the plan again, refuses a step outside callerProject, the one
-// project the request's credential may write (refuseStepsOutsideCallerProject, 403
-// PROJECT_SCOPE), and checks the whole plan (refuseIssueWritePlan). A plan whose issues moved
-// between the two reads, so that it needs a lock the transaction does not hold, starts over with
-// what the second read found, as lockPatchOwnersAndParent does, and a plan that moves at every
-// attempt is 409 PARENT_CONTENDED with nothing applied. The transaction rolls back before the
-// first step, and each step takes its own locks in its own transaction. resumed is the recovery
-// point of an earlier attempt that this attempt resumes, nil for a first attempt: it changes the
-// fence, the gate and the plan as planStatusChangeUnderLocks says.
+// new parent in one store.LockOwners call. Under them, where the request's credential names one
+// project, writer.callerProject, it first asks access.CredentialCovers about the issue the call
+// names: an issue of a private project that the credential does not name, and an issue whose row
+// is gone since the plain read, are 403 PROJECT_SCOPE, the answer of the route's pre-handler check
+// for an issue that does not exist. Then it loads the issue the call names and decides
+// expected_sequence (409 ISSUE_CHANGED), then the closed-issue gate as the PATCH has it (409
+// ISSUE_CLOSED), and reads the plan again. Where the credential names one project, it asks
+// access.CredentialCovers about each other issue that the cascade walks, and leaves out of the
+// plan each step whose issue is in a private project that the credential does not name, and each
+// step whose issue the cascade reaches only through such an issue: a descendant below it, or an
+// ancestor above it (statusChangeRead.leftOut). Then it checks the whole plan
+// (refuseIssueWritePlan). A plan whose issues moved between the two reads, so that it needs a lock
+// the transaction does not hold, starts over with what the second read found, as
+// lockPatchOwnersAndParent does, and a plan that moves at every attempt is 409 PARENT_CONTENDED
+// with nothing applied. The transaction rolls back before the first step, and each step takes its
+// own locks in its own transaction.
+//
+// resumed is the recovery point of an earlier attempt that this attempt resumes, nil for a first
+// attempt: it changes the fence, the gate and the plan as planStatusChangeUnderLocks says.
 func (s *server) planStatusChange(
-	ctx context.Context, key string, change statusChange, writer issueWriter, callerProject string, resumed *statusChangeRecovery,
+	ctx context.Context, key string, change statusChange, writer issueWriter, resumed *statusChangeRecovery,
 ) (statusChangePlan, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -371,13 +433,13 @@ func (s *server) planStatusChange(
 		return statusChangePlan{}, err
 	}
 	for range parentLockAttempts {
-		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, callerProject, read, resumed)
+		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
 		if err != nil || moved == nil {
 			return plan, err
 		}
 		read = *moved
 	}
-	return statusChangePlan{}, errorf(http.StatusConflict, parentContended,
+	return statusChangePlan{}, errorf(apicode.ParentContended,
 		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
 		key, parentLockAttempts)
 }
@@ -394,7 +456,7 @@ func (s *server) planStatusChange(
 // entry, and runs no closed-issue gate on the named issue when the point holds its entry: the
 // call's own close closed it.
 func (s *server) planStatusChangeUnderLocks(
-	ctx context.Context, key string, change statusChange, writer issueWriter, callerProject string, read statusChangeRead, resumed *statusChangeRecovery,
+	ctx context.Context, key string, change statusChange, writer issueWriter, read statusChangeRead, resumed *statusChangeRecovery,
 ) (statusChangePlan, *statusChangeRead, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -404,6 +466,24 @@ func (s *server) planStatusChangeUnderLocks(
 	held := issueWriteLocks(read.steps(change))
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
+	}
+	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
+	// names before these locks, and that project can turn private after it. The fence, the
+	// closed-issue gate and a dry run's plan each tell something about the issue, so its scope is
+	// decided here, under the locks and before any of them. An issue of a private project that the
+	// credential does not name gets the answer that the pre-handler check gives an issue that does
+	// not exist, and so does an issue whose row is gone since the plain read.
+	callerProject := writer.callerProject
+	var credential access.Credential
+	if callerProject != "" {
+		credential = access.Credential{Listed: []string{callerProject}}
+		project, private, err := issueProject(ctx, tx, key)
+		if err != nil {
+			return statusChangePlan{}, nil, err
+		}
+		if project == "" || !access.CredentialCovers(credential, project, private) {
+			return statusChangePlan{}, nil, outsideProjectScopeError(callerProject)
+		}
 	}
 	named, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
@@ -419,7 +499,7 @@ func (s *server) planStatusChangeUnderLocks(
 		}
 	}
 	if named.ClosedAt != nil && change.status == "done" && !resumed.holds(key) {
-		return statusChangePlan{}, nil, errorf(http.StatusConflict, "ISSUE_CLOSED", "issue is closed")
+		return statusChangePlan{}, nil, errorf(apicode.IssueClosed, "issue is closed")
 	}
 	again, err := readStatusChange(ctx, tx, key, change)
 	if err != nil {
@@ -429,58 +509,66 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
-	keys := make([]string, 0, len(steps))
-	for _, step := range steps {
-		keys = append(keys, step.key)
+	// A credential that names one project writes, in a step, an issue of every project that
+	// access.CredentialCovers covers. The check above decided the issue the path names, and a
+	// parent may be an issue of another project (validateIssueParent), so an ancestor that
+	// include_parent moves and a descendant that include_children moves or unlink_children unlinks
+	// can each belong to another. Each other issue that the cascade walks is asked about here, as
+	// this transaction read it under the owner locks, before the first step and for a dry run as
+	// well: each step's issue, and each issue that the cascade passes on its way to one, which need
+	// not be a step's. A step whose issue is in a private project that the credential does not name
+	// is left out of the plan, and so is each step whose issue the cascade reaches only through
+	// such an issue: a descendant below it, or an ancestor above it (statusChangeRead.leftOut). The
+	// call does not move or unlink those issues, and neither its answer nor its dry run names them.
+	// The parent status rule still judges each pair that the plan changes, a left-out issue's
+	// included (parentStatusConflictOf reads it as it stands).
+	var keys []string
+	if callerProject != "" {
+		keys = again.walked()
+	} else {
+		keys = make([]string, 0, len(steps))
+		for _, step := range steps {
+			keys = append(keys, step.key)
+		}
 	}
 	rows, err := readIssueWriteRows(ctx, tx, keys)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps)), includeChildren: change.includeChildren}
-	for index := range steps {
-		row := rows[steps[index].key]
-		steps[index].title, steps[index].lastSeq = row.title, row.lastSeq
-		writes.steps = append(writes.steps, steps[index].issueWriteStep)
+	var leftOut map[string]bool
+	if callerProject != "" {
+		leftOut = again.leftOut(func(key string) bool {
+			row := rows[key]
+			return !access.CredentialCovers(credential, row.project, row.private)
+		})
 	}
-	if err := refuseStepsOutsideCallerProject(callerProject, steps, rows); err != nil {
-		return statusChangePlan{}, nil, err
+	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps)), options: change.statusChangeOptions}
+	planned := steps[:0]
+	for _, step := range steps {
+		if leftOut[step.key] {
+			continue
+		}
+		row := rows[step.key]
+		step.title, step.project, step.lastSeq = row.title, row.project, row.lastSeq
+		planned = append(planned, step)
+		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
+	steps = planned
 	conflict, err := s.refuseIssueWritePlan(ctx, tx, writer, writes)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
+	// The check of who writes an issue Legion runs (spec_writer.go), for every step of the plan
+	// under the plan's locks and before any step writes, so a call whose later step the check
+	// refuses writes no earlier step either. Each step's writeIssue checks again under its own
+	// locks.
+	specWriter := writer.specWriter()
+	for _, step := range writes.steps {
+		if err := refuseSpecWriterOfIssueWrite(ctx, tx, specWriter, step); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
 	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
-}
-
-// refuseStepsOutsideCallerProject refuses, with 403 PROJECT_SCOPE, a status change one of whose
-// steps writes an issue outside callerProject, the one project the request's credential may
-// write; a credential that names none (callerProject empty) is refused nothing. The route's
-// pre-handler check holds only the issue the path names to that project (project_scope.go), and
-// a parent may be an issue of another project (validateIssueParent), so an ancestor that
-// include_parent moves and a descendant that include_children moves or unlink_children unlinks
-// can each belong to another. The whole call is refused before its first step, a dry run as well,
-// as every other write of such a credential outside its project is refused: no step of it writes
-// an issue the credential may not write. rows are the steps' issues as the plan read them under
-// their owner locks, and a step whose issue no row answers is refused too, as the pre-handler
-// check fails closed.
-func refuseStepsOutsideCallerProject(callerProject string, steps []statusChangeStep, rows map[string]issueWriteRow) error {
-	if callerProject == "" {
-		return nil
-	}
-	for _, step := range steps {
-		project := rows[step.key].project
-		if project == callerProject {
-			continue
-		}
-		writes := "the issue this status change names"
-		if step.option != "" {
-			writes = "an issue this status change's " + step.option + " writes"
-		}
-		return errorf(http.StatusForbidden, codeProjectScope,
-			"this request's credential may write project %s; %s, %s, belongs to project %s", callerProject, writes, step.key, project)
-	}
-	return nil
 }
 
 // statusChangeRun is one attempt of a status change that runs its steps. callerName is the caller
@@ -492,18 +580,18 @@ func refuseStepsOutsideCallerProject(callerProject string, steps []statusChangeS
 // option that this attempt ran changed, in the order the steps committed, which the comment on the
 // named issue lists (namedComment).
 type statusChangeRun struct {
-	server        *server
-	key           string
-	change        statusChange
-	writer        issueWriter
-	callerName    string
-	callerProject string
-	outliving     context.Context
-	resumed       *statusChangeRecovery
-	pointed       bool
-	named         issueWriteResult
-	namedRan      bool
-	moved         []statusChangeMove
+	server      *server
+	key         string
+	adviceRoute string
+	change      statusChange
+	writer      issueWriter
+	callerName  string
+	outliving   context.Context
+	resumed     *statusChangeRecovery
+	pointed     bool
+	named       issueWriteResult
+	namedRan    bool
+	moved       []statusChangeMove
 }
 
 // steps runs each step of the plan through the PATCH's write core, in a transaction of its own,
@@ -562,7 +650,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 // answer, and answers changed: the entries of the point it resumed, as their steps answered them,
 // followed by ran. An attempt whose key another attempt took over sweeps nothing: the attempt that
 // holds the key sweeps instead.
-func (run *statusChangeRun) answer(w http.ResponseWriter, ran []statusChangeEntry, err error) {
+func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran []statusChangeEntry, err error) {
 	s := run.server
 	var issue model.Issue
 	if err == nil {
@@ -580,7 +668,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, ran []statusChangeEntr
 	}
 	changed = append(changed, ran...)
 	if err != nil {
-		s.writeStatusChangeRefusal(w, err, changed)
+		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
 	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
@@ -765,12 +853,13 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 // keyed call, nil for a call with no key.
 func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, claim *requestKeyClaim) issueWriteCall {
 	call := issueWriteCall{
-		writer:        run.writer,
-		key:           step.key,
-		callerProject: run.callerProject,
-		outliving:     run.outliving,
-		adviceRoute:   statusChangeRoute,
-		step:          &issueWriteCallStep{named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key},
+		writer:      run.writer,
+		key:         step.key,
+		outliving:   run.outliving,
+		adviceRoute: run.adviceRoute,
+		step: &issueWriteCallStep{
+			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key, options: run.change.statusChangeOptions,
+		},
 	}
 	if step.reparent {
 		call.unlinkFrom(run.key)
@@ -865,22 +954,23 @@ func claimedSessionName(id string) string {
 // beside the refusal: the entries of the steps that committed before it, [] when changed is nil.
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 // layer's gets changed [] (addChangedToRefusals).
-func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, err error, changed []statusChangeEntry) {
+func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		body := conflict.body()
-		WriteJSON(w, http.StatusConflict, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		code, status := refusalPair(r, apicode.ParentStatusConflict)
+		body := conflict.body(code)
+		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
-	refused := &errorAnswer{header: http.Header{}, status: http.StatusOK}
-	s.writeAuthenticationError(refused, err)
+	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
+	s.writeAuthenticationError(refused, r, err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
 		// A server fault: writeHandlerError answers it 500 {code, error}, so it recurses once.
-		s.writeStatusChangeRefusal(w, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
+		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
@@ -894,13 +984,13 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, err error, chan
 // point whatever the repeat's body; elsewhere a point is passed only once the digest matched.
 // recovery is nil where the layer read none, where the row is another request's (KEY_REUSED), and
 // where it is past its window.
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, err error, recovery json.RawMessage) {
+func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
 	var point statusChangeRecovery
 	if recovery != nil {
 		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.writeStatusChangeRefusal(w, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
+			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
 			return
 		}
 	}
-	s.writeStatusChangeRefusal(w, err, point.Changed)
+	s.writeStatusChangeRefusal(w, r, err, point.Changed)
 }

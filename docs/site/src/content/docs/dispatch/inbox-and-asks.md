@@ -52,9 +52,30 @@ into, which is shown closed with your text to copy; a question whose answer you 
 server has not decided yet; and a thread you have just read, which is drawn as read where it
 stands rather than disappearing under you.
 
-Below 1280 px, and in the [Inbox drawer](#opening-the-inbox-as-a-drawer) at any width, there is
-no second column. Each row holds its own card: a question with its controls, a thread with its
-messages, **Open**, **Mark read** and **Dismiss**.
+## Below 1280 px
+
+In a window narrower than 1280 px the Inbox page lists the same short rows, and opens nothing by
+itself. Click a row, or focus it and press `Enter`, and what the right column would show takes the
+place of the list, full width: the same head with **Priority**, **Assign to me**, **Snooze** and
+the copy button, then the question's card, the document or the thread. A phone draws the list and
+the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** stands for
+**← Inbox**, and the rest of this section holds there too.
+
+**← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
+browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
+has no checkbox: `x` marks it, or its row's checkbox in the list. Answering, snoozing or
+dismissing the row opens the next one, as the right column does; after the last one you are back
+at the list. A row that leaves your Inbox while you read it - the agent withdraws it, or it is
+answered elsewhere - takes you back to the list at its place, which says "This item left your
+Inbox." until your next key or click, or until the window is 1280 px wide.
+
+The row you opened is in the address, so a link or a reload opens it again. The first row the
+right column picks by itself at 1280 px is not one you opened: when the window narrows, the list
+shows.
+
+The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
+of its rows holds its own card, a question with its controls, a thread with its messages,
+**Open**, **Mark read** and **Dismiss**.
 
 ## How the list is ordered and grouped
 
@@ -90,9 +111,9 @@ are kept for your browser instead.
 - **Waiting on agents** holds the asks where an agent owes the next reply. Your own **Ask back**
   puts an ask here, and so does an agent's progress note.
 
-The split follows whose turn it is, not who wrote last. Where a row holds its own card, the row
-shows a chip such as `Planner replied` when an agent wrote last and the turn is still yours.
-Each card also says `Waiting on you` or `Waiting on <agent>` on its status line.
+The split follows whose turn it is, not who wrote last. In the drawer, where a row holds its own
+card, the row shows a chip such as `Planner replied` when an agent wrote last and the turn is
+still yours. Each card also says `Waiting on you` or `Waiting on <agent>` on its status line.
 
 ### Filter
 
@@ -109,7 +130,8 @@ Each value you pick becomes a chip under the bar. Remove one with its ×, or all
 
 The banner at the top, for example `Blocked on you: 2 items, oldest 6h`, counts the open asks
 that wait on you and that you have not snoozed, and every credential
-request waiting on you, whatever the filter below it is set to.
+request waiting on you, whatever the filter below it is set to. A phone draws no banner: its
+bar's **Inbox** count says how much waits on you.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
@@ -255,16 +277,17 @@ thread you dismissed brings it back to the Inbox, unread, on its own; a reply yo
 The **Type** filter has a value for each kind, so **Reply** narrows the list to those threads
 alone, which is also what the address `/replies` opens.
 
-Where there is no second column each thread row is a card, with **Open**, which goes to the
-thread's own page, **Mark read** and **Dismiss**.
+In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
+**Mark read** and **Dismiss**.
 
 ## Answering an ask
 
-An ask card holds the question and the answer. The Inbox draws it in the right column for a
-question anchored on a quote and a question on no document, in the document itself for a
-decision block, and in the ask's own row where there is no second column.
+An ask card holds the question and the answer. The Inbox page draws it in the right column, or
+below 1280 px in place of the list, for a question anchored on a quote and a question on no
+document, and in the document itself for a decision block. The drawer draws it in the ask's own
+row.
 
-![An ask card in the Inbox: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
+![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. The line under it names who asked, when, and the ask's `dispatch://`
    reference, which you can copy.
@@ -411,10 +434,26 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-The Inbox works the same on a phone: the same bar, the same bands, and each row a card with its
-own controls — a question with its options, **Assign to me** and **Snooze**, a thread with its
-messages, **Open** and **Mark read**.
+On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
+the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
+and **Inbox options**, which opens **Answered by you**, **Filter**, **Mark all read** and **View**
+under the bar. The chips of a narrowed list stand under the bar whether or not the options are
+open. The first row starts right under the bar, and the first band has no heading over it, so it
+cannot be folded there; each row still shows its priority and its issue or document. While the
+Inbox loads, or if it fails to load, the Dispatch bar and its **Menu** stay at the top.
 
-![The Inbox on a phone](/legion/media/dispatch/inbox-phone.png)
+Each row says who wrote, what it is about and what they wrote: a question names who asked on its
+first line and shows the first two lines of the question under its issue or document, and a
+thread shows its subject and, under its issue, who replied.
+
+Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
+list, the item's issue, document or agent on one line, its urgency and approval state where it
+has them, **‹** and **›** to the previous and the next item, and **⋯**, which opens the item's
+controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button,
+**Dismiss**, and **Approve** and **Request changes** for an approval. The strip slides away as
+you scroll the item down and comes back as you scroll up, or as you move the focus into it; it
+stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
+is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
+search box.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.

@@ -20,7 +20,7 @@
 #     the file READ is this tree's `<rest>/action.yml`. A second checkout of this same
 #     repository holds this same repository's actions, and it can introduce no image builder
 #     this check does not already read at `<rest>`, because `<rest>` is where every other
-#     caller uses it; ci.yaml's `tool-fallback` job runs the merge base's seven installs that
+#     caller uses it; `.github/workflows/ci.yaml#tool-fallback` job runs the merge base's seven installs that
 #     way. A step counts only where it checks out this same repository: one that names no
 #     `repository:`, or names this one. A checkout of another repository writes that
 #     repository's tree at `<dir>`, and the action it holds there is one this check never
@@ -34,7 +34,7 @@
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
 #     listed but also read, since `type=local,src=…` is a local tree.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
-#     may be a step's output rather than a literal — browser-image.yaml's `labels:` is the
+#     may be a step's output rather than a literal — `.github/workflows/browser-image.yaml#labels:` is the
 #     recipe hash its row step computes — and the file that computes it decides the bytes the
 #     build pushes while no `COPY` names it and no key of the step holds its path. Such a file
 #     is listed by (workflow, job, path, the argument for it) and then read like a file of the
@@ -49,11 +49,11 @@
 #     term this check has not read decides reaches the job narrower than its filter, and
 #     crediting the job with the filter's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.filter.outputs.x }}`, and ci.yaml's `${{ github.event_name
-#     == 'workflow_dispatch' && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
+#     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
+#     steps.scope.outputs.every_job && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
 #     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
 #     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`,
-#     ci.yaml's `full-ci` outputs. A narrowed output runs the job on fewer changes than its
+#     `.github/workflows/ci.yaml#full-ci` outputs. A narrowed output runs the job on fewer changes than its
 #     filter selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the filter selects publishes no
 #     image either way, so no pin can name the commit it skipped. Every other shape is refused.
@@ -200,13 +200,26 @@ import json
 import posixpath
 import re
 import os
-import shlex
 import sys
 from pathlib import Path
 
 import yaml
-from workflow_paths import (Filter, PathsFilter, UniqueKeyLoader, events, glob_regex, unread_filter_patterns,
-                            unread_patterns, walk)
+from workflow_paths import (
+    DockerfileUnreadable,
+    Filter,
+    PathsFilter,
+    UniqueKeyLoader,
+    bind_mounts,
+    copy_operands,
+    dockerfile_instructions,
+    dockerignore_filter,
+    events,
+    glob_regex,
+    read_docker_file,
+    unread_filter_patterns,
+    unread_patterns,
+    walk,
+)
 
 WORKFLOWS = Path(".github/workflows")
 # What ci.yaml's changes job hands its one dorny/paths-filter step: the file it computes its
@@ -373,106 +386,8 @@ class AnyOf:
         return any(f.covers(path) for f in self.filters)
 
 
-def dockerignore_filter(path: str | None):
-    """True for a context path the .dockerignore drops: a pattern matches the path or a
-    directory above it, and a later `!` line takes it back."""
-    if path is None:
-        return lambda _: False
-    rules = []
-    for line in Path(path).read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        negated = line.startswith("!")
-        pattern = posixpath.normpath(line.removeprefix("!").lstrip("/"))
-        rules.append((negated, glob_regex(pattern)))
-
-    def ignored(relative: str) -> bool:
-        parts = relative.split("/")
-        prefixes = ["/".join(parts[: n + 1]) for n in range(len(parts))]
-        dropped = False
-        for negated, regex in rules:
-            if any(regex.fullmatch(prefix) for prefix in prefixes):
-                dropped = not negated
-        return dropped
-
-    return ignored
-
-
-def joined_lines(text: str):
-    """(line number, instruction) with Dockerfile continuations joined and comments dropped."""
-    pending, start = "", 0
-    for number, raw in enumerate(text.splitlines(), start=1):
-        stripped = raw.strip()
-        if not pending:
-            start = number
-        if stripped.startswith("#"):
-            continue
-        if stripped.endswith("\\"):
-            pending += stripped[:-1] + " "
-            continue
-        yield start, (pending + stripped).strip()
-        pending = ""
-    if pending:
-        yield start, pending.strip()
-
-
 class Unreadable(ValueError):
     """An instruction whose context sources this check cannot name."""
-
-
-def copy_sources(instruction: str) -> list[str]:
-    """Context sources of one COPY or ADD; none for `--from` (a stage or an image) or a URL."""
-    arguments = instruction.split(maxsplit=1)[1] if " " in instruction else ""
-    if arguments.startswith("["):
-        try:
-            entries = json.loads(arguments)
-        except json.JSONDecodeError as error:
-            raise Unreadable(
-                f"malformed JSON-array form: {error.msg}; write it as valid JSON, or as a "
-                f"plain argument list"
-            ) from error
-        flags = []
-    else:
-        try:
-            words = shlex.split(arguments)
-        except ValueError as error:
-            raise Unreadable(
-                f"unparseable: {error}; balance its quotes so a shell could read it"
-            ) from error
-        flags = [word for word in words if word.startswith("--")]
-        entries = [word for word in words if not word.startswith("--")]
-    if any(flag.startswith("--from=") for flag in flags):
-        return []
-    if not isinstance(entries, list) or len(entries) < 2:
-        raise Unreadable("no source and destination; give it both")
-    sources = []
-    for source in entries[:-1]:
-        if "://" in source or source.startswith("git@"):
-            continue
-        if source.startswith("<<"):
-            raise Unreadable(
-                "a heredoc source, which this check cannot read; write the content into a "
-                "file the context carries, and COPY that"
-            )
-        sources.append(source)
-    return sources
-
-
-def mount_sources(instruction: str) -> list[str]:
-    """Context sources of a RUN's bind mounts: a bind mount without `from=` reads the context,
-    all of it when it names no source."""
-    sources = []
-    for word in shlex.split(instruction.split(maxsplit=1)[1] if " " in instruction else ""):
-        if not word.startswith("--mount="):
-            continue
-        options = dict(
-            item.split("=", 1) if "=" in item else (item, "")
-            for item in word[len("--mount=") :].split(",")
-        )
-        if options.get("type", "bind") == "bind" and "from" not in options:
-            sources.append(options.get("source", options.get("src", ".")))
-    return sources
 
 
 # A run step's build is DETECTED, and every detection is refused unless the step is named in
@@ -623,6 +538,17 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         "image carrying a hash this file no longer computes, which rule 10 of "
         ".github/scripts/check-ci-images.sh refuses, so the build this trigger starts is the "
         "only way the row can move onto an image that gate admits.",
+    ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "scripts/daemon-contract-order.sh",
+        "that job's contract_order step runs this file over the built commit's history and "
+        "hands what it prints to the build as LEGION_CONTRACT_ORDER, which the Dockerfile's go "
+        "stage links into `legion` as api.contractOrder, the order the daemon numbers its "
+        "contract entries in. So this file's bytes decide the binary the image ships as surely "
+        "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
+        "leaves out the .git it reads.",
     ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
@@ -1053,8 +979,9 @@ def gate_outputs(
             admitted &= {match.group(2).lower() for match in named}
             continue
         # One `github.event_name != '<event>'`, alone or ||-joined with neutral terms. Alone it
-        # excludes that event. Beside a neutral term — ci.yaml's `github.event_name !=
-        # 'merge_group' || github.run_attempt == '1'` — the named event still reaches the job
+        # excludes that event. Beside a neutral term, as in
+        # `.github/workflows/ci.yaml#github.event_name != 'merge_group' || github.run_attempt == '1'`,
+        # the named event still reaches the job
         # whenever the neutral term holds, so no event is excluded and, since no term of the
         # disjunct narrows by path, nothing is. A term that is neither leaves the disjunct
         # refused, as `github.event_name == 'pull_request' || vars.RUN_IT == 'true'` is.
@@ -1186,7 +1113,8 @@ def gating_filters(
         )
         name = reference[1]
         options = step.get("with") or {}
-        # dorny/paths-filter v4.0.3 (src/filter.ts:58-66,133-149): under the default, `some`, a
+        # dorny/paths-filter v4.0.3 (its `PredicateQuantifier` and the `SOME_WITH_EXCLUDES` case of
+        # its predicate, https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/filter.ts): under the default, `some`, a
         # file matches a filter when any of its patterns matches it, and picomatch reads a `!`
         # pattern as the files outside it; under `some-with-excludes`, when a pattern without `!`
         # matches it and no `!` pattern does. `every` (each pattern matches) is not read.
@@ -1239,19 +1167,23 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     `needs.<needed>.outputs.<output>` hands the job, or None when the whole expression is in
     neither shape this check reads.
 
-    The expression is read WHOLE, never searched: a `steps.<id>.outputs.<name>` inside a term
-    this check has not read can reach the job narrower than its filter. GitHub's `&&` binds
-    tighter than `||`, so an expression is a `||` of disjuncts, each a `&&` of conjuncts, and
-    exactly one disjunct may hold the reference. Two shapes are read:
+    The expression is read WHOLE, never searched: a `steps.<id>.outputs.<name>` of one of the
+    job's paths-filter steps inside a term this check has not read can reach the job narrower than
+    its filter. GitHub's `&&` binds tighter than `||`, so an expression is a `||` of disjuncts,
+    each a `&&` of conjuncts, and exactly one disjunct may hold a paths-filter reference. Two
+    shapes are read:
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.filter.outputs.x }}`, and
         `${{ <term> && 'true' || steps.filter.outputs.x }}`, the shape ci.yaml's
-        workflow_dispatch term writes. An earlier disjunct may only widen, which `widening`
+        every-job term writes. An earlier disjunct may only widen, which `widening`
         holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
         the literal `'true'` either falls through to the reference or hands the job 'true',
-        and the filter's match reaches the job's `if:` unnarrowed either way. The term is "".
+        and the filter's match reaches the job's `if:` unnarrowed either way, whatever the
+        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
+        The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
-        `${{ <term> && steps.filter.outputs.x || 'false' }}`, ci.yaml's `full-ci` shape, whose
+        `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of the
+        `.github/workflows/ci.yaml#full-ci` term, whose
         <term> is every conjunct beside it. The job then runs on fewer changes than its filter
         selects, which the build loop admits only for a build that publishes nothing
         (narrowed_refusals). A
@@ -1265,8 +1197,13 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return None
+    filter_ids = {str(s.get("id")) for s in paths_filter_steps(upstream)}
+
+    def filter_reference(part: str) -> bool:
+        return any(m.group(1) in filter_ids for m in STEP_OUTPUT.finditer(part))
+
     disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
-    holders = [index for index, part in enumerate(disjuncts) if STEP_OUTPUT.search(part)]
+    holders = [index for index, part in enumerate(disjuncts) if filter_reference(part)]
     if len(holders) != 1:
         return None
     index = holders[0]
@@ -1276,7 +1213,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
         return None
     conjuncts = split_top(disjuncts[index], "&&")
     reference = STEP_OUTPUT.fullmatch(unwrap(conjuncts[-1]))
-    if not reference or any(STEP_OUTPUT.search(part) for part in conjuncts[:-1]):
+    if not reference or reference.group(1) not in filter_ids or any(filter_reference(part) for part in conjuncts[:-1]):
         return None
     return reference.group(1), reference.group(2), " && ".join(conjuncts[:-1])
 
@@ -1284,7 +1221,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 def widening(disjunct: str) -> bool:
     """True when a `||` disjunct before the reference can only widen the output: its value,
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    (ci.yaml's workflow_dispatch term) and a bare `'true'` are the two."""
+    (ci.yaml's every-job term) and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
@@ -1826,20 +1763,22 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
             continue
         computed_matches[entry] = True
         inputs.append((f"{entry[2]} (computed into this build's inputs)", [entry[2]]))
-    for line, instruction in joined_lines(Path(dockerfile).read_text()):
-        command = instruction.split(maxsplit=1)[0].upper() if instruction else ""
+    # Each COPY, ADD and RUN bind mount, read by the one Dockerfile grammar that
+    # check-image-build-inputs.sh reads too (workflow_paths.py).
+    for line, command, arguments in dockerfile_instructions(read_docker_file(dockerfile)):
         try:
             if command in {"COPY", "ADD"}:
-                sources = copy_sources(instruction)
+                operands = copy_operands(arguments)
+                sources = operands[0] if operands else []
             elif command == "RUN":
-                sources = mount_sources(instruction)
+                sources = [source for source, _ in bind_mounts(arguments)]
             else:
                 continue
             for source in sources:
                 inputs.append(
                     (f"{source} ({dockerfile}:{line})", context_files(context, source, ignored))
                 )
-        except Unreadable as error:
+        except (Unreadable, DockerfileUnreadable) as error:
             problems.append(f"::error file={dockerfile},line={line}::{dockerfile}:{line}: {error}")
 
     # A trigger that starts the workflow is not enough: a gate can skip the build on a change
@@ -1964,6 +1903,30 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         ),
         "publishes what the push produced — the digest the build step output, as this job's "
         "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
+    ),
+    (
+        ".github/workflows/worker-image.yaml", "build", "contract_order",
+        (
+            "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",
+            'echo "stamp=" >> "$GITHUB_OUTPUT"',
+            'exit 0',
+            'fi',
+            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+            'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
+            'if [ -z "$stamp" ]; then',
+            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
+            'exit 1',
+            'fi',
+            'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"',
+        ),
+        "writes an empty stamp for a head from before the cutover to entry files, whose version.go "
+        "still declares `const DaemonAPIVersion = <n>` and whose Dockerfile takes no stamp; for any "
+        "other head it fetches the built commit's history and main's, with no blob, reads from "
+        "them the stamp of the built commit's contract entries, refuses an empty one, and writes "
+        "it to $GITHUB_OUTPUT for the build's LEGION_CONTRACT_ORDER argument. Beside "
+        "packages/daemon/internal/api/version.go, which the build's context holds, "
+        "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
+        "COMPUTED_BUILD_INPUTS holds the trigger to",
     ),
 ]
 

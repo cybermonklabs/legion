@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,8 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// fillCoverageCounts fills the coverage counts as the counts loop's first run does
+// (embedqueue.FillCoverage), which no test server runs of its own: until a fill ends, the route
+// answers 503 SEARCH_COVERAGE_NOT_FILLED. A test runs it once after its seed, and the triggers of
+// every write after it keep the counts.
+func fillCoverageCounts(t testing.TB, database *store.Store) {
+	t.Helper()
+	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
+		t.Fatalf("fill the search coverage counts: %v", err)
+	}
+}
 
 // searchCoverageResponse reads GET /api/v1/search/coverage as alice and holds its body to
 // model.SearchCoverage's own encoding, byte for byte: every field present, null where the model
@@ -85,6 +99,7 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	// The corpus's writes record their blocks and leave the windows to the block-index tick,
 	// which the coverage report counts (INFRA-988).
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 	if _, err := database.Pool.Exec(context.Background(), "delete from embeddings where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's row: %v", err)
 	}
@@ -114,6 +129,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	corpus := seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)
 
 	drained := searchCoverageResponse(t, handler)
@@ -161,9 +177,10 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 // embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
+	fillCoverageCounts(t, database)
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
 	if !bytes.HasPrefix(response.Body.Bytes(), []byte(`{"identity":null,"place":null,"model":null,`)) {
@@ -180,13 +197,16 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 // session cookie, and refuses a request with no credential exactly as GET /api/v1/search does.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	fillCoverageCounts(t, database)
 
 	if agent := agentRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "agent-token"); agent.Code != http.StatusOK {
 		t.Fatalf("agent coverage: status=%d body=%s", agent.Code, agent.Body.String())
 	}
 
-	_, _, _, cookieRequest := newCookieServer(t)
+	cookieDatabase := storetest.Open(t)
+	fillCoverageCounts(t, cookieDatabase)
+	_, _, _, cookieRequest, _ := newCookieServerOn(t, cookieDatabase, 0)
 	if cookie := cookieRequest(http.MethodGet, "/api/v1/search/coverage", nil); cookie.Code != http.StatusOK {
 		t.Fatalf("cookie coverage: status=%d body=%s", cookie.Code, cookie.Body.String())
 	}
@@ -207,30 +227,34 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 	}
 }
 
-// The route answers a coverage statement Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
-// at about that bound, and frees what it held: the pool's connection is back and the statement no
-// longer runs in the database. The bound is shortened to a second
-// (embedqueue.ShortenCoverageBoundForTest), and components is locked in another connection, so
-// the statement, whose uncovered count of components reads that table, waits however fast it
-// would run, and the bound is what ends it.
+// The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
+// naming that bound, and frees what it held: the pool's connection is back and the statement no
+// longer runs in the database. The counts are filled first, so the route reads them; the bound is
+// shortened to a second (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
+// base rows the read sums, is locked in another connection, so the read waits however fast it
+// would run, and the bound is what ends it: the answer's code, which the route gives a statement
+// Postgres ended at its statement_timeout alone, says so, and the answer comes no sooner than the
+// bound after the request began, which load can only lengthen.
 //
-// While the request waits, pg_stat_activity must show its statement blocked by that lock: that is
-// the control that a later count of 0 means the statement ended, not that the read cannot see it.
-// The read counts the backends of this test's database that another backend blocks
-// (pg_blocking_pids), but for its own: the lock's holder, idle in its transaction, blocks and is
-// not blocked, and nothing but the coverage statement waits on components, so the count is 1
-// while the request waits and 0 once the bound has ended the statement. It reads this test's
-// database alone, since another test's database on the same server may hold locks of its own, and
-// a backend's state can lag the answer by a moment, so it is read again for a while before it
-// fails.
+// The freed state is read from pg_stat_activity: the backends of this test's database that
+// another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
+// its transaction, blocks and is not blocked, and nothing but a reader of search_coverage_counts
+// waits on it, so the count is 0 once the bound has ended the coverage read. The control that a
+// count of 0 means the statement ended, and not that the read cannot see it, is a statement of the
+// test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
+// read must count it as blocked before the test cancels it. The control has no clock of its own,
+// so no wait for it races the product's one-second bound, as a wait for the coverage statement to
+// show blocked did: a machine that took longer than the bound to read pg_stat_activity failed a
+// correct run.
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// Not parallel: it shortens embedqueue's coverage statement timeout for the whole process
 	// (embedqueue.ShortenCoverageBoundForTest).
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	ctx := context.Background()
+	fillCoverageCounts(t, database)
 	const bound = time.Second
-	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound.String()))
-	holdLock(t, database, "lock table components in access exclusive mode")
+	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
+	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
 	blocked := func() int {
 		t.Helper()
 		var count int
@@ -245,7 +269,31 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if count := blocked(); count != 0 {
 		t.Fatalf("%d backends of the test's database wait on a lock before the request, want none", count)
 	}
+	// The pool's acquired connections before the control: the cancelled control's connection is
+	// released, or destroyed, after its Exec returns, so a count read after the control can still
+	// hold it and would wait for a connection that never comes back.
 	acquired := database.Pool.Stat().AcquiredConns()
+
+	// The control: the read counts a statement of the test's own blocked behind the lock, and
+	// counts none once that statement is cancelled.
+	control, cancelControl := context.WithCancel(ctx)
+	controlEnded := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(control, `select count(*) from search_coverage_counts`)
+		controlEnded <- err
+	}()
+	testwait.Until(t, "pg_stat_activity to show the control's own read of search_coverage_counts blocked by the lock (the backends blocked)", func() (int, bool) {
+		count := blocked()
+		return count, count == 1
+	})
+	cancelControl()
+	if err := testwait.Receive(t, "the cancelled control statement to end", controlEnded); err == nil {
+		t.Fatal("control: the read of search_coverage_counts behind the lock answered, want it ended by its cancel")
+	}
+	testwait.Until(t, "pg_stat_activity to show no backend blocked once the control was cancelled (the backends blocked)", func() (int, bool) {
+		count := blocked()
+		return count, count == 0
+	})
 
 	type answer struct {
 		response *httptest.ResponseRecorder
@@ -260,24 +308,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		answered <- answer{response, time.Since(started)}
 	}()
-	showed := testwait.Holds(5*time.Second, testwait.Poll, func() bool {
-		select {
-		case early := <-answered:
-			t.Fatalf("the route answered (status=%d body=%s after %s) before pg_stat_activity showed its statement blocked",
-				early.response.Code, early.response.Body.String(), early.took)
-		default:
-		}
-		return blocked() == 1
-	})
-	if !showed {
-		t.Fatal("pg_stat_activity never showed the coverage statement blocked by the lock on components while the request waited")
-	}
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the route had not answered 10s after the request, with its statement bound to %s", bound)
-	}
+	got := testwait.Receive(t, fmt.Sprintf("the route's answer, with its statement bound to %s", bound), answered)
 
 	if got.response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.response.Code, got.response.Body.String())
@@ -285,19 +316,15 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if refusal := decodeBody[apiErrorBody](t, got.response); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" || !strings.Contains(refusal.Error, bound.String()) {
 		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.response.Body.String(), bound)
 	}
-	if got.took < bound || got.took > 5*time.Second {
-		t.Errorf("coverage past its bound answered after %s, want at least its %s bound and well under production's 10s", got.took, bound)
+	if got.took < bound {
+		t.Errorf("coverage past its bound answered %s after the request began, want at least its %s bound", got.took, bound)
 	}
-	var conns int32
-	var statements int
-	testwait.Holds(2*time.Second, 50*time.Millisecond, func() bool {
-		conns, statements = database.Pool.Stat().AcquiredConns(), blocked()
-		return conns == acquired && statements == 0
+	type freed struct {
+		conns      int32
+		statements int
+	}
+	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("the pool to hold the %d acquired connections it held before the request and no backend to be blocked: the bound frees the coverage statement's backend (acquired connections, blocked backends)", acquired), func() (freed, bool) {
+		now := freed{conns: database.Pool.Stat().AcquiredConns(), statements: blocked()}
+		return now, now.conns == acquired && now.statements == 0
 	})
-	if conns != acquired {
-		t.Errorf("the pool holds %d acquired connections after the answer, want the %d it held before the request", conns, acquired)
-	}
-	if statements != 0 {
-		t.Errorf("pg_stat_activity shows %d backends blocked after the answer, want none: the bound frees the coverage statement's backend", statements)
-	}
 }

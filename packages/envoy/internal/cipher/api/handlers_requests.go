@@ -20,26 +20,40 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// gitHubAppFieldRemovedMessage is the refusal of a body carrying github_app, the narrowing a
-// command line of an earlier release sends (refuseGitHubApp).
-const gitHubAppFieldRemovedMessage = "github_app was removed: name a profile and narrow it with --target ACCOUNT[/REPOSITORY]"
-
-// refuseGitHubApp answers 400 GITHUB_APP_FIELD_REMOVED, and reports true, when a body readJSON has
-// read carries a top-level github_app, field being that field as read: any value of it, null
-// included, since encoding/json hands a JSON null to a json.RawMessage as the bytes "null" and
-// leaves it nil only when the body has no such field. The field is declared on each body that
-// refuses it, rather than left to readJSON's refusal of a field the body does not take, because
-// that refusal is 400 INVALID_REQUEST on POST /v1/requests: agent-secrets of an earlier release
-// reads that code as a broker from before github_app and sends the same request again without it,
-// which would run its command with a token wider than the one it asked for. A body that carries
-// github_app beside a field the route does not take is refused at that field first, since the
-// body is read once; no released command line sends such a body.
-func refuseGitHubApp(w http.ResponseWriter, field json.RawMessage) bool {
-	if field == nil {
+// writeGitHubAppRefusal answers a github_app field the broker does not answer
+// (requests.ErrGitHubAppFieldRefused) 400 GITHUB_APP_FIELD_REMOVED, and reports true: every one
+// with BROKER_GITHUB_APP_FIELD=off, with the message a broker before the answer gave, and one the
+// broker cannot serve, naming why. The field is declared on each body that takes it, rather than
+// left to readJSON's refusal of a field the body does not take, because that refusal is 400
+// INVALID_REQUEST on POST /v1/requests: agent-secrets of an earlier release reads that code as a
+// broker from before github_app and sends the same request again without it, which would run its
+// command with a token wider than the one it asked for. A body that carries github_app beside a
+// field the route does not take is refused at that field first, since the body is read once; no
+// released command line sends such a body.
+func writeGitHubAppRefusal(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, requests.ErrGitHubAppFieldRefused) {
 		return false
 	}
-	writeError(w, http.StatusBadRequest, "GITHUB_APP_FIELD_REMOVED", gitHubAppFieldRemovedMessage)
+	writeError(w, http.StatusBadRequest, "GITHUB_APP_FIELD_REMOVED", err.Error())
 	return true
+}
+
+// gitHubAppAnswer is the github_app object a release answers for a body that carried one: the
+// narrowing it applied, as the body named it, which a released client compares with what it
+// asked for before it runs anything.
+type gitHubAppAnswer struct {
+	// The one GitHub account whose installation the token was minted for, lowercased, as the
+	// body's github_app named it.
+	Owner string `json:"owner"`
+	// The repositories of that account the token reaches, without the account, sorted and each
+	// once; absent when the body named none, which is every repository of that account the
+	// profile the request was served as reaches.
+	Repositories []string `json:"repositories,omitempty"`
+	// True when the body's read_only asked for a token that reads alone: the broker then mints
+	// each of actions, checks, contents, metadata, pull_requests and statuses at read where the
+	// profile holds it, and none it does not. Absent otherwise, when the token holds the
+	// profile's own permissions.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 // writeProfileRefusal answers the refusals of a GitHub profile that POST /v1/requests and the
@@ -103,9 +117,11 @@ type createRequestBody struct {
 	Request string `json:"request"`
 	// Optional: the Envoy session the broker notifies if this request expires undecided.
 	SessionID *string `json:"session_id"`
-	// Removed: the narrowing of a github-app secret an earlier release took. A body carrying it,
-	// with any value, null included, is refused 400 GITHUB_APP_FIELD_REMOVED, and nothing is
-	// requested; a profile names the scope now, and --target narrows it.
+	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
+	// --target sends. The request is served as a profile of that secret the profiles file grants
+	// the caller at once, narrowed to its account and repositories (requests.Machine.CreateNarrowed).
+	// With BROKER_GITHUB_APP_FIELD=off, and where the broker cannot serve it, it is refused 400
+	// GITHUB_APP_FIELD_REMOVED, and nothing is requested.
 	GitHubApp json.RawMessage `json:"github_app"`
 }
 
@@ -162,11 +178,21 @@ type createRequestResponse struct {
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	var body createRequestBody
-	if !readJSON(w, r, &body, "INVALID_REQUEST") || refuseGitHubApp(w, body.GitHubApp) {
+	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
-	req, err := s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
-	if writeProfileRefusal(w, err) {
+	var req requests.Request
+	var err error
+	if body.GitHubApp != nil {
+		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
+		if writeGitHubAppRefusal(w, refused) {
+			return
+		}
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing)
+	} else {
+		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
+	}
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
 		return
 	}
 	switch {
@@ -310,9 +336,12 @@ type grantValuesBody struct {
 	// release. A broker from before this field refuses a body that holds it, as
 	// INVALID_NARROWING naming the unknown field, and releases nothing.
 	Reason string `json:"reason"`
-	// Removed: the narrowing of a github-app secret an earlier release took. A body carrying it,
-	// with any value, null included, is refused 400 GITHUB_APP_FIELD_REMOVED, and nothing is
-	// released; a profile names the scope now, and the grant's request its target.
+	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
+	// --target sends. The grant's one GitHub profile, whose target must be this narrowing's, is
+	// released in the installations form under the stored secret's name, outside the airlock, and
+	// the answer echoes it in github_app (requests.Machine.ValuesNarrowed). With
+	// BROKER_GITHUB_APP_FIELD=off, and for a grant of another shape, it is refused 400
+	// GITHUB_APP_FIELD_REMOVED, and nothing is released.
 	GitHubApp json.RawMessage `json:"github_app"`
 }
 
@@ -340,6 +369,9 @@ type grantValuesResponse struct {
 	// no granted name is behind the airlock, which is every release of a broker with no rules
 	// file.
 	Airlock *oauthwire.AirlockRelease `json:"airlock,omitempty"`
+	// The narrowing this release applied, as a body's github_app field named it; absent for a
+	// body with no github_app. A released client that asked for one compares it before it runs.
+	GitHubApp *gitHubAppAnswer `json:"github_app,omitempty"`
 }
 
 // requestWaitStep is how often a held read reads its request again.
@@ -357,7 +389,8 @@ const requestWaitStep = 500 * time.Millisecond
 // read while the request is pending (readHeld) and answers the first state that is not pending, or
 // pending once N seconds have passed since the request reached the broker
 // (answer.Recorder.Arrived), so a slow proof check shortens the hold rather than lengthening it.
-// The state it reads is the database's, so a decision made on either broker process — the
+// Both are read on the server's clock (Deps.Clock), the one the answer recorder reads the arrival
+// on. The state it reads is the database's, so a decision made on either broker process — the
 // approval page's, the model judge's, the sweeper's expiry, the session's own cancel — is seen
 // within one step of its commit. Any other wait is refused REQUEST_WAIT_INPUT before any read; an
 // absent or empty one answers at once, as before the parameter.
@@ -388,7 +421,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		return
 	}
 	recorder := answer.FromContext(ctx)
-	deadline := recorder.Arrived().Add(wait)
+	deadline := recorder.Arrived(s.clock).Add(wait)
 	req, err := s.readHeld(ctx, id, enrollmentID, deadline)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -400,7 +433,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
 		writeProjectAccessUnavailable(w, "read request", err)
 		return
-	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && time.Now().Before(deadline.Add(requestWaitStep)):
+	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
 		return
@@ -437,13 +470,14 @@ func requestWait(w http.ResponseWriter, raw string) (time.Duration, bool) {
 // then the caller's owner once (Machine.EnrollmentOwner), then the request's owner, state and
 // whether the model judge holds it (Machine.OwnerAndState, one statement), refusing
 // requests.ErrNotOwner when the request's owner is not the caller's; while the state is pending
-// and deadline has not passed, it reads them again every requestWaitStep; then it reads the whole
-// request (Machine.Get) once. A request the judge held at the first read and holds no more has
-// been handed to its person, still pending: that ends the hold too, so the caller learns at once
-// who decides it now and where. A deadline already passed is the one read. The owner is checked
-// at every step, so a request that moves to an enrollment of another owner while the read is held
-// is refused at the next step, as a new read of it is. Any other error is the store's, or ctx's
-// when ctx ended first.
+// and deadline has not passed, it reads them again every requestWaitStep, on the server's clock,
+// the last step cut to end at deadline; then it reads the whole request (Machine.Get) once. A
+// request the judge held at the first read and holds no more has been handed to its person, still
+// pending: that ends the hold too, so the caller learns at once who decides it now and where. A
+// deadline already passed is the one read. The owner is checked at every step, so a request that
+// moves to an enrollment of another owner while the read is held is refused at the next step, as a
+// new read of it is. Any other error is the store's, or ctx's when ctx ended first, which stops the
+// step it waited on.
 func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline time.Time) (requests.Request, error) {
 	if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
 		return requests.Request{}, err
@@ -464,14 +498,16 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 		if first {
 			first, heldByJudge = false, judging
 		}
-		left := time.Until(deadline)
+		left := deadline.Sub(s.clock.Now())
 		if state != "pending" || left <= 0 || (heldByJudge && !judging) {
 			return s.deps.Machine.Get(ctx, id)
 		}
+		step := s.clock.NewTimer(min(requestWaitStep, left))
 		select {
 		case <-ctx.Done():
+			step.Stop()
 			return requests.Request{}, ctx.Err()
-		case <-time.After(min(requestWaitStep, left)):
+		case <-step.C():
 		}
 	}
 }
@@ -511,18 +547,32 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // every other session is 403 NOT_YOURS, but before that owner check a session other than the
 // holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has when the grant touches a
 // private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
-// when Dispatch could not say.
+// when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
+// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
 	if !ok {
 		return
 	}
 	var body grantValuesBody
-	if r.ContentLength != 0 && (!readJSON(w, r, &body, "INVALID_RELEASE") || refuseGitHubApp(w, body.GitHubApp)) {
+	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	release, err := s.deps.Machine.Values(r.Context(), id, enrollmentID, requests.ReleaseCall{Command: body.Command, Reason: body.Reason})
-	if writeProfileRefusal(w, err) {
+	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	var release requests.Release
+	var err error
+	var narrowing *requests.GitHubAppNarrowing
+	if body.GitHubApp != nil {
+		asked, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
+		if writeGitHubAppRefusal(w, refused) {
+			return
+		}
+		narrowing = &asked
+		release, err = s.deps.Machine.ValuesNarrowed(r.Context(), id, enrollmentID, call, asked)
+	} else {
+		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
+	}
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
 		return
 	}
 	switch {
@@ -567,6 +617,13 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	values := release.Values
 	if values == nil {
 		values = map[string]string{}
+	}
+	if narrowing != nil {
+		// The answer a released client reads: its values and the narrowing applied, nothing
+		// it does not know.
+		writeJSON(w, http.StatusOK, grantValuesResponse{ExpiresAt: release.Expires, Values: values,
+			GitHubApp: &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}})
+		return
 	}
 	answer := grantValuesResponse{ExpiresAt: release.Expires, Values: values, GitHubLeftOut: release.GitHubLeftOut, Locations: release.Locations}
 	answer.Airlock = airlockReleaseOf(release.Airlock)

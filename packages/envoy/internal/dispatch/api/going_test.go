@@ -319,7 +319,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	runSweep(t, func(ctx context.Context) {
 		RunMaintenanceSweep(ctx, rig.database.Pool, maintenanceTestInterval, leases, nil)
 	})
-	waitUntil(t, 30*time.Second, "the abandoned run ended by a maintenance pass", func() bool {
+	waitUntil(t, "the abandoned run ended by a maintenance pass", func() bool {
 		_, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0)
 		return err == nil && state.Terminal > 0
 	})
@@ -387,8 +387,7 @@ func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 }
 
 // jsonEqual reports whether got and want are the same JSON value, whatever order their keys were
-// written in. It lived beside the delivery hub's own tests on main (api/delivery_live_events_test.go),
-// which this branch replaced, so it sits with its one caller now.
+// written in.
 func jsonEqual(t *testing.T, got json.RawMessage, want string) bool {
 	t.Helper()
 	var a, b any

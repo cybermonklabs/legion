@@ -8,7 +8,9 @@ import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
+import { version as packageVersion } from "../package.json" with { type: "json" }
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
 import { collected, exitBeforeTheGuard, ROW_GUARD_MS, rowStarted } from "./row-deadline"
@@ -114,6 +116,141 @@ test("summarises the session's open asks into context and records the session id
         "utf8",
       ),
     ).toBe("s-1\n")
+  } finally {
+    server.stop(true)
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+// Each hook names itself by its program and the release of the package its harness runs: Claude
+// Code's session hooks as claude-envoy-hooks, Codex's session hook (`hooks/codex-hook.ts`, whose
+// session-start reads the open asks) as codex-envoy-hooks, at `@sjawhar/codex-envoy`'s release.
+// The Codex hook is started as `runHook` starts Claude Code's: its transpiler cache off and its
+// exit waited on until the row's guard (`exitBeforeTheGuard`).
+test.each([
+  [
+    "claude-envoy-hooks",
+    packageVersion,
+    (env: Record<string, string> & { readonly HOME: string }) => runHook(hookInput, env),
+  ],
+  [
+    "codex-envoy-hooks",
+    codexPackageVersion,
+    async (env: Record<string, string> & { readonly HOME: string }) => {
+      const run = Bun.spawn(
+        ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
+        {
+          env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
+          stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
+      const stdout = collected(run.stdout)
+      const stderr = collected(run.stderr)
+      const exitCode = await exitBeforeTheGuard(
+        run,
+        "the Codex session-start hook",
+        () =>
+          `it wrote ${JSON.stringify(stdout.text())} to stdout, ${JSON.stringify(stderr.text())} to stderr`,
+      )
+      return { exitCode, stdout: await stdout.ended, stderr: await stderr.ended }
+    },
+  ],
+] as const)("names itself to Dispatch as %s and its release", async (program, version, run) => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-agent-"))
+  const sent: { readonly path: string; readonly userAgent: string | null }[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch: (request) => {
+      sent.push({
+        path: new URL(request.url).pathname,
+        userAgent: request.headers.get("user-agent"),
+      })
+      return Response.json({
+        session_id: "s-1",
+        as_of: "2026-09-14T00:00:00Z",
+        opened_since: false,
+        count: 0,
+        waiting_on_human: 0,
+        waiting_on_agent: 0,
+        asks: [],
+      })
+    },
+  })
+  try {
+    const result = await run({
+      HOME: scratch,
+      CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_TOKEN,
+    })
+
+    expect(result.exitCode).toBe(0)
+    expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `${program}/${version}` }])
+  } finally {
+    server.stop(true)
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+// A replayed agent's read-only broker token carries a cut, and Dispatch answers the hook's open-asks
+// read at that cut whatever it sends: it names the cut in `Dispatch-As-Of` and leaves out the person
+// an ask waits on where that rests on a project default the records cannot give. The summary then
+// says so at that cut, as `dispatch open-asks` does, and never claims the ask is asked of nobody.
+test("under a token that carries a cut, an ask whose person the answer left out is asked of a person left out at the cut", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-cut-"))
+  const cut = "2026-09-13T00:00:00.000000Z"
+  const requests: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch: (request) => {
+      requests.push(`${new URL(request.url).pathname}?${new URL(request.url).searchParams}`)
+      const answer = Response.json({
+        session_id: "s-1",
+        as_of: cut,
+        opened_since: false,
+        count: 1,
+        waiting_on_human: 1,
+        waiting_on_agent: 0,
+        asks: [
+          {
+            id: "ask-9",
+            ref: "/issues/LEGION-9#ask-9",
+            question: "Ship the bundle?",
+            kind: "decision",
+            urgency: "med",
+            created_at: "2026-09-12T00:00:00Z",
+            age_seconds: 86_400,
+            priority: 1,
+            owner: { issue: { key: "LEGION-9", title: "Bundle" } },
+            human_replied: false,
+            last_reply: null,
+            waiting_on: "human",
+          },
+        ],
+      })
+      answer.headers.set("Dispatch-As-Of", cut)
+      answer.headers.set("Dispatch-As-Of-Absent", "/asks/0/waiting_on_person")
+      return answer
+    },
+  })
+  try {
+    const result = await runHook(hookInput, {
+      HOME: scratch,
+      CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_TOKEN,
+    })
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toStartWith(
+      "Dispatch authored-ask summary:\n1 unanswered ask you authored",
+    )
+    expect(result.stdout).toContain(`· asked of (left out at ${cut}) · Ship the bundle? ·`)
+    expect(result.stdout).not.toContain("asked of nobody")
+    // The hook sent no cut: the token's cut is Dispatch's to apply.
+    expect(requests).toEqual(["/api/v1/asks/open?author_session=s-1"])
   } finally {
     server.stop(true)
     await rm(scratch, { recursive: true, force: true })
@@ -1337,10 +1474,18 @@ test("a hook whose jj and token command each run out their time waits on exactly
       [
         JJ_START,
         JJ_WAIT,
+        // The token command's start, in a group of its own under the watch (spawnWatched), and
+        // the runner's timer that ends that group at `COMMAND_TIMEOUT_MS` (envoy-config.ts's
+        // runCommand): the read waits on the command without holding the process.
+        {
+          file: "packages/envoy-client/src/process-group.ts",
+          kind: "Bun.spawn",
+          command: "/bin/sh",
+          ms: -1,
+        },
         {
           file: "packages/envoy-client/src/envoy-config.ts",
-          kind: "Bun.spawnSync",
-          command: "/bin/sh",
+          kind: "setTimeout",
           ms: COMMAND_TIMEOUT_MS,
         },
       ],
@@ -1657,8 +1802,8 @@ const DEVICE_LOGIN_LOCK_SOURCE = "packages/cipher-client/src/device-login-lock.t
 /** The device-login route's waits, the one route the hook's exit leaves to run
  *  (`endOnceWritten`): its trade holds the login's lock and may yet save a rotated refresh token.
  *  So its waits run to their bounds: the trade's attempt, the refresh's two requests
- *  (device-login.ts:131's BROKER_REQUEST_MS, at :274), the lock's heartbeat
- *  (device-login-lock.ts:63) and the retry's jittered first wait. */
+ *  (device-login.ts's BROKER_REQUEST_MS, armed in brokerConfiguration's customFetch), the lock's
+ *  heartbeat (device-login-lock.ts:63) and the retry's jittered first wait. */
 const DEVICE_LOGIN_ROUTE: readonly CensusEntry[] = [
   DISPATCH_READ,
   CREDENTIAL_WAIT,
@@ -1974,7 +2119,11 @@ for (const route of BROKER_ROUTES) {
 /**
  * The wait sites of the hook's code whose call carries no bound the scan traces, each with what
  * bounds it. An entry names its file, a text of the site's first line, and how many unbounded
- * sites of that file carry that text: one more of them, or one fewer, fails the row.
+ * sites of that file carry that text: one more of them, or one fewer, fails the row. No check
+ * reads `bound`: it is the reviewer's note, so a line number in it holds only at the commit that
+ * wrote it and moves whenever its file changes above that line, with nothing to say so. The
+ * device-login.ts references name functions instead, since that file's lines moved under them
+ * more than once.
  */
 const REVIEWED_WAIT_SITES: readonly {
   file: string
@@ -2018,24 +2167,26 @@ const REVIEWED_WAIT_SITES: readonly {
     text: 'fetchImpl(input, { ...init, redirect: "manual" })',
     count: 1,
     bound:
-      "the fetch behind the client's #fetch, whose every request is made at :2324 or :2651 with a " +
+      "the fetch behind the client's #fetch, whose every request is made in #sendOnce or #attempt with a " +
       "signal this scan traces to AbortSignal.timeout; `init` is that request's own",
   },
   {
-    file: "packages/envoy-client/src/envoy-config.ts",
-    text: 'Bun.spawnSync(["/bin/sh", "-c", command]',
+    file: "packages/envoy-client/src/process-group.ts",
+    text: 'Bun.spawn<"pipe", Out, Err>(groupWatchedBy(argv)',
     count: 1,
     bound:
-      "the `!` token command's start: its timeout is `commandTimeoutMs(env)` (envoy-config.ts:52), " +
-      "COMMAND_TIMEOUT_MS's 10 s unless a test sets ENVOY_COMMAND_TIMEOUT_MS, which nothing the hook " +
-      "runs under sets; the census's command row holds it at exactly 10 s in the hook's own process",
+      "spawnWatched's start of a command in a group of its own; the caller that awaits it bounds " +
+      "the wait: the `!` token command's runner (envoy-config.ts's runCommand) ends the group at " +
+      "setTimeout(`commandTimeoutMs(env)`), COMMAND_TIMEOUT_MS's 10 s unless a test sets " +
+      "ENVOY_COMMAND_TIMEOUT_MS, which nothing the hook runs under sets; the census's command row " +
+      "holds that timer at exactly 10 s in the hook's own process",
   },
   {
     file: "packages/envoy-client/src/dispatch-cwd.ts",
     text: "execFileAsync(file, args, { cwd, signal })",
     count: 1,
     bound:
-      "its signal is tryExec's controller (:78), which a setTimeout(limitMs) aborts (:80): a timer " +
+      "its signal is tryExec's controller, which a setTimeout(limitMs) aborts: a timer " +
       "the census sees, REMOTE_LOOKUP_MS at its callers",
   },
   {
@@ -2052,25 +2203,25 @@ const REVIEWED_WAIT_SITES: readonly {
     text: "proved.fetch(url, requestInit(options, signal, headers))",
     count: 1,
     bound:
-      "requestInit merges openid-client's own signal and `signal` into the request's (:103); its " +
-      "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts:274) and the trade's " +
-      "AbortSignal.any([closed, attempt]) (token-client.ts:557), attempt being " +
-      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:554)",
+      "requestInit merges openid-client's own signal and `signal` into the request's (:112); its " +
+      "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts, brokerConfiguration) and the trade's " +
+      "AbortSignal.any([closed, attempt]) (token-client.ts:560), attempt being " +
+      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:557)",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
     text: "fetchImpl(url, requestInit(options, deadline, options.headers))",
     count: 1,
     bound:
-      "requestInit (broker-request.ts:103) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS) at :274",
+      "requestInit (broker-request.ts:112) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
   },
   {
     file: "packages/cipher-client/src/person-identity.ts",
     text: "send(url, requestInit(init, signal, init.headers))",
     count: 1,
     bound:
-      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :135), " +
-      "which requestInit merges with the caller's (broker-request.ts:103)",
+      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :117), " +
+      "which requestInit merges with the caller's (broker-request.ts:112)",
   },
   {
     file: "packages/claude-envoy/hooks/session-hook.ts",
@@ -2078,7 +2229,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the fetch handed to the open-asks read's DispatchClient (:379), whose every request is made at dispatch-http.ts:2324 or :2651 under a signal this scan traces to AbortSignal.timeout",
+      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce or #attempt under a signal this scan traces to AbortSignal.timeout",
   },
   {
     file: "packages/envoy-client/src/dispatch-http.ts",
@@ -2086,7 +2237,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "DispatchClient's default fetchImpl (:1000), called only at :1029 for the requests of :2324 and :2651",
+      "DispatchClient's default fetchImpl (its constructor's `fetchImpl = fetch`), called by #fetch for the requests of #sendOnce and #attempt",
   },
   {
     file: "packages/envoy-client/src/session-answers.ts",
@@ -2094,7 +2245,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the answers mode's DispatchClient (:601), whose requests are made at dispatch-http.ts:2324 and :2651 under the client's own deadline; the open-asks mode does not reach it",
+      "the answers mode's DispatchClient (readSessionAnswers), whose requests are made in dispatch-http.ts's #sendOnce and #attempt under the client's own deadline; the open-asks mode does not reach it",
   },
   {
     file: "packages/envoy-client/src/dispatch-commands/context.ts",
@@ -2102,14 +2253,32 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the dispatch command's fetchImpl (:316), handed to the same DispatchClient; the open-asks mode does not reach it",
+      "the dispatch command's fetchImpl (sessionContext's `input.fetchImpl ?? fetch`), handed to the same DispatchClient; the open-asks mode does not reach it",
+  },
+  {
+    file: "packages/envoy-client/src/delivery.ts",
+    text: "fetch",
+    kind: "fetch handed on as a value",
+    count: 1,
+    bound:
+      "the fetch postDeliveryReply hands its DispatchClient with the host's userAgent, whose requests are made in dispatch-http.ts's #sendOnce and #attempt under the client's own deadline; the open-asks mode does not reach it",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-file-text.ts",
+    text: "readFileSync(0)",
+    count: 1,
+    bound:
+      "readFileText's default readStdin (:129), which reads stdin for a path of `-`; its one " +
+      "caller is the dispatch command's entry (bin/dispatch.ts:21). The hook reaches this module " +
+      "only through stored-text.ts:17, for fileTextBytes and unstorableBytes, and never calls " +
+      "readFileText: the open-asks mode does not reach it",
   },
   {
     file: "packages/envoy-client/src/dispatch-cwd.ts",
     text: "execFile",
     kind: "child_process handed on as a value",
     count: 1,
-    bound: "promisified into execFileAsync (:11), whose one call (:27) is reviewed beside it",
+    bound: "promisified into execFileAsync (:12), whose one call (:28) is reviewed beside it",
   },
   {
     file: "packages/cipher-client/src/token-client.ts",
@@ -2117,8 +2286,8 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the broker client's default fetch (:358), handed to each trade's request (:804) and called at " +
-      "broker-request.ts:140 under the trade's signal",
+      "the broker client's default fetch (:360), handed to each trade's request (:807) and called at " +
+      "broker-request.ts:149 under the trade's signal",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
@@ -2126,7 +2295,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 3,
     bound:
-      "a device login's default fetch (:396, :468, :718), handed to brokerConfiguration, whose requests are made at :276 under AbortSignal.timeout(BROKER_REQUEST_MS)",
+      "a device login's default fetch (startDeviceLogin, finishDeviceLogin and refreshDeviceLogin), handed to brokerConfiguration, whose customFetch makes each request under AbortSignal.timeout(BROKER_REQUEST_MS)",
   },
   {
     file: "packages/cipher-client/src/person-identity.ts",
@@ -2145,6 +2314,14 @@ const REVIEWED_WAIT_SITES: readonly {
       "the pool identity's default fetch (:171), called only at :197 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
   },
   {
+    file: "packages/cipher-client/src/github-actions-identity.ts",
+    text: "fetch",
+    kind: "fetch handed on as a value",
+    count: 1,
+    bound:
+      "a GitHub Actions run's identity's default fetch (:83), called only at :90 under AbortSignal.timeout(TIMEOUT_MS) (:87)",
+  },
+  {
     file: "packages/cipher-client/src/metadata-identity.ts",
     text: "request(",
     count: 1,
@@ -2154,11 +2331,16 @@ const REVIEWED_WAIT_SITES: readonly {
   },
 ]
 
-/** The scan row's own limit, sized to what reading the hook's modules as one program costs, not to
- *  the package's 60 s: 4.4 to 4.9 s wall, 10 s of CPU and 551 MB on the dev box; 38.6 s wall alone
- *  and up to 54.7 s beside other rows in a shared two-CPU pod (Legion's review 6011857098). It
- *  starts no child and cannot hang, so its limit only keeps a slow machine from deciding it. */
-const SCAN_ROW_LIMIT_MS = 300_000
+/** The scan row's limit: the room the claude-envoy job left for one hang in CI run 45437325102 at
+ *  06d187e7, its `timeout-minutes: 10` less the 353 s the job took there (247 s), rounded down. It
+ *  is an estimate from that one run, not a reading of what the scan costs. The scan runs in a
+ *  process of its own (`waitSites`), killed 5 s before this limit, so a scan that load stretches
+ *  past it fails this row by name. On the test thread no limit could stop the scan: one run of
+ *  this file passed at 315 s, past the 300 s limit of then (builds Job infra-1580-r27ow-46ct9), and
+ *  in CI a scan that slow would have run into the job's timeout, which names no row. The scan took
+ *  3,431 ms in that CI run, and up to 284,632 ms in a builds Job on two CPUs beside 54 busy loops
+ *  (infra-1580-t27-j5-lqlps). */
+const SCAN_ROW_LIMIT_MS = 240_000
 
 /** claude-envoy's TypeScript settings, which the scan reads the hook's modules with. */
 const packageTsconfig = resolve(import.meta.dir, "..", "tsconfig.json")
@@ -2183,7 +2365,14 @@ test(
       .flatMap((group) => group.hooks)
       .find((hook) => hook.args?.at(-1) === "open-asks")?.timeout
     expect(budgetSeconds).toBeGreaterThan(0)
-    const sites = waitSites(modules, repositoryRoot, packageTsconfig, (budgetSeconds ?? 0) * 1000)
+    // The scan runs in a process of its own, which is ended at this row's limit as the row is.
+    const sites = await waitSites(
+      modules,
+      repositoryRoot,
+      packageTsconfig,
+      (budgetSeconds ?? 0) * 1000,
+      SCAN_ROW_LIMIT_MS,
+    )
     // The scan read the hook's code: the read's fetch and the pool identity's are in it, bounded.
     expect(
       sites

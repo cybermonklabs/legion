@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # packages/envoy/loadtest/cluster/cluster.test.sh
 #
+# Run one part with `bash loadtest/cluster/cluster.test.sh <part>` or list the parts with `--parts`.
+# To run every part, each alone in its own process and temporary directory, run:
+# rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]
+# Each part ends by stopping and waiting for its remaining processes, then checking all its
+# kubectl calls for `-n loadtest-test`.
+#
 # Proves cluster.sh's behaviour without a cluster and without a network (but for (h)'s fresh render,
 # below, whose go fetches helm where no helm of the pinned version is on PATH): fakes `kubectl`,
 # `gh`, `curl`, `go`, `git`, `uv`, `dispatch`,
@@ -183,14 +189,54 @@
 # waits for each daemon it starts until that daemon writes its pidfile, however many naps a
 # loaded machine holds the daemon's start for, start_daemon ends non-zero, naming the daemon's
 # end, once a daemon has ended without writing it, and a shell with job control on starts a
-# daemon that lives.
+# daemon that lives; (gg) the suite's waits end at the pool's bound for the suite, which
+# envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS, where it is set, naming their
+# fact, and only on their fact where it is not.
 set -euo pipefail
+
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits)
+readonly cluster_test_part=${1-}
+if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
+  printf '%s\n' "${cluster_test_parts[@]}"
+  exit 0
+fi
+part_known=false
+for part_name in "${cluster_test_parts[@]}"; do
+  [ "$part_name" != "$cluster_test_part" ] || part_known=true
+done
+if [ "$#" -ne 1 ] || ! "$part_known"; then
+  {
+    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\nParts:\n'
+    printf '%s\n' "${cluster_test_parts[@]}"
+    printf '%s\n' 'Run all parts, each in its own process:' \
+      'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
+  } >&2
+  exit 2
+fi
+
+# A forked subshell's /proc/<pid>/environ shows what its process was exec'd with.
+# FAKE_DIR is exported after this shell starts, so it cannot identify those subshells.
+# Pass on xtrace alone so a `bash -x` run traces the part without changing its children's options.
+if [ ! -v CLUSTER_TEST_MARK ]; then
+  export CLUSTER_TEST_MARK=$$.$EPOCHREALTIME
+  reexec_bash_opts=()
+  [[ $- != *x* ]] || reexec_bash_opts=(-x)
+  exec bash "${reexec_bash_opts[@]}" "$0" "$@"
+fi
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly cluster=$here/cluster.sh
 readonly real_path=$PATH
+real_sleep=$(PATH=$real_path command -v sleep)
+# Ten seconds gives the harness's processes time to finish handling TERM; only deliberate
+# stand-ins should need longer.
+readonly cleanup_term_seconds=10
 # Not readonly: cluster.sh's functions, which (e) to (g) source, declare a local tmp.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cluster-test.XXXXXX")
+readonly outer_tmpdir=${TMPDIR:-/tmp} part_tmpdir=$tmp/scratch
+# A killed cluster.sh can leave temporary files behind; keep them where the part's cleanup removes them.
+mkdir -m 700 -- "$part_tmpdir"
+export TMPDIR=$part_tmpdir
 readonly fake=$tmp/fake bin=$tmp/bin
 readonly ns=loadtest-test
 
@@ -205,6 +251,33 @@ own_steps() {
   done < <(pgrep -f -- "$cluster step --namespace $ns ")
 }
 
+# Expand the glob before grep forks so grep is not among the processes it reads.
+# Poll again after TERM because a process can still make a call while it handles the signal.
+part_processes_gone() {
+  local action=$1 proc pid cmdline pending=0
+  grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ >"$scan" || true
+  while IFS= read -r proc; do
+    pid=${proc#/proc/}
+    pid=${pid%/environ}
+    [[ $pid != "$$" && $pid != "$check_pid" ]] || continue
+    ((++pending))
+    printf '%s\n' "$pid"
+    if [ "$action" = term ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    elif [ "$action" = kill ]; then
+      cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
+      grep -qszxF -- "CLUSTER_TEST_MARK=$mark" "$proc" || continue
+      if kill -KILL "$pid" 2>/dev/null; then
+        printf 'cleanup: sent KILL to pid %s after %ss of TERM grace: %s\n' \
+          "$pid" "$cleanup_term_seconds" "$cmdline" >&2
+      fi
+    fi
+  done <"$scan"
+  ((pending == 0))
+}
+
+# The pidfiles and step scan stop known workloads. Other marked processes can still write
+# after TERM, so wait for all of them before removing the directory they can write into.
 cleanup() {
   local f pid
   for f in "$tmp"/root*/*/heartbeat.pid "$tmp"/root*/*/sampler.pid; do
@@ -218,6 +291,16 @@ cleanup() {
   while read -r pid _; do
     kill -TERM -- "$pid" 2>/dev/null || true
   done < <(own_steps)
+  local mark=$CLUSTER_TEST_MARK scan=$tmp/cleanup-processes check_pid=$BASHPID
+  if ! part_processes_gone term >/dev/null; then
+    local action=wait now=${EPOCHREALTIME/[.,]/} deadline
+    deadline=$((10#$now + cleanup_term_seconds * 1000000))
+    until part_processes_gone "$action" >/dev/null; do
+      now=${EPOCHREALTIME/[.,]/}
+      if ((10#$now >= deadline)); then action=kill; fi
+      "$real_sleep" 0.1 || true
+    done
+  fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -232,19 +315,40 @@ fail() {
 }
 pass() { printf 'PASS: %s\n' "$*"; }
 
+# The suite's one wait, scripts/e2e/lib/proof-wait.sh's wait_for, which ends at once where its fact
+# can no longer come, naming the fact, through fail (above), and keeps its last poll in work; and
+# its guard, proof_guard_from_env, which is the pool's bound for the suite: envoy-go-checks queues
+# this suite in .github/scripts/harness-pool.sh with --minutes and hands it the pool's
+# HARNESS_POOL_DEADLINE_MS as LEGION_PROOF_DEADLINE_MS, the suite's start plus that bound less
+# 30 s, and each wait gives up at that moment, naming its fact, before the pool ends the suite.
+# Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
+# on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
+# stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
+# at that same deadline, and there are none without it.
+work=$tmp
+note() { printf '%s\n' "$*"; }
+# shellcheck source=scripts/e2e/lib/proof-wait.sh
+source "$here/../../../../scripts/e2e/lib/proof-wait.sh"
+proof_guard_from_env
+
 mkdir -p "$fake" "$bin" "$fake/stepdir"
+mkfifo "$fake/sample-hold"
 
 cat >"$bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 # The fake kubectl: records each call, flags one without -n <FAKE_NS>, answers from FAKE_DIR.
 set -u
+printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
 # calls of one cluster.sh command whatever the run's daemons (each a session of its own, setsid)
 # call in between, and whatever lines one call's arguments span. Not the process group: kube and
 # kube_for run kubectl under timeout, which gives each call a process group of its own. Truncated
 # to stay one short write, which the kernel appends whole.
-call_sid=$(sed -E 's/^.*\) //' "/proc/$$/stat" | cut -d' ' -f4)
+# Read the fourth field after the command name with builtins, so each call starts no parser.
+# Strip through the last ") " because the command name can itself contain ") ".
+IFS= read -r stat_line <"/proc/$$/stat"
+IFS=' ' read -r _ _ _ call_sid _ <<<"${stat_line##*) }"
 call_args=${*//$'\n'/\\n}
 printf '%s\t%s\n' "$call_sid" "${call_args:0:1000}" >>"$FAKE_DIR/kubectl-calls.log"
 verb="" sel="" ctr="" prev="" has_ns=false seen=false cmd=()
@@ -263,6 +367,14 @@ for a in "$@"; do
 done
 $has_ns || printf '%s\n' "$*" >>"$FAKE_DIR/kubectl-no-ns.log"
 c=${cmd[*]:-}
+# JSON fixtures have no NUL bytes. read reaches EOF without dropping trailing newlines.
+print_json_file() {
+  local json
+  {
+    IFS= read -r -d '' json || :
+    printf '%s' "$json"
+  } <"$1"
+}
 # credential_reader JOB DIR LOG: the job a call that carries the copy's credentials starts here
 # (runner_start -c, replay_checksum) in place of loadgen: one line per file of DIR, "JOB FILE MODE
 # DIR-MODE CONTENT", appended to LOG -- what the job would read, and how the runner kept it.
@@ -305,15 +417,22 @@ case $verb in
         # exists answer it (the count lives in FAKE_DIR/lock-get-oks) and every read after them
         # fails, so a caller that reads the lock twice where one read would do acts on the first
         # answer and is refused by the second.
-        # FAKE_LOCK_GET_DELAY=S: every read of the lock takes S seconds, so a signal sent while
-        # the caller is inside one lands there.
+        # FAKE_LOCK_GET_HOLD: each of those reads leaves FAKE_DIR/lock-get-started behind and goes
+        # on only once the test has written FAKE_DIR/lock-get-go, so a signal the test sends once
+        # the marker is there lands while the caller is inside that read, however slow the box is.
+        # It waits in 0.05 s naps, which the fake sleep hands to the real one whatever
+        # FAKE_FAST_SLEEP shortens, and it ends too once FAKE_DIR is gone, so a read the suite's
+        # cleanup left held does not outlive it.
         if [ -n "${FAKE_LOCK_GET_FAIL:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
-          [ -z "${FAKE_LOCK_GET_DELAY:-}" ] || sleep "$FAKE_LOCK_GET_DELAY"
+          if [ -n "${FAKE_LOCK_GET_HOLD:-}" ]; then
+            : >"$FAKE_DIR/lock-get-started"
+            until [ -f "$FAKE_DIR/lock-get-go" ] || [ ! -d "$FAKE_DIR" ]; do sleep 0.05; done
+          fi
           oks=0
           [ ! -f "$FAKE_DIR/lock-get-oks" ] || oks=$(cat "$FAKE_DIR/lock-get-oks")
           if [ -n "${FAKE_LOCK_GET_OK_TIMES:-}" ] && ((oks < FAKE_LOCK_GET_OK_TIMES)); then
             printf '%s\n' "$((oks + 1))" >"$FAKE_DIR/lock-get-oks"
-            cat "$FAKE_DIR/lock.json"
+            print_json_file "$FAKE_DIR/lock.json"
             exit 0
           fi
           fails=0
@@ -324,11 +443,16 @@ case $verb in
             exit 1
           fi
         fi
-        [ ! -f "$FAKE_DIR/lock.json" ] || cat "$FAKE_DIR/lock.json"
+        [ ! -f "$FAKE_DIR/lock.json" ] || print_json_file "$FAKE_DIR/lock.json"
         ;;
       *"-o json"*)
-        role=$(sed -n 's/.*dispatch-loadtest\/role=\([a-z-]*\).*/\1/p' <<<"$sel")
-        jq --arg role "$role" 'if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end' "$FAKE_DIR/pods.json" ;;
+        file=$FAKE_DIR/pods.json
+        if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
+          file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
+          [ -f "$file" ] || file=$FAKE_DIR/pods-empty.json
+        fi
+        print_json_file "$file"
+        ;;
       *"-o name"*) ;;
       *jsonpath*) printf 'runner\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' ;;
       *"-o wide"*) printf 'NAME     READY   STATUS\nrunner   1/1     Running\n' ;;
@@ -384,12 +508,20 @@ case $verb in
           exit 1
         elif [ -n "${FAKE_SAMPLE:-}" ]; then
           printf 'usage_usec 123456\nthrottled_usec 0\ncpu_max 1600000 100000\nmemory_current 1048576\ninactive_file 4096\nend\n'
+        else
+          # Keep the idle exec stream open on a read/write FIFO without a child.
+          # sample_role_once sends TERM to this PID when parse_samples stops reading.
+          while [ -d "$FAKE_DIR" ]; do
+            read -r -t 1 || :
+          done <>"$FAKE_DIR/sample-hold"
         fi
         ;;
       # A runner job's start (runner_start). One started with the copy's credentials (-c) runs the
       # runner's own script here, on the fake runner's /work with this call's standard input, so
       # the script itself writes the credentials and its job's EXIT trap removes them; the job it
       # starts is credential_reader, in place of the loadgen command the start line names.
+      # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
+      # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
         if [[ ${cmd[2]} == *'read -r v'* ]]; then
@@ -402,6 +534,7 @@ case $verb in
           sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}" \
             sh -c "$credential_reader" sh "${cmd[4]}" "$FAKE_DIR/runner$claimed" "$FAKE_DIR/runner-credentials" || exit $?
         fi
+        [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_START:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
         ;;
       # replay_checksum: the runner's own script too, with credential_reader and then the checksum
       # line standing in for loadgen replay-checksum.
@@ -419,8 +552,7 @@ case $verb in
         ;;
       # The job a stop names (runner_stop, runner_wait's bound, typing_stop) and, in a file of
       # its own so that every exact check of runner-stops keeps reading one job name per line,
-      # the job a SIGKILL names (runner_wait past its grace), with the second that SIGKILL was
-      # taken in a third file, where a test measures a bound the wait runs from the SIGKILL.
+      # the job a SIGKILL names (runner_wait past its grace).
       # FAKE_RUNNER_EXEC_FAIL_AT_STOP: the pod goes away with that signal, so the stop is the
       # last exec of the runner that answers (the TERM left this pod, and nothing after it does).
       # FAKE_RUNNER_EXEC_FAIL_AT_KILL: the same at the SIGKILL alone -- the TERM is answered and
@@ -431,7 +563,6 @@ case $verb in
         printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-stops"
         if [[ ${cmd[2]} == *"kill -KILL"* ]]; then
           printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-kills"
-          printf '%s\n' "$EPOCHSECONDS" >>"$FAKE_DIR/runner-kill-times"
           [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_KILL:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
         fi
         [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_STOP:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
@@ -875,8 +1006,8 @@ case $1 in
   codepaths) echo '# Code paths' >"$out/CODEPATHS.md" ;;
   # The fake oidc-mint: for each -sub <subject>=<file>, a token of the shape loadgen's own writes
   # (three dot-joined segments), or FAKE_MINT_TOKEN's, written to that file by printf, a builtin, so
-  # the token is in no argument jq-argv.log could record; then the key id and point it prints (43
-  # base64url characters each).
+  # the token is in no argument the jq stand-in could record in part path. It then prints the
+  # key id and point (43 base64url characters each).
   oidc-mint)
     prev=""
     for a in "$@"; do
@@ -963,38 +1094,63 @@ EOF
 # watcher's 30 s, where a test sets them), are recorded and return at once; every other sleep (the
 # daemons' loops, their start waits) is the real one. FAKE_DIR/clock, where a test makes it, is a
 # fake epoch second that each recorded wait moves forward by its seconds: a cluster.sh whose now()
-# the test replaced reads its bound on it, so a bound of minutes costs the test no real second.
+# or timer_now() the test replaced reads its bound on it, so a bound of minutes costs the test no
+# real second.
 #
-# FAKE_SLEEP_GATE=FILE holds the daemons' 60 s until FILE exists. A daemon removes its own pidfile
+# FAKE_SLEEP_GATE=FILE holds the caller's Nth nap of FAKE_SLEEP_GATE_SECONDS (default 60) and
+# every later nap of that length until FILE exists. FAKE_SLEEP_GATE_FROM gives N (default 1).
+# Only that caller's records of that length in naps.log count, including the nap just recorded.
+# A nap past the gate follows the rules above. A daemon removes its own pidfile
 # when it stops, and with FAKE_FAST_SLEEP's fast periods it stops as soon as the last command of
 # its run has ended -- before the case that ran that command reads the pidfile, or after, as the
 # box schedules them. A command run with the gate leaves its daemons in their first period, alive
-# and with their pidfiles, until the case has read their pids and made FILE. The wait is in real
-# 0.05 s naps, and it ends too once FAKE_DIR is gone, so a daemon the suite's cleanup missed does
-# not wait for ever.
+# and with their pidfiles, until the case has read their pids and made FILE. A step run with the
+# gate on 15 s leaves its runner_wait in a nap the same way. The wait is in real 0.05 s naps, and
+# it ends too once FAKE_DIR is gone, so a daemon the suite's cleanup missed does not wait for ever.
 #
-# Every call, fast or real, of any length, is also a line "CALLER SECONDS" in naps.log, CALLER being
-# the pid of the shell that napped: how many naps one shell has taken, whatever their length (naps_by).
-real_sleep=$(PATH=$real_path command -v sleep)
+# FAKE_SLEEP_HOLD=SECONDS: a sleep of SECONDS that comes once sleep.log already records one holds
+# until a signal ends it, as the TERM a disk watcher takes ends the nap it is in, or until FAKE_DIR
+# is gone. So the first such sleep is the fast one FAKE_FAST_SLEEP makes it, and the next naps
+# until the case sends its signal, however long a loaded box takes to send it.
+#
+# Every call, fast or real, of any length, is also a line "CALLER SECONDS" in naps.log. CALLER is
+# the pid of the shell that napped, so naps_by can count that shell's naps of every length. The
+# two disk watcher stop cases use their own caller pids to add "CALLER check WHAT" lines.
 cat >"$bin/sleep" <<EOF
 #!/usr/bin/env bash
 [ -z "\${FAKE_DIR:-}" ] || [ ! -d "\$FAKE_DIR" ] || printf '%s %s\n' "\$PPID" "\$*" >>"\$FAKE_DIR/naps.log"
-if [ "\$*" = 60 ] && [ -n "\${FAKE_SLEEP_GATE:-}" ]; then
-  until [ -e "\$FAKE_SLEEP_GATE" ] || [ ! -d "\$FAKE_DIR" ]; do $real_sleep 0.05; done
+if [ "\$*" = "\${FAKE_SLEEP_GATE_SECONDS:-60}" ] && [ -n "\${FAKE_SLEEP_GATE:-}" ]; then
+  gate_from=\${FAKE_SLEEP_GATE_FROM:-1}
+  if [ "\$gate_from" -eq 1 ] ||
+    { gate_naps=\$(grep -xcF -- "\$PPID \$*" "\$FAKE_DIR/naps.log" 2>/dev/null) && [ "\$gate_naps" -ge "\$gate_from" ]; }; then
+    until [ -e "\$FAKE_SLEEP_GATE" ] || [ ! -d "\$FAKE_DIR" ]; do $real_sleep 0.05; done
+  fi
+fi
+if [ "\$*" = "\${FAKE_SLEEP_HOLD:-}" ] && grep -qxF -- "\$*" "\$FAKE_DIR/sleep.log" 2>/dev/null; then
+  while [ -d "\$FAKE_DIR" ]; do $real_sleep 0.05; done
+  exit 0
 fi
 if [ "\$*" = 3 ] || [[ " \${FAKE_FAST_SLEEP:-none} " == *" \$* "* ]]; then
   printf '%s\n' "\$*" >>"\$FAKE_DIR/sleep.log"
+  # One writer at a time (flock), and each new second published whole by a rename, so a wait that
+  # reads the clock while another process's wait moves it never reads it empty or half written,
+  # and two waits that move it at once lose neither's seconds.
   if [ -f "\$FAKE_DIR/clock" ] && [[ \$* =~ ^[0-9]+\$ ]]; then
-    printf '%s\n' "\$((\$(<"\$FAKE_DIR/clock") + \$*))" >"\$FAKE_DIR/clock"
+    {
+      flock 9
+      printf '%s\n' "\$((\$(<"\$FAKE_DIR/clock") + \$*))" >"\$FAKE_DIR/clock.\$\$"
+      mv -f -- "\$FAKE_DIR/clock.\$\$" "\$FAKE_DIR/clock"
+    } 9>>"\$FAKE_DIR/clock.lock"
   fi
   exit 0
 fi
 exec $real_sleep "\$@"
 EOF
 
-# The jq stand-in: every jq call of cluster.sh and of the fakes, its arguments recorded in
-# jq-argv.log, one call a line, then the real jq. An argument is what every user of the pod reads
-# (/proc/<pid>/cmdline), so no_credential_in_args reads this log as it reads kubectl.log.
+# The jq stand-in is on PATH only during part path and case (ff) in waits. It records arguments in
+# jq-argv.log, one call a line, then runs the real jq. In path, no_credential_in_args reads that log
+# as it reads kubectl.log, since any pod user can read arguments in /proc/<pid>/cmdline.
+# Case (ff) uses the stand-in to hold each daemon before it writes its pidfile.
 #
 # FAKE_DAEMON_START_NAPS=N holds a daemon's start, as a loaded machine does: the first jq call of a
 # `cluster.sh _heartbeat` or `_sampler` on its run's state.json, which use_run makes before the
@@ -1005,7 +1161,7 @@ EOF
 # and its end a line "NAME RUN_DIR NAPS" in daemon-start-releases, NAPS the naps the waiter took
 # meanwhile or "gone". The hold polls in real 0.01 s naps, and it ends too once FAKE_DIR is gone.
 real_jq=$(PATH=$real_path command -v jq)
-cat >"$bin/jq" <<EOF
+cat >"$tmp/jq-stand-in" <<EOF
 #!/usr/bin/env bash
 [ -z "\${FAKE_DIR:-}" ] || [ ! -d "\$FAKE_DIR" ] || printf '%s\n' "\$*" >>"\$FAKE_DIR/jq-argv.log"
 if [ -n "\${FAKE_DAEMON_START_NAPS:-}" ] && [[ \${!#} == */state.json ]]; then
@@ -1038,7 +1194,7 @@ if [ -n "\${FAKE_DAEMON_START_NAPS:-}" ] && [[ \${!#} == */state.json ]]; then
 fi
 exec $real_jq "\$@"
 EOF
-chmod +x "$bin"/*
+chmod +x "$bin"/* "$tmp/jq-stand-in"
 
 export FAKE_DIR=$fake FAKE_NS=$ns
 export LOADTEST_CLUSTER_ROOT=$tmp/root
@@ -1047,8 +1203,9 @@ export PATH="$bin:$PATH"
 unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_EXEC_ERRORS FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DISPATCH_BUILD_ERROR FAKE_COPY_BACK_FAIL \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL FAKE_HEAP_COPY_FAIL FAKE_HEAP_EXISTS_FAIL FAKE_HEAP_KEEP_REMOVE_FAIL \
-  FAKE_LOCK_GET_FAIL FAKE_LOCK_GET_FAIL_TIMES FAKE_LOCK_GET_OK_TIMES FAKE_LOCK_GET_DELAY \
-  FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_SLEEP_GATE \
+  FAKE_LOCK_GET_FAIL FAKE_LOCK_GET_FAIL_TIMES FAKE_LOCK_GET_OK_TIMES FAKE_LOCK_GET_HOLD \
+  FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
+  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 # The manifest names no issue: the operator does, and replay-prepare refuses without it.
@@ -1063,22 +1220,11 @@ echo fake-token >"$fake/token"
 ) >"$fake/seed-counts.sql"
 
 readonly commit_ok=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-readonly commit_none=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-readonly commit_parent=cccccccccccccccccccccccccccccccccccccccc
-readonly commit_ancestor=dddddddddddddddddddddddddddddddddddddddd
-printf '%s %s\n%s %s\n' "$commit_none" "$commit_parent" "$commit_parent" "$commit_ancestor" >"$fake/parents"
-printf '%s\n%s\n' "$commit_none" "$commit_parent" >"$fake/missing-refs"
-# The stored-order commits: commit_so, an INFRA-707 head (the command's files, and its
-# stored-order entry in cmd/dispatch/subcommands.go's table); commit_old, a dispatch tree without
-# the command whose table has the opener the overlay anchors on (as 9b92ac14); commit_noanchor,
-# one without the command whose table has no such opener; commit_noentry, one with the command's
-# files and no stored-order entry; and one the git store does not hold. commit_ok and commit_none
-# are dispatch trees with the command (commit_none has no image).
+# The stored-order commits are an INFRA-707 head (commit_so), a Dispatch tree with the
+# stored-order command (commit_ok), and one without it (commit_old, as at 9b92ac14).
+# The table in commit_old has the opener that the overlay uses as its anchor.
 readonly commit_so=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 readonly commit_old=ffffffffffffffffffffffffffffffffffffffff
-readonly commit_noanchor=1111111111111111111111111111111111111111
-readonly commit_noentry=2222222222222222222222222222222222222222
-readonly commit_unknown=0123456789abcdef0123456789abcdef01234567
 mkdir -p "$fake/git-trees"
 so_files=(packages/envoy/internal/dispatch/docs/storedorder.go packages/envoy/cmd/dispatch/storedorder.go)
 so_registry=packages/envoy/cmd/dispatch/subcommands.go
@@ -1097,10 +1243,7 @@ fake_tree() {
 }
 fake_tree "$commit_so" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
 fake_tree "$commit_ok" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
-fake_tree "$commit_none" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
 fake_tree "$commit_old" "$(printf '%s\n' "$so_opener" "$so_census" '}')"
-fake_tree "$commit_noanchor" "$(printf '%s\n' 'var subcommands = map[string]subcommand{' "$so_census" '}')"
-fake_tree "$commit_noentry" "$(printf '%s\n' "$so_opener" "$so_census" '}')" "${so_files[@]}"
 # The browsertype commit, whose tree has loadtest/browsertype (commit_so's has none).
 readonly commit_bt=abababababababababababababababababababab
 printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatch/main.go packages/envoy/loadtest/browsertype/main.go >"$fake/git-trees/$commit_bt"
@@ -1135,9 +1278,12 @@ write_manifest() {
 }
 readonly seeded=$fake/replay-seeded.json
 write_manifest "$seeded"
+jq '.seed = null' "$seeded" >"$fake/replay-null.json"
 
-# write_pods [DISPATCH_RESTARTS [DISPATCH_REASON]]: the run's pods as the fake kubectl lists them.
+# write_pods [DISPATCH_RESTARTS [DISPATCH_REASON]]: the full list and its role-filtered replies.
 write_pods() {
+  local role roles
+  local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
   jq -n --argjson r "${1:-0}" --arg reason "${2:-}" '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
     def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
@@ -1153,14 +1299,20 @@ write_pods() {
       pod("nats-box-7f6d"; "nats-box"; [c("nats-box")]),
       pod("listener-6b8f"; "listener"; [c("envoy-listener")]),
       pod("runner"; "runner"; [c("runner")])]}' >"$fake/pods.json"
+  roles=$(jq -r '[.items[].metadata.labels["dispatch-loadtest/role"]] | unique[]' "$fake/pods.json")
+  while IFS= read -r role; do
+    jq --arg role "$role" "$filter" "$fake/pods.json" >"$fake/pods.role.$role.json"
+  done <<<"$roles"
+  # Underscores are outside the fake kubectl's role-selector alphabet.
+  jq --arg role '__missing__' "$filter" "$fake/pods.json" >"$fake/pods-empty.json"
 }
 
 reset_fake() {
   rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/dispatch.log" "$fake/loadgen.log" "$fake"/refine.[0-9]* \
-    "$fake/runner-stops" "$fake/runner-kills" "$fake/runner-kill-times" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" "$fake/runner-heap-kept" "$fake/lock-get-fails" "$fake/lock-get-oks" \
+    "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" "$fake/runner-heap-kept" "$fake/lock-get-fails" "$fake/lock-get-oks" \
     "$fake/sleep.log" "$fake/apply-errors" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
-    "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
+    "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture"
@@ -1199,24 +1351,6 @@ no_create() {
   ! grep -qE "^-n $ns (create|apply) " "$fake/kubectl.log" 2>/dev/null
 }
 
-# guarded_by_lock_read PATTERN: the last kubectl call that holds PATTERN came right after a read
-# of the lock by the same command, which is what a write through a guarded helper (runner_exec,
-# postgres_exec and the rest) looks like: copy_is_ours reads the lock, and the write is that
-# command's next kubectl call. The calls are paired in kubectl-calls.log (one line per call,
-# tagged with the caller's session), so the run's daemons, each a session of its own, can call
-# kubectl in between without changing the answer.
-guarded_by_lock_read() {
-  local entry sid
-  entry=$(grep -F -- "$1" "$fake/kubectl-calls.log" | tail -n1)
-  [ -n "$entry" ] || return 1
-  sid=${entry%%$'\t'*}
-  awk -F '\t' -v g="$sid" -v pat="$1" '
-    $1 != g { next }
-    index($0, pat) { before = prev }
-    { prev = $0 }
-    END { exit (index(before, "get configmap dispatch-loadtest-lock") ? 0 : 1) }' "$fake/kubectl-calls.log"
-}
-
 # own_calls_mark: a mark for own_calls_since, the number of calls in kubectl-calls.log now.
 own_calls_mark() { wc -l <"$fake/kubectl-calls.log" 2>/dev/null || echo 0; }
 
@@ -1231,25 +1365,6 @@ own_calls_since() {
     "$fake/kubectl-calls.log" 2>/dev/null || true
 }
 
-# all_gone PID...: none of the pids is a live process any more.
-all_gone() {
-  local pid
-  for pid in "$@"; do
-    if kill -0 "$pid" 2>/dev/null; then return 1; fi
-  done
-}
-
-# await_gone PID...: wait until none of the pids is a live process. What ends them is their own
-# next poll, whose naps the fake sleep returns from at once, so this waits on the processes, not
-# on a stretch of wall clock; the 300 s is a hang's backstop, never a timing assertion.
-await_gone() {
-  local deadline=$((SECONDS + 300))
-  while ! all_gone "$@"; do
-    ((SECONDS < deadline)) || return 1
-    sleep 0.05
-  done
-}
-
 # logged_steps PREFIX: the step names, in argument order, of the last loadgen call that started
 # with PREFIX.
 logged_steps() {
@@ -1262,6 +1377,184 @@ logged_steps() {
 }
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy)
+
+# A 150Gi volume, as the fake df reports it: a tenth used or 10% free.
+readonly pg_size=161061273600 pg_used_low=16106127360 pg_used_high=144955146240
+readonly pg_free_low=144955146240 pg_free_high=16106127360
+# df_seq LINE...: the readings the fake kubectl answers with, in order, the last repeated.
+df_seq() {
+  printf '%s\n' "$@" >"$fake/df-seq"
+  rm -f -- "$fake/rc-polls" "$fake/runner-stops"
+}
+
+# write_lock RUN HEARTBEAT [UID]: another run's lock ConfigMap.
+write_lock() {
+  jq -n --arg run "$1" --arg hb "$2" --arg uid "${3:-99999999-8888-7777-6666-555555555555}" \
+    '{metadata: {name: "dispatch-loadtest-lock"}, data: {"holder-pod": "other-worker-3", "holder-uid": $uid,
+      issue: "OTHER-9", run: $run, started: $hb, heartbeat: $hb}}' >"$fake/lock.json"
+}
+readonly other_run=lt-20261028t080000-beef
+
+# session_live SID: each live process (no zombie) of session SID, "pid command line" a line; true
+# when there is one. A daemon cluster.sh starts under setsid leads a session of its own, its pid
+# the session's id, and every child it starts, its role loops and their kubectl execs among them,
+# stays in it.
+session_live() {
+  local stat line state sid pid found=1
+  for stat in /proc/[0-9]*/stat; do
+    { read -r line <"$stat"; } 2>/dev/null || continue
+    read -r state _ _ sid _ <<<"${line##*) }"
+    if [ "$sid" != "$1" ] || [ "$state" = Z ]; then continue; fi
+    pid=${stat#/proc/}
+    pid=${pid%/stat}
+    printf '%s %s\n' "$pid" "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
+    found=0
+  done
+  return "$found"
+}
+
+# session_gone SID: no live process of session SID is left, for wait_for, which shows the ones
+# left at its last poll.
+session_gone() { ! session_live "$1"; }
+
+# copy_credentials: the three credentials of the run in run_dir as a runner job reads them, one a
+# line in RUNNER_CREDENTIALS' order and with its file's name: dispatch-token, listener-token,
+# pg-url. A run whose state.json lacks one fails here, so no check below compares against nothing.
+copy_credentials() {
+  local dt lt pw
+  dt=$(jq -r '.secrets.dispatch_token // empty' "$run_dir/state.json")
+  lt=$(jq -r '.secrets.listener_token // empty' "$run_dir/state.json")
+  pw=$(jq -r '.secrets.pg_password // empty' "$run_dir/state.json")
+  [ -n "$dt" ] && [ -n "$lt" ] && [ -n "$pw" ] || fail "$run_dir/state.json lacks a credential of the copy"
+  printf '%s\n' "dispatch-token $dt" "listener-token $lt" "pg-url postgres://dispatch:$pw@postgres.$ns.svc:5432/dispatch?sslmode=disable"
+}
+
+# The run's state must identify the checker built from the dispatch commit, with no overlay
+# and with the hash of the binary in run_dir. Keep the record for later comparisons.
+assert_dispatch_checker() {
+  checker=$(jq -c .stored_order "$run_dir/state.json")
+  jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$run_dir/envoy-dispatch" | cut -d' ' -f1)" \
+    '. == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s}' \
+    <<<"$checker" >/dev/null || fail "$1 does not record the checker built from the dispatch commit and its sha256: $checker"
+}
+
+# job_credentials JOB: the runner job JOB read the copy's three credentials from files of mode 600
+# in a directory of mode 700 of its own, each holding the copy's own value (credential_reader's
+# record), and that directory is gone once the job has ended: the EXIT trap of the runner sh that
+# waited on the job removed it. A detached job's removal lands a moment after its start returned.
+job_credentials() {
+  local job=$1 naps=0 file value creds
+  creds=$(copy_credentials)
+  while compgen -G "$fake/runner/work/secrets/$job.*" >/dev/null; do
+    ((++naps <= 200)) || fail "runner job $job's credentials are still in the runner after it ended: $(ls -ld "$fake/runner/work/secrets/$job".*)"
+    sleep 0.05
+  done
+  while read -r file value; do
+    grep -qxF -- "$job $file 600 700 $value" "$fake/runner-credentials" 2>/dev/null ||
+      fail "runner job $job read no $file of mode 600, in a directory of mode 700, holding the copy's own value: $(grep "^$job " "$fake/runner-credentials" 2>/dev/null)"
+  done <<<"$creds"
+}
+
+# evidence_calls OUT: the evidence export's psql calls in the fake kubectl's log (those that set a
+# statement_timeout) into OUT, each statement_timeout written as N; fails when one is not 1-600 s.
+evidence_calls() {
+  grep -F -- "-c set statement_timeout = '" "$fake/kubectl.log" | sed -E "s/statement_timeout = '[0-9]+s'/statement_timeout = 'Ns'/" >"$1"
+  grep -oE "statement_timeout = '[0-9]+s'" "$fake/kubectl.log" | tr -dc '0-9\n' | awk '$1 < 1 || $1 > 600 { bad = 1 } END { exit bad }'
+}
+# psql_call DB: an evidence export's kubectl call up to its first SQL, on database DB.
+psql_call() { printf '%s' "-n $ns exec postgres-0 -c postgres -- psql -X -q -U dispatch -d $1 -v ON_ERROR_STOP=1 -c set statement_timeout = 'Ns' -c"; }
+# names DIR: the names in DIR, sorted, on one line.
+names() { find "$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '; }
+# line_of PATTERN [first|last]: the line number in kubectl.log of PATTERN's first (or last) match.
+line_of() {
+  local n
+  n=$(grep -nF -- "$1" "$fake/kubectl.log" | cut -d: -f1 | if [ "${2:-first}" = last ]; then tail -n1; else head -n1; fi)
+  [ -n "$n" ] || fail "kubectl.log has no '$1'"
+  printf '%s\n' "$n"
+}
+
+# The replay fixture for browser typing: a bundle state of one issue with four documents and a
+# file, its window's events, and public.loadtest_replay_ids's artifact rows. In 0-5m after the state's
+# 22:55: doc-1 has 3 agent writes (one at a fractional second, one with a +00:00 offset), doc-2 2
+# (and 2 by a person and a settlement, which do not count), doc-3 2 (and 3 more after 5m and one
+# before 22:55); doc-4 4 but no replay_ids row; file-1 5 but a file; doc-5 5 but not in the state
+# (a document the window creates); and comment events on doc-3, which are no document writes.
+readonly typing_l1=10000000-0000-4000-8000-000000000001 typing_l2=10000000-0000-4000-8000-000000000002
+readonly typing_l3=10000000-0000-4000-8000-000000000003
+# typing_event TYPE ACTOR_KIND CREATED_AT ARTIFACT [NAMED DIFF]: one window.jsonl line.
+typing_event() {
+  jq -nc --arg t "$1" --arg k "$2" --arg at "$3" --arg a "$4" --argjson named "${5:-false}" --argjson diff "${6:-\"@@ -1 +1 @@\"}" \
+    '{id: 1, issue_key: "FAKE-1", artifact_id: $a, project: "FAKE", seq: 1, type: $t, actor: {kind: $k, id: "s-1"}, notify: false,
+      created_at: $at, payload: {artifact_id: $a, name: "doc", diff: $diff, version: {named: $named, size: 10}}}'
+}
+# write_typing_bundle DIR IDS: the fixture's state.json and window.jsonl into DIR, its
+# replay_ids rows ("<logged>|<local>", as psql -At prints them) into IDS.
+write_typing_bundle() {
+  local v=artifact.version t
+  mkdir -p "$1"
+  jq -n '{project: "FAKE", at: "2026-10-26T22:55:00Z", until: "2026-10-26T23:34:00Z", issues: [{key: "FAKE-1", number: 1, exists: true,
+    created_at: "2026-10-01T00:00:00Z", artifacts: ([("doc-1", "doc-2", "doc-3", "doc-4") | {id: ., name: ., slug: ., kind: "doc"}]
+      + [{id: "file-1", name: "f", slug: "f", kind: "file"}])}]}' >"$1/state.json"
+  {
+    typing_event "$v" session 2026-10-26T22:55:10Z doc-1
+    typing_event "$v" session 2026-10-26T22:55:20.5Z doc-1
+    typing_event "$v" session 2026-10-26T22:56:00+00:00 doc-1
+    typing_event "$v" session 2026-10-26T22:57:00Z doc-2
+    typing_event "$v" user 2026-10-26T22:57:30Z doc-2
+    typing_event "$v" user 2026-10-26T22:57:31Z doc-2
+    typing_event "$v" session 2026-10-26T22:58:00Z doc-2
+    typing_event "$v" session 2026-10-26T22:59:00Z doc-2 true null
+    typing_event "$v" session 2026-10-26T22:54:00Z doc-3
+    typing_event "$v" session 2026-10-26T22:56:30Z doc-3
+    typing_event "$v" session 2026-10-26T22:59:59.999Z doc-3
+    for t in 23:01:00 23:02:00 23:03:00; do typing_event "$v" session "2026-10-26T${t}Z" doc-3; done
+    for t in 22:55:01 22:55:02 22:55:03; do typing_event comment.created session "2026-10-26T${t}Z" doc-3; done
+    for t in 22:56:01 22:56:02 22:56:03 22:56:04; do typing_event "$v" session "2026-10-26T${t}Z" doc-4; done
+    for t in 22:57:01 22:57:02 22:57:03 22:57:04 22:57:05; do typing_event "$v" session "2026-10-26T${t}Z" file-1; done
+    for t in 22:58:01 22:58:02 22:58:03 22:58:04 22:58:05; do typing_event "$v" session "2026-10-26T${t}Z" doc-5; done
+  } >"$1/window.jsonl"
+  printf '%s\n' "doc-1|$typing_l1" "doc-2|$typing_l2" "doc-3|$typing_l3" "doc-5|10000000-0000-4000-8000-000000000005" \
+    "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
+}
+
+# The daemon and sampler can remove their pidfiles before the last process of their sessions
+# ends. Wait for the marker, not the pidfiles, before reading either log.
+part_end_check() {
+  local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
+  part_processes_gone term >/dev/null || true
+  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" part_processes_gone wait
+  if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
+    fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
+  fi
+  [ -s "$fake_dir/kubectl-count" ] || fail "part $label: no kubectl call was recorded"
+  count=$(wc -c <"$fake_dir/kubectl-count")
+  pass "part $label: every kubectl call of the part ($count of them, the daemons' included) carries -n $ns"
+}
+
+# all_gone PID...: none of the pids is a live process any more.
+all_gone() {
+  local pid
+  for pid in "$@"; do
+    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+  done
+}
+
+part_refusals() {
+# The missing-image refusal reads the first-parent chain past two commits with no image.
+readonly commit_none=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+readonly commit_parent=cccccccccccccccccccccccccccccccccccccccc
+readonly commit_ancestor=dddddddddddddddddddddddddddddddddddddddd
+printf '%s %s\n%s %s\n' "$commit_none" "$commit_parent" "$commit_parent" "$commit_ancestor" >"$fake/parents"
+printf '%s\n%s\n' "$commit_none" "$commit_parent" >"$fake/missing-refs"
+fake_tree "$commit_none" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
+
+# The checker refusals also need a tree with no registration anchor, one with no registration
+# entry, and a commit that the fake git store does not contain.
+readonly commit_noanchor=1111111111111111111111111111111111111111
+readonly commit_noentry=2222222222222222222222222222222222222222
+readonly commit_unknown=0123456789abcdef0123456789abcdef01234567
+fake_tree "$commit_noanchor" "$(printf '%s\n' 'var subcommands = map[string]subcommand{' "$so_census" '}')"
+fake_tree "$commit_noentry" "$(printf '%s\n' "$so_opener" "$so_census" '}')" "${so_files[@]}"
 
 # ---- (a) every subcommand refuses a missing --namespace --------------------------------------------
 
@@ -1392,7 +1685,6 @@ pass "up refuses a browsertype with no -person before the lock, naming the flag 
 # The committed manifest's seed is null until INFRA-639 uploads it; a seed check that failed any of
 # the three conditions is refused too. Each before any kubectl call, so before any kubectl write.
 reset_fake
-jq '.seed = null' "$seeded" >"$fake/replay-null.json"
 write_manifest "$fake/replay-unpassed.json" '{"passed": false, "version_size_mismatches": 0, "anchors_outside_logged_block": 0}'
 write_manifest "$fake/replay-sizes.json" '{"passed": true, "version_size_mismatches": 2, "anchors_outside_logged_block": 0}'
 write_manifest "$fake/replay-anchors.json" '{"passed": true, "version_size_mismatches": 0, "anchors_outside_logged_block": 1}'
@@ -1418,14 +1710,6 @@ reset_fake
   [ ! -s "$fake/kubectl.log" ] || fail "replay-prepare called kubectl before refusing an unset LOADTEST_REPLAY_ISSUE: $(cat "$fake/kubectl.log")"
 ) || exit 1
 pass "replay-prepare refuses an unset LOADTEST_REPLAY_ISSUE, which the manifest does not name, before any kubectl call"
-
-# write_lock RUN HEARTBEAT [UID]: another run's lock ConfigMap.
-write_lock() {
-  jq -n --arg run "$1" --arg hb "$2" --arg uid "${3:-99999999-8888-7777-6666-555555555555}" \
-    '{metadata: {name: "dispatch-loadtest-lock"}, data: {"holder-pod": "other-worker-3", "holder-uid": $uid,
-      issue: "OTHER-9", run: $run, started: $hb, heartbeat: $hb}}' >"$fake/lock.json"
-}
-readonly other_run=lt-20261028t080000-beef
 
 reset_fake
 # Own the clock: up reads the heartbeat's age by now(), here the fake clock at clock_start, and the
@@ -1455,7 +1739,55 @@ grep -q -- "pass --run $other_run" "$tmp/out" || fail "down's refusal of another
 [ -f "$fake/lock.json" ] || fail "down deleted another run's lock without --run"
 pass "down refuses another run's lock unless --run names it"
 
-# ---- (c) the whole path, and -n on every kubectl call ------------------------------------------------
+# The child's TMPDIR does not exist. If setup ran, mktemp would create nothing there and
+# set -e would make the child exit 1, not 2.
+local refusal refusal_tmp refusal_rc expected_part listed_parts
+local -a refusal_args
+listed_parts=$(bash "$here/cluster.test.sh" --parts)
+[ -n "$listed_parts" ] || fail "cluster.test.sh --parts listed no parts"
+for refusal in no-argument unknown extra-argument; do
+  refusal_tmp=$tmp/$refusal
+  refusal_args=()
+  case $refusal in
+    unknown) refusal_args=(no-such-part) ;;
+    extra-argument) refusal_args=(path refusals) ;;
+  esac
+  refusal_rc=0
+  TMPDIR=$refusal_tmp bash "$here/cluster.test.sh" "${refusal_args[@]}" >"$tmp/part-refusal.out" 2>"$tmp/part-refusal.err" ||
+    refusal_rc=$?
+  ((refusal_rc == 2)) || fail "cluster.test.sh with $refusal exited $refusal_rc, not 2: $(cat "$tmp/part-refusal.err")"
+  [ ! -e "$refusal_tmp" ] || fail "cluster.test.sh with $refusal created TMPDIR: $refusal_tmp"
+  while IFS= read -r expected_part; do
+    grep -qxF -- "$expected_part" "$tmp/part-refusal.err" ||
+      fail "cluster.test.sh with $refusal did not name $expected_part: $(cat "$tmp/part-refusal.err")"
+  done <<<"$listed_parts"
+done
+pass "cluster.test.sh with no part, or with an unknown one, exits 2 before its setup, naming every part that --parts prints"
+}
+
+part_path() {
+# ---- (c) the whole path ----------------------------------------------------------------------------
+
+ln -s -- ../jq-stand-in "$bin/jq"
+hash -r
+
+# guarded_by_lock_read PATTERN: the last kubectl call that holds PATTERN came right after a read
+# of the lock by the same command, which is what a write through a guarded helper (runner_exec,
+# postgres_exec and the rest) looks like: copy_is_ours reads the lock, and the write is that
+# command's next kubectl call. The calls are paired in kubectl-calls.log (one line per call,
+# tagged with the caller's session), so the run's daemons, each a session of its own, can call
+# kubectl in between without changing the answer.
+guarded_by_lock_read() {
+  local entry sid
+  entry=$(grep -F -- "$1" "$fake/kubectl-calls.log" | tail -n1)
+  [ -n "$entry" ] || return 1
+  sid=${entry%%$'\t'*}
+  awk -F '\t' -v g="$sid" -v pat="$1" '
+    $1 != g { next }
+    index($0, pat) { before = prev }
+    { prev = $0 }
+    END { exit (index(before, "get configmap dispatch-loadtest-lock") ? 0 : 1) }' "$fake/kubectl-calls.log"
+}
 
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -1470,10 +1802,7 @@ done
 grep -q 'requests .*limits' "$tmp/out" || fail "up did not print the containers' requests and limits"
 # The checker: built from the dispatch commit's own tree (no overlay), in a scratch directory of
 # the cluster root before the lock, then moved into the run directory.
-checker=$(jq -c .stored_order "$run_dir/state.json")
-jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$run_dir/envoy-dispatch" | cut -d' ' -f1)" \
-  '. == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s}' \
-  <<<"$checker" >/dev/null || fail "state.json does not record the checker built from the dispatch commit and its sha256: $checker"
+assert_dispatch_checker state.json
 grep -qx -- "-C $(cd -- "$here/../../../.." && pwd) archive $commit_ok packages/envoy" "$fake/git.log" ||
   fail "up did not git archive packages/envoy of the dispatch commit $commit_ok from the checkout's git store: $(cat "$fake/git.log")"
 [[ $(cat "$fake/go-dispatch.log") == "GOWORK=off CGO_ENABLED=0 go build -buildvcs=false -o $LOADTEST_CLUSTER_ROOT/.checker."??????"/envoy-dispatch ./cmd/dispatch" ]] ||
@@ -1487,35 +1816,6 @@ jq -e '.browsertype == null' "$run_dir/state.json" >/dev/null || fail "state.jso
 [ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "up did not copy envoy-dispatch into the runner"
 pg_password=$(jq -r .secrets.pg_password "$run_dir/state.json")
-
-# copy_credentials: the three credentials of the run in run_dir as a runner job reads them, one a
-# line in RUNNER_CREDENTIALS' order and with its file's name: dispatch-token, listener-token,
-# pg-url. A run whose state.json lacks one fails here, so no check below compares against nothing.
-copy_credentials() {
-  local dt lt pw
-  dt=$(jq -r '.secrets.dispatch_token // empty' "$run_dir/state.json")
-  lt=$(jq -r '.secrets.listener_token // empty' "$run_dir/state.json")
-  pw=$(jq -r '.secrets.pg_password // empty' "$run_dir/state.json")
-  [ -n "$dt" ] && [ -n "$lt" ] && [ -n "$pw" ] || fail "$run_dir/state.json lacks a credential of the copy"
-  printf '%s\n' "dispatch-token $dt" "listener-token $lt" "pg-url postgres://dispatch:$pw@postgres.$ns.svc:5432/dispatch?sslmode=disable"
-}
-
-# job_credentials JOB: the runner job JOB read the copy's three credentials from files of mode 600
-# in a directory of mode 700 of its own, each holding the copy's own value (credential_reader's
-# record), and that directory is gone once the job has ended: the EXIT trap of the runner sh that
-# waited on the job removed it. A detached job's removal lands a moment after its start returned.
-job_credentials() {
-  local job=$1 naps=0 file value creds
-  creds=$(copy_credentials)
-  while compgen -G "$fake/runner/work/secrets/$job.*" >/dev/null; do
-    ((++naps <= 200)) || fail "runner job $job's credentials are still in the runner after it ended: $(ls -ld "$fake/runner/work/secrets/$job".*)"
-    sleep 0.05
-  done
-  while read -r file value; do
-    grep -qxF -- "$job $file 600 700 $value" "$fake/runner-credentials" 2>/dev/null ||
-      fail "runner job $job read no $file of mode 600, in a directory of mode 700, holding the copy's own value: $(grep "^$job " "$fake/runner-credentials" 2>/dev/null)"
-  done <<<"$creds"
-}
 
 # no_credential_in_args: no kubectl call and no jq call so far carries a credential of the copy
 # among its arguments, where every user of this pod can read it (/proc/<pid>/cmdline).
@@ -1705,14 +2005,6 @@ grep -q "^cgroup-merge $run_dir/steps/reads " "$fake/loadgen.log" || fail "step 
 # doc_checkpoints of 22222222-... fails: reported, no step failure.
 so_mismatch=11111111-1111-4111-8111-111111111111 so_refused=22222222-2222-4222-8222-222222222222
 ev=$run_dir/steps/reads/stored-order-evidence
-# evidence_calls OUT: the evidence export's psql calls in the fake kubectl's log (those that set a
-# statement_timeout) into OUT, each statement_timeout written as N; fails when one is not 1-600 s.
-evidence_calls() {
-  grep -F -- "-c set statement_timeout = '" "$fake/kubectl.log" | sed -E "s/statement_timeout = '[0-9]+s'/statement_timeout = 'Ns'/" >"$1"
-  grep -oE "statement_timeout = '[0-9]+s'" "$fake/kubectl.log" | tr -dc '0-9\n' | awk '$1 < 1 || $1 > 600 { bad = 1 } END { exit bad }'
-}
-# psql_call DB: an evidence export's kubectl call up to its first SQL, on database DB.
-psql_call() { printf '%s' "-n $ns exec postgres-0 -c postgres -- psql -X -q -U dispatch -d $1 -v ON_ERROR_STOP=1 -c set statement_timeout = 'Ns' -c"; }
 evidence_calls "$tmp/evidence-calls" || fail "an evidence export's statement_timeout is not within its 600 s: $(grep -oE "statement_timeout = '[0-9]+s'" "$fake/kubectl.log")"
 for id in "$so_mismatch" "$so_refused"; do
   for t in "artifacts where id = '$id'" "doc_checkpoints where artifact_id = '$id'" "artifact_versions where artifact_id = '$id' order by number" \
@@ -1731,8 +2023,6 @@ done
 grep -qxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c select encode(convert_to(markdown, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$so_mismatch' and number = 7 and markdown is not null" \
   "$tmp/evidence-calls" || fail "the evidence export did not read version 7's markdown: $(grep -F markdown "$fake/kubectl.log")"
 [ "$(grep -cF "encode(convert_to(markdown" "$fake/kubectl.log")" = 1 ] || fail "the evidence export read the markdown of a version that did not mismatch"
-# names DIR: the names in DIR, sorted, on one line.
-names() { find "$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '; }
 start_files="start-artifact_versions.csv.gz start-doc_checkpoints.csv.gz start-doc_snapshots.csv.gz start-doc_updates.csv.gz"
 [ "$(names "$ev/$so_mismatch")" = "artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz $start_files version-7.md " ] ||
   fail "the mismatched document's evidence is not one gzipped CSV per table, the events, the start-* tables and version-7.md: $(names "$ev/$so_mismatch")"
@@ -1919,6 +2209,9 @@ for d in heartbeat sampler; do
   [ ! -f "$run_dir/$d.pid" ] || fail "down left the $d daemon's pidfile"
 done
 pass "up, seed, step, step --reads-only, replay-prepare, replay, db-size, collect, status and down run through, each step and replay with its stored-order check"
+}
+
+part_all_quick() {
 
 reset_fake
 echo '400000 100000' >"$fake/cpu.max"
@@ -1947,14 +2240,9 @@ grep -q '^step-1x-db4 .*-duration 2m ' "$fake/runner-starts" || fail "quick's st
 [ ! -f "$fake/lock.json" ] || fail "all left the lock"
 ! grep -q '^replay-' "$fake/runner-starts" || fail "all ran a replay on a manifest whose seed is null"
 pass "all runs up, seed, the series, soak, db-size, 1x-db4, collect and down, the stored-order check on each step, one line per skipped phase"
-
-# line_of PATTERN [first|last]: the line number in kubectl.log of PATTERN's first (or last) match.
-line_of() {
-  local n
-  n=$(grep -nF -- "$1" "$fake/kubectl.log" | cut -d: -f1 | if [ "${2:-first}" = last ]; then tail -n1; else head -n1; fi)
-  [ -n "$n" ] || fail "kubectl.log has no '$1'"
-  printf '%s\n' "$n"
 }
+
+part_all_seeded() {
 
 reset_fake
 echo '400000 100000' >"$fake/cpu.max"
@@ -1995,6 +2283,9 @@ done
 [ "$(logged_steps 'tables -tops=false')" = "1x 2x 3x 5x 7x 10x 10x-reads 10x-hour r16 1x-db4 r4" ] ||
   fail "all's TABLES.md lists the steps as '$(logged_steps 'tables -tops=false')', not in the order they ran"
 pass "all with a seeded manifest runs replay-prepare and replay r16 after soak, replay r4 after db-size and 1x-db4, each over 0-5m under quick, and packs the phase replay"
+}
+
+part_all_full() {
 
 reset_fake
 echo '400000 100000' >"$fake/cpu.max"
@@ -2022,52 +2313,11 @@ done
 [ -n "$(find "$run_dir/upload" -name 'cluster-load-test-*-raw-refinement.tar.zst.part00')" ] || fail "all packed no phase refinement"
 [ ! -f "$fake/lock.json" ] || fail "all --profile full left the lock"
 pass "all --profile full runs one refinement step per refine.txt factor, then curves again, until refine.txt is empty, and each replay over 0-39m"
+}
+
+part_typing() {
 
 # ---- (c) browser typing ----------------------------------------------------------------------------
-
-# The replay fixture for browser typing: a bundle state of one issue with four documents and a
-# file, its window's events, and public.loadtest_replay_ids's artifact rows. In 0-5m after the state's
-# 22:55: doc-1 has 3 agent writes (one at a fractional second, one with a +00:00 offset), doc-2 2
-# (and 2 by a person and a settlement, which do not count), doc-3 2 (and 3 more after 5m and one
-# before 22:55); doc-4 4 but no replay_ids row; file-1 5 but a file; doc-5 5 but not in the state
-# (a document the window creates); and comment events on doc-3, which are no document writes.
-readonly typing_l1=10000000-0000-4000-8000-000000000001 typing_l2=10000000-0000-4000-8000-000000000002
-readonly typing_l3=10000000-0000-4000-8000-000000000003
-# typing_event TYPE ACTOR_KIND CREATED_AT ARTIFACT [NAMED DIFF]: one window.jsonl line.
-typing_event() {
-  jq -nc --arg t "$1" --arg k "$2" --arg at "$3" --arg a "$4" --argjson named "${5:-false}" --argjson diff "${6:-\"@@ -1 +1 @@\"}" \
-    '{id: 1, issue_key: "FAKE-1", artifact_id: $a, project: "FAKE", seq: 1, type: $t, actor: {kind: $k, id: "s-1"}, notify: false,
-      created_at: $at, payload: {artifact_id: $a, name: "doc", diff: $diff, version: {named: $named, size: 10}}}'
-}
-# write_typing_bundle DIR IDS: the fixture's state.json and window.jsonl into DIR, its
-# replay_ids rows ("<logged>|<local>", as psql -At prints them) into IDS.
-write_typing_bundle() {
-  local v=artifact.version t
-  mkdir -p "$1"
-  jq -n '{project: "FAKE", at: "2026-10-26T22:55:00Z", until: "2026-10-26T23:34:00Z", issues: [{key: "FAKE-1", number: 1, exists: true,
-    created_at: "2026-10-01T00:00:00Z", artifacts: ([("doc-1", "doc-2", "doc-3", "doc-4") | {id: ., name: ., slug: ., kind: "doc"}]
-      + [{id: "file-1", name: "f", slug: "f", kind: "file"}])}]}' >"$1/state.json"
-  {
-    typing_event "$v" session 2026-10-26T22:55:10Z doc-1
-    typing_event "$v" session 2026-10-26T22:55:20.5Z doc-1
-    typing_event "$v" session 2026-10-26T22:56:00+00:00 doc-1
-    typing_event "$v" session 2026-10-26T22:57:00Z doc-2
-    typing_event "$v" user 2026-10-26T22:57:30Z doc-2
-    typing_event "$v" user 2026-10-26T22:57:31Z doc-2
-    typing_event "$v" session 2026-10-26T22:58:00Z doc-2
-    typing_event "$v" session 2026-10-26T22:59:00Z doc-2 true null
-    typing_event "$v" session 2026-10-26T22:54:00Z doc-3
-    typing_event "$v" session 2026-10-26T22:56:30Z doc-3
-    typing_event "$v" session 2026-10-26T22:59:59.999Z doc-3
-    for t in 23:01:00 23:02:00 23:03:00; do typing_event "$v" session "2026-10-26T${t}Z" doc-3; done
-    for t in 22:55:01 22:55:02 22:55:03; do typing_event comment.created session "2026-10-26T${t}Z" doc-3; done
-    for t in 22:56:01 22:56:02 22:56:03 22:56:04; do typing_event "$v" session "2026-10-26T${t}Z" doc-4; done
-    for t in 22:57:01 22:57:02 22:57:03 22:57:04 22:57:05; do typing_event "$v" session "2026-10-26T${t}Z" file-1; done
-    for t in 22:58:01 22:58:02 22:58:03 22:58:04 22:58:05; do typing_event "$v" session "2026-10-26T${t}Z" doc-5; done
-  } >"$1/window.jsonl"
-  printf '%s\n' "doc-1|$typing_l1" "doc-2|$typing_l2" "doc-3|$typing_l3" "doc-5|10000000-0000-4000-8000-000000000005" \
-    "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
-}
 
 reset_fake
 echo '400000 100000' >"$fake/cpu.max"
@@ -2077,6 +2327,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --browsertype-comm
 ((RC == 0)) || fail "up --browsertype-commit exited $RC"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
+assert_dispatch_checker "the typing run's state.json"
 jq -e --arg c "$commit_bt" --arg s "$(sha256sum <"$run_dir/browsertype" | cut -d' ' -f1)" '.browsertype == {commit: $c, sha256: $s}' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record the browsertype commit and binary's sha256: $(jq -c .browsertype "$run_dir/state.json")"
 grep -qx -- "-C $(cd -- "$here/../../../.." && pwd) archive $commit_bt packages/envoy" "$fake/git.log" ||
@@ -2209,6 +2460,9 @@ printf '%s\n' '| 10x-typing 2 78 |' '| 10x-typing-err 2 78 |' '| r16-typing 2 78
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the typing run exited $RC"
 pass "up --browsertype-commit builds browsertype; step and replay --typing start it before loadgen as people (-identity-header, -person, no token anywhere), type into the documents their own writes plan the most versions for, stop it after the stored-order commands, and record browsertype.txt and browsertype.json; a peer error is no step failure; collect's STORED-ORDER.md has the typed and typing columns and its curves leave typing steps out"
+}
+
+part_checker_quota() {
 
 # up --stored-order-source: the checker is the dispatch tree (commit_old, without the command) with
 # the source's INFRA-707 files copied into its scratch copy and the source's stored-order entry
@@ -2313,6 +2567,9 @@ grep -qF "$race" "$tmp/out" || fail "up's failure after five races does not show
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the failed up exited $RC"
 pass "up stops after five quota races in a row on one manifest"
+}
+
+part_identity() {
 
 # ---- (d2) Dispatch's identity at the copy's listener: up's refusals ---------------------------------
 
@@ -2416,6 +2673,9 @@ identity_sends_span_the_bound 'a listener no send reached'
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the up whose identity sends never ran exited $RC"
 pass "up makes an identity send that did not run again 3 s later and goes on once it runs; sends that never run stop it after 41 tries over its 120 s bound, naming the bound"
+}
+
+part_units() {
 
 # A listener built before role marks reads no mark and refuses the send's missing target: it
 # admitted Dispatch's token, and up goes on, saying so.
@@ -2636,49 +2896,62 @@ command -v dash >/dev/null ||
   ! grep -q started "$tmp/claim.out" || fail "a start whose claim failed went on to start its job"
   # The shell that waits on a job -- in the foreground, as replay_checksum's, or with the job in
   # the background, as runner_start's -- removes the directory on a TERM or a HUP of its own, on
-  # which dash otherwise ends without running its EXIT trap.
-  # shellcheck disable=SC2016 # expanded by dash
-  for case in foreground:TERM foreground:HUP detached:TERM detached:HUP detached:INT; do
+  # which dash otherwise ends without running its EXIT trap, and so does a foreground one on an
+  # INT, which reaches a foreground shell, one not started ignoring it (env --default-signal gives
+  # that shell INT back, which bash's background job here would start ignoring).
+  #
+  # The job is a stand-in that holds until this case opens its gate, a FIFO the case holds open:
+  # it reads one line of it, and then writes `kept` or `gone` beside the directory, as it finds the
+  # directory then. So the signal always lands while the job runs, however slow the box, and the
+  # job is let go only once the signal has been sent.
+  # credentials_written DIR PID: whether the shell PID wrote its last credential, pg-url, into
+  # DIR, for wait_for; a shell that ended never will.
+  # shellcheck disable=SC2317 # wait_for calls it by name
+  credentials_written() {
+    [ -f "$1/pg-url" ] && return 0
+    kill -0 "$2" 2>/dev/null || wait_impossible="the shell (pid $2) ended before it wrote $1/pg-url"
+    return 1
+  }
+  # shellcheck disable=SC2016 # expanded by dash, and by the job's sh
+  for case in foreground:TERM foreground:HUP foreground:INT detached:TERM detached:HUP detached:INT; do
     wrapper=${case%:*} sig=${case#*:}
     dir=$secrets_root/job-$wrapper-$sig
+    start_cmd=(dash)
     case $wrapper in
-      foreground) script='secrets=$1; shift; '"$RUNNER_CREDENTIALS"'; '"$RUNNER_SECRETS_CLEANUP"'"$@"' ;;
+      foreground)
+        script='secrets=$1; shift; '"$RUNNER_CREDENTIALS"'; '"$RUNNER_SECRETS_CLEANUP"'"$@"'
+        start_cmd=(env --default-signal=INT dash)
+        ;;
       detached) script='secrets=$1; shift; '"$RUNNER_CREDENTIALS"'; trap - HUP INT TERM; '"$RUNNER_SECRETS_CLEANUP"'"$@" & wait $!' ;;
     esac
-    dash -c "$script" sh "$dir" sleep 2 <<<"$creds" &
+    gate=$tmp/gate-$wrapper-$sig
+    mkfifo "$gate"
+    exec {gate_fd}<>"$gate"
+    "${start_cmd[@]}" -c "$script" sh "$dir" \
+      sh -c 'read -r _ <"$1"; if [ -d "$2" ]; then echo kept; else echo gone; fi >"$3"' job "$gate" "$dir" "$dir.job" \
+      <<<"$creds" &
     pid=$!
-    naps=0
-    until [ -f "$dir/pg-url" ]; do
-      ((++naps <= 200)) || fail "the $wrapper shell wrote no credentials into $dir"
-      sleep 0.05
-    done
+    wait_for "the $wrapper shell to write its job's credentials into $dir" credentials_written "$dir" "$pid"
     [ "$(stat -c %a "$dir")" = 700 ] && [ "$(stat -c %a "$dir/pg-url")" = 600 ] ||
       fail "the $wrapper shell's directory is mode $(stat -c %a "$dir") and its pg-url $(stat -c %a "$dir/pg-url"), not 700 and 600"
     kill -"$sig" "$pid"
+    printf 'go\n' >&"$gate_fd"
+    exec {gate_fd}>&-
     rc=0
-    if [ "$sig" = INT ]; then
+    wait "$pid" || rc=$?
+    if [ "$case" = detached:INT ]; then
       # A background job of a non-interactive sh ignores INT, the runner's detached wait shell as
-      # much as this one, so an INT ends neither it nor its job: the directory stays while the job
-      # runs and goes when it ends.
-      sleep 0.3
-      { kill -0 "$pid" 2>/dev/null && [ -d "$dir" ]; } ||
-        fail "an INT ended the detached shell or removed its job's credentials while the job ran"
-      wait "$pid" || rc=$?
-      ((rc == 0)) || fail "the detached shell ended with $rc once its job did, not 0"
+      # much as this one, so an INT ends neither it nor its job: the job, let go after the INT,
+      # finds the directory still there, and the shell ends with the job's own 0, where an INT it
+      # took would have ended it with 130, or 143 through its trap.
+      ((rc == 0)) || fail "the detached shell given an INT ended with $rc, not its job's 0: the INT ended it"
+      [ "$(cat "$dir.job" 2>/dev/null)" = kept ] ||
+        fail "the detached shell's job, let go after the INT, found its credentials '$(cat "$dir.job" 2>/dev/null)', not kept: the INT removed them while the job ran"
     else
-      wait "$pid" || rc=$?
       ((rc == 143)) || fail "the $wrapper shell ended with $rc on a $sig, not 143"
     fi
     [ ! -e "$dir" ] || fail "the $wrapper shell left its job's credentials in $dir after a $sig"
   done
-  # An INT that reaches a foreground shell, one not started ignoring it, ends it through the
-  # cleanup too.
-  dir=$secrets_root/job-foreground-INT
-  rc=0
-  # shellcheck disable=SC2016 # expanded by dash
-  timeout -s INT 0.5 dash -c 'secrets=$1; shift; '"$RUNNER_CREDENTIALS"'; '"$RUNNER_SECRETS_CLEANUP"'"$@"' sh "$dir" sleep 2 <<<"$creds" || rc=$?
-  ((rc == 124)) || fail "the foreground shell given an INT by timeout ended with $rc, not timeout's 124"
-  [ ! -e "$dir" ] || fail "the foreground shell left its job's credentials in $dir after an INT"
 )
 pass "two starts of one runner job name get directories of their own, a start never writes into or removes one it did not claim, and the shell that waits on a job removes its directory on a TERM or a HUP, and a foreground one on an INT, while an INT leaves a detached one running until its job ends"
 
@@ -3062,12 +3335,14 @@ for ((i = 0; i < 50; i++)); do
 done
 orphan_alive=no
 kill -0 "$orphan_hb" 2>/dev/null && orphan_alive=yes
-orphan_patches=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/kubectl.log" || true)
-sleep 1
-orphan_patches_after=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/kubectl.log" || true)
-run_cluster down --namespace "$ns"
 [ "$orphan_alive" = no ] ||
   fail "the heartbeat daemon (pid $orphan_hb) still runs 5 s after the last command of its run ended: it renews the lock for ever, so the lock never goes stale and the copy is never reclaimed"
+orphan_patches=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/kubectl.log" || true)
+# Once the heartbeat's session is gone, nothing in it can patch the lock again.
+wait_for "the heartbeat (pid $orphan_hb) and every process of its session to end after up has returned" \
+  session_gone "$orphan_hb"
+orphan_patches_after=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/kubectl.log" || true)
+run_cluster down --namespace "$ns"
 [ "$orphan_patches_after" = "$orphan_patches" ] ||
   fail "the lock was patched $((orphan_patches_after - orphan_patches)) more times after the last command of the run ended: an abandoned run keeps its lock fresh"
 unset FAKE_FAST_SLEEP
@@ -3093,6 +3368,9 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
     fail "stored-order.json of a summary line without unchecked is $(jq -c '{documents, clean, unchecked}' "$tmp/so-plain.json")"
 )
 pass "stored_order_summary reads a summary line that ends with unchecked=N, and one without it"
+}
+
+part_daemons() {
 
 # (q) A copy-back of a step's files from the runner that failed. The step's files are then missing
 # here, so the step is a failed one (step-failed.json kind copy_back), not a complete step whose
@@ -3149,17 +3427,60 @@ for ((i = 0; i < 200; i++)); do
   }
   sleep 0.1
 done
-sampler_lines=$(wc -l <"$sampler_dir/cgroup.jsonl" 2>/dev/null || echo 0)
-sleep 6
-sampler_lines_after=$(wc -l <"$sampler_dir/cgroup.jsonl" 2>/dev/null || echo 0)
-run_cluster down --namespace "$ns"
 [ "$sampler_alive" = no ] ||
   fail "the sampler daemon (pid $sampler_pid) still runs 20 s after the last command of its run ended and its heartbeat stopped: its eight kubectl execs stay open and it appends an error line of each to cgroup.jsonl every 5 s for ever"
+sampler_lines=$(wc -l <"$sampler_dir/cgroup.jsonl" 2>/dev/null || echo 0)
+# Wait for the whole session so no role loop or its kubectl exec can still be running.
+wait_for "the sampler (pid $sampler_pid) and every role loop and kubectl exec of its session to end after the heartbeat stops" \
+  session_gone "$sampler_pid"
+sampler_lines_after=$(wc -l <"$sampler_dir/cgroup.jsonl" 2>/dev/null || echo 0)
+# Check before down, which removes the pidfile even if the sampler left it behind.
 [ ! -f "$sampler_dir/sampler.pid" ] || fail "the sampler that stopped left its pidfile $sampler_dir/sampler.pid"
+run_cluster down --namespace "$ns"
 [ "$sampler_lines_after" = "$sampler_lines" ] ||
-  fail "cgroup.jsonl grew by $((sampler_lines_after - sampler_lines)) lines in the 6 s after the sampler was gone: a role loop of it still samples"
+  fail "cgroup.jsonl grew by $((sampler_lines_after - sampler_lines)) lines while the sampler's session was ending: a role loop of it still sampled"
 unset FAKE_FAST_SLEEP
 pass "the sampler stops once no heartbeat of its run is alive, with the kubectl exec of every role loop, and removes its pidfile"
+
+# (hh) A daemon that ends between two reads of its pidfile. The heartbeat and the sampler each
+# remove their own pidfile when they end. stop_daemon read the pidfile twice: once to see that the
+# daemon was alive, and once to get the pid it stops. A heartbeat that ended between those reads
+# made the second read fail under set -e, and down of the typing run exited 1 (envoy-go-checks run
+# 46180025050). Here the pidfile goes right after its first read. stop_daemon must still stop the
+# daemon that read named, write nothing and exit 0.
+(
+  race_dir=$tmp/stop-race race_run=lt-20261128t000000-race
+  mkdir -p "$race_dir"
+  # A stand-in with the heartbeat's command line, in a session of its own as start_daemon starts
+  # one: with job control off, setsid runs it in place, so $! is the stand-in itself. The subshell
+  # that starts it ends at once, so the stand-in is no child of this shell and leaves no zombie
+  # that kill -0 still finds.
+  (
+    set +m
+    setsid bash -c 'trap "exit 0" TERM; while :; do "$0" 0.1; done' "$real_sleep" \
+      _heartbeat --namespace "$ns" --run "$race_run" </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" >"$race_dir/heartbeat.pid"
+  )
+  race_hb=$(<"$race_dir/heartbeat.pid")
+  race_named() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -qF -- "_heartbeat --namespace $ns --run $race_run"; }
+  wait_for "the stand-in heartbeat (pid $race_hb) to carry the heartbeat's command line" race_named "$race_hb"
+  # A bash of its own, as down is, so its set -e holds whatever context this case runs in. Its cat
+  # removes the pidfile right after it reads it, as a heartbeat that ends there does.
+  race_rc=0
+  bash -c 'source "$1"
+    NS=$2 RUN=$3 RUN_DIR=$4
+    cat() {
+      command cat "$@" || return
+      [ "$*" != "-- $RUN_DIR/heartbeat.pid" ] || rm -f -- "$RUN_DIR/heartbeat.pid"
+    }
+    stop_daemon heartbeat' bash "$cluster" "$ns" "$race_run" "$race_dir" >"$tmp/stop-race.out" 2>&1 || race_rc=$?
+  ((race_rc == 0)) || fail "stop_daemon exited $race_rc when the heartbeat's pidfile went right after its first read: $(<"$tmp/stop-race.out")"
+  [ ! -s "$tmp/stop-race.out" ] || fail "stop_daemon wrote output when the heartbeat's pidfile went right after its first read: $(<"$tmp/stop-race.out")"
+  [ ! -e "$race_dir/heartbeat.pid" ] || fail "the pidfile $race_dir/heartbeat.pid is back after stop_daemon"
+  wait_for "the stand-in heartbeat (pid $race_hb), which stop_daemon's one read of its pidfile named, to end after its TERM" \
+    all_gone "$race_hb"
+)
+pass "stop_daemon stops the daemon that its one read of the pidfile names, writes nothing and exits 0 when the daemon's pidfile goes right after that read"
 
 # (s) The hold. all --keep leaves the copy up for the typing steps and replays its caller types by
 # hand, but the heartbeat stops 60 s after the last command, so 15 min later any worker's up calls
@@ -3305,15 +3626,8 @@ pass "a command of a run another PID namespace started is refused before it regi
 # never a Postgres that fills its volume.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-pgdisk
-# A 150Gi volume, as the fake df reports it: a tenth used, a fifth used, and 10% free.
-readonly pg_size=161061273600 pg_used_low=16106127360 pg_used_mid=32212254720 pg_used_high=144955146240
-readonly pg_free_low=144955146240 pg_free_mid=128849018880 pg_free_high=16106127360
-# df_seq LINE...: the readings the fake kubectl answers with, in order, the last repeated.
-df_seq() {
-  printf '%s\n' "$@" >"$fake/df-seq"
-  rm -f -- "$fake/rc-polls" "$fake/runner-stops"
-}
-
+# A fifth of the volume is used in the second reading of the step that keeps its room.
+readonly pg_used_mid=32212254720 pg_free_mid=128849018880
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 300Gi
 ((RC != 0)) || fail "up accepted --pg-volume 300Gi, which the namespace's quota cannot hold beside NATS"
 grep -q -- '--pg-volume 300Gi is more than the 240Gi' "$tmp/out" ||
@@ -3387,6 +3701,9 @@ jq -e --argjson size "$pg_size" --argjson before "$pg_used_low" --argjson after 
 unset FAKE_FAST_SLEEP
 run_cluster down --namespace "$ns"
 pass "up sizes the Postgres claim with --pg-volume and refuses one the quota cannot hold; a step under the free-space threshold sends no load, one that falls under it mid-run has its load stopped, both failed with kind pg_disk, and each step writes pg-disk.json"
+}
+
+part_stops() {
 
 # (w) The liveness of what a step leaves on this pod. A step killed outright (a SIGKILL, an OOM, a
 # worker turn cut short) runs neither pg_disk_watch_stop nor its EXIT trap, so its disk watcher
@@ -3403,25 +3720,30 @@ kill_dir=$LOADTEST_CLUSTER_ROOT/$kill_run/steps/pgkill
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC: $(cat "$tmp/out")"
 # The step's load never ends (FAKE_RC_UNTIL_STOP) and the volume has room, so the watcher polls
-# on. Only its own 30 s poll is a fast sleep, which it records in sleep.log: the step's shell sits
-# in runner_wait's real 15 s sleep when the kill arrives, as a step does while its load runs.
+# on. Its own 30 s poll is a fast sleep, which it records in sleep.log. The step's shell sits in
+# runner_wait's 15 s nap when the kill arrives, as a step does while its load runs: that nap holds
+# at a gate (FAKE_SLEEP_GATE on 15 s) until the case has killed the step, and every nap of the wait
+# from then on is a fast one.
 df_seq "$pg_size $pg_used_low $pg_free_low"
 : >"$fake/sleep.log"
-FAKE_PG_DF_SEQ=$fake/df-seq FAKE_RC_UNTIL_STOP=1 FAKE_FAST_SLEEP=30 \
+FAKE_PG_DF_SEQ=$fake/df-seq FAKE_RC_UNTIL_STOP=1 FAKE_FAST_SLEEP="15 30" \
+  FAKE_SLEEP_GATE=$fake/root-watchkill.gate FAKE_SLEEP_GATE_SECONDS=15 \
   bash "$cluster" step --namespace "$ns" pgkill 1 --duration 1m >"$tmp/out" 2>&1 &
 kill_step=$!
 # The waits in this case are the step's own doing, never a stretch of wall clock: this one ends
-# at the watcher's first nap, which the fake sleep records, and at once if the step ends first.
+# once the watcher has taken its first nap, which the fake sleep records, and the wait on the
+# runner job has read the job's .rc once (FAKE_RC_UNTIL_STOP counts it in rc-polls), after which it
+# naps at the gate; and at once if the step ends first.
 watching=no
 while kill -0 "$kill_step" 2>/dev/null; do
-  if grep -qx 30 "$fake/sleep.log"; then
+  if grep -qx 30 "$fake/sleep.log" && [ -f "$fake/rc-polls" ]; then
     watching=yes
     break
   fi
   sleep 0.05
 done
 [ "$watching" = yes ] ||
-  fail "the step ended before its disk watcher took its first 30 s nap, so it read the volume through no watcher: $(cat "$tmp/out")"
+  fail "the step ended before its disk watcher took its first 30 s nap and its wait read the job's .rc, so it read the volume through no watcher or waited on no job: $(cat "$tmp/out")"
 # The two subshells the SIGKILL leaves behind: the disk watcher, and the wait on the runner job
 # in its command substitution. Each ends at its own next poll, and the assertions below wait for
 # exactly these pids, so no clock decides how long a loaded box may take to reach that poll.
@@ -3431,15 +3753,19 @@ mapfile -t kill_kids < <(pgrep -P "$kill_step")
 kill -KILL "$kill_step"
 # The zombie reaped, so the pid the watcher and the wait hold names no process any more. A watcher
 # that is gone takes no 30 s nap and reads the volume no more; the step's runner_wait, in a
-# command substitution the kill leaves behind too, sleeps a real 15 s and reads no volume, so the
-# fake kubectl's df is the watcher's read alone, and it ends at the poll after that sleep. The
-# wait here is for the watcher's own poll after the kill, which it says it stops at, and it gives
-# up as soon as both subshells are gone; it is no assertion, since a watcher that polls on fails
-# the counts below.
+# command substitution the kill leaves behind too, naps at the gate and reads no volume, so the
+# fake kubectl's df is the watcher's read alone.
 wait "$kill_step" 2>/dev/null || true
-until grep -q 'disk watcher' "$tmp/out" || all_gone "${kill_kids[@]}"; do
-  sleep 0.05
-done
+# The wait's reads of its job's .rc so far, every one made before the kill: it naps at the gate
+# until the gate opens just below, so its next poll is its first after the kill.
+kill_rcs=$(grep -c -- 'exec runner -c runner -- cat /work/logs/step-pgkill.rc' "$fake/kubectl.log" || true)
+: >"$fake/root-watchkill.gate"
+# The watcher's own poll after the kill, which it says it stops at, or both subshells gone: no
+# assertion, since a watcher that polls on fails the counts below.
+# watcher_stopped_or_gone: the watcher said it stops, or the watcher and the wait have both ended.
+watcher_stopped_or_gone() { grep -q 'disk watcher' "$tmp/out" || all_gone "${kill_kids[@]}"; }
+wait_for "the killed step's disk watcher to say it stops at its poll after the kill, or it and the wait on the runner job (pids ${kill_kids[*]}) to end" \
+  watcher_stopped_or_gone
 # From here the volume is under the threshold: a watcher still polling records the dead step
 # failed and stops the job step-pgkill, which a later run of a step of that name would be.
 df_seq "$pg_size $pg_used_high $pg_free_high"
@@ -3452,8 +3778,18 @@ kill_dfs=$(grep -c -- 'df -B1 --output' "$fake/kubectl.log" || true)
 # ends at its next poll instead, as the watcher does, so the kill leaves nothing of the step
 # running here and no job is stopped. Nothing but cluster.sh ends them: the cleanup's kill of
 # this suite's steps runs long after this.
-await_gone "${kill_kids[@]}" ||
-  fail "the step's disk watcher and its wait on the runner job ($(own_steps | tr '\n' ';')) still run after the step shell was killed: they poll on, so the watcher records pg_disk in a dead step's directory and the wait stops the job step-pgkill at the step's deadline, which a later run's step of that name would be"
+# own_kids_gone PID...: whether none of the pids runs, for wait_for; prints this suite's step
+# processes still running when one does.
+own_kids_gone() {
+  all_gone "$@" && return 0
+  own_steps
+  return 1
+}
+wait_for "the killed step's disk watcher and its wait on the runner job (pids ${kill_kids[*]}) to end at their next poll; polling on, the watcher records pg_disk in a dead step's directory and the wait stops the job step-pgkill at the step's deadline, which a later run's step of that name would be" \
+  own_kids_gone "${kill_kids[@]}"
+kill_rcs_after=$(grep -c -- 'exec runner -c runner -- cat /work/logs/step-pgkill.rc' "$fake/kubectl.log" || true)
+[ "$kill_rcs_after" = "$kill_rcs" ] ||
+  fail "the killed step's wait on its runner job read the job's .rc $((kill_rcs_after - kill_rcs)) more times after the kill before it ended: it polls on, and at the step's deadline stops the job step-pgkill, which a later run's step of that name would be"
 kill_dfs_after=$(grep -c -- 'df -B1 --output' "$fake/kubectl.log" || true)
 ! grep -qx 'step-pgkill' "$fake/runner-stops" 2>/dev/null ||
   fail "the disk watcher of a killed step stopped the runner job step-pgkill after the kill: $(cat "$fake/runner-stops")"
@@ -3851,6 +4187,58 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 rm -f -- "$fake/lock-get-fails"
 pass "a guarded write, kill or removal whose every read of the lock fails stops after 3 tries 2 s apart, touching nothing of the copy, saying so and carrying what that read said, and one whose read answers after a failed try acts"
+}
+
+part_waits() {
+
+# keep_timer_readings FILE: in a shell that has sourced cluster.sh, timer_now also appends each
+# reading to FILE, "WHAT SECOND" a line: the record of the clock runner_wait and pg_disk_watch_stop
+# judge their bounds by, which the bounds of (dd) and (ee) are held to, rather than to this test's
+# own clock. Where the case has made FAKE_DIR/clock, that clock is the fake one, which only the
+# fake sleep's recorded waits move: a wait whose polls are fast sleeps then reaches a bound of
+# seconds or minutes at the poll that would reach it in production, with no real second passing.
+# shellcheck disable=SC2317 # timer_now runs where cluster.sh's waits call it, by name
+keep_timer_readings() {
+  timer_readings=$1
+  : >"$timer_readings"
+  timer_now() {
+    if [ -f "$FAKE_DIR/clock" ]; then NOW=$(<"$FAKE_DIR/clock"); else NOW=$EPOCHSECONDS; fi
+    printf '%s %s\n' "$*" "$NOW" >>"$timer_readings"
+  }
+}
+
+# timer_lags PREFIX: for each reading in timer_readings whose WHAT starts with PREFIX, how many
+# seconds past the second it judged (its due= or deadline=) it was read, one a line, in order.
+timer_lags() {
+  awk -v p="$1 " 'index($0, p) == 1 { d = $0; sub(/^.*(due|deadline)=/, "", d); sub(/ .*/, "", d); print $NF - d }' \
+    "$timer_readings"
+}
+
+# ends_at_bound PREFIX BOUND: the readings of PREFIX (timer_lags) stay under BOUND seconds past
+# their second until the last, which is at or past it: the wait ended at its first judgment past
+# its bound, by its own clock, neither before its bound nor at a later one. Prints the lags when not.
+ends_at_bound() {
+  timer_lags "$1" | awk -v b="$2" '
+    { lag[NR] = $1 }
+    END {
+      ok = NR > 0 && lag[NR] >= b
+      for (i = 1; i < NR; i++) if (lag[i] >= b) ok = 0
+      if (!ok) { for (i = 1; i <= NR; i++) printf "%s ", lag[i]; exit 1 }
+    }'
+}
+
+# armed_after AT NEXT SECONDS: the first reading whose WHAT starts with NEXT, after the last that
+# starts with AT, judges the second SECONDS after that reading of AT: the deadline the wait armed
+# when it acted at AT. Prints both readings when not.
+armed_after() {
+  awk -v at="$1 " -v next_="$2 " -v s="$3" '
+    index($0, at) == 1 { t = $NF; armed = ""; seen = 1; next }
+    seen && armed == "" && index($0, next_) == 1 { armed = $0 }
+    END {
+      d = armed; sub(/^.*(due|deadline)=/, "", d); sub(/ .*/, "", d)
+      if (!seen || armed == "" || d + 0 != t + s) { printf "%s at %s, then %s", at, t, armed; exit 1 }
+    }' "$timer_readings"
+}
 
 # (bb) A lock no read answered is "act on nothing this time", never "stop watching". Failing
 # closed is right either way, but the two cases are not the same: a lock that names another run
@@ -3976,31 +4364,40 @@ oneread_stop=$tmp/one-read-stop.out
 lock_reads() { grep -c 'get configmap dispatch-loadtest-lock' "$fake/kubectl.log" || true; }
 # rc_reads JOB: how many times the job's exit status file has been read.
 rc_reads() { grep -c -- "exec runner -c runner -- cat /work/logs/$1.rc" "$fake/kubectl.log" || true; }
-# stop_watchdog SECONDS PID, stop_watchdog_end: a guard that kills the disk watcher PID after
-# SECONDS (a real nap: never one of FAKE_FAST_SLEEP's) and leaves $fake/stop-late behind. A
-# pg_disk_watch_stop that waits for ever on a watcher whose TERM was lost then fails this case
-# instead of hanging the suite, as the fakes' own caps do. The nap is a child the guard waits on
-# and kills when stop_watchdog_end TERMs the guard: a TERM to the subshell alone left its `sleep`
-# running, up to 240 s past the suite's own exit.
+# stop_watchdog PID, stop_watchdog_end: the hang guard of one call of cluster.sh's own bounded
+# waits, which (dd) and (ee) judge by the wait's own clock (timer_now) once the call returns. Where
+# the CI step exports the suite's deadline (proof_guard_from_env), the guard kills PID at that
+# deadline and leaves $fake/stop-late behind, so a call that never returns fails its case by name
+# before GitHub ends the step. With no deadline exported there is no guard, as for every wait of
+# the suite, so no span of wall clock, and no stall of the whole machine, decides a case. The nap
+# is a real one (never one of FAKE_FAST_SLEEP's), a child the guard waits on and kills when
+# stop_watchdog_end TERMs the guard: a TERM to the subshell alone left its `sleep` running past the
+# suite's own exit.
 stop_watchdog() {
   rm -f -- "$fake/stop-late"
+  stop_guard=""
+  [ -n "$proof_deadline_ms" ] || return 0
   (
-    sleep "$1" &
+    left=$(((LEGION_PROOF_DEADLINE_MS - $(proof_now_ms) + 999) / 1000))
+    ((left > 0)) || left=0
+    "$real_sleep" "$left" &
     nap=$!
     trap 'kill "$nap" 2>/dev/null; exit 0' TERM
     wait "$nap"
-    kill -KILL "$2" 2>/dev/null || true
+    kill -KILL "$1" 2>/dev/null || true
     : >"$fake/stop-late"
   ) &
   stop_guard=$!
 }
 stop_watchdog_end() {
+  [ -n "$stop_guard" ] || return 0
   kill "$stop_guard" 2>/dev/null || true
   wait "$stop_guard" 2>/dev/null || true
 }
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
+  keep_timer_readings "$tmp/timer-oneread"
   NS=$ns
   set_run "$oneread_run"
   mkdir -p "$oneread_dir" "$RUN_DIR/logs"
@@ -4008,7 +4405,9 @@ stop_watchdog_end() {
   self_start=$(proc_start "$self")
   export FAKE_PG_DF_SEQ=$fake/df-seq FAKE_RC_UNTIL_STOP=1
   # The guard's 2 s between tries, the wait's 15 s poll and the watcher's 30 s poll are fast
-  # sleeps, so no assertion below waits on a clock.
+  # sleeps, and the waits read their clock on FAKE_DIR/clock, which only those sleeps move
+  # (keep_timer_readings), so no assertion below waits on a clock.
+  printf '%s\n' "$clock_start" >"$fake/clock"
   export FAKE_FAST_SLEEP="2 15 30"
   # The volume is under the threshold at every reading, so the watcher acts at its first poll.
   df_seq "$pg_size $pg_used_high $pg_free_high"
@@ -4081,26 +4480,33 @@ stop_watchdog_end() {
   grep -qF "no exit status within $RUNNER_STOP_GRACE_SECONDS s of the SIGTERM" "$oneread_out" ||
     fail "that wait did not say that it sent the SIGKILL its grace ran out on: $(cat "$oneread_out")"
   unset FAKE_RC_UNTIL_KILL
-  # The TERM that lands while the watcher is inside its read of the lock. Every read fails and
-  # each takes a real second (FAKE_LOCK_GET_DELAY), so the watcher's three tries are some 7 s
-  # long and the TERM, sent once the first of them has failed, lands inside that act. The
-  # watcher takes it as a flag and leaves at the end of the act, recording nothing: a TERM
-  # ignored there would leave pg_disk_watch_stop waiting on a watcher that polls on.
-  export FAKE_RC_UNTIL_STOP=1 FAKE_LOCK_GET_FAIL=1 FAKE_LOCK_GET_DELAY=1 FAKE_FAST_SLEEP=30
-  rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks" "$oneread_dir/step-failed.json"
+  # The TERM that lands while the watcher is inside its read of the lock. Every read fails, and the
+  # first holds (FAKE_LOCK_GET_HOLD) until this case has sent the watcher its TERM, so the TERM
+  # lands inside that act however slow the box is; the case then lets the read answer. The
+  # watcher takes the TERM as a flag and leaves at the end of the act, its three tries, recording
+  # nothing: a TERM ignored there would leave pg_disk_watch_stop waiting on a watcher that polls on.
+  # pg_disk_watch_stop then sends its own TERM, which finds the watcher leaving or gone, and waits
+  # for it to go. Its first 20 naps are real 0.05 s sleeps that leave FAKE_DIR/clock unchanged.
+  # Only its fast 1 s naps after that advance the fake clock. If the watcher stays and nothing
+  # else advances the clock, poll 321 reaches the 300 s bound, or reading 322 including the TERM.
+  # The first poll precedes any nap, and the bound takes 20 fine naps and 300 fast ones.
+  export FAKE_RC_UNTIL_STOP=1 FAKE_LOCK_GET_FAIL=1 FAKE_LOCK_GET_HOLD=1 FAKE_FAST_SLEEP="1 2 30"
+  rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks" "$fake/lock-get-started" "$fake/lock-get-go" "$oneread_dir/step-failed.json"
   df_seq "$pg_size $pg_used_high $pg_free_high"
   pg_disk_watch pgterm "$oneread_dir" step-pgterm "$oneread_dir/.pg-disk.jsonl" "$self" "$self_start" 2>"$oneread_out" &
   PG_DISK_WATCHER=$! PG_DISK_WATCH_STEP=pgterm
   watcher=$PG_DISK_WATCHER
-  until [ -f "$fake/lock-get-fails" ] || ! kill -0 "$watcher" 2>/dev/null; do sleep 0.05; done
-  [ -f "$fake/lock-get-fails" ] ||
+  until [ -f "$fake/lock-get-started" ] || ! kill -0 "$watcher" 2>/dev/null; do sleep 0.05; done
+  [ -f "$fake/lock-get-started" ] ||
     fail "the watcher ended before its first read of the lock, so no TERM of this case lands inside one: $(cat "$oneread_out")"
+  kill -TERM "$watcher"
+  : >"$fake/lock-get-go"
   PG_DISK_STOP_SECONDS=300
-  stop_watchdog 45 "$watcher"
+  stop_watchdog "$watcher"
   pg_disk_watch_stop 2>"$oneread_stop"
   stop_watchdog_end
   [ ! -f "$fake/stop-late" ] ||
-    fail "pg_disk_watch_stop did not return within 45 s: the TERM that landed inside the watcher's read of the lock was lost, and every path out of a step waits on that watcher"
+    fail "pg_disk_watch_stop had not returned at the CI step's deadline: the TERM that landed inside the watcher's read of the lock was lost, and every path out of a step waits on that watcher"
   ! kill -0 "$watcher" 2>/dev/null ||
     fail "the disk watcher still runs after pg_disk_watch_stop returned: the TERM that landed inside its read of the lock was lost"
   ! grep -qF 'so it was killed' "$oneread_stop" ||
@@ -4108,36 +4514,207 @@ stop_watchdog_end() {
   [ ! -f "$oneread_dir/step-failed.json" ] ||
     fail "the watcher recorded a failure although no read of the lock answered: $(cat "$oneread_dir/step-failed.json")"
   # The same TERM with the bound small: a watcher that will not leave is killed at the bound and
-  # the step says so, instead of hanging every path out of the step on it.
-  rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks" "$oneread_dir/step-failed.json"
+  # the step says so, instead of hanging every path out of the step on it. Its first read of the
+  # lock holds until the stop is over, so the watcher never leaves. The first 20 naps are real
+  # 0.05 s sleeps that leave FAKE_DIR/clock unchanged, so the bound costs about one real second.
+  # Only the fast 1 s naps after those advance the fake clock.
+  rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks" "$fake/lock-get-started" "$fake/lock-get-go" "$oneread_dir/step-failed.json"
   df_seq "$pg_size $pg_used_high $pg_free_high"
+  # Keep both sets of existing files so only files left by this sub-case count.
+  declare -A lock_reads_before=()
+  for lock_read_file in "$outer_tmpdir"/lock-read.* "$part_tmpdir"/lock-read.*; do
+    [ ! -f "$lock_read_file" ] || lock_reads_before["$lock_read_file"]=1
+  done
   pg_disk_watch pgbound "$oneread_dir" step-pgbound "$oneread_dir/.pg-disk.jsonl" "$self" "$self_start" 2>"$oneread_out" &
   PG_DISK_WATCHER=$! PG_DISK_WATCH_STEP=pgbound
   watcher=$PG_DISK_WATCHER
-  until [ -f "$fake/lock-get-fails" ] || ! kill -0 "$watcher" 2>/dev/null; do sleep 0.05; done
-  [ -f "$fake/lock-get-fails" ] ||
+  until [ -f "$fake/lock-get-started" ] || ! kill -0 "$watcher" 2>/dev/null; do sleep 0.05; done
+  [ -f "$fake/lock-get-started" ] ||
     fail "the watcher ended before its first read of the lock, so no TERM of this case lands inside one: $(cat "$oneread_out")"
   PG_DISK_STOP_SECONDS=2
-  stop_watchdog 25 "$watcher"
-  bound_at=$EPOCHSECONDS
+  export FAKE_FAST_SLEEP="1 2 30"
+  stop_watchdog "$watcher"
   pg_disk_watch_stop 2>"$oneread_stop"
   stop_watchdog_end
+  : >"$fake/lock-get-go"
   [ ! -f "$fake/stop-late" ] ||
-    fail "pg_disk_watch_stop did not return within 25 s, so it has no bound on the watcher it TERMed: $(cat "$oneread_stop")"
-  bound_took=$((EPOCHSECONDS - bound_at))
-  ((bound_took <= PG_DISK_STOP_SECONDS + 10)) ||
-    fail "pg_disk_watch_stop took $bound_took s to return, past its $PG_DISK_STOP_SECONDS s bound and a margin: a step hangs on a watcher that will not leave"
+    fail "pg_disk_watch_stop had not returned at the CI step's deadline, so it has no bound on the watcher it TERMed: $(cat "$oneread_stop")"
+  # By the stop's own clock (timer_now): it armed its deadline the bound after its TERM, and
+  # killed the watcher at its first reading at or past that deadline, neither before nor later.
+  armed=$(armed_after "stop pgbound term" "stop pgbound poll" "$PG_DISK_STOP_SECONDS") ||
+    fail "pg_disk_watch_stop did not arm its deadline $PG_DISK_STOP_SECONDS s after its TERM by its own clock: $armed"
+  lags=$(ends_at_bound "stop pgbound poll" 0) ||
+    fail "pg_disk_watch_stop did not kill the watcher at its first reading at or past its deadline (seconds past it at each reading of its own clock: $lags): a step hangs on a watcher that will not leave"
   grep -qF "step pgbound: the disk watcher did not end within $PG_DISK_STOP_SECONDS s of its SIGTERM, so it was killed" "$oneread_stop" ||
     fail "pg_disk_watch_stop did not name the step whose watcher it killed at its bound: $(cat "$oneread_stop")"
   ! kill -0 "$watcher" 2>/dev/null ||
     fail "the disk watcher still runs after pg_disk_watch_stop reached its bound: $(cat "$oneread_out")"
+  new_outer_lock_reads=()
+  for lock_read_file in "$outer_tmpdir"/lock-read.*; do
+    if [ -f "$lock_read_file" ] && [[ ! ${lock_reads_before["$lock_read_file"]+seen} ]]; then
+      new_outer_lock_reads+=("$lock_read_file")
+    fi
+  done
+  ((${#new_outer_lock_reads[@]} == 0)) ||
+    fail "pgbound left lock-read files in the outer TMPDIR: ${new_outer_lock_reads[*]}"
+  new_part_lock_reads=()
+  for lock_read_file in "$part_tmpdir"/lock-read.*; do
+    if [ -f "$lock_read_file" ] && [[ ! ${lock_reads_before["$lock_read_file"]+seen} ]]; then
+      new_part_lock_reads+=("$lock_read_file")
+    fi
+  done
+  ((${#new_part_lock_reads[@]} == 1)) ||
+    fail "pgbound should leave one new lock-read file in $part_tmpdir after it is killed inside copy_is_ours; found ${#new_part_lock_reads[@]}: ${new_part_lock_reads[*]:-none}"
   [ ! -f "$oneread_dir/step-failed.json" ] ||
     fail "the watcher recorded a failure although no read of the lock answered: $(cat "$oneread_dir/step-failed.json")"
 )
+rm -f -- "$fake/clock"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
-rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks"
+rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks" "$fake/lock-get-started" "$fake/lock-get-go"
 pass "each poll of the disk watcher and of the runner-job wait reads the lock once and kills by that one answer, a wait keeps polling until the job it stopped records an exit status and SIGKILLs one that ignored the TERM, and a TERM that lands while the watcher acts is taken, with pg_disk_watch_stop killing a watcher that outlasts its bound and saying so"
+
+# These cases hold the watcher alive until the stop records the nap during which it should leave.
+# The watcher leaves during the first nap in the early case and the third 1 s nap in the long case.
+# The gate keeps that nap from ending until a second helper sees that Bash has reaped the watcher.
+# The stop's next liveness check therefore sees the watcher gone, even on a loaded runner.
+start_stop_poll_watcher() {
+  local stop_pid=$1 nap_limit=$2
+  mkdir -- "$watch_fixture"
+  (
+    trap ': >"$watch_fixture/got-term"' TERM
+    printf '%s\n' "$BASHPID" >"$watch_fixture/ready"
+    # The long-wait case's gate holds the third 1 s nap.
+    while [ -d "$FAKE_DIR" ] && [ ! -e "$watch_fixture/cancel" ]; do
+      if [ -f "$watch_fixture/got-term" ] &&
+        awk -v pid="$stop_pid" -v naps="$nap_limit" '
+          $1 == pid && NF >= 2 && $2 != "check" { ++total; if ($2 == "1") ++ones }
+          END { exit !(total >= naps || ones >= 3) }
+        ' "$FAKE_DIR/naps.log" 2>/dev/null; then
+        : >"$watch_fixture/left"
+        exit 0
+      fi
+      "$real_sleep" 0.01
+    done
+  ) &
+  watcher=$!
+  (
+    while [ -d "$FAKE_DIR" ] && [ ! -e "$watch_fixture/cancel" ]; do
+      if [ ! -e "/proc/$watcher" ]; then
+        : >"$FAKE_SLEEP_GATE"
+        exit 0
+      fi
+      "$real_sleep" 0.01
+    done
+  ) &
+  gate_opener=$!
+  stop_guard=""
+  # A failed assertion can leave the watcher waiting for a nap the stop never took.
+  trap 'stop_watchdog_end; : >"$watch_fixture/cancel"; wait "$watcher" "$gate_opener" 2>/dev/null || true' EXIT
+  until [ -s "$watch_fixture/ready" ] || [ ! -e "/proc/$watcher" ]; do "$real_sleep" 0.01; done
+  [ -s "$watch_fixture/ready" ] || fail "the stand-in disk watcher exited before it was ready to take TERM"
+}
+
+# The trace keeps the stop's clock real and puts each reading before the nap it precedes.
+# shellcheck disable=SC2317 # timer_now runs where cluster.sh's waits call it, by name
+keep_stop_poll_trace() {
+  term_second=""
+  : >"$FAKE_DIR/naps.log"
+  timer_now() {
+    NOW=$EPOCHSECONDS
+    term_second=${term_second:-$NOW}
+    printf '%s check %s\n' "$BASHPID" "$*" >>"$FAKE_DIR/naps.log"
+  }
+}
+
+stop_poll_trace() {
+  awk -v pid="$1" '$1 == pid' "$FAKE_DIR/naps.log"
+}
+
+expected_stop_poll_trace() {
+  local fine_naps=$1 coarse_naps=$2 i deadline=$((${term_second:-0} + PG_DISK_STOP_SECONDS))
+  printf '%s check stop %s term\n' "$stop_pid" "$stop_name"
+  for ((i = 0; i < fine_naps + coarse_naps; ++i)); do
+    printf '%s check stop %s poll deadline=%s\n' "$stop_pid" "$stop_name" "$deadline"
+    if ((i < fine_naps)); then
+      printf '%s 0.05\n' "$stop_pid"
+    else
+      printf '%s 1\n' "$stop_pid"
+    fi
+  done
+}
+
+assert_stop_poll_watcher_left() {
+  [ ! -f "$fake/stop-late" ] ||
+    fail "pg_disk_watch_stop had not returned at the CI step's deadline"
+  [ -f "$watch_fixture/got-term" ] && [ -f "$watch_fixture/left" ] ||
+    fail "the stand-in disk watcher did not take TERM and leave on its own"
+  [ -z "$watcher_present" ] ||
+    fail "the stand-in disk watcher's /proc/$watcher still existed when pg_disk_watch_stop returned"
+  ! grep -qF 'so it was killed' "$tmp/out" ||
+    fail "pg_disk_watch_stop said it killed a stand-in disk watcher that should have left on its own"
+}
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  keep_stop_poll_trace
+  stop_pid=$BASHPID
+  PG_DISK_WATCHER=""
+  pg_disk_watch_stop >"$tmp/out" 2>&1
+  trace=$(stop_poll_trace "$stop_pid")
+  [ -z "$trace" ] || fail "pg_disk_watch_stop checked its timer or napped with no watcher:
+$trace"
+
+  watch_fixture=$fake/stop-early
+  export FAKE_SLEEP_GATE=$watch_fixture/gate FAKE_SLEEP_GATE_SECONDS=0.05
+  start_stop_poll_watcher "$stop_pid" 1
+  stop_name=pgearly
+  PG_DISK_WATCHER=$watcher PG_DISK_WATCH_STEP=$stop_name
+  stop_watchdog "$watcher"
+  started=$EPOCHREALTIME
+  pg_disk_watch_stop >"$tmp/out" 2>&1
+  ended=$EPOCHREALTIME
+  watcher_present=""
+  [ ! -e "/proc/$watcher" ] || watcher_present=1
+  stop_watchdog_end
+  stop_guard=""
+
+  elapsed=$(awk -v start="$started" -v end="$ended" 'BEGIN { printf "%.6f", end - start }')
+  printf 'pg_disk_watch_stop returned in %s s\n' "$elapsed"
+  trace=$(stop_poll_trace "$stop_pid")
+  { [ "$trace" = "$(expected_stop_poll_trace 1 0)" ] && awk -v s="$elapsed" 'BEGIN { exit !(s < 1) }'; } ||
+    fail "pg_disk_watch_stop did not return within 1 s with exactly one check and one 0.05 s nap after TERM. It returned in $elapsed s. Trace:
+$trace"
+  assert_stop_poll_watcher_left
+)
+pass "pg_disk_watch_stop returns at its first check after the watcher it signalled leaves, taking one nap of 0.05 s, and at once when no watcher runs"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  keep_stop_poll_trace
+  stop_pid=$BASHPID
+  watch_fixture=$fake/stop-long
+  export FAKE_FAST_SLEEP=1 FAKE_SLEEP_GATE=$watch_fixture/gate FAKE_SLEEP_GATE_SECONDS=1 FAKE_SLEEP_GATE_FROM=3
+  # The watcher also leaves after 41 naps so a stop that never takes a 1 s nap fails by its trace.
+  start_stop_poll_watcher "$stop_pid" 41
+  stop_name=pglong
+  PG_DISK_WATCHER=$watcher PG_DISK_WATCH_STEP=$stop_name
+  stop_watchdog "$watcher"
+  pg_disk_watch_stop >"$tmp/out" 2>&1
+  watcher_present=""
+  [ ! -e "/proc/$watcher" ] || watcher_present=1
+  stop_watchdog_end
+  stop_guard=""
+
+  trace=$(stop_poll_trace "$stop_pid")
+  [ "$trace" = "$(expected_stop_poll_trace 20 3)" ] ||
+    fail "pg_disk_watch_stop did not take 20 naps of 0.05 s and three of 1 s, with one check before each nap and none after. Trace:
+$trace"
+  assert_stop_poll_watcher_left
+)
+pass "pg_disk_watch_stop checks every 0.05 s for its first 20 checks and every second after, and waits for a watcher that takes longer than a second to leave, killing nothing"
 
 # (ee) A runner pod no exec reaches bounds the wait, so the step ends and stops holding the lock.
 # Past its deadline the wait stops the job and then polls that job's .rc for the exit status the
@@ -4170,40 +4747,45 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
+  keep_timer_readings "$tmp/timer-unreach"
   NS=$ns
   set_run "$unreach_run"
   mkdir -p "$RUN_DIR/logs" "$unreach_dir"
   self=$BASHPID
   self_start=$(proc_start "$self")
-  # The guard's 2 s between tries is a fast sleep; the wait's 15 s poll is a real one, so each
-  # stage of its stop takes one poll and no assertion counts a spin. Three seconds of grace, so
-  # the bound is one poll wide.
-  export FAKE_FAST_SLEEP=2
+  # The guard's 2 s between tries and the wait's 15 s poll are fast sleeps, and the wait reads
+  # its clock on FAKE_DIR/clock, which only those sleeps move (keep_timer_readings): each stage
+  # of its stop takes one poll, no assertion counts a spin, and none waits a real second. Three
+  # seconds of grace, so the bound is one poll wide.
+  printf '%s\n' "$clock_start" >"$fake/clock"
+  export FAKE_FAST_SLEEP="2 15"
   RUNNER_STOP_GRACE_SECONDS=3
   export FAKE_RUNNER_EXEC_FAIL=$unreach_fail
   # The deadline has passed and the runner pod is gone: no TERM leaves this pod, and the job's
   # .rc cannot be read either.
   rm -f -- "$fake/runner-stops" "$fake/runner-kills"
   : >"$unreach_fail"
-  gone_at=$EPOCHSECONDS
   (
     rc=0
     runner_wait step-unreach 0 "$RUN_DIR/logs" "$self" "$self_start" >"$unreach_print" 2>"$unreach_out" || rc=$?
     printf '%s\n' "$rc" >"$unreach_rc"
   ) &
   waiter=$!
-  stop_watchdog 90 "$waiter"
+  stop_watchdog "$waiter"
   wait "$waiter" 2>/dev/null || true
   stop_watchdog_end
-  gone_took=$((EPOCHSECONDS - gone_at))
   [ ! -f "$fake/stop-late" ] ||
-    fail "the wait past its deadline did not end within 90 s while every exec of the runner pod failed: it polls for an exit status nothing can record, and its step never returns"
+    fail "the wait past its deadline had not ended at the CI step's deadline while every exec of the runner pod failed: it polls for an exit status nothing can record, and its step never returns"
   [ "$(cat "$unreach_rc")" != 0 ] ||
     fail "that wait ended with status 0 although no TERM reached the job and no exit status was read: $(cat "$unreach_out")"
   [ ! -s "$unreach_print" ] ||
     fail "that wait printed '$(cat "$unreach_print")', which its caller reads as the job's exit status"
-  ((gone_took <= RUNNER_STOP_GRACE_SECONDS + 45)) ||
-    fail "that wait took $gone_took s to end, past the $RUNNER_STOP_GRACE_SECONDS s it gives the TERM and a poll's margin: $(cat "$unreach_out")"
+  # By the wait's own clock (timer_now): its TERM fell due at its deadline, the start (0 s), and
+  # it gave up at its first reading a grace or more past that, when no TERM had left this pod.
+  armed=$(armed_after "wait step-unreach start" "wait step-unreach poll" 0) ||
+    fail "that wait did not take its deadline, 0 s, as when its TERM fell due, by its own clock: $armed"
+  lags=$(ends_at_bound "wait step-unreach unsent" "$RUNNER_STOP_GRACE_SECONDS") ||
+    fail "that wait did not give up on its TERM at its first reading $RUNNER_STOP_GRACE_SECONDS s or more past when the TERM fell due (seconds past it at each try, by its own clock: $lags): $(cat "$unreach_out")"
   grep -qF 'runner pod' "$unreach_out" ||
     fail "that wait's note does not name the runner pod it could not reach: $(cat "$unreach_out")"
   [ ! -s "$fake/runner-stops" ] ||
@@ -4213,27 +4795,29 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   rm -f -- "$unreach_fail" "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls"
   export FAKE_RC_UNTIL_STOP=1 FAKE_RUNNER_EXEC_FAIL_AT_STOP=1
   kills=$(kill_tries)
-  termed_at=$EPOCHSECONDS
   (
     rc=0
     runner_wait step-termed 0 "$RUN_DIR/logs" "$self" "$self_start" >"$unreach_print" 2>"$unreach_out" || rc=$?
     printf '%s\n' "$rc" >"$unreach_rc"
   ) &
   waiter=$!
-  stop_watchdog 90 "$waiter"
+  stop_watchdog "$waiter"
   wait "$waiter" 2>/dev/null || true
   stop_watchdog_end
-  termed_took=$((EPOCHSECONDS - termed_at))
   [ ! -f "$fake/stop-late" ] ||
-    fail "the wait whose TERM was the last exec the runner pod answered did not end within 90 s: it polls for an exit status the SIGKILL it cannot send would have made"
+    fail "the wait whose TERM was the last exec the runner pod answered had not ended at the CI step's deadline: it polls for an exit status the SIGKILL it cannot send would have made"
   grep -qx 'step-termed' "$fake/runner-stops" ||
     fail "that wait sent no TERM at its deadline, so this case never reached the pod going away: $(cat "$unreach_out")"
   [ "$(cat "$unreach_rc")" != 0 ] ||
     fail "that wait ended with status 0 although no SIGKILL reached the job and no exit status was read: $(cat "$unreach_out")"
   [ ! -s "$unreach_print" ] ||
     fail "that wait printed '$(cat "$unreach_print")', which its caller reads as the job's exit status"
-  ((termed_took <= 2 * RUNNER_STOP_GRACE_SECONDS + 45)) ||
-    fail "that wait took $termed_took s to end, past the two graces the TERM and the SIGKILL get and a poll's margin: $(cat "$unreach_out")"
+  # By the wait's own clock: the SIGKILL fell due a grace after the TERM left, and the wait gave
+  # up at its first reading a grace or more past that, when no SIGKILL had left this pod.
+  armed=$(armed_after "wait step-termed sent" "wait step-termed poll" "$RUNNER_STOP_GRACE_SECONDS") ||
+    fail "that wait did not take the SIGKILL as due $RUNNER_STOP_GRACE_SECONDS s after its TERM left, by its own clock: $armed"
+  lags=$(ends_at_bound "wait step-termed unsent" "$RUNNER_STOP_GRACE_SECONDS") ||
+    fail "that wait did not give up on its SIGKILL at its first reading $RUNNER_STOP_GRACE_SECONDS s or more past when the SIGKILL fell due (seconds past it at each try, by its own clock: $lags): $(cat "$unreach_out")"
   [ "$(($(kill_tries) - kills))" = 1 ] ||
     fail "that wait asked for $(($(kill_tries) - kills)) SIGKILL(s), not the one attempt its second grace leaves room for: $(cat "$unreach_out")"
   grep -qF 'runner pod' "$unreach_out" ||
@@ -4243,11 +4827,12 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   # records the exit status that SIGKILL makes it record, and no exec of the runner answers
   # after it, so no read of the wait's can ever bring that exit status back. The last of the
   # three bounds ends the wait one grace past the SIGKILL; with none the wait polls for ever
-  # for a .rc nothing can hand it. The wait's 15 s poll is a fast sleep here, so what it waits
-  # out is that grace and not a poll: a wait that kept no bound of its own would end at its
-  # first poll after the SIGKILL, which is at once.
-  export FAKE_RC_UNTIL_KILL=1 FAKE_RUNNER_EXEC_FAIL_AT_KILL=1 FAKE_FAST_SLEEP="2 15"
-  rm -f -- "$unreach_fail" "$fake/runner-stops" "$fake/runner-kills" "$fake/runner-kill-times" "$fake/rc-kill-polls"
+  # for a .rc nothing can hand it. Here the grace is three of the wait's 15 s polls wide, so
+  # what the wait waits out is that grace and not a poll: a wait that kept no bound of its own
+  # would end at its first poll after the SIGKILL, 30 s short of the grace by its own clock.
+  RUNNER_STOP_GRACE_SECONDS=45
+  export FAKE_RC_UNTIL_KILL=1 FAKE_RUNNER_EXEC_FAIL_AT_KILL=1
+  rm -f -- "$unreach_fail" "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-kill-polls"
   kills=$(kill_tries)
   (
     rc=0
@@ -4255,30 +4840,31 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
     printf '%s\n' "$rc" >"$unreach_rc"
   ) &
   waiter=$!
-  stop_watchdog 90 "$waiter"
+  stop_watchdog "$waiter"
   wait "$waiter" 2>/dev/null || true
   stop_watchdog_end
   [ ! -f "$fake/stop-late" ] ||
-    fail "the wait whose SIGKILL was the last exec the runner pod answered did not end within 90 s: it polls on for an exit status no read of that pod can bring back"
+    fail "the wait whose SIGKILL was the last exec the runner pod answered had not ended at the CI step's deadline: it polls on for an exit status no read of that pod can bring back"
   grep -qx 'step-killed' "$fake/runner-kills" ||
     fail "that wait sent no SIGKILL, so this case never reached the pod going away with it: $(cat "$unreach_out")"
-  # The second the fake kubectl took the SIGKILL in, which is where that last grace runs from.
-  killed_took=$((EPOCHSECONDS - $(tail -n1 "$fake/runner-kill-times")))
+  # By the wait's own clock: the end fell due a grace after the SIGKILL left, and the wait ended at
+  # its first reading at or past that, and at none before it.
+  armed=$(armed_after "wait step-killed sent" "wait step-killed poll" "$RUNNER_STOP_GRACE_SECONDS") ||
+    fail "that wait did not give the killed job $RUNNER_STOP_GRACE_SECONDS s after its SIGKILL to record an exit status, by its own clock: $armed"
   [ "$(cat "$unreach_rc")" != 0 ] ||
     fail "that wait ended with status 0 although it read no exit status after the SIGKILL it sent: $(cat "$unreach_out")"
   [ ! -s "$unreach_print" ] ||
     fail "that wait printed '$(cat "$unreach_print")', which its caller reads as the job's exit status"
-  ((killed_took >= RUNNER_STOP_GRACE_SECONDS)) ||
-    fail "that wait ended $killed_took s after its SIGKILL, inside the $RUNNER_STOP_GRACE_SECONDS s it gives the killed job to record an exit status: it ended at its first poll after the SIGKILL, bounding nothing: $(cat "$unreach_out")"
-  ((killed_took <= RUNNER_STOP_GRACE_SECONDS + 30)) ||
-    fail "that wait took $killed_took s after its SIGKILL to end, past the grace it gives that exit status and a poll's margin: $(cat "$unreach_out")"
+  lags=$(ends_at_bound "wait step-killed poll signal=none" 0) ||
+    fail "that wait did not end at its first reading at or past a grace after its SIGKILL (seconds past it at each poll, by its own clock: $lags): it ended inside the grace, bounding nothing, or polled on past it: $(cat "$unreach_out")"
   [ "$(($(kill_tries) - kills))" = 1 ] ||
     fail "that wait asked for $(($(kill_tries) - kills)) SIGKILL(s), not the one a job that ignored the TERM gets: $(cat "$unreach_out")"
   grep -qF 'no exit status was read from the runner pod' "$unreach_out" ||
     fail "that wait's note does not say that no exit status was read from the runner pod it could not reach: $(cat "$unreach_out")"
   unset FAKE_RC_UNTIL_KILL FAKE_RUNNER_EXEC_FAIL_AT_KILL
-  export FAKE_FAST_SLEEP=2
-  rm -f -- "$unreach_fail"
+  # The disk watcher's stops below are judged on the real clock: a watcher that leaves on its TERM
+  # ends them at once.
+  rm -f -- "$unreach_fail" "$fake/clock"
   # The disk watcher's TERM, between an act that failed and its next nap: the watcher took the
   # act's answer (the lock is this run's, the kill never left this pod), recorded the step
   # failed and went back to polling, and the TERM there leaves it without a second act --
@@ -4288,20 +4874,24 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   rm -f -- "$fake/runner-stops" "$unreach_dir/step-failed.json"
   : >"$unreach_fail"
   stops=$(stop_tries)
+  # The watcher's first 30 s nap is a fast one and the next holds until a signal ends it
+  # (FAKE_SLEEP_HOLD), so the act below is its only one, however long the box takes to send the
+  # TERM: a watcher that took the TERM leaves from the nap it ends, and one that lost it naps on
+  # until pg_disk_watch_stop kills it at its bound and says so.
+  : >"$fake/sleep.log"
+  export FAKE_FAST_SLEEP="2 30" FAKE_SLEEP_HOLD=30
   pg_disk_watch pgterm "$unreach_dir" step-pgterm "$unreach_dir/.pg-disk.jsonl" "$self" "$self_start" 2>"$unreach_out" &
   PG_DISK_WATCHER=$! PG_DISK_WATCH_STEP=pgterm
   watcher=$PG_DISK_WATCHER
-  # The watcher's 30 s poll is a real sleep here, so the act below is its only one: a watcher
-  # that took the TERM leaves before the next nap ends, and one that lost it acts again.
   until [ -f "$unreach_dir/step-failed.json" ] || ! kill -0 "$watcher" 2>/dev/null; do sleep 0.05; done
   [ -f "$unreach_dir/step-failed.json" ] ||
     fail "the watcher ended before it recorded the step failed, so no TERM of this case lands after an act that failed: $(cat "$unreach_out")"
   PG_DISK_STOP_SECONDS=5
-  stop_watchdog 45 "$watcher"
+  stop_watchdog "$watcher"
   pg_disk_watch_stop 2>"$unreach_stop"
   stop_watchdog_end
   [ ! -f "$fake/stop-late" ] ||
-    fail "pg_disk_watch_stop did not return within 45 s of the TERM it sent between the watcher's failed act and its next nap: $(cat "$unreach_stop")"
+    fail "pg_disk_watch_stop had not returned at the CI step's deadline after the TERM it sent between the watcher's failed act and its next nap: $(cat "$unreach_stop")"
   ! grep -qF 'so it was killed' "$unreach_stop" ||
     fail "pg_disk_watch_stop had to kill the watcher at its bound: the TERM between its failed act and its next nap was lost: $(cat "$unreach_stop")"
   ! kill -0 "$watcher" 2>/dev/null ||
@@ -4319,6 +4909,7 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   # stops no browser typing, and pg_disk_watch_stop returns well inside its bound.
   # FAKE_PG_DF_DELAY holds that one exec open until this case lets it answer; the watcher's
   # 30 s poll is a fast sleep, so the read it waits in is all it waits in.
+  unset FAKE_SLEEP_HOLD
   export FAKE_PG_DF_DELAY=60 FAKE_FAST_SLEEP="2 30"
   rm -f -- "$unreach_fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/runner-stops" "$fake/runner-kills"
   df_seq "$pg_size $pg_used_high $pg_free_high"
@@ -4333,23 +4924,20 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   until [ -f "$fake/pg-df-started" ] || ! kill -0 "$watcher" 2>/dev/null; do sleep 0.05; done
   [ -f "$fake/pg-df-started" ] ||
     fail "the watcher ended before its read of the volume began, so no TERM of this case lands inside one: $(cat "$unreach_out")"
-  # The read answers a second after the TERM below, so that TERM lands while the watcher is in it.
-  (
-    sleep 1
-    : >"$fake/pg-df-go"
-  ) &
-  releaser=$!
+  # This case sends the watcher's TERM itself, while the watcher is inside that read, and only
+  # then lets the read answer, so the TERM lands inside the read however slow the box is.
+  # pg_disk_watch_stop then sends its own TERM, which finds the watcher leaving or gone, and waits
+  # for it to go.
+  kill -TERM "$watcher"
+  : >"$fake/pg-df-go"
   PG_DISK_STOP_SECONDS=30
-  stop_watchdog 60 "$watcher"
-  read_at=$EPOCHSECONDS
+  stop_watchdog "$watcher"
   pg_disk_watch_stop 2>"$unreach_stop"
   stop_watchdog_end
-  wait "$releaser" 2>/dev/null || true
-  read_took=$((EPOCHSECONDS - read_at))
   [ ! -f "$fake/stop-late" ] ||
-    fail "pg_disk_watch_stop did not return within 60 s of the TERM it sent while the watcher was inside its read of the volume: $(cat "$unreach_stop")"
-  ((read_took * 2 <= PG_DISK_STOP_SECONDS)) ||
-    fail "pg_disk_watch_stop took $read_took s of its $PG_DISK_STOP_SECONDS s bound to return, instead of ending with the read its TERM landed inside: $(cat "$unreach_stop")"
+    fail "pg_disk_watch_stop had not returned at the CI step's deadline after the TERM it sent while the watcher was inside its read of the volume: $(cat "$unreach_stop")"
+  # A watcher that lost that TERM polls on, its naps fast, until pg_disk_watch_stop kills it at
+  # its bound and says so (below).
   ! grep -qF 'so it was killed' "$unreach_stop" ||
     fail "pg_disk_watch_stop had to kill the watcher at its bound: the TERM that landed inside its read of the volume was lost: $(cat "$unreach_stop")"
   ! kill -0 "$watcher" 2>/dev/null ||
@@ -4378,52 +4966,70 @@ until ! kill -0 "$unreach_hb" 2>/dev/null; do sleep 0.05; done
 # run over the bound that run was started with, and the grace each step of its stop gets.
 # Everything else -- the parse, the lock, the run's daemons, the step's shell and its EXIT trap
 # -- is the step command's own.
+# The step's waits keep their clock's readings in timer-step, as keep_timer_readings has (dd)'s and
+# (ee)'s kept, and read that clock on FAKE_DIR/clock, which only the wait's fast 15 s polls move
+# while the step runs. The slack of 9 s makes the wait's deadline 60 s (30 s of warm-up, the 1 s
+# window, 20 s of grace and the slack), the reading of its fifth poll (0, 15, 30, 45, 60 s), so its
+# TERM falls due at a reading of its own and the grace after it is judged from there.
 cat >"$tmp/step-bounded.sh" <<EOF
 source "$cluster"
-RUNNER_RUN_SLACK_SECONDS=1
+RUNNER_RUN_SLACK_SECONDS=9
 RUNNER_STOP_GRACE_SECONDS=3
+timer_now() { NOW=\$(<"\$FAKE_DIR/clock"); printf '%s %s\n' "\$*" "\$NOW" >>"$tmp/timer-step"; }
 main "\$@"
 EOF
+rm -f -- "$tmp/timer-step"
 rm -f -- "$fake/runner-starts" "$fake/runner-stops" "$fake/rc-polls"
-step_at=$EPOCHSECONDS
-# The step's heartbeat is gated as in (o) until its pid is read below: with fast periods it could
-# otherwise stop, and take its pidfile with it, as soon as the step command has ended.
-FAKE_RC_UNTIL_STOP=1 FAKE_RUNNER_EXEC_FAIL=$unreach_fail FAKE_FAST_SLEEP=60 FAKE_SLEEP_GATE=$fake/root-unreach-step.gate \
+printf '%s\n' "$clock_start" >"$fake/clock"
+# The pod goes away once the load runs in it (FAKE_RUNNER_EXEC_FAIL_AT_START), which is when a
+# step has nothing but this wait left. The step's heartbeat is gated as in (o) until its pid is
+# read below: with fast periods it could otherwise stop, and take its pidfile with it, as soon as
+# the step command has ended. The disk watcher's 30 s nap is a real one, which the step's EXIT
+# trap ends. The stop in that trap (pg_disk_watch_stop) takes 20 real 0.05 s naps first, which
+# leave FAKE_DIR/clock unchanged. Only its fast 1 s naps after that advance the fake clock.
+# If the watcher ignores TERM and nothing else advances the clock, poll 321 reaches the 300 s
+# bound, or reading 322 including the TERM. The first poll precedes all 320 naps.
+# The test then fails below by name. A frozen clock would leave the stop polling until the CI
+# step's deadline.
+FAKE_RC_UNTIL_STOP=1 FAKE_RUNNER_EXEC_FAIL=$unreach_fail FAKE_RUNNER_EXEC_FAIL_AT_START=1 FAKE_FAST_SLEEP="1 15 60" \
+  FAKE_SLEEP_GATE=$fake/root-unreach-step.gate \
   bash "$tmp/step-bounded.sh" step --namespace "$ns" unreach 1 --duration 1s >"$unreach_step" 2>&1 &
 unreach_pid=$!
-# The pod goes away once the load runs in it, which is when a step has nothing but this wait left.
 until grep -q '^step-unreach ' "$fake/runner-starts" 2>/dev/null || ! kill -0 "$unreach_pid" 2>/dev/null; do sleep 0.05; done
 grep -q '^step-unreach ' "$fake/runner-starts" 2>/dev/null ||
   fail "the step command ended before it started its loadgen run, so no runner pod of it went away: $(cat "$unreach_step")"
-: >"$unreach_fail"
-stop_watchdog 240 "$unreach_pid"
+stop_watchdog "$unreach_pid"
 unreach_step_rc=0
 wait "$unreach_pid" 2>/dev/null || unreach_step_rc=$?
 stop_watchdog_end
-step_took=$((EPOCHSECONDS - step_at))
+rm -f -- "$fake/clock"
 [ ! -f "$fake/stop-late" ] ||
-  fail "the step command did not end within 240 s of a runner pod that answers no exec: it waits for an exit status nothing can record, and its heartbeat renews the lock while no load runs: $(cat "$unreach_step")"
+  fail "the step command had not ended at the CI step's deadline, with a runner pod that answers no exec: it waits for an exit status nothing can record, and its heartbeat renews the lock while no load runs: $(cat "$unreach_step")"
 ((unreach_step_rc != 0)) ||
   fail "the step command exited 0 although its runner job was never stopped and gave no exit status: $(cat "$unreach_step")"
-((step_took <= 180)) ||
-  fail "the step command took $step_took s to end, past its wait's deadline and the graces of its stop: $(cat "$unreach_step")"
+# By the step's own clock: its wait gave up on its TERM at its first reading a grace or more past
+# when the TERM fell due, and the stop of its disk watcher, in its EXIT trap, ended with every
+# reading of its clock still short of its deadline: the watcher left on its TERM.
+timer_readings=$tmp/timer-step
+lags=$(ends_at_bound "wait step-unreach unsent" 3) ||
+  fail "the step's wait did not give up on its TERM at its first reading 3 s or more past when it fell due (seconds past it at each try, by its own clock: $lags): $(cat "$unreach_step")"
+grep -q '^stop unreach term ' "$timer_readings" ||
+  fail "the step's EXIT trap read no clock of pg_disk_watch_stop, so it stopped no disk watcher: $(cat "$unreach_step")"
+lags=$(timer_lags "stop unreach poll" | tr '\n' ' ')
+! timer_lags "stop unreach poll" | awk '$1 >= 0 { found = 1 } END { exit !found }' ||
+  fail "the stop of the step's disk watcher reached its deadline (seconds past it at each reading of its own clock: $lags), so the watcher did not leave on its TERM: $(cat "$unreach_step")"
 # The heartbeat ends with the command, as (o) has it for a run whose command is gone: the lock
 # it renewed every 60 s is renewed no more, so it ages and up calls it stale.
 unreach_hb=$(<"$LOADTEST_CLUSTER_ROOT/$unreach_run/heartbeat.pid")
 kill -0 "$unreach_hb" 2>/dev/null ||
   fail "the heartbeat the step started (pid $unreach_hb) is not running, though the gate holds it in its first period: $(cat "$LOADTEST_CLUSTER_ROOT/$unreach_run/logs/heartbeat.log")"
-: >"$fake/root-unreach-step.gate"
-for ((i = 0; i < 50; i++)); do
-  kill -0 "$unreach_hb" 2>/dev/null || break
-  sleep 0.1
-done
-unreach_hb_alive=no
-kill -0 "$unreach_hb" 2>/dev/null && unreach_hb_alive=yes
 unreach_patches=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/kubectl.log" || true)
-sleep 1
+: >"$fake/root-unreach-step.gate"
+# As in (o): once no process of the heartbeat's session is left, nothing of the run can patch the
+# lock again, so the count below is final.
+wait_for "the heartbeat the step started (pid $unreach_hb) and every process of its session to end, the step command having ended" \
+  session_gone "$unreach_hb"
 unreach_patches_after=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/kubectl.log" || true)
-[ "$unreach_hb_alive" = no ] ||
-  fail "the heartbeat daemon (pid $unreach_hb) still runs 5 s after the step command it outlived ended: a run no command drives keeps its lock fresh"
 [ "$unreach_patches_after" = "$unreach_patches" ] ||
   fail "the lock was patched $((unreach_patches_after - unreach_patches)) more times after the step command ended: the copy's lock never ages, so no other worker may take it"
 rm -f -- "$unreach_fail"
@@ -4446,6 +5052,8 @@ pass "a runner pod that stops answering exec bounds the wait past its deadline, 
 # exiting launcher for the daemon would call a live daemon ended. Those two starts are judged by
 # start_daemon's naps as well (judged_start): once the fact it waits for holds, it may nap
 # start_spare more times and no more, so no wall clock decides any part of this case.
+ln -s -- ../jq-stand-in "$bin/jq"
+hash -r
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-slowstart
 readonly start_naps=100 start_spare=20
@@ -4565,3 +5173,178 @@ monitor_hb=$(cat -- "$monitor_dir/heartbeat.pid" 2>/dev/null) && kill -0 "$monit
   fail "the heartbeat start_daemon started with job control on is not running: $(cat "$monitor_dir/logs/heartbeat.log" 2>/dev/null)"
 kill -TERM -- "-$monitor_hb" 2>/dev/null || true
 pass "up waits for each daemon until it writes its pidfile, however many naps its start is held for, start_daemon ends non-zero, naming the daemon's end, once a daemon has ended without writing it, and a shell with job control on starts a daemon that lives"
+rm -- "$bin/jq"
+hash -r
+
+# (gg) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
+# command hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait give up
+# at it; with none set, as on a person's machine, a wall-time guard of the suite's own would fail
+# a healthy run that a loaded machine only made slow, so there is none. A probe sources
+# proof-wait.sh as this suite does and waits for a fact that holds at its third poll, its clock
+# reading a year later from the second poll on: with a deadline already past it fails at its first
+# poll, naming the fact; with none it holds at the third, which no guard the suite made up for
+# itself, however long, lets it reach.
+gg_dir=$tmp/gg
+mkdir -p "$gg_dir"
+cat >"$gg_dir/probe.sh" <<EOF
+work=$gg_dir
+fail() { printf 'FAIL: %s\n' "\$*"; exit 1; }
+note() { :; }
+source "$here/../../../../scripts/e2e/lib/proof-wait.sh"
+proof_guard_from_env
+# Its own counter: wait_held keeps a local named polls, which a function it calls would share.
+third_calls=0
+# From its second poll on, the probe's clock reads a year later: a wait with no guard still holds
+# at its third poll, and a wait under any deadline the suite made up gives up at its second.
+third() {
+  third_calls=\$((third_calls + 1))
+  ((third_calls < 2)) || proof_now_ms() { printf '%s\n' "\$((\${EPOCHREALTIME/[.,]/} / 1000 + 31536000000))"; }
+  ((third_calls >= 3))
+}
+wait_for "the third poll" third
+echo "held after \$third_calls polls"
+EOF
+gg_set_rc=0
+gg_set=$(LEGION_PROOF_DEADLINE_MS=$(($(proof_now_ms) - 1000)) bash "$gg_dir/probe.sh" 2>&1) || gg_set_rc=$?
+gg_unset_rc=0
+gg_unset=$(env -u LEGION_PROOF_DEADLINE_MS bash "$gg_dir/probe.sh" 2>&1) || gg_unset_rc=$?
+((gg_set_rc == 1)) && grep -q '^FAIL: gave up waiting for the third poll after 1 polls' <<<"$gg_set" ||
+  fail "a wait under a deadline the step exported, already past, did not fail at its first poll naming its fact (exit $gg_set_rc): $gg_set"
+((gg_unset_rc == 0)) && [ "$gg_unset" = "held after 3 polls" ] ||
+  fail "a wait with no deadline exported did not hold on its fact at its third poll (exit $gg_unset_rc): $gg_unset"
+pass "the suite's waits end at the deadline the CI step exports where it is set, naming their fact, and only on their fact where it is not"
+
+# Each probe's exec'd shell reaps its forked subshell. Neither writes a pidfile, and both keep
+# running on TERM so the check must wait for the late kubectl call and the subshell's exit.
+# It exports FAKE_DIR after exec, as the harness does, so /proc only holds its marker.
+local probe_dir probe_mark probe_pid probe_rc probe
+local -a probe_args
+for probe in without-namespace with-namespace; do
+  probe_dir=$tmp/part-end-$probe
+  probe_mark=$CLUSTER_TEST_MARK.$probe
+  mkdir "$probe_dir"
+  mkfifo "$probe_dir/hold"
+  probe_args=()
+  [ "$probe" = without-namespace ] || probe_args=(-n "$ns")
+  env -u FAKE_DIR CLUSTER_TEST_MARK="$probe_mark" bash -ec '
+    export FAKE_DIR=$1
+    shift
+    trap ":" TERM
+    (
+      exec 3<>"$FAKE_DIR/hold"
+      trap ": >\"\$FAKE_DIR/term\"" TERM
+      : >"$FAKE_DIR/ready"
+      while [ ! -e "$FAKE_DIR/term" ] && [ -d "$FAKE_DIR" ]; do
+        read -r -t 0.5 -u 3 || :
+      done
+      [ -e "$FAKE_DIR/term" ] || exit 1
+      kubectl "$@" logs part-end-late-call
+      : >"$FAKE_DIR/done"
+    )
+    :
+  ' bash "$probe_dir" "${probe_args[@]}" >"$probe_dir/worker.out" 2>&1 &
+  probe_pid=$!
+  wait_for "the part-end $probe control to hold at its builtin" test -f "$probe_dir/ready"
+  (part_end_check "$probe" "$probe_mark" "$probe_dir") >"$probe_dir/verdict" 2>&1 &
+  probe_rc=0
+  wait "$!" || probe_rc=$?
+  [ -f "$probe_dir/done" ] && all_gone "$probe_pid" ||
+    fail "the part-end $probe control returned before the forked shell was done: $(cat "$probe_dir/verdict" "$probe_dir/worker.out")"
+  wait "$probe_pid" || fail "the part-end $probe control process failed: $(cat "$probe_dir/worker.out")"
+  if [ "$probe" = without-namespace ]; then
+    ((probe_rc == 1)) &&
+      grep -qxF "FAIL: part $probe: kubectl was called without -n $ns: logs part-end-late-call" "$probe_dir/verdict" ||
+      fail "the part-end control did not refuse the late call without -n: $(cat "$probe_dir/verdict")"
+  else
+    ((probe_rc == 0)) &&
+      grep -qxF "PASS: part $probe: every kubectl call of the part (1 of them, the daemons' included) carries -n $ns" "$probe_dir/verdict" ||
+      fail "the part-end control did not pass the late call with -n: $(cat "$probe_dir/verdict")"
+  fi
+done
+pass "the part-end check finds a process of the part by its marker, not by a pidfile, waits for a forked shell of the harness, and fails on its late call without -n"
+
+# Hold the child's setup after it makes its fake executables, so even a fast refusals part
+# cannot finish before we are ready to send TERM. The gate runs only in the re-exec'd shell. It
+# naps with the real sleep binary, never with `read -t`: a TERM that lands while bash waits in
+# `read -t` can leave the EXIT trap stopped at its first command substitution, so the child would
+# never end (dispatch://INFRA-6321/artifact/term-gate-repro-sh: 18 of 120 runs under gVisor; an
+# external sleep, 0 of 60).
+local late_dir=$tmp/term-cleanup late_pid late_mark='' late_tmp late_writer late_rc=0 late_writer_rc=0 late_left
+mkdir -m 700 "$late_dir" "$late_dir/child"
+mkfifo "$late_dir/hold"
+printf 'cleanup_gate_sleep=%q\n' "$real_sleep" >"$late_dir/child-env"
+cat >>"$late_dir/child-env" <<'EOF'
+if [ -v CLUSTER_TEST_MARK ]; then
+  unset BASH_ENV
+  cleanup_gate=${BASH_SOURCE[0]%/*}/hold
+  chmod() {
+    command chmod "$@" || return
+    while [ -p "$cleanup_gate" ]; do
+      "$cleanup_gate_sleep" 0.1 || :
+    done
+  }
+fi
+EOF
+env -u CLUSTER_TEST_MARK PATH="$real_path" TMPDIR="$late_dir/child" BASH_ENV="$late_dir/child-env" \
+  bash "$here/cluster.test.sh" refusals >"$late_dir/out" 2>&1 &
+late_pid=$!
+
+late_child_ready() {
+  local entry
+  if ! kill -0 "$late_pid" 2>/dev/null; then
+    wait_impossible="child $late_pid exited: $(<"$late_dir/out")"
+    return 1
+  fi
+  while IFS= read -r -d '' entry; do
+    case $entry in
+      CLUSTER_TEST_MARK=?*) late_mark=${entry#*=}; break ;;
+    esac
+  done 2>/dev/null <"/proc/$late_pid/environ" || return 1
+  [[ -n $late_mark && $late_mark != "$CLUSTER_TEST_MARK" ]] || return 1
+  for late_tmp in "$late_dir"/child/cluster-test.*; do
+    [ ! -f "$late_tmp/bin/kubectl" ] || return 0
+  done
+  return 1
+}
+wait_for "the child part to re-exec and install its cleanup trap" late_child_ready
+
+# The writer has no pidfile. After its TERM it holds while the child's tmp is there, for at most
+# 20 naps of 0.1 s (2 s, below cleanup_term_seconds), and only then writes. A cleanup that waits
+# for it keeps that tmp until the writer has written and ended, and then removes both. A cleanup
+# that does not wait removes the tmp at once, and the write makes it again, every time.
+env CLUSTER_TEST_MARK="$late_mark" bash -ec '
+  trap ": >\"\$2/term\"" TERM
+  : >"$2/ready"
+  while [ ! -e "$2/term" ] && kill -0 "$1" 2>/dev/null; do
+    "$4" 0.1 || :
+  done
+  if [ -e "$2/term" ]; then
+    for ((i = 0; i < 20; i++)); do
+      [ -d "$3" ] || break
+      "$4" 0.1 || :
+    done
+  fi
+  mkdir -p -- "$3/root-late/run"
+' bash "$late_pid" "$late_dir" "$late_tmp" "$real_sleep" &
+late_writer=$!
+wait_for "the late writer to install its TERM trap" test -f "$late_dir/ready"
+kill -TERM "$late_pid"
+# The suite's own wait, so a child that never ends fails the case at the CI step's deadline,
+# naming it, rather than holding the part until the pool's bound; then reap it for its status.
+late_gone() { ! proc_live "$1"; }
+wait_for "the child part (pid $late_pid) to end after its TERM" late_gone "$late_pid"
+wait "$late_pid" || late_rc=$?
+wait_for "the late writer (pid $late_writer) to end after the child's cleanup" late_gone "$late_writer"
+# The child's output holds cleanup's line for a writer it had to KILL, so the failure shows it.
+wait "$late_writer" || late_writer_rc=$?
+((late_writer_rc == 0)) ||
+  fail "the late writer exited $late_writer_rc; the child's output: $(<"$late_dir/out")"
+late_left=$(find "$late_dir/child" -mindepth 1 -printf '%P\n')
+[ -z "$late_left" ] || fail "TERM cleanup left files in the child's TMPDIR: ${late_left//$'\n'/, }"
+((late_rc == 143)) || fail "the child exited $late_rc after TERM, expected 143: $(<"$late_dir/out")"
+[ -f "$late_dir/term" ] || fail "TERM cleanup did not stop the marked late writer"
+pass "a part that a TERM stops mid-run stops every process that carries its mark and waits for each before it removes its tmp, so a late write leaves nothing behind"
+}
+
+"part_${cluster_test_part//-/_}"
+part_end_check "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"

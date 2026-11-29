@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // deliverySweepInterval is how often the maintenance loop runs the delivery sweep
@@ -65,11 +66,7 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 	process.waitHealthy(t)
 	key, _ := process.createIssue(t)
 	inFlight := process.mention(t, key, "In flight at SIGTERM.", "session:s1")
-	select {
-	case <-arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the mention's send never reached the listener:\n%s", process.Output.String())
-	}
+	testwait.Receive(t, "the mention's send to reach the listener", arrived)
 	queued := process.mention(t, key, "Queued behind it.", "session:s1")
 
 	process.Terminate(t)
@@ -378,9 +375,12 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		id, err := old.postMention(key, "Accepted during the HTTP drain.", "session:s2")
 		answered <- posted{id, err}
 	}()
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1, 10*time.Second); waiting < 1 {
-		t.Fatalf("the comment never queued behind the issue lock:\n%s", old.Output.String())
-	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the old process's output:\n%s", old.Output.String())
+		}
+	})
+	storetest.WaitForLockWaiters(t, holder, 1)
 
 	old.Terminate(t)
 	old.WaitForOutput(t, `msg="dispatch: shutting down"`)
