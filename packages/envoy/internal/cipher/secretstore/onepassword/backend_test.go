@@ -2,6 +2,7 @@ package onepassword_test
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -99,8 +100,8 @@ func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 // token itself into it is the case that matters: the broker logs this refusal as its fatal line.
 //
 // The token-shaped rows are the control: the variable set to a token, which is read as a path
-// that does not exist, and a file holding a token with a line break inside it. Each is a value
-// the old wording would have printed, so a refusal that names it fails here.
+// that does not exist, and a file holding a token with a line break inside it. A refusal that
+// printed the variable's value or the file's contents would name the token, and fail here.
 func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 	const token = "ops_eyJzaWduSW5BZGRyZXNzIjoiZXhhbXBsZS4xcGFzc3dvcmQuY29tIn0"
 	dir := t.TempDir()
@@ -138,4 +139,39 @@ func TestOpenStoreRefusesATokenFileItCannotUseAndPrintsNoneOfIt(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestOpenStoreWordsAFailedSignInByItsClass reaches OpenStore's sign-in: a token file of one
+// token-shaped line, which the SDK refuses, and a database, so nothing before the sign-in refuses
+// it. The refusal names the call and the variable, as a secretstore.Failure of this package's
+// words, and prints neither the token nor the SDK's own text.
+func TestOpenStoreWordsAFailedSignInByItsClass(t *testing.T) {
+	const token = "ops_notAServiceAccountToken0000000000000000000000"
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"BROKER_ONEPASSWORD_VAULT": testVault, "BROKER_ONEPASSWORD_TOKEN_FILE": file, "BROKER_ONEPASSWORD_DAILY_REQUESTS": "900"}
+	cfg, err := onepassword.Backend{}.ParseConfig(testPrefix, func(n string) string { return vars[n] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err = (onepassword.Backend{}).OpenStore(ctx, cfg, secretstore.OpenEnv{Database: refusingDatabase{}})
+	var words secretstore.Failure
+	if !errors.As(err, &words) || !strings.Contains(err.Error(), "sign in to 1Password with the token BROKER_ONEPASSWORD_TOKEN_FILE names") {
+		t.Fatalf("OpenStore with a token the SDK refuses = %v; want a secretstore.Failure naming the sign-in and the variable", err)
+	}
+	if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "start the 1Password SDK") {
+		t.Errorf("the refusal %q prints the token or the SDK's own text", err)
+	}
+}
+
+// refusingDatabase is a database the store is given and never reaches: OpenStore signs in before
+// any spend.
+type refusingDatabase struct{}
+
+func (refusingDatabase) InTx(context.Context, func(secretstore.Tx) error) error {
+	return errors.New("the test's database takes no transaction")
 }

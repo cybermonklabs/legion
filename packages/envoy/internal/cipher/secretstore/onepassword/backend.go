@@ -40,13 +40,9 @@ func (Backend) Variables() []string {
 
 // OpenStore reads the service account token from the file cfg names, once, and opens the vault
 // through the 1Password SDK signed in with it, spending from the deployment's daily budget of
-// requests, which env's database counts for every replica (NewBudget).
-//
-// None of its failures prints the token file's path, the file's contents or the SDK's own text: a
-// setting that names a secret's file is where a person who pasted the secret itself puts it, and
-// the broker logs a failure here as its fatal line. A failed read is worded by redact.File, a blank
-// file and a token holding white space by the variable alone, and a failed sign-in by failure,
-// which names its class.
+// requests, which env's database counts for every replica (NewBudget). No failure prints the token
+// file's path, its contents or the SDK's own text: a setting that names a secret's file is where a
+// person who pasted the secret itself puts it, and the broker logs a failure here as its fatal line.
 func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config, env secretstore.OpenEnv) (secretstore.Opened, error) {
 	c := cfg.(config)
 	raw, err := os.ReadFile(c.tokenFile)

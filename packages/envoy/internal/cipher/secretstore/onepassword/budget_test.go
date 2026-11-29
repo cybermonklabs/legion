@@ -225,10 +225,8 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 // 1,440 in a rolling day, which 1Password's hard account limit does not forgive. The clock here
 // starts mid-hour, which the day-long cases do not do, so the partly overlapping row is real.
 //
-// Control: run against a window that counts only the 24 newer rows (`hour > $1`), the case
-// fails, the List spending past the 720 because the window dropped them early. That run was made
-// by hand and is not a test of its own here, since the shape it checks is the query's one
-// comparison.
+// Against a window that counts only the 24 newer rows (`hour > $1`) this case fails, the List
+// spending past the 720 because the window dropped them early.
 func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	// Mid-hour, so the oldest row of the window is the one the day's edge falls inside.
