@@ -50,9 +50,7 @@ func holdTestHookLock(t *testing.T, database *store.Store) (*pgx.Conn, int32) {
 // it, and the test's cleanup waits for that goroutine to return.
 func startTestHookCall(t *testing.T, handler http.Handler) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/live/_test/disconnect", nil)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/live/_test/disconnect", nil, "alice").WithContext(t.Context())
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	returned := make(chan struct{})
 	go func() {

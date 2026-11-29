@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -160,12 +159,7 @@ func receiveRelayedOn(t *testing.T, fake *clocktest.Fake, database *store.Store,
 				return true
 			default:
 			}
-			fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-				if len(armed) == 0 {
-					return time.Time{}, false
-				}
-				return armed[0], true
-			})
+			fireFirstArmed(fake)
 			return false
 		})
 	}
@@ -195,20 +189,21 @@ func receiveRelayedThroughOn(t *testing.T, fake *clocktest.Fake, database *store
 	}
 }
 
-// quietRelayReads waits until the relay has published through the event log's head - its
-// generation's start, its catch-up after the LISTEN and any re-read a gap above the horizon
-// scheduled are over by then - and drains the page reads they made, so a count of the reads one
-// commit costs counts that commit's alone. The relay publishes up to the safe horizon, so the wait
-// is the horizon's (horizontest.PollInProcess).
+// quietRelayReads waits until the relay has published through the event log's head and drains the
+// page reads it made by then, so a count of the reads one commit costs counts that commit's alone.
+// The generation's cursor starts at the newest id (firstRelayCursor), so the wait can hold at once,
+// while the catch-up its LISTEN wakes, or a re-read a gap scheduled, is still to run. The count
+// stays clean because a read takes no page while the cursor stands at the safe horizon (read):
+// once the relay has published through the head, a later read takes a page only for an event
+// above it. The relay publishes up to the safe horizon, so the wait is the horizon's
+// (horizontest.PollInProcess).
 func quietRelayReads(t *testing.T, relay *eventStreamRelay, database *store.Store, reads <-chan struct{}) {
 	t.Helper()
 	head := eventHead(t, database)
 	horizontest.PollInProcess(t, fmt.Sprintf("the relay to have published through event %d, the log's head", head), database, func() bool {
 		return relayPublished(relay) >= head
 	})
-	for len(reads) > 0 {
-		<-reads
-	}
+	drainRelayReads(reads)
 }
 
 // relayPublished is the id the relay's running generation has published through, and 0 while none
@@ -220,6 +215,17 @@ func relayPublished(relay *eventStreamRelay) int64 {
 		return 0
 	}
 	return relay.generation.cursor
+}
+
+// fireFirstArmed moves fake to the first deadline armed on it, as time passing would, so the timer
+// armed for it fires; it does nothing while none is armed.
+func fireFirstArmed(fake *clocktest.Fake) {
+	fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return time.Time{}, false
+		}
+		return armed[0], true
+	})
 }
 
 // recordRelayDials has relay dial its listener connections on deps' pool, as it does by default,
@@ -292,6 +298,14 @@ func relaySubscribers(relay *eventStreamRelay) int {
 	return relay.generation.stream.SubscriberCount()
 }
 
+// relayStartsRead is how many generation starts of the relay have read the log
+// (eventStreamRelay.startsRead).
+func relayStartsRead(relay *eventStreamRelay) int {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	return relay.startsRead
+}
+
 // TestEventStreamRelayReadsNothingWithoutASubscriber: a process nobody streams from holds no
 // LISTEN connection for the event log and reads none of it, before its first stream and after its
 // last one closes. A relay that kept running after its last subscriber left would read the log
@@ -334,9 +348,7 @@ func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	receiveRelayedThrough(t, database, subscription, head, last)
 	cancel()
 	waitRelayStopped(t, database, relay, dials, "after its last subscriber left")
-	for len(reads) > 0 {
-		<-reads
-	}
+	drainRelayReads(reads)
 
 	idle("after its last subscriber left")
 }
@@ -425,7 +437,7 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 	// Appended through a broker of process A's own: B learns of them only from the rows.
 	drainRelayReads(held)
 	low, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue, other)
-	awaitRelayHeldRead(t, relayB, held, low)
+	awaitRelayReadBelow(t, relayB, held, low, events.GapUnproven)
 	expectNoEventAbove(t, client, "events", low-1, "on process B while process A's lower id is open")
 	commitLow()
 	expectEventsInOrder(t, client, "events", low, high)
@@ -468,26 +480,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	commitWindow := fake.Now().Add(relay.window())
 	fake.AwaitArmedAt(t, "the relay's coalescing window for the higher id's commit", commitWindow)
 	fake.Set(commitWindow)
-	taken := 0
-	var last relayRead
-	testwait.Until(t, fmt.Sprintf("the relay's reads of the higher id to hold the gap below %d", low), func() (string, bool) {
-		for {
-			select {
-			case read := <-held:
-				taken++
-				last = read
-				if read.gap == events.GapHeld && read.safe < low {
-					return fmt.Sprintf("%+v", read), true
-				}
-			default:
-				return fmt.Sprintf("%d reads taken, none GapHeld below %d, the last %+v; the relay published through event %d",
-					taken, low, last, relayPublished(relay)), false
-			}
-		}
-	})
-	if published := relayPublished(relay); published >= low {
-		t.Fatalf("the relay published through event %d while event %d was still open", published, low)
-	}
+	awaitRelayReadBelow(t, relay, held, low, events.GapHeld)
 	select {
 	case event := <-subscription:
 		t.Fatalf("the relay published event %d while the lower id %d was still open", event.Event.ID, low)
@@ -552,10 +545,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	// connection is still armed beside the window, which must be the only one.
 	committed := seedEvents(t, database, issue, 1, 0)
 	down.Store(false)
-	testwait.Until(t, "the catch-up the relay's redial wakes to wait its coalescing window", func() ([]time.Time, bool) {
-		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, fake.Now().Add(relay.window()).Equal)
-	})
+	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(relay.window()))
 	// The relay waits on its window, so it has read nothing since the redial: had it read the log
 	// with no connection, the subscription would hold the event already.
 	select {
@@ -786,16 +776,11 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	// commits before that read counts as committed before the subscription began, so a commits
 	// once the start has read: the count of starts that have read the log is the one fact the
 	// start leaves of that read (eventStreamRelay.startsRead).
-	startsRead := func() int {
-		relay.mu.Lock()
-		defer relay.mu.Unlock()
-		return relay.startsRead
-	}
-	reads := startsRead()
+	reads := relayStartsRead(relay)
 	waiting := dial()
 	sendEventsSubscribe(t, waiting, "events", nil)
 	testwait.Until(t, "the start of B's relay for the subscription made while a is open to read the log", func() (int, bool) {
-		got := startsRead()
+		got := relayStartsRead(relay)
 		return got, got > reads
 	})
 	commitLow()

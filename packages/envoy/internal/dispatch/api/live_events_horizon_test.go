@@ -35,9 +35,8 @@ import (
 func awaitRelayStart(t *testing.T, relay *eventStreamRelay) {
 	t.Helper()
 	testwait.Until(t, "the relay's first start to read the log", func() (int, bool) {
-		relay.mu.Lock()
-		defer relay.mu.Unlock()
-		return relay.startsRead, relay.startsRead > 0
+		started := relayStartsRead(relay)
+		return started, started > 0
 	})
 }
 
@@ -140,32 +139,34 @@ func reportRelayReads(relay *eventStreamRelay) <-chan relayRead {
 }
 
 // drainRelayReads drops the reads reported so far, so a wait after it reads only later ones.
-func drainRelayReads(reads <-chan relayRead) {
+func drainRelayReads[T any](reads <-chan T) {
 	for len(reads) > 0 {
 		<-reads
 	}
 }
 
-// awaitRelayHeldRead waits for a read of relay's that found an id above the horizon it read
-// through, with that horizon below low: the read a commit above an id still open wakes. The
-// relay publishes a read's events before it reports the read, so the relay must then stand
-// below low: a relay that published past an id still open would never publish that id.
-func awaitRelayHeldRead(t *testing.T, relay *eventStreamRelay, reads <-chan relayRead, low int64) {
+// awaitRelayReadBelow waits for a read of relay's that left a gap of at least least open above the
+// horizon it read through, with that horizon below low: events.GapUnproven takes the read a commit
+// above an id still open wakes, and events.GapHeld only a read that found the write of that id
+// still open as it observed again. The relay publishes a read's events before it reports the read,
+// so the relay must then stand below low: a relay that published past an id still open would never
+// publish that id.
+func awaitRelayReadBelow(t *testing.T, relay *eventStreamRelay, reads <-chan relayRead, low int64, least events.Gap) {
 	t.Helper()
 	taken := 0
 	var last relayRead
-	testwait.Until(t, fmt.Sprintf("the relay's read of a commit above event %d, which is still open", low), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the relay's read of a commit above event %d, which is still open, to leave a gap of at least %d (events.Gap)", low, least), func() (string, bool) {
 		for {
 			select {
 			case read := <-reads:
 				taken++
 				last = read
-				if read.gap != events.GapNone && read.safe < low {
+				if read.gap >= least && read.safe < low {
 					return fmt.Sprintf("%+v", read), true
 				}
 			default:
-				return fmt.Sprintf("%d reads taken, none with a gap below %d, the last %+v; the relay published through event %d",
-					taken, low, last, relayPublished(relay)), false
+				return fmt.Sprintf("%d reads taken, none with a gap of at least %d below %d, the last %+v; the relay published through event %d",
+					taken, least, low, last, relayPublished(relay)), false
 			}
 		}
 	})
@@ -176,7 +177,7 @@ func awaitRelayHeldRead(t *testing.T, relay *eventStreamRelay, reads <-chan rela
 
 // expectNoEventAbove fails the test when sub has been sent an event above floor that the test has
 // not read, or its socket has ended; sub's events at or below floor, and the socket's heartbeats,
-// are let through. A test calls it once awaitRelayHeldRead has shown the relay ran its read.
+// are let through. A test calls it once awaitRelayReadBelow has shown the relay ran its read.
 func expectNoEventAbove(t *testing.T, client *socketClient, sub string, floor int64, while string) {
 	t.Helper()
 	for {
@@ -246,7 +247,7 @@ func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 	if start := subscribeEvents(t, client, "cold", nil); start >= low {
 		t.Fatalf("a cold subscription starts after event %d, at or above the %d still open when it subscribed", start, low)
 	}
-	awaitRelayHeldRead(t, rig.served.eventRelay, reads, low)
+	awaitRelayReadBelow(t, rig.served.eventRelay, reads, low, events.GapUnproven)
 	expectNoEventAbove(t, client, "cold", low-1, "while the lower id is still open")
 
 	commitLow()
@@ -510,29 +511,19 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 func eventsTuplesRead(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select pid, pg_terminate_backend(pid) from pg_stat_activity
-		where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
-			and pid not in (select pid from pg_locks where locktype = 'transactionid' and mode = 'ExclusiveLock')
+		select pid from (
+			select pid, pg_terminate_backend(pid) as terminated from pg_stat_activity
+			where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
+				and pid not in (select pid from pg_locks where locktype = 'transactionid' and mode = 'ExclusiveLock')
+		) ended where terminated
 	`)
 	if err != nil {
 		t.Fatalf("end the other connections so they flush their statistics: %v", err)
 	}
-	defer rows.Close()
-	var terminated []int32
-	for rows.Next() {
-		var pid int32
-		var ok bool
-		if err := rows.Scan(&pid, &ok); err != nil {
-			t.Fatalf("collect the terminated backends: %v", err)
-		}
-		if ok {
-			terminated = append(terminated, pid)
-		}
-	}
-	if err := rows.Err(); err != nil {
+	terminated, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	if err != nil {
 		t.Fatalf("collect the terminated backends: %v", err)
 	}
-	rows.Close()
 	if len(terminated) > 0 {
 		testwait.Until(t, "the terminated database backends to exit and flush their statistics", func() ([]int32, bool) {
 			still, err := database.Pool.Query(t.Context(), `

@@ -827,11 +827,11 @@ const referencesClosureBound = 2 * time.Second
 // default BuildContextWatcherHandler, as outbox/lease.go records). The context, a second past the
 // bound, stays as the last guard, for a wait no statement_timeout covers, such as the begin's. The
 // read's start, what is left of the bound, and the context's bound are all read on the server's
-// clock (s.clock()), so a test whose server runs on a fake it holds names each statement's budget
-// exactly and knows that only a statement_timeout can end the walk. The rollback runs on a
-// context of its own, as the near-copy gate's does (duplicates.go): the read's context has expired
-// exactly when the rollback matters, and pgx answers a rollback on an expired context by
-// destroying the connection instead of returning it to the pool.
+// clock (s.clock()), so a test whose server runs on a fake that stands still (clocktest.New)
+// names each statement's budget exactly and knows that only a statement_timeout can end the
+// read. The rollback runs on a context of its own, as the near-copy gate's does (duplicates.go):
+// the read's context has expired exactly when the rollback matters, and pgx answers a rollback
+// on an expired context by destroying the connection instead of returning it to the pool.
 func (s *server) boundedClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, referencesClosureBound+time.Second)

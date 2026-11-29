@@ -465,7 +465,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 // budget statement gave, as set_config takes it ("2000ms"), in the order the read sent them,
 // whether the rollback came, and the error of the first statement to fail on that connection, the
 // one the bound cut. Statements of other connections, the server's background work among them,
-// count for nothing. Armed through holdWalk, it also holds the read's first statement after its
+// count for nothing. Armed through holdRead, it also holds the read's first statement after its
 // first budget statement, on the read's own goroutine before pgx sends it, until the test lets it
 // go.
 type closureReadTrace struct {
@@ -479,14 +479,14 @@ type closureReadTrace struct {
 	rolledBack bool
 	err        error
 	// hold, when not nil, is the hold of the read's first statement after its first budget
-	// statement (holdWalk).
-	hold *walkHold
+	// statement (holdRead).
+	hold *readHold
 }
 
-// walkHold is closureReadTrace's hold of one statement: held closes once the statement is held,
+// readHold is closureReadTrace's hold of one statement: held closes once the statement is held,
 // and the statement goes on once release closes, or once its own context ends. taken is whether
 // a statement has taken it.
-type walkHold struct {
+type readHold struct {
 	held, release chan struct{}
 	taken         bool
 }
@@ -498,12 +498,12 @@ func (s *closureReadTrace) arm() {
 	s.armed = true
 }
 
-// holdWalk arms the trace, as arm does, to hold the read's first statement after its first budget
+// holdRead arms the trace, as arm does, to hold the read's first statement after its first budget
 // statement before pgx sends it, and answers a channel that closes once that statement is held and
 // the function that lets it go, which a cleanup of t also calls, so a test that ends first leaves
 // no read held.
-func (s *closureReadTrace) holdWalk(t *testing.T) (held <-chan struct{}, release func()) {
-	hold := &walkHold{held: make(chan struct{}), release: make(chan struct{})}
+func (s *closureReadTrace) holdRead(t *testing.T) (held <-chan struct{}, release func()) {
+	hold := &readHold{held: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once
 	release = func() { once.Do(func() { close(hold.release) }) }
 	t.Cleanup(release)
@@ -517,7 +517,7 @@ func (s *closureReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 	s.mu.Lock()
 	budget := strings.HasPrefix(data.SQL, refs.ClosureTag) && strings.Contains(data.SQL, "set_config('statement_timeout'")
 	reading := s.conn != nil && conn == s.conn && !s.rolledBack
-	var hold *walkHold
+	var hold *readHold
 	switch {
 	case budget && s.armed && (s.conn == nil || reading):
 		gave := ""
@@ -594,8 +594,7 @@ func requireReadEndedAtItsBudget(t *testing.T, trace *closureReadTrace, what str
 // wait's context (testwait.Context), and answers the response once the route has written it.
 func startRead(t *testing.T, handler http.Handler, target string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
+	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(testwait.Context(t))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -611,7 +610,7 @@ func startRead(t *testing.T, handler http.Handler, target string) <-chan *httpte
 // they run after the out and in statements. events is locked from another connection, so a loader
 // waits on it, and only the bound can end the read. The server runs on a clock that stands still
 // until the test moves it (clocktest.New): the read's first statement, the out statement, is held
-// on the read's own goroutine before pgx sends it (closureReadTrace.holdWalk), the test moves the
+// on the read's own goroutine before pgx sends it (closureReadTrace.holdRead), the test moves the
 // clock 1.5 s on, and then lets the statement go, so the read has spent 1.5 s of its bound before
 // its first statement runs, as one waiting on a lock or for the CPU spends it. The out statement's
 // budget is then the whole bound, and every statement after it has the 500 ms the bound leaves past
@@ -648,7 +647,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	// holdLock's cleanup releases events at the end, whatever the test found.
 	holdLock(t, database, "lock table events in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
-	held, release := trace.holdWalk(t)
+	held, release := trace.holdRead(t)
 	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	testwait.Until(t, "the read's first statement after its first budget to be held before it is sent", func() (string, bool) {
 		select {

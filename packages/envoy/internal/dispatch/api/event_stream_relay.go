@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -122,11 +123,7 @@ func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 		g.wait, g.eager = min(2*g.wait, max(eventRelayGapMax, first)), false
 	}
 	g.held = true
-	timers := g.clock
-	if timers == nil {
-		timers = clock.Real()
-	}
-	g.timer = timers.NewTimer(g.wait)
+	g.timer = cmp.Or[clock.Clock](g.clock, clock.Real()).NewTimer(g.wait)
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.
@@ -458,10 +455,7 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // page the check refuses publishes nothing, and the read's check of the cursor that follows ends
 // the generation.
 func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
-	timers := r.clock
-	if timers == nil {
-		timers = clock.Real()
-	}
+	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
 	gaps := eventGapReread{first: r.gapFallback, clock: timers}
 	defer gaps.stop()
 	for {

@@ -1293,20 +1293,20 @@ wrong answer fails the test at once (`wholeSinceRead`,
 `packages/envoy/internal/dispatch/api/references_test.go`). A test that needs a read cut at that
 wait, such as one that proves the route defers a mention above an open event, moves the fake to
 the wait's end once the read has armed it (`cutSinceRead`). A test whose server runs on the real
-clock reads again until the answer is whole (`awaitHorizonRead`, with `awaitSinceRead` for a since
-read), under the shared wait and the horizon's watch in the test's own process
-(`horizontest.NewWatchInProcess`, the wait of the next section); it does not judge which of its
-reads the horizon held back, because only the wall clock could tell that, and no verdict reads the
-wall clock. Each helper takes the read as a function, so each call site keeps its own reader. The event
-log route answers through the same horizon (`sinceHorizon`), and its tests read it with the same
-helpers (`events_log_test.go`).
+clock reads again until the answer is whole (`awaitHorizonRead`), under the shared wait and the
+horizon's watch in the test's own process (`horizontest.NewWatchInProcess`, the wait of the next
+section); it does not judge which of its reads the horizon held back, because only the wall clock
+could tell that, and no verdict reads the wall clock. `wholeSinceRead` and `awaitHorizonRead` take
+the read as a function, so each call site keeps its own reader. The event log route answers
+through the same horizon (`sinceHorizon`), and `events_log_test.go` reads its page again with
+`awaitHorizonRead`.
 
 A test on the real clock that takes one read as final fails under an event write held past that
 second: `TestAnAnsweredAsksPartEdgesAreListedSince` failed about one run in six on main, 7 of 40
 measured for dispatch://INFRA-592, and in this repository's own pod on 2026-11-02 it failed 15 of
 40 runs with a transaction held 2 s of every 2.5 s; under that same pulse, reading again, it passed
 40 of 40. Those runs were measured while any transaction on the server held the horizon back. It
-now runs on a held fake and reads once.
+runs on a held fake and reads once (`wholeSinceRead`).
 
 Prove such a test with the horizon held: hold an event write of the test's own database open with
 `holdEventWrite` (`packages/envoy/internal/dispatch/api/event_horizon_helpers_test.go`), and call

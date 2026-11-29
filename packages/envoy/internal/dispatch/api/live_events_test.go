@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -389,7 +390,7 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 		return client
 	}
 	open := resume("open")
-	awaitRelayHeldRead(t, rig.served.eventRelay, reads, low)
+	awaitRelayReadBelow(t, rig.served.eventRelay, reads, low, events.GapUnproven)
 	expectNoEventAbove(t, open, "open", low-1, "while the lower id is still open")
 
 	commitLow()
@@ -433,30 +434,23 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	renameIssue(t, rig.handler, issue, "Renamed again")
 	// Move the relay's fake clock through each armed timer until the next event frame reaches the
 	// resumed subscription: the relay publishes since (which the subscription must drop) and then
-	// the rename above it.
-	var frame any
+	// the rename above it. arrival passes over heartbeats, and sends every frame queued before the
+	// socket's end ahead of that end.
+	arrived := client.arrival()
+	var got socketArrival
 	horizontest.PollInProcess(t, "an event of resumed", rig.database, func() bool {
-		for {
-			select {
-			case data := <-client.frames:
-				decoded := decodeSocketFrame(t, data)
-				if _, beat := decoded.(LiveHeartbeat); !beat {
-					frame = decoded
-					return true
-				}
-			case <-client.ended:
-				t.Fatalf("the socket ended (%v) waiting for an event of resumed", client.err)
-			default:
-				fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-					if len(armed) == 0 {
-						return time.Time{}, false
-					}
-					return armed[0], true
-				})
-				return false
-			}
+		select {
+		case got = <-arrived:
+			return true
+		default:
+			fireFirstArmed(fake)
+			return false
 		}
 	})
+	if got.ended {
+		t.Fatalf("the socket ended (%v) waiting for an event of resumed", got.err)
+	}
+	frame := decodeSocketFrame(t, got.data)
 	event, ok := frame.(LiveEventFrame)
 	if !ok || event.Sub != "resumed" {
 		t.Fatalf("frame = %+v, want an event of resumed", frame)
@@ -627,16 +621,13 @@ func (stream *gatedStream) feedNext(t *testing.T, database *store.Store, what st
 	return horizontest.WaitInProcess(t, what, stream.frames, database)
 }
 
-// stopOnCleanup registers the stop of running on t's cleanup and returns it: the subscription's
-// cancel, then the shared wait for its goroutine to return, whose text names the subscription by
-// kind.
-func stopOnCleanup(t *testing.T, kind string, running liveSubscription) (stop func()) {
+// stopOnCleanup registers the stop of running on t's cleanup: the subscription's cancel, then the
+// shared wait for its goroutine to return, whose text names the subscription by kind.
+func stopOnCleanup(t *testing.T, kind string, running liveSubscription) {
 	t.Helper()
-	stop = func() {
+	t.Cleanup(func() {
 		testwait.Returns(t, "the "+kind+" subscription's goroutine to return once stopped", running.stop)
-	}
-	t.Cleanup(stop)
-	return stop
+	})
 }
 
 // A subscription the relay drops, because it fell more than the relay holds for one subscriber
