@@ -16,22 +16,23 @@ import (
 )
 
 const (
-	// probeBound bounds one probe's create (probes.last), from its first request to its answer, a
-	// retry of a name still taken included. NATS refuses a request the daemon's user has no grant
-	// for by not answering it, and a clustered server answers a direct consumer's create only from
-	// the stream's leader, so a refused create, one on a server too loaded to answer, and one sent
-	// while the stream has no leader all end here, unconfirmed.
+	// probeBound bounds one probe's create (probes.last), from the wait for its name's turn to its
+	// answer, the wait for this daemon's previous probe of the name and a retry of a name still
+	// taken included. NATS refuses a request the daemon's user has no grant for by not answering
+	// it, and a clustered server answers a direct consumer's create only from the stream's leader,
+	// so a refused create, one on a server too loaded to answer, and one sent while the stream has
+	// no leader all end here, unconfirmed.
 	probeBound = 2 * time.Second
 	// probeInactive is the probe's inactive threshold: with no interest on its delivery subject the
 	// stream's leader deletes it this long after it made it (nats-server's deleteNotActive, which a
 	// direct consumer runs locally). The reading is the create's own answer, so the probe has no use
-	// once that answer is sent.
+	// once that answer is sent. The next create of a name waits this long after this daemon's
+	// previous create of it answered or failed (probeSlot.readyAt), so that probe is gone first.
 	probeInactive = 100 * time.Millisecond
-	// probeRetry is how long a create whose name an earlier probe still holds waits before it tries
-	// again: readings come back to back (the reconcile target, then the reconcile's position, and
-	// the hold poller's tick), and the earlier reading's probe is gone once its inactive threshold
-	// has passed. The tries end at probeBound, so a probe of the name that stands on (another
-	// daemon's, or one made with a longer threshold) is unconfirmed.
+	// probeRetry is how long a create whose name a probe still holds after that wait (another
+	// process's, or one the leader has not deleted yet) waits before it tries again. The tries end
+	// at probeBound, so a probe of the name that stands on is unconfirmed. targetOf also waits it
+	// between two tries of an unconfirmed probe.
 	probeRetry = 3 * probeInactive
 )
 
@@ -75,12 +76,37 @@ type ProbeConn interface {
 // Each create is create-only and carries a description and a delivery subject of its own, so an
 // answer that does not name both is not this create's (an earlier probe's info, which a second
 // create of an identical configuration would answer), and is an unconfirmed reading, never a
-// reading of the filter now. A probe of the same name still standing with another configuration is
-// refused by the server (consumer already exists), and the create is tried again (probeRetry).
-// Probes of one daemon run one at a time (mu).
+// reading of the filter now. Calls for one name take turns (probeSlot), and each sends a create of
+// its own after its call began, so no reading is older than the call that asked for it. The next
+// create of a name waits until this daemon's previous probe of it is gone (probeInactive), so the
+// daemon's own probes do not collide; a probe of the same name still standing past that is refused
+// by the server (consumer already exists), and the create is tried again (probeRetry). A name's
+// turn holds nothing another name needs: mu guards the map of slots alone.
 type probes struct {
-	mu   sync.Mutex
-	conn ProbeConn
+	mu    sync.Mutex
+	slots map[string]*probeSlot
+	conn  ProbeConn
+}
+
+// probeSlot gives one caller at a time access to its name. Sending to busy claims the slot
+// and grants access to readyAt, the earliest time for the next create of that name.
+type probeSlot struct {
+	busy    chan struct{}
+	readyAt time.Time
+}
+
+func (p *probes) slot(name string) *probeSlot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot := p.slots[name]
+	if slot == nil {
+		if p.slots == nil {
+			p.slots = make(map[string]*probeSlot)
+		}
+		slot = &probeSlot{busy: make(chan struct{}, 1)}
+		p.slots[name] = slot
+	}
+	return slot
 }
 
 // probeConfig is the probe consumer's configuration as nats-server reads it (server/consumer.go,
@@ -141,22 +167,40 @@ func (p *probes) last(ctx context.Context, row natsgrant.DaemonConsumer) (lastSt
 	return answer.lastFor(config)
 }
 
-// create sends row's probe's create within probeBound, and answers the server's answer with the
-// configuration it asked for; an answer that names an error is an error. A create the server
-// refuses because a probe of the name still stands is tried again, with a description and a
-// delivery subject of its own, after probeRetry, until the bound.
+// create takes the turn of row's probe name (probeSlot), waits until this daemon's previous probe
+// of that name is gone (readyAt), and sends a create of its own within probeBound, answering the
+// server's answer with the configuration it asked for; an answer that names an error is an error.
+// A create the server refuses because a probe of the name still stands is tried again, with a
+// description and a delivery subject of its own, after probeRetry, until the bound.
 func (p *probes) create(ctx context.Context, row natsgrant.DaemonConsumer) (probeAnswer, probeConfig, error) {
 	if row.Probe == "" {
 		return probeAnswer{}, probeConfig{}, fmt.Errorf("the consumer %s has no probe: only a Dispatch consumer has one", row.Name)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	bounded, cancel := context.WithTimeout(ctx, probeBound)
 	defer cancel()
+	slot := p.slot(row.Probe)
+	select {
+	case slot.busy <- struct{}{}:
+		defer func() { <-slot.busy }()
+	case <-bounded.Done():
+		return probeAnswer{}, probeConfig{}, bounded.Err()
+	}
+	if wait := time.Until(slot.readyAt); wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-bounded.Done():
+			return probeAnswer{}, probeConfig{}, bounded.Err()
+		}
+	}
 	for {
+		if err := bounded.Err(); err != nil {
+			return probeAnswer{}, probeConfig{}, err
+		}
 		answer, config, err := p.createOnce(bounded, row)
 		var taken *jetstream.APIError
 		if !errors.As(err, &taken) || taken.ErrorCode != jetstream.JSErrCodeConsumerExists {
+			// A request can create a consumer even if the client cannot confirm the reply.
+			slot.readyAt = time.Now().Add(probeInactive)
 			return answer, config, err
 		}
 		select {
@@ -167,7 +211,8 @@ func (p *probes) create(ctx context.Context, row natsgrant.DaemonConsumer) (prob
 	}
 }
 
-// createOnce is one try of create, within ctx.
+// createOnce sends a create-only request with a unique description and delivery subject.
+// It returns the requested configuration so last can match it against the reply.
 func (p *probes) createOnce(ctx context.Context, row natsgrant.DaemonConsumer) (probeAnswer, probeConfig, error) {
 	inbox := p.conn.NewInbox()
 	config := probeConfig{

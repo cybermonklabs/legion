@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -453,6 +454,87 @@ func TestAProbeAnswerThatIsNotThisCreatesReadsAsUnconfirmed(t *testing.T) {
 		cancel()
 		if last, err := (&probes{conn: stand}).last(ctx, row); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the probe read %+v, %v with a canceled context, want context.Canceled", last, err)
+		}
+	})
+}
+
+func TestAProbeAskedForDuringACreateReadsFromTheNextCreate(t *testing.T) {
+	t.Parallel()
+	none, stored := probeFixture(t, "none-stored.json"), probeFixture(t, "stored.json")
+	var storedAnswer probeAnswer
+	if err := json.Unmarshal(stored, &storedAnswer); err != nil {
+		t.Fatalf("read stored.json: %v", err)
+	}
+	want := lastStored{seq: storedAnswer.Delivered.Stream + 1, stored: true}
+
+	synctest.Test(t, func(t *testing.T) {
+		row := tableRow("CAPTURE", "dispatch")
+		other := tableRow("CAPTURE", "merge-holds")
+		otherErr := errors.New("the other probe's response")
+		release := make(chan struct{})
+		stand := &probeFixtureConn{answer: func(ctx context.Context, request probeRequest) (*nats.Msg, error) {
+			if request.Config.Name == other.Probe {
+				return nil, otherErr
+			}
+			if request.Config.Description == "legion probe probe1" {
+				// Hold the first reply while there is no message on the filter.
+				select {
+				case <-release:
+					return answerFixture(t, none, request, nil), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return answerFixture(t, stored, request, nil), nil
+		}}
+		p := &probes{conn: stand}
+		type reading struct {
+			last lastStored
+			err  error
+		}
+		startRead := func() <-chan reading {
+			result := make(chan reading, 1)
+			go func() {
+				last, err := p.last(t.Context(), row)
+				result <- reading{last, err}
+			}()
+			return result
+		}
+		first := startRead()
+		synctest.Wait()
+		if tries := stand.tries(); tries != 1 {
+			t.Fatalf("the first probe sent %d creates, want one in flight", tries)
+		}
+		second := startRead()
+		synctest.Wait()
+		if tries := stand.tries(); tries != 1 {
+			t.Fatalf("probes sent %d creates while the first reply is held, want one", tries)
+		}
+
+		at := time.Now()
+		if _, err := p.last(t.Context(), other); !errors.Is(err, otherErr) || time.Since(at) != 0 {
+			t.Fatalf("probe of another name answered %v after %s, want its own response without waiting", err, time.Since(at))
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if _, err := p.last(ctx, row); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("probe whose context ended waiting for its name answered %v, want DeadlineExceeded", err)
+		}
+
+		at = time.Now()
+		close(release)
+		if got := <-first; got.err != nil || got.last != (lastStored{}) {
+			t.Fatalf("first probe read %+v (%v), want nothing stored", got.last, got.err)
+		}
+		if got := <-second; got.err != nil || got.last != want {
+			t.Fatalf("second probe read %+v (%v), want %s from its own create", got.last, got.err, probeWant(want, false))
+		}
+		if elapsed := time.Since(at); elapsed != probeInactive {
+			t.Fatalf("same-name probe waited %s after the first reply, want %s", elapsed, probeInactive)
+		}
+		if tries := stand.tries(); tries != 3 {
+			t.Fatalf("probes sent %d creates, want one for each of the three reads", tries)
 		}
 	})
 }
