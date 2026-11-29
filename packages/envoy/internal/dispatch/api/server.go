@@ -259,13 +259,13 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), the bound on each listener lookup of a
 	// comment's route and mentions (resolveMentionTarget's mentionLookupTimeout), the read of a
 	// role's holder (roleHolderMayBe), the listener client's window, the take-over's tries
-	// (takeoverRetry), the related-item check's allowance
-	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
-	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
-	// clock too. Two listener lookups bound themselves on the wall clock instead
-	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
-	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
-	// broadcast's resolution of its recipients (resolveBroadcastSessions,
+	// (takeoverRetry), the related-item check's allowance (relatedBounds), the bound on a keyed
+	// handler's run (keyedHandlerLimit), an agent view's wait for its replay
+	// (agentStreamReplayTimeout) and the time each access-log line records (accesslog.HandlerOn),
+	// which a test hands AnswersLatency's clock too. Two listener lookups bound themselves on the
+	// wall clock instead (context.WithTimeout), and only the listener client's window of each runs
+	// on this clock: listRouteRoster, the read of the listener's session list (routeRosterTimeout);
+	// and a broadcast's resolution of its recipients (resolveBroadcastSessions,
 	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
 	// clocktest.Fake and moves it.
@@ -681,7 +681,10 @@ type server struct {
 	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
 	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
 	// leaves them, keeps those. Only a test sets them, so a handler that outlives its lease or its
-	// limit is the test's choice rather than minutes of wall clock.
+	// limit is the test's choice rather than minutes of wall clock. The lease is judged against the
+	// database's now() and the renewal ticks on the wall clock; the run's limit, set or not, runs on
+	// the server's clock (server.clock), so a test whose server runs on a fake reaches it by moving
+	// the fake.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
 	// drainReadLimit replaces how long a drain waits for the rest of a request's body
 	// (bodyDrainLimit, a minute); zero, which every server the deployment builds leaves it, keeps

@@ -22,7 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -53,7 +53,13 @@ type statusChangeRig struct {
 
 func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
 	t.Helper()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{parentStatusRule: on})
+	return newStatusChangeRigWith(t, testServerOptions{parentStatusRule: on})
+}
+
+// newStatusChangeRigWith is newStatusChangeRig on a server built with options, which set the rule.
+func newStatusChangeRigWith(t *testing.T, options testServerOptions) statusChangeRig {
+	t.Helper()
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	createTestProject(t, handler, ruleProject)
 	return statusChangeRig{ruleRig: ruleRig{handler: handler, database: database, deps: deps}, served: served}
 }
@@ -749,19 +755,20 @@ func cookieServer(t *testing.T, on bool) statusChangeServer {
 }
 
 // iapServer is a server behind an identity-aware proxy, whose person no Dispatch cookie names:
-// the proxy's signed assertion alone. Its verifier judges an assertion's times on the wall clock:
-// each request carries an assertion minted for it that lives nine minutes, and no row here asks
-// when one expires.
+// the proxy's signed assertion alone. Its verifier judges an assertion's times on a fake nobody
+// moves (judged), so no wall clock decides when one expires: each request carries an assertion
+// minted for it on that fake that lives nine minutes, and no row here asks when one expires.
 func iapServer(t *testing.T, on bool) statusChangeServer {
 	t.Helper()
 	database := storetest.Open(t)
-	iap := newIAPSocketKeys(t, database, clock.Real())
+	judged := clocktest.New(time.Now())
+	iap := newIAPSocketKeys(t, database, judged)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, parentStatusRule: on, identity: iap.identity})
 	server := statusChangeServer{
 		name: "the IAP server", project: ruleProject, database: database,
 		beside: func(t *testing.T, method, path string, body map[string]any, authorization string) *httptest.ResponseRecorder {
 			request := brokerRequest(t, method, path, body, authorization, "")
-			for name, values := range iap.assertion(t, time.Now().Add(9*time.Minute)) {
+			for name, values := range iap.assertion(t, judged.Now().Add(9*time.Minute)) {
 				request.Header[name] = values
 			}
 			response := httptest.NewRecorder()
@@ -1698,11 +1705,16 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 					if retitled := rig.send(t, patchOf(named, map[string]any{"title": "Retitled by another writer"})); retitled.Code != http.StatusOK {
 						t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 					}
+					// A refused call writes nothing and leaves nothing running that writes later, so one
+					// quiet before the first call serves both: each refusal's fingerprint is held to the
+					// one before it.
+					before := rig.quiet(t)
 					for _, dry := range []bool{false, true} {
 						write := statusChangeOf(named, withMembers(body, map[string]any{"expected_sequence": stale, "dry_run": dry}))
-						before := rig.quiet(t)
 						requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantRefusal("ISSUE_CHANGED", changedSince))
-						assertUnchanged(t, write.String(), before, databaseFingerprint(t, rig.database))
+						after := databaseFingerprint(t, rig.database)
+						assertUnchanged(t, write.String(), before, after)
+						before = after
 					}
 					current := statusChangeOf(named, withMembers(body, map[string]any{"expected_sequence": issueLastSeq(t, rig.database, named)}))
 					if taken := rig.send(t, current); taken.Code != http.StatusOK {
@@ -1780,7 +1792,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 
 	t.Run("a reopen's own events through the ledger's sink refuse none of the later steps", func(t *testing.T) {
 		ctx := context.Background()
-		handler, database, documents := closedSettlementHandlerSettlingAfter(t, time.Hour)
+		handler, database, documents := closedSettlementHandlerSettlingAfter(t, pastTheRun)
 		issue := createInteractionIssue(t, handler, "TEST", "Issue reopened with the issues under it", "Context\n")
 		named, spec := issue.Key, issue.PrimaryArtifactID
 		settle := func(what string) {
@@ -1810,9 +1822,10 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		}
 		settle("the issue's documents")
 		awaitSettled(t, database, spec, notes.ID)
-		// The settle delay is an hour, so no settlement runs between two steps of the call: the test
-		// runs each one itself. The browser's edit inside the close margin is settled into a version
-		// while the issue is closed, which the reopen's follow then moves the approval request to.
+		// The settle delay is pastTheRun, longer than any run of the test binary, so no settlement
+		// runs between two steps of the call: the test runs each one itself. The browser's edit
+		// inside the close margin is settled into a version while the issue is closed, which the
+		// reopen's follow then moves the approval request to.
 		peer := connectBrowserPeer(t, documents, spec)
 		closeIssueThroughPatch(t, handler, database, named)
 		stored := storedUpdateCount(t, database, spec)
@@ -2005,19 +2018,30 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 
 // repeatRig is a status change rig, the rule on, whose keyed calls a test stops as a process that
 // died leaves them: the lease of a stopped holder is never renewed, and the test lapses it itself
-// (lapse). sweeps records each ask sweep of a closed issue.
+// (lapse). The lease and its renewal are pastTheRun (requestKeyLease, requestKeyRenewal), so a live
+// holder's lease never lapses within the run, however long a loaded machine takes, and no renewal
+// moves a lease the test lapsed; a drained repeat's body is read for pastTheRun (drainReadLimit),
+// so a body sent late is read and judged rather than cut off (body_drain_test.go's rows hold the
+// drain to production's bound). The server runs on clock, a fake that only the row which moves a
+// run to its bound (keyedHandlerLimit) moves: no other row waits on a timer of the server's clock.
+// sweeps records each ask sweep of a closed issue.
 type repeatRig struct {
 	statusChangeRig
 	sweeps *sweptAsks
+	// clock is the server's clock (Deps.Clock), on which each keyed run arms its bound.
+	clock *clocktest.Fake
 }
 
 func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
-	rig := newStatusChangeRig(t, true)
-	rig.served.requestKeyRenewal = time.Hour
+	fake := clocktest.New(time.Now())
+	rig := newStatusChangeRigWith(t, testServerOptions{parentStatusRule: true, clock: fake})
+	rig.served.requestKeyLease = pastTheRun
+	rig.served.requestKeyRenewal = pastTheRun
+	rig.served.drainReadLimit = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
 	rig.served.deps.Docs = sweeps
-	return repeatRig{statusChangeRig: rig, sweeps: sweeps}
+	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}
 }
 
 // sweptAsks is the document service with each ask sweep of a closed issue recorded: every write of
@@ -2095,36 +2119,41 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, st
 	})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.keyedStatusChange(t, write, key) }()
-	select {
-	case <-stopped:
-	case response := <-answered:
-		t.Fatalf("%s answered %d before its step %d committed: %s", write, response.Code, step, response.Body.String())
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s never reached its step %d", write, step)
-	}
+	testwait.Eventually(t, fmt.Sprintf("%s to reach its step %d", write, step), func() bool {
+		select {
+		case <-stopped:
+			return true
+		case response := <-answered:
+			t.Fatalf("%s answered %d before its step %d committed: %s", write, response.Code, step, response.Body.String())
+		default:
+		}
+		return false
+	})
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
 		releaseOnce()
-		select {
-		case response := <-answered:
-			return response
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the stopped run of %s never answered once it went on", write)
-			return nil
-		}
+		return testwait.Receive(t, fmt.Sprintf("the stopped run of %s to answer once it went on", write), answered)
 	}
 }
 
-// lapse ages the lease of key, which no answer holds, past IdempotencyLease, as a holder whose
-// process died leaves it.
+// lapse ages the lease of key, which no answer holds, past the lease the rig sets (pastTheRun), as
+// a holder whose process died leaves it.
 func (rig repeatRig) lapse(t *testing.T, key string) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(), `
-		update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1 and status is null
-	`, key)
+		update request_keys set leased_at = now() - make_interval(secs => $2) where idempotency_key = $1 and status is null
+	`, key, (pastTheRun + 2*time.Minute).Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("lapse the lease of %s: %v (%d rows)", key, err, tag.RowsAffected())
 	}
+}
+
+// loseAnswer is loseAnswer under the rig's lease: key's row is left in flight as a process that
+// died after its request committed leaves it, its lease lapsed past the pastTheRun the rig sets.
+func (rig repeatRig) loseAnswer(t *testing.T, key string) {
+	t.Helper()
+	loseAnswer(t, rig.database, key)
+	rig.lapse(t, key)
 }
 
 // statusChangeKeyRow is the request_keys row of a status change's key: the attempt that holds it,
@@ -2400,14 +2429,35 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		seq := rig.seqs(t, named, first, second)
 		const key = "repeat-cut-off"
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
-		rig.served.requestKeyRunLimit = 5 * time.Second
-		t.Cleanup(func() { rig.served.requestKeyRunLimit = 0 })
+		reached := make(chan struct{})
+		// release lets a run the row left held go on once the row has ended (heldUntilReleased): a
+		// row that failed before it moved the clock leaves no handler waiting on a bound nothing
+		// moves.
+		release, _ := heldUntilReleased(t)
 		var once sync.Once
-		rig.afterStep(t, func(ctx context.Context, _ int) { once.Do(func() { <-ctx.Done() }) })
-		if cut := rig.keyedStatusChange(t, write, key); cut.Code < http.StatusInternalServerError {
+		rig.afterStep(t, func(ctx context.Context, _ int) {
+			once.Do(func() {
+				close(reached)
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+			})
+		})
+		// The run arms its bound, keyedHandlerLimit, on the server's clock as it starts, and the row
+		// moves the clock there once the run has committed its first step and holds at it: the bound
+		// is the one thing within the row that ends the run, and it ends it with its key's row
+		// written.
+		start := rig.clock.Now()
+		cutOff := make(chan *httptest.ResponseRecorder, 1)
+		go func() { cutOff <- rig.keyedStatusChange(t, write, key) }()
+		testwait.Receive(t, "the run to commit its first step", reached)
+		bound := start.Add(keyedHandlerLimit)
+		rig.clock.AwaitArmedAt(t, "the run's bound", bound)
+		rig.clock.Set(bound)
+		if cut := testwait.Receive(t, "the cut-off run's answer", cutOff); cut.Code < http.StatusInternalServerError {
 			t.Fatalf("%s cut off at its bound answered %d %s, want a 5xx", write, cut.Code, cut.Body.String())
 		}
-		rig.served.requestKeyRunLimit = 0
 		if held := rig.keyRow(t, key); held.status != nil || !held.released || !slices.Equal(held.pointKeys(), []string{first}) {
 			t.Fatalf("the cut-off run left status %v, a released lease %t and the point %+v, want no answer, the lease released and the first child's entry",
 				held.status, held.released, held.point)
@@ -2451,7 +2501,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if first := rig.keyedStatusChange(t, write, key); first.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
-		loseAnswer(t, rig.database, key)
+		rig.loseAnswer(t, key)
 		if retitled := rig.send(t, patchOf(named, map[string]any{"title": "Retitled after the lost answer"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
@@ -2679,7 +2729,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if held := rig.keyRow(t, key); !held.point.Finished {
 			t.Fatalf("the call left the point %+v, want it marked", held.point)
 		}
-		loseAnswer(t, rig.database, key)
+		rig.loseAnswer(t, key)
 		again := rig.keyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
@@ -2741,8 +2791,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		pattern := "/api/v1/issues/{key}/status-change"
 		holdSettled := func(t *testing.T, write ruleWrite, key, named string) {
 			t.Helper()
+			// The holder's lease was taken pastTheRun and two minutes ago: long lapsed under the lease
+			// the rig sets.
 			holdRequestKey(t, rig.database, heldKey{
-				login: "alice", key: key, pattern: pattern, leasedAgo: 2 * time.Minute,
+				login: "alice", key: key, pattern: pattern, leasedAgo: pastTheRun + 2*time.Minute,
 				request: jsonRequest(t, write.method, write.path, write.body, map[string]string{"key": named}),
 			})
 			if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -2806,11 +2858,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		t.Cleanup(func() { rig.served.repeatFoundInFlight = nil })
 		awaitFound := func(t *testing.T) {
 			t.Helper()
-			select {
-			case <-found:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the repeat never found its key in flight")
-			}
+			testwait.Receive(t, "the repeat to find its key in flight", found)
 		}
 		sendRepeat := func(t *testing.T, write ruleWrite, key string) (*heldBackBody, []byte) {
 			t.Helper()
@@ -2855,20 +2903,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				status, body, _, err := keyedPostContext(ctx, server, write.path, string(encoded), key)
 				firstAnswer <- keyedAnswered{status: status, body: body, err: err}
 			}()
-			select {
-			case <-reached:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the first run never reached its first step")
-			}
+			testwait.Receive(t, "the first run to reach its first step", reached)
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			releaseOnce()
-			var first keyedAnswered
-			select {
-			case first = <-firstAnswer:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the first run never answered once it went on")
-			}
+			first := testwait.Receive(t, "the first run's answer once it went on", firstAnswer)
 			if first.err != nil || first.status != http.StatusConflict {
 				t.Fatalf("the first run answered %d %s (%v), want its 409 refusal", first.status, first.body, first.err)
 			}
