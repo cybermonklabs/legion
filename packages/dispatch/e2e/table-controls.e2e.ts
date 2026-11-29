@@ -685,11 +685,17 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
     const chips = await chipsInLineAndPanel(row, 9, where);
     const moreName = `${chips.panel.length} more ${chips.panel.length === 1 ? "filter" : "filters"}`;
     // The Tab key walks the chips line's chips in their order, then `+N more`, which stands for
-    // the chips the line has no room for.
-    await control(row, CONTROL.searchBox).focus();
+    // the chips the line has no room for. The walk starts at the row's first stop: its search box,
+    // or on a phone, which draws the box only once Inbox search is pressed, Inbox search itself,
+    // in the bar at the row's head (#6159, `ControlRow`'s `phone`).
+    await (isPhone(page)
+      ? row.getByRole("button", { exact: true, name: "Inbox search" })
+      : control(row, CONTROL.searchBox)
+    ).focus();
     const walked: string[] = [];
-    // The search box, the filter trigger, the page's own controls and the display menu, then the
-    // line's chips, `+N more` and Clear filters: twenty presses walk past the end of the row.
+    // The search box, the filter trigger, the page's own controls and the display menu - on a
+    // phone Inbox options, whose panel holding the rest stays shut - then the line's chips,
+    // `+N more` and Clear filters: twenty presses walk past the end of the row.
     for (let press = 0; press < 20; press++) {
       await page.keyboard.press("Tab");
       // The Tab moves the focus while the browser handles the press, and nothing in the row
@@ -6534,7 +6540,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       trigger: handOn,
       value: shown(handOn),
       word: "bo",
-      left: ["bob"],
+      // The list heads its people with Nobody, the row no pick takes, which "bo" leaves too.
+      left: ["Nobody", "bob"],
       picked: /^Asked of bob$/,
     },
     {
