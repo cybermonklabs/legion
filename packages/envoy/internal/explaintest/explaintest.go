@@ -28,8 +28,8 @@
 // RequireStatementReadsListOnce holds a statement's plan with its values and its generic plan to
 // it, RequireJoinedOn holds a plan to matching rows by a key, and RequireJoinedOnAll holds one
 // subplan of a plan to matching rows by several columns at once.
-// cipher/requests, dispatch/access, dispatch/api,
-// dispatch/benchtime, dispatch/delivery, dispatch/docs, dispatch/embedqueue, dispatch/graphcensus,
+// cipher/requests, dispatch/access, dispatch/api, dispatch/benchtime, dispatch/delivery,
+// dispatch/docs, dispatch/embedqueue, dispatch/evals, dispatch/graphcensus,
 // dispatch/graphstore, dispatch/legion/legionbench, dispatch/legion/metrics, dispatch/legionfacts,
 // dispatch/refs, dispatch/sessionanswers, dispatch/store and dispatch/textversions each pin a plan
 // with these checks, so they live here once rather than as a second (or third) hand copy of the
