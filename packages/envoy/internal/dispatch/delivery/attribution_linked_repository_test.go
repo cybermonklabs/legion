@@ -4,8 +4,9 @@
 // request whose head is in a fork has no issue, linked or not. Each pull request reaches Dispatch
 // through a writer of the intake or of the reconcile, never through a row written straight into
 // pull_request_heads, and each case reads the issue's heads as the results read reads them
-// (HeadsAttributedTo). The file builds at a commit before the rule and fails there on its own
-// assertion.
+// (HeadsAttributedTo). Where AttributedHead carries no Repo field, a case fails on its own
+// assertion rather than on a compile error (repositoryOfHead), and no commit is named as one
+// this file builds at.
 package delivery
 
 import (
@@ -100,8 +101,10 @@ func linkedHeads(t *testing.T, ctx context.Context, pool *store.Pool) map[int]At
 }
 
 // repositoryOfHead is the repository AttributedHead names, and false where the type has no field
-// Repo. The field is read by its name, and not as head.Repo, so that this file builds at
-// c9065ed8f452, whose AttributedHead has no such field, and fails there on its own assertion.
+// Repo. The field is read by its name, and not as head.Repo, so a build against an AttributedHead
+// that has no such field answers false here rather than failing to compile, and the test fails on
+// its own assertion. No commit is named as one this file builds at: it calls unrenamed and
+// HeadAnswers, which this branch adds, so it compiles against no tree before them.
 func repositoryOfHead(head AttributedHead) (string, bool) {
 	field := reflect.ValueOf(head).FieldByName("Repo")
 	if !field.IsValid() || field.Kind() != reflect.String {
