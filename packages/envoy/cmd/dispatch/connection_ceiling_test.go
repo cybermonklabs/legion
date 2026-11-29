@@ -248,9 +248,8 @@ const tooManyConnections = "(SQLSTATE 53300)"
 // the line and reads, through databaseURL, the server's max_connections and the client backends
 // open on it now, which say whether the server is too small or other clients hold its slots. The
 // process has exited, so the count holds none of its connections once Postgres has ended their
-// backends. budget is the connection budget the process's start gave it (requireConnectionCeiling),
-// zero at production's pool sizes; every Dispatch process this binary starts on that server is
-// given the same one.
+// backends. budget is the connection budget the start's guard answered for the process
+// (requireConnectionCeiling), zero at production's pool sizes.
 func connectionRefusalCause(refused, databaseURL string, budget int) string {
 	reason := "Postgres refused it a connection for too many clients (SQLSTATE 53300):\n" + refused + "\n"
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

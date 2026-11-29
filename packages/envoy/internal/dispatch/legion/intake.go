@@ -82,7 +82,8 @@ const (
 // read of each configured project is the starting point and a message older than the durable says
 // nothing that read does not. A take-over of a durable that exists delivers again what a stopped
 // process left unacknowledged (delivery's takeOverStart): it creates the durable again at its ack
-// floor, or keeps it and moves only its delivery.
+// floor, or keeps it, updated to the take-over's config on a fresh deliver subject with its
+// acknowledgement state as it was (delivery's keptConfig).
 //
 // Three settings hold the rule of an owed read (cursor.readFor), by which the message that holds
 // the read goes back to the stream unacknowledged (delivery.HeldMessage.HandBackAfter) until the
@@ -99,11 +100,10 @@ const (
 //     messages go on being delivered.
 //
 // While the message waits, the durable's ack floor stays below it. A take-over that keeps the
-// durable, as one does once the durable has delivered more than delivery's in-flight window past
-// that floor and no holder is bound to it, delivers again only the messages still unacknowledged,
-// the held one among them. A take-over that creates the durable again at that floor delivers the
-// message again and replays every message of every project after it, for as long as stateMaxHolds
-// bounds the hold.
+// durable (delivery's takeOverStart and keptConfig) delivers again only the messages still
+// unacknowledged, the held one among them. A take-over that creates the durable again at that floor
+// delivers the message again and replays every message of every project after it, for as long as
+// stateMaxHolds bounds the hold.
 func consumerConfig() natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchLegionStateDurable,

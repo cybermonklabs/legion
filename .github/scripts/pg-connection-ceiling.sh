@@ -2,9 +2,9 @@
 # Check that a CI Postgres service allows the connections a Dispatch test lane needs.
 #
 # A lane's server must allow enough connections for every Dispatch process its tests start to run
-# at production's pool sizes, with the test hooks' listener every such process holds besides:
-# testlimits.FullSizeServerConnections (packages/envoy/internal/dispatch/testlimits) beyond its
-# own superuser_reserved_connections. On a smaller server
+# at production's pool sizes, counting the test hooks' listener for each, the most a test's process
+# opens: testlimits.FullSizeServerConnections (packages/envoy/internal/dispatch/testlimits) beyond
+# its own superuser_reserved_connections. On a smaller server
 # packages/envoy/cmd/dispatch/connection_ceiling_test.go scales each process's pools to its share
 # of the server (testlimits.PoolBudget), which tests smaller pools than production runs, and
 # refuses by name a server too small for even the smallest; a server smaller than the processes

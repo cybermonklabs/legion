@@ -249,8 +249,8 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 //
 // It goes through requestConfirmed, so a request the connection's grant refuses ends at once with
 // ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
-// answer comes ends with ErrRequestLostWithConnection; both come back wrapped, and errors.Is finds
-// them. An API error the server answers, that refusal among them, comes back wrapped as the
+// answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
+// finds them. An API error the server answers, that refusal among them, comes back wrapped as the
 // *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
 // nothing is sent. A ctx with no deadline waits storedMessageWait, as requestConfirmed's does.
 //

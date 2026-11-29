@@ -162,11 +162,12 @@ func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (na
 // which those builds deliver, are delivered.
 //
 // A durable delivered more than intakeMaxAckPending stream sequences past its floor is kept: the
-// take-over moves it to a fresh deliver subject and changes nothing of its state (takeOver,
-// keptConfig). The server then delivers again only what the durable still owes, the messages it
-// delivered and has not had acknowledged -- at most its MaxAckPending, and never more than a create
-// at its floor would deliver again, since each lies past the floor -- and nothing it had
-// acknowledged (TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain).
+// take-over updates it to keptConfig's config on a fresh deliver subject, and it keeps its
+// acknowledgement state (takeOver, keptConfig). The server then delivers again only what the
+// durable still owes, the messages it delivered and has not had acknowledged -- at most its
+// MaxAckPending, and never more than a create at its floor would deliver again, since each lies
+// past the floor -- and nothing it had acknowledged
+// (TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain).
 // start is still the sequence after its floor: where the durable is created again if it is lost
 // (heldDurable.resumeAt). A durable that starts at the tip is never kept, nor one whose start lies
 // past the stream's end, nor one whose delivered stream sequence lies past the stream's last, which

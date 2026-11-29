@@ -402,21 +402,21 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 //
 // A message is delivered a second time only where the durable was made to deliver it again:
 //
-//   - A take-over of this tree's creates the durable again at the ack floor it read plus one
-//     (delivery.takeOverStart, takeOverConfig), or, where the durable delivered more than
-//     intakeMaxAckPending (4) past that floor and no subscriber is bound, keeps it and moves only
-//     its deliver subject (keepDurable). Kept, the durable delivers again only what it had not had
-//     acknowledged. Created again, it delivers again every message above the floor: the floor is
-//     contiguous, so those are the ones the stopping process had in its handlers and every one
-//     whose acknowledgement landed while an earlier message's had not. The previous build's
-//     take-over may still create the durable again at its floor, however far past it the durable
-//     delivered. The stopping process can still be finishing its handlers while the take-over
-//     runs: a build before holds unsubscribes first and acknowledges after (its own
-//     StopDelivering says so), which is what leaves its last handlings on both sides of the
-//     hand-over.
-//   - A hand-back is the other way, and the stopping process says so in its log, naming the
-//     message's subject: a handler the stop gave up, or an acknowledgement NATS refused
-//     (handBackMessages).
+//   - A take-over of this tree's keeps the durable where it can (delivery.takeOverStart,
+//     keptConfig, keepDurable), updated to the take-over's config on a fresh deliver subject with
+//     its acknowledgement state as it was, and otherwise creates it again at the start
+//     takeOverStart reads, here the ack floor plus one (takeOverConfig). Kept, the durable
+//     delivers again only what it had not had acknowledged. Created again, it delivers again
+//     every message above the floor: the floor is contiguous, so those are the ones the stopping
+//     process had in its handlers and every one whose acknowledgement landed while an earlier
+//     message's had not. The previous build's take-over may still create the durable again at its
+//     floor, however far past it the durable delivered. The stopping process can still be
+//     finishing its handlers while the take-over runs: a build before holds unsubscribes first and
+//     acknowledges after (its own StopDelivering says so), which is what leaves its last handlings
+//     on both sides of the hand-over.
+//   - A hand-back is the other way. The row reports the messages the stopping process logged
+//     handing back (handBackMessages); the stop's hand-back of a message no handler had begun logs
+//     no line when NATS takes it.
 //
 // The ack floor only rises, so a message at or below the floor read just before the stop was
 // acknowledged before the stop began, and no take-over of either build has a reason to deliver it
@@ -573,8 +573,8 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 // that call fails from "dispatch delivery: " and that name (handBackMessages).
 const acknowledgeCall = "acknowledge message"
 
-// handBackMessages is each message the events intake logs, with the message's subject, where it
-// hands a message back, or leaves it with the durable, rather than acknowledging it:
+// handBackMessages is the lines of the events intake that the row counts as a hand-back, each
+// logged with the message's subject:
 //
 //   - a handler its stop gave up: Intake.deliver's line (delivery/intake.go), before it calls
 //     intakeDelivery.handBack;
@@ -638,13 +638,12 @@ func pullRequestNumbers(first, count int) []int {
 // it. Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so
 // when a holder's process exits it may not have had every message it was delivered acknowledged,
 // and a take-over delivers some of them again. One of this tree's creates the durable again at its
-// ack floor plus one, which delivers again every message above that floor, or, where the durable
-// delivered more than intakeMaxAckPending (4) past that floor and no subscriber is bound, keeps
-// it, and the kept durable then delivers again only what it had not had acknowledged
-// (delivery.takeOverStart, whose doc states the bound this keeps). The previous build's take-over
-// may still create the durable again at its floor. Each message delivered again may be handled a
-// second time, by the build that took the durable over, as soon as the stopping process has
-// released its hold, which it does before it exits (handOver).
+// ack floor plus one, which delivers again every message above that floor, or keeps it where it
+// can (delivery.takeOverStart, keptConfig), and the kept durable then delivers again only what it
+// had not had acknowledged (takeOverStart's doc states the bound this keeps). The previous build's
+// take-over may still create the durable again at its floor. Each message delivered again may be
+// handled a second time, by the build that took the durable over, as soon as the stopping process
+// has released its hold, which it does before it exits (handOver).
 //
 // So a repeat is allowed only where the row can show it came from a hand-over: its first handling
 // is the stopping build's before that process exited, its second the taking build's after that

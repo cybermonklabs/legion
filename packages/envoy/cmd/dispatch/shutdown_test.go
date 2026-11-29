@@ -1517,7 +1517,7 @@ type dispatchProcess struct {
 	// it is healthy reads the server's connection ceiling through it when Postgres refused the
 	// process a connection for too many clients (connectionRefusalCause).
 	databaseURL string
-	// budget is the connection budget the start gave the process (DISPATCH_TEST_POOL_BUDGET), zero
+	// budget is the connection budget the start's guard answered (requireConnectionCeiling), zero
 	// at production's pool sizes, which connectionRefusalCause names as what each process may open.
 	budget int
 }

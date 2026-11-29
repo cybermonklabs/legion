@@ -18,8 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lostReplyPoll is how often these rows read the hold, the standby's connection and the durable:
-// fine enough that what they measure is the take-over and not their own polling.
+// lostReplyPoll is how often these rows read the durable (awaitTakenOver), the first row the
+// standby's connection, and the worst-phase row the hold: fine enough that what they measure is
+// the take-over and not their own polling.
 const lostReplyPoll = 5 * time.Millisecond
 
 // A holder that dies is replaced within the bound held_durable.go states, intakeHoldTTL plus one
@@ -224,8 +225,7 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 // worstPhaseTries is how many times the worst-phase row sets its phase up before it fails as
 // UNARRANGED. A try misses when a tick, a renewal or a read lands outside the row's margins
 // (worstPhaseLead, worstPhaseEarly), which a loaded run makes likelier, the race detector's above
-// all; a miss says nothing of the take-over, so another try costs the row nothing but its time,
-// about intakeHoldTTL each.
+// all; a miss says nothing of the take-over, so another try costs the row nothing but its time.
 const worstPhaseTries = 5
 
 // worstPhaseTry is one try of the worst-phase row, on a fresh holder, standby, database and NATS

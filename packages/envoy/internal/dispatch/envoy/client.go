@@ -574,9 +574,9 @@ const identityUncheckedBodyLimit = 64 << 10
 // and a Retry-After of one whole second or more, and that wait; a Retry-After of none, of 0 or
 // that is no number of seconds asks for no try the client paces, and one of more seconds than a
 // time.Duration holds is the longest wait, which no call's window holds. It reads the body of such
-// an answer and puts back what it read, so a caller that ends with this answer reads it whole; a
-// read that fails asks for no try either, and the body put back gives what was read and then that
-// read's error, so the caller sees it.
+// an answer, up to identityUncheckedBodyLimit, and puts back what it read; a read that fails asks
+// for no try either, and the body put back gives what was read and then that read's error, so the
+// caller sees it.
 func identityUnchecked(response *http.Response, err error) (time.Duration, bool) {
 	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
 		return 0, false

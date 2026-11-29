@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
     The worker image's `legion-testpg` starts its server with `max_connections=983`, but that is not
-    the number at which the Dispatch test suite runs at production's pool sizes: each test process
-    also holds the test hooks' listener, so the suite at full sizes needs 991. On 983 the test guard
+    the number at which the Dispatch test suite runs at production's pool sizes: the suite counts
+    the test hooks' listener for each test process too, the most one opens, so at full sizes it
+    needs 991. On 983 the test guard
     now scales each test process's pools by one connection, and the rows that need production's pool
     sizes (the memory rows and `TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses`) refuse there
     by name. CI runs them on servers sized for full sizes. A start of an earlier build that does not

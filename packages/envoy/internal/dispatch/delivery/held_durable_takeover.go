@@ -64,14 +64,15 @@ func readHeld[T any](ctx context.Context, d *heldDurable, what string, read func
 // bound to a subject no hold recorded is left as it is (boundElsewhere). Any other -- unbound, or
 // bound to the subject the hold records, which is a holder that died or was cut off -- is taken
 // over as takeOverStart reads it. One it keeps, that no subscriber is bound to and whose config an
-// update can move (keptConfig), is moved to a fresh deliver subject with the rest of its state as
-// it is (keepDurable). Any other is deleted and created again on a fresh deliver subject at the
-// start takeOverStart reads off it, and that start is recorded as the hold's token before the
-// delete. A durable still bound is never kept: nats-server refuses to move a deliver subject that
-// still has interest, which a cut-off holder's dead connection keeps for minutes, and a delete has
-// no such check. The durable's state is read again here, under the lease, since a process of the
-// build before holds can bind it between attempt's read and this one. The stream's ends are read
-// once, after the durable (readStreamEnds, which says why one read is enough).
+// update can move (keptConfig), is updated to keptConfig's config on a fresh deliver subject and
+// keeps its acknowledgement state (keepDurable). Any other is deleted and created again on a fresh
+// deliver subject at the start takeOverStart reads off it, and that start is recorded as the hold's
+// token before the delete. A durable still bound is never kept: nats-server refuses to move a
+// deliver subject that still has interest, which a cut-off holder's dead connection keeps for
+// minutes, and a delete has no such check. The durable's state is read again here, under the
+// lease, since a process of the build before holds can bind it between attempt's read and this
+// one. The stream's ends are read once, after the durable (readStreamEnds, which says why one read
+// is enough).
 //
 // This intake subscribes to the fresh deliver subject before it creates or updates the durable,
 // so the durable is push-bound from the moment it exists or delivers there. A process of the build
@@ -239,13 +240,13 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // update, since the durable is never absent meanwhile and there is no start for a next holder to
 // read.
 //
-// The update moves the durable's delivery and nothing else of its state. nats-server keeps every
-// acknowledgement the durable had, its floor and those above it, and moves every message still
-// awaiting an ack onto the new subject at once (updateDeliverSubjectLocked, which force-expires the
-// durable's pending set: server/consumer.go v2.15.1), so a dead holder's messages and a stopped
-// one's hand-backs reach this intake at the take-over, and a message the durable had acknowledged
-// is not delivered again. A subscription the holder before this one sends again after a reconnect
-// is on the old subject, which the durable no longer delivers to.
+// The update changes the durable's config to kept and keeps its acknowledgement state. nats-server
+// keeps every acknowledgement the durable had, its floor and those above it, and moves every
+// message still awaiting an ack onto the new subject at once (updateDeliverSubjectLocked, which
+// force-expires the durable's pending set: server/consumer.go v2.15.1), so a dead holder's messages
+// and a stopped one's hand-backs reach this intake at the take-over, and a message the durable had
+// acknowledged is not delivered again. A subscription the holder before this one sends again after
+// a reconnect is on the old subject, which the durable no longer delivers to.
 //
 // The update is sent with action update, so the server refuses it when the durable no longer
 // exists rather than creating it again at its old start, as the create-or-update that nats.go's

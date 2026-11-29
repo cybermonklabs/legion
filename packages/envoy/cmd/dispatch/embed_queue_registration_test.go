@@ -34,11 +34,11 @@ const (
 	coveragePassLine = `level=INFO msg="dispatch embedqueue: coverage pass`
 )
 
-// passesHold is how long the row below holds both processes in their registration, once both
+// passesHold is the longest the row below holds both processes in their registration, once both
 // wait there, for the coverage passes of a build whose queue starts before registering: such a
 // queue starts before the boot reaches the registry at all, and its pass is a few statements and
 // one call to a fake on loopback, so it has logged by then or within this. A build that starts
-// its queue after registering logs no pass in the hold, which then runs its whole length.
+// its queue after registering logs no pass in the hold, which then runs until releaseBy.
 const passesHold = 5 * time.Second
 
 // seededEmbeddedAt is when every seeded vector says it was embedded: long before the row runs,
@@ -60,10 +60,10 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 // keys they do not share holds a deploy's processes (processes.Register's wait): a server_processes
 // row of a key neither holds, carrying no embedder identity, stamped an hour ahead so it stays
 // live without a heartbeat. Each process logs that it waits on that peer, and the test holds them
-// both there until both have run their coverage pass or passesHold has passed, whichever comes
-// first, then deletes the peer's row, as its own deregistration does, and both register. So a
-// build whose queue starts before registering looks, and drops, while neither process is live;
-// this one's queue cannot look before its process's row is live.
+// both there until both have run their coverage pass or releaseBy has passed, then deletes the
+// peer's row, as its own deregistration does, and both register. So a build whose queue starts
+// before registering looks, and drops, while neither process is live; this one's queue cannot look
+// before its process's row is live.
 //
 // The database holds three vectors of each process's identity, windows of no comment, which no
 // step of the coverage pass but the identity steps touches, and embedder_active records an
@@ -76,7 +76,7 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //   - a process whose pass names the other identity active dropped nothing;
 //   - both passes name one active identity, and embedder_active records it.
 //
-// Against main.go with the queue started before joinRegistry, every one of these fails: each
+// Against main.go with the queue started before joinRegistry, all but the third fail: each
 // process logs its pass before its registration, each pass names its own identity active, and
 // each dropped the three vectors of the other's, which the failure names.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
