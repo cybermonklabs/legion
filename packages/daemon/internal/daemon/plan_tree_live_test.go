@@ -147,6 +147,9 @@ func TestPlanTreeReadLive(t *testing.T) {
 			t.Fatalf("%s v%d task %s has part_of %q and parent_ref %q, want a top-level task with parent_ref %q", treeRef, version, taskID, task.PartOf, task.ParentRef, requirement)
 		}
 		l.note("%s v%d holds only task %s from %s, with part_of %q and parent_ref %s", treeRef, version, taskID, documentName, task.PartOf, task.ParentRef)
+		// The checks after this one give plan.md's task a alone: legion-plan.md keeps no task.
+		otherID := l.planTreeDocumentID(documentSlug)
+		l.writePlanTreeFixture(documentName, documentSlug, "The tasks are in plan.md.\n", 2, l.live(otherID).Token)
 	})
 	l.check("tree-parent-spec-heading", func() {
 		specRef := dispatch.DocumentRef(first, true, "")
