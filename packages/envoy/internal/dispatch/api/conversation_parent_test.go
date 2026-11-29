@@ -3,8 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,10 +104,11 @@ func criterionUnder(parent string) string {
 // pmdoc.ParseBlockPointerValue and the tree's validation (validateBlockPointerValues) take those
 // references where a parent is written, and refuse them under an attribute that points at blocks
 // of documents: serves points at a block of a document alone, and needs at a plan task or an issue
-// and never at a conversation. A write of a criterion under a person's comment of the issue above
-// is taken, and pmdoc.CheckBlockPointers, through the resolver the document service calls, refuses
-// a conversation of an issue neither the writing issue nor one above it, and one no row holds,
-// each 400 INVALID_MARKDOWN naming the attribute.
+// and never at a conversation. The shared corpus pmdoc/testdata/block-pointer-values.json decides
+// every value both readers take (requireSharedPointerCorpus). A write of a criterion under a
+// person's comment of the issue above is taken, and pmdoc.CheckBlockPointers, through the resolver
+// the document service calls, refuses a conversation of an issue neither the writing issue nor one
+// above it, and one no row holds, each 400 INVALID_MARKDOWN naming the attribute.
 func TestAConversationNodeMayBeABlockParent(t *testing.T) {
 	const id = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 	for _, kind := range []string{"ask", "comment", "message"} {
@@ -167,6 +172,7 @@ func TestAConversationNodeMayBeABlockParent(t *testing.T) {
 			}
 		}
 	}
+	requireSharedPointerCorpus(t)
 
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
@@ -229,6 +235,85 @@ func TestAParentIsRefusedAtANodeThatIsNoConversation(t *testing.T) {
 	}
 	if response := uploadChecks(t, handler, issue.Key, criterionUnder("dispatch://"+issue.Key+"/comment/"+reply)); response.Code != http.StatusCreated {
 		t.Fatalf("a criterion under an agent's reply in a person's thread: status=%d body=%s, want 201", response.Code, response.Body.String())
+	}
+}
+
+// sharedPointerCorpus is the shared corpus of block[] values, which the Go reader and its twin in
+// @legion/contracts (packages/contracts/src/dispatch-block-ref.test.ts) both read, from this
+// package's directory.
+var sharedPointerCorpus = filepath.Join("..", "pmdoc", "testdata", "block-pointer-values.json")
+
+// requireSharedPointerCorpus fails t unless the shared corpus decides every value, as the Go reader
+// reads each of its rows: pmdoc.ParseBlockPointerValue, reading the value as markdown writes it
+// under the item kinds the row names, takes it, as written, where the row is ok, and refuses it
+// otherwise naming the value and saying the row's problem; and the tree's validation
+// (validateBlockPointerValues, reached through Validate) of a plan task whose block[] attribute
+// declares those item kinds - serves none, needs the issue, parent the conversation kinds - holding
+// the value as Yjs gives it back, takes it where the row is ok and refuses it otherwise. A row
+// whose item kinds no attribute of a plan task declares, comments alone, is read by
+// ParseBlockPointerValue only. Each of the three attributes reads at least one row.
+func requireSharedPointerCorpus(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile(sharedPointerCorpus)
+	if err != nil {
+		t.Fatalf("read the shared corpus %s: %v", sharedPointerCorpus, err)
+	}
+	var rows []struct {
+		Value   string                `json:"value"`
+		Items   []pmdoc.BlockItemKind `json:"items"`
+		OK      bool                  `json:"ok"`
+		Why     string                `json:"why"`
+		Problem string                `json:"problem"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("the shared corpus %s holds %d rows (%v), want its table", sharedPointerCorpus, len(rows), err)
+	}
+	task, _ := typedBlockSchema(t, "plan_task")
+	validated := map[string]int{}
+	for _, row := range rows {
+		what := "the shared corpus's value " + strconv.Quote(row.Value) + " under the items " + fmt.Sprint(row.Items) + " (" + row.Why + ")"
+		parsed, err := pmdoc.ParseBlockPointerValue(row.Value, row.Items)
+		switch {
+		case (err == nil) != row.OK:
+			t.Errorf("%s: ParseBlockPointerValue answers %v, want it taken %t", what, err, row.OK)
+		case err != nil:
+			named := strings.Contains(err.Error(), strconv.Quote(row.Value))
+			for _, part := range strings.Split(row.Value, " ") {
+				named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
+			}
+			if !named || !strings.Contains(err.Error(), row.Problem) {
+				t.Errorf("%s: ParseBlockPointerValue refuses it saying %v, want the refusal to name the value and say %q", what, err, row.Problem)
+			}
+		case strings.Join(parsed, " ") != row.Value:
+			t.Errorf("%s: ParseBlockPointerValue reads %q, want the references as written", what, parsed)
+		}
+		index := slices.IndexFunc(task.Attributes, func(attribute pmdoc.BlockAttribute) bool {
+			return attribute.Kind == pmdoc.BlockAttributeBlockList && slices.Equal(attribute.Items, row.Items)
+		})
+		if index < 0 {
+			continue
+		}
+		name := task.Attributes[index].Name
+		validated[name]++
+		tree, err := pmdoc.Parse(":::plan_task{#x1}\nThe words.\n:::\n")
+		if err != nil {
+			t.Fatalf("parse a plan task: %v", err)
+		}
+		items := []any{}
+		if row.Value != "" {
+			for _, item := range strings.Split(row.Value, " ") {
+				items = append(items, item)
+			}
+		}
+		tree.Children[0].Attrs[name] = items
+		if err := tree.Validate(); (err == nil) != row.OK {
+			t.Errorf("%s: a plan task tree whose %s holds %q validates with %v, want it taken %t", what, name, items, err, row.OK)
+		}
+	}
+	for _, name := range []string{"serves", "needs", pmdoc.ParentAttribute} {
+		if validated[name] == 0 {
+			t.Errorf("no row of the shared corpus %s is validated in a tree under the plan task's %s: %v", sharedPointerCorpus, name, validated)
+		}
 	}
 }
 

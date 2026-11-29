@@ -270,13 +270,13 @@ func (read commentsOnTextRead) requireCommentPage(t *testing.T, want []string, n
 // comment anchored in r1's text, in whose thread no person writes, and a status note tied to no
 // text; the person comments on c1's text and the agent replies in that thread; the person comments
 // on d1's words. The read with no view, ?view=spec, ?view=verification, ?view=decisions and
-// ?kind=requirement each answer each of those comments that is on the text of a node the read
-// returns, under that node with its anchor's quote, each reply under the comment it answers: as
-// context where no person wrote in its thread and in every view, as a node of the tree otherwise;
-// no comment on the text of a node the read does not return, and never the status note. Before
-// any person writes in the thread of the agent's comment on r1, a criterion whose parent names
-// that comment is refused 400 INVALID_OP through the spec's edit route, as no conversation node,
-// and no criterion is stored.
+// ?kind=requirement each answer converted true and each of those comments that is on the text of a
+// node the read returns, under that node with its anchor's quote, each reply under the comment it
+// answers: as context where no person wrote in its thread and in every view, as a node of the tree
+// otherwise; no comment on the text of a node the read does not return, and never the status note.
+// Before any person writes in the thread of the agent's comment on r1, a criterion whose parent
+// names that comment is refused 400 INVALID_OP through the spec's edit route, as no conversation
+// node, and no criterion is stored.
 //
 // A second live process whose capabilities hold no issue_room makes the next issue born not
 // converted (createDigestIssue), whose spec holds a requirement and the agent's decision: the
@@ -372,6 +372,9 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		answer, ok := commentsOnTextGet(t, handler, key, read.query, label(read.query, converted))
 		if !ok {
 			continue
+		}
+		if !answer.Converted {
+			t.Errorf("%s answers converted false, want true: alice created it born converted", answer.label)
 		}
 		answer.requireComments(t, read.view, read.returned, comments, status)
 		if read.query != "?kind=requirement" {
