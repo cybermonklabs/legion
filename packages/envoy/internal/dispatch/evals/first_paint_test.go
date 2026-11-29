@@ -1340,10 +1340,8 @@ func TestAMarkingWriteIsPublishedBeforeTheFoldOfItsFirstPaints(t *testing.T) {
 			return
 		}
 		var marks, figures int
-		if err := held.during.QueryRow(ctx, `
-			select (select count(*) from eval_figure_cuts_stale where xmin::text = $1),
-				(select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)
-		`, xmin).Scan(&marks, &figures); err != nil {
+		if err := held.during.QueryRow(ctx, `select (select count(*) from eval_figure_cuts_stale where xmin::text = $1), (`+figuresWrittenBy+`)`,
+			xmin).Scan(&marks, &figures); err != nil {
 			t.Fatalf("%s: read what transaction %s wrote: %v", held.name, xmin, err)
 		}
 		if marks < held.least {

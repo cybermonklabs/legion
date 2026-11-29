@@ -197,10 +197,10 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // done, its pages, and, in a pass that builds the gap's batch of the walks, that batch and the
 // figures walk's too (refresh): first each first paint still owed, and then the rest of the marked
 // evals, newest end day first, batch after batch, each in a short transaction of its own
-// (refoldStaleCuts). It answers what the commit published and the cuts it marked, in key order,
-// which the page logs once it commits (movePublished.log) and whose first paints it folds after
-// its drain.
-func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *defaultsMove) (movePublished, error) {
+// (refoldStaleCuts). It answers what the commit published, which the page logs once it commits
+// (movePublished.log), and the marks it wrote, whose cuts' first paints the page folds after its
+// drain.
+func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove) (movePublished, error) {
 	projects := slices.AppendSeq(make([]string, 0, len(move.live)), maps.Keys(move.live))
 	slices.Sort(projects)
 	repos := make([]string, len(projects))
@@ -262,7 +262,7 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *default
 	if err != nil {
 		return movePublished{}, err
 	}
-	published := movePublished{projects: len(moved), cuts: len(marks), marked: slices.SortedFunc(maps.Keys(written), compareStaleCuts)}
+	published := movePublished{projects: len(moved), cuts: len(marks), marked: written}
 	for _, evals := range marks {
 		published.evals += len(evals)
 	}
@@ -277,11 +277,11 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *default
 
 // movePublished is what the commit of a move of the default repositories did (publishDefaults):
 // how many projects it moved, how many cuts it marked stale and how many evals the marks name in
-// all, and the cuts it marked, in key order, whose first paints the page folds after the commit and
-// its drain (foldMarkedFirstPaints).
+// all, and the marks it wrote (markStaleCuts), whose cuts' first paints the page folds after the
+// commit and its drain (foldMarkedFirstPaints).
 type movePublished struct {
 	projects, cuts, evals int
-	marked                []staleCut
+	marked                map[staleCut]cutMark
 }
 
 // log logs the commit of a move, whose transaction began at began and committed at committed:
@@ -292,16 +292,18 @@ func (p movePublished) log(began, committed time.Time) {
 		"evals", p.evals, "transaction_ms", committed.Sub(began).Milliseconds())
 }
 
-// markedPaints is how many first paints foldMarkedFirstPaints folded and how long it took.
+// markedPaints is how many first paints foldMarkedFirstPaints folded, and how long the fold took
+// as its caller timed it (rewriteTimes).
 type markedPaints struct {
 	folded int
 	took   time.Duration
 }
 
-// foldMarkedFirstPaints folds, as build, the first paints of cuts, the cuts a commit marked stale
-// (markStaleCuts), in key order, once that commit and its drain have published what it wrote
-// (commitPage after publishDefaults, rewriteSettings): each cut in a transaction of its own on
-// pool (foldMarkedFirstPaint), which reads the cut's mark again and folds its first paint where the
+// foldMarkedFirstPaints folds, as the pass's build (r.build), the first paints of the cuts of
+// marked, the marks a commit wrote (markStaleCuts), in the key order of the cuts
+// (compareStaleCuts), once that commit and its drain have published what it wrote (commitPage
+// after publishDefaults, rewriteSettings): each cut in a transaction of its own on the store's pool
+// (foldMarkedFirstPaint), which reads the cut's mark again and folds its first paint where the
 // mark owes one and names only computed evals. paintOf selects the end days and day rows to fold:
 // the settings rewrite also folds the day rows back to the paint's reach (paintReached).
 //
@@ -313,12 +315,11 @@ type markedPaints struct {
 // the pass's refold, which folds owed first paints first, folds the rest. Its folds are not the
 // walks' (refresh.walkBuilt): a page's own change, once drained, wakes the loop, and a fold counted
 // there would let that wake stop a pass's walks before their first write (refresh.yields). It
-// answers how many first paints it folded and how long it took.
-func foldMarkedFirstPaints(ctx context.Context, pool *store.Pool, build string, cuts []staleCut, paintOf func(time.Time) figureEnds) (markedPaints, error) {
-	began := time.Now()
+// answers how many first paints it folded.
+func (r *refresh) foldMarkedFirstPaints(ctx context.Context, marked map[staleCut]cutMark, paintOf func(time.Time) figureEnds) (markedPaints, error) {
 	var paints markedPaints
-	for _, cut := range cuts {
-		paint, err := foldMarkedFirstPaint(ctx, pool, build, cut, paintOf)
+	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
+		paint, err := foldMarkedFirstPaint(ctx, r.store.database.Pool, r.build, cut, paintOf)
 		if err != nil {
 			return markedPaints{}, err
 		}
@@ -330,7 +331,6 @@ func foldMarkedFirstPaints(ctx context.Context, pool *store.Pool, build string, 
 			break
 		}
 	}
-	paints.took = time.Since(began)
 	return paints, nil
 }
 

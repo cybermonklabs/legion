@@ -1637,11 +1637,11 @@ func main() {
 	// attributes each pull request its day rows count by the boot's one Attributor.
 	evalStore := evals.New(database, documentService, broker, attributor)
 	// The first paint of every cut of the stored eval figures a move of a default repository or the
-	// rename pass above marked stale, folded before the server serves, so the first read of one
-	// after a restart or a deploy reads its stored figures inside R8's 150 ms rather than the fold
-	// of its day rows (evals.FoldFirstPaintsAtBoot): under the refresher's lease, which this process
-	// takes where no process holds it, and otherwise waiting for the process whose refresher pass
-	// holds it to fold them, bounded by firstPaintBootTimeout.
+	// rename pass above marked stale, folded before the server serves, so a read of a stale cut
+	// after a restart or a deploy reads its stored figures rather than folding its day rows
+	// (evals.FoldFirstPaintsAtBoot): under the refresher's lease, which this process takes where no
+	// process holds it, and otherwise waiting for the process whose refresher pass holds it to fold
+	// them, bounded by firstPaintBootTimeout.
 	foldFirstPaints(ctx, database.Pool, evalDaysLeases, processBuild(), firstPaintBootTimeout)
 	go evalStore.RunRefresher(ctx, evals.RefresherDeps{
 		Horizon:    background.EventHorizon(),
@@ -2533,7 +2533,7 @@ func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.Rep
 
 // firstPaintBootTimeout bounds the boot's fold of the stale cuts' first paints (foldFirstPaints),
 // as the boot's other passes are bounded, so the boot still answers within the 90 s a deployer's
-// health check waits for it (deploy/README.md): the first paint of a cut is a batch of 19 end days
+// health check waits for it (deploy/README.md): the first paint of a cut is a batch of 24 end days
 // of its refold, of the evals its mark names, every eval of the cut for a mark of the rename pass,
 // and the bench's k16 fallback times one at INFRA's size (its first-paint line, transaction_ms). A
 // fold the bound cuts short leaves the cuts it had not folded to the refresher's next pass, which

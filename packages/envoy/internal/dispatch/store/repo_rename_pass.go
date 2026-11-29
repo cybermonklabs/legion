@@ -182,11 +182,10 @@ func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repo
 }
 
 // rewriteRepoRenameLine runs line's statements in one transaction and commits it: after the
-// pass's lock, the line's lock where it has one, then its row locks (with the eval line's marks of
-// the cuts its rename moves after them, markRenamedCuts) and its copies, each over every pair at
-// once, and then its steps for each pair. It answers the rows it wrote and the rows it deleted.
-// It logs its writes and its deletions only once they are committed, so a line that fails logs
-// nothing but its error.
+// pass's lock, the line's lock where it has one, then its row locks, its marks and its copies,
+// each over every pair at once, and then its steps for each pair. It answers the rows it wrote and
+// the rows it deleted. It logs its writes and its deletions only once they are committed, so a
+// line that fails logs nothing but its error.
 //
 // A line that holds its rows (hold) gives each statement after hold the keys of the rows it holds
 // as $1 (heldRow): the rows hold locked, and each row a statement of the line has written since,
@@ -236,13 +235,17 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	}
 	// Lock every pair's rows before the first write. A trigger for an earlier pair must not take
 	// the change log's lock ahead of a later pair's rows, and the eval line takes the published
-	// defaults of every pair in one key order, as a refresher's publish takes them, and then marks
-	// the cuts they move, as that publish marks its cuts after its defaults (markRenamedCuts).
+	// defaults of every pair in one key order, as a refresher's publish takes them.
 	if line.lockRows != nil {
 		for _, statement := range line.lockRows(renames) {
 			if _, err := tx.Exec(ctx, statement, args()...); err != nil {
 				return 0, 0, fmt.Errorf("lock the line's rows before rewriting them: %w", err)
 			}
+		}
+	}
+	if line.marks != nil {
+		if _, err := tx.Exec(ctx, line.marks(renames)); err != nil {
+			return 0, 0, fmt.Errorf("mark the cuts the line's rename moves stale: %w", err)
 		}
 	}
 	type written struct {
@@ -431,10 +434,13 @@ type repoRenameLine struct {
 	hold func([]repoRename) string
 	// lockRows names the rows a line writes, over every pair at once, locked after hold and before
 	// the line's first write: a delivery line's in the order intake takes them, and the eval line's
-	// published defaults in the byte order of their keys (lockRenamedDefaults), followed by the
-	// statement that marks the cuts its rename moves stale (markRenamedCuts), which writes no field
-	// of the pass and so is no step: the count of the rows left reads no mark.
+	// published defaults in the byte order of their keys (lockRenamedDefaults).
 	lockRows func([]repoRename) []string
+	// marks, where a line has it, is the statement that marks stale the stored eval figures' cuts
+	// the line's rename moves (markRenamedCuts). It runs once, over every pair at once, right after
+	// lockRows and before the line's copies and steps, so it holds the row locks lockRows takes
+	// before it writes a mark.
+	marks func([]repoRename) string
 	// copies, where a line has it, is the statement that writes the line's rows under their new
 	// key, over every pair at once (repoRenameCopies). It runs after lockRows and before the
 	// steps, so it is the line's first statement that fires a change trigger.
@@ -701,9 +707,7 @@ func ownerCollisions(r repoRename, table, owner string, keys ...string) repoRena
 // publishes a move beside the pass then waits for the line, or the line for it, and the two never
 // wait on each other in a cycle, however many projects publish an old name and however many pairs
 // the pass renames. The line holds eval_days' own lock already, so no writer of the day rows,
-// owner keys or members it writes after this holds a row of them while it waits here. Right after
-// it, and before its first write, the line marks the cuts its rename moves stale, under the locks
-// this takes (markRenamedCuts).
+// owner keys or members it writes after this holds a row of them while it waits here.
 func lockRenamedDefaults(renames []repoRename) string {
 	named := anyRepoRename(renames, func(r repoRename) string { return r.named("repo") })
 	return `select project_key from eval_days_defaults where ` + named + ` order by project_key collate "C" for update`
@@ -724,19 +728,19 @@ func lockRenamedDefaults(renames []repoRename) string {
 // their keys, the order every writer of the marks takes them in. The boot folds the first paint of
 // each mark after this pass and before it serves (evals.FoldFirstPaintsAtBoot).
 //
-// The line runs it right after lockRenamedDefaults' statement and before its first write
-// (lockRows), so it holds the locks of the default rows its write moves, taken in the byte order of
-// their keys, before it writes a mark, and the statement takes no lock of a default of its own:
-// the place and the order the eval tables' lock order gives the defaults and then the marks
-// (evals/defaults.go), which evals.publishDefaults keeps too, every default row in the byte order
-// of its key and then the marks, in one transaction. So a refresher of another process that
-// publishes a move beside the pass waits for the line, or the line for it, and the two never wait
-// on each other in a cycle, however many projects publish an old name and however many pairs the
-// pass renames. A later run finds no default left on an old name, so it marks no cut through a
-// default and leaves the mark of such a cut, and its refold, as the run before it left them; it
-// marks again only the cuts of a project that still holds stored figures of an old name, which the
-// refold of the old name's cut deletes. A project that published the new name before the rename
-// has no cut marked for its default.
+// The eval line runs it once, as its marks, right after its row locks (lockRenamedDefaults'
+// statement) and before its first write, so it holds the locks of the default rows its write
+// moves, taken in the byte order of their keys, before it writes a mark, and the statement takes
+// no lock of a default of its own: the place and the order the eval tables' lock order gives the
+// defaults and then the marks (evals/defaults.go), which evals.publishDefaults keeps too, every
+// default row in the byte order of its key and then the marks, in one transaction. So a refresher
+// of another process that publishes a move beside the pass waits for the line, or the line for it,
+// and the two never wait on each other in a cycle, however many projects publish an old name and
+// however many pairs the pass renames. A later run finds no default left on an old name, so it
+// marks no cut through a default and leaves the mark of such a cut, and its refold, as the run
+// before it left them; it marks again only the cuts of a project that still holds stored figures
+// of an old name, which the refold of the old name's cut deletes. A project that published the new
+// name before the rename has no cut marked for its default.
 //
 // A mark holds no field the pass writes, and the mark of the old name's cut names the old name
 // until the refresher's refold clears it, so it is no step of the line and the count of the rows
@@ -832,10 +836,10 @@ var repoRenameLines = []repoRenameLine{
 	// lock order has them and evals.publishDefaults takes them (lockRenamedDefaults), and then, in
 	// one statement of every pair too, marks both cuts of each project whose default it moves
 	// stale, every eval of them (markRenamedCuts), as publishDefaults marks its cuts after its
-	// defaults (lockRows); so a refresher of another process publishing beside it waits rather
-	// than deadlocks, however many pairs the pass renames. The refresher's next pass folds every
-	// marked cut again (evals.refoldStaleCuts, which every pass runs), and a read of a marked cut
-	// folds the day rows until then.
+	// defaults (lockRows, marks); so a refresher of another process publishing beside it waits
+	// rather than deadlocks, however many pairs the pass renames. The refresher's next pass folds
+	// every marked cut again (evals.refoldStaleCuts, which every pass runs), and a read of a marked
+	// cut folds the day rows until then.
 	{
 		fields: "eval_days.project_key, eval_day_members.project_key, eval_days_owed.project_key, eval_day_owners.owner, eval_days_defaults.repo",
 		lock:   `lock table eval_days in share row exclusive mode`,
@@ -867,8 +871,9 @@ var repoRenameLines = []repoRenameLine{
 				nameWrite(r, "eval_days_defaults", "repo"))
 		},
 		lockRows: func(renames []repoRename) []string {
-			return []string{lockRenamedDefaults(renames), markRenamedCuts(renames)}
+			return []string{lockRenamedDefaults(renames)}
 		},
+		marks: markRenamedCuts,
 	},
 	nameLine("check_results", "commit_repo"),
 	{
