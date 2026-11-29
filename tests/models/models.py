@@ -21,8 +21,12 @@ MANIFEST = 'tests/models/manifest.json'
 INSTALLER = '.github/actions/install-model-tools/install.sh'
 FETCH_HELPER = '.github/scripts/ci-tools.sh'
 TOOL_ROWS = '.github/ci-tools.yaml'
-GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', TOOL_ROWS, FETCH_HELPER,
-                '.github/actions/install-model-tools')
+GO_TEST_READS = '.github/scripts/go-test-reads.sh'
+GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py', TOOL_ROWS, FETCH_HELPER,
+                '.github/actions/install-model-tools', '.github/actions/install-elan',
+                '.github/actions/go-test-events-upload', '.github/ci-gates/formal-models.py',
+                '.github/workflows/ci.yaml', '.github/workflows/ci-job-formal-models.yaml',
+                '.github/workflows/formal-models-deep.yaml', GO_TEST_READS)
 STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
           'lean': ('build', 'axioms', 'go-tests', 'fuzz')}
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
@@ -587,17 +591,57 @@ ELAN_HOME="$4" "$3/elan-init" -y --no-modify-path --default-toolchain none
 def paths_of(model):
     return [model['dir'], *model['code'], *(f['patch'] for f in model['faults']),
             *(i['path'] for i in model['inputs']),
+            *([model['lean']['axioms_script']] if model['kind'] == 'lean' else []),
+            *(str(Path(t['module']) / pin) for t in model.get('go_tests', []) for pin in ('go.mod', 'go.sum')),
             *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', []))]
 
 
-def select_changed(models, changed):
+def go_test_reads(root, test):
+    command = [str(root / GO_TEST_READS), '--env', 'GOWORK=off', test['module'], test['package']]
+    output = capture(command, root, os.environ.copy(), timeout=120, split_stderr=True)
+    if output.problem:
+        raise RuntimeError(output.problem)
+    try:
+        answer = json.loads(output.text)
+        reads, problems = answer['reads'], answer['problems']
+        if not all(isinstance(value, list) and all(isinstance(p, str) for p in value)
+                   for value in (reads, problems)):
+            raise ValueError('expected lists of paths and problems')
+    except (ValueError, KeyError, TypeError) as err:
+        raise RuntimeError((output.stderr or f'no Go read set: {err}').strip()) from err
+    if problems or output.code != 0 or not reads:
+        raise RuntimeError('; '.join(problems) or f'Go read set unavailable (exit {output.code})')
+    return reads
+
+
+def go_read_matches(path, read):
+    if read.endswith('/**'):
+        return under(path, read[:-3])
+    if read.endswith('/*'):
+        return Path(path).parent.as_posix() == read[:-2]
+    return path == read
+
+
+def select_changed(models, changed, root=ROOT):
     changed = tuple(changed)
+    if not changed:
+        return []
     if any(under(path, key) for path in changed for key in GLOBAL_PATHS):
         return models
     selected = []
     for model in models:
         keys = [Path(path).as_posix() for path in paths_of(model)]
         if any(under(path, key) or under(key, path) for path in changed for key in keys):
+            selected.append(model)
+            continue
+        try:
+            if any(go_read_matches(path, read)
+                   for test in model.get('go_tests', [])
+                   for read in go_test_reads(root, test)
+                   for path in changed):
+                selected.append(model)
+        except (OSError, RuntimeError) as err:
+            print(f"Selecting {model['id']}: Go read set unknown: {' '.join(str(err).split())}", file=sys.stderr)
             selected.append(model)
     return selected
 
@@ -1112,7 +1156,7 @@ def run_selection(root, catalog, args):
         if unknown := set(values or ()) - allowed:
             raise UsageError(f'run: no selected model has {option} ' + ', '.join(sorted(unknown)))
     if args.changed_since is not None:
-        selected = select_changed(selected, changed_paths(root, args.changed_since))
+        selected = select_changed(selected, changed_paths(root, args.changed_since), root)
     if args.stage:
         selected = [m for m in selected if set(STAGES[m['kind']]).intersection(args.stage)]
     if args.property:

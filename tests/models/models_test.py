@@ -249,6 +249,13 @@ class ChangedSinceTest(unittest.TestCase):
     def setUp(self):
         data = json.loads((models.ROOT / models.MANIFEST).read_text())
         self.catalog = {m['id']: m for m in data['models']}
+        readers = {
+            './internal/modelreplay/fixturelock': ['packages/envoy/internal/modelreplay/*'],
+            './checks': ['products/app/library/*', 'products/app/fixtures/**', 'products/app/data.txt'],
+        }
+        mock = patch.object(models, 'go_test_reads', side_effect=lambda root, test: readers[test['package']])
+        mock.start()
+        self.addCleanup(mock.stop)
 
     def test_run_selects_the_touched_model(self):
         args = models.arguments(['run', '--all', '--depth', 'ci', '--changed-since', 'base'])
@@ -257,20 +264,31 @@ class ChangedSinceTest(unittest.TestCase):
                      go_tests=[{'module': 'products/app', 'package': './checks'}])
         catalog = {'fixture': self.catalog['fixture'], 'airlock': model}
         for path in ('models/example/Proofs.lean', 'products/app/code/new.go', 'faults/example.patch',
-                     'inputs/seeds/new', 'products/app/checks/test.go'):
+                     'inputs/seeds/new', 'products/app/checks/test.go', 'products/app/go.mod',
+                     model['lean']['axioms_script'], 'products/app/library/dependency.go',
+                     'products/app/fixtures/nested/input.json', 'products/app/data.txt'):
             with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]) as diff:
                 self.assertEqual(models.run_selection(models.ROOT, catalog, args), [model])
                 diff.assert_called_once_with(models.ROOT, 'base')
-        for path in ('docs/model-notes.md', 'models/example-other/file'):
+        for path in ('docs/model-notes.md', 'models/example-other/file', 'products/app/library/sub/file.go'):
             with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]):
                 self.assertEqual(models.run_selection(models.ROOT, catalog, args), [])
 
     def test_shared_inputs_select_every_model(self):
         selected = list(self.catalog.values())
-        for path in (models.MANIFEST, 'tests/models/models.py', models.TOOL_ROWS,
-                     models.FETCH_HELPER, models.INSTALLER):
+        for path in (models.MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py',
+                     models.TOOL_ROWS, models.FETCH_HELPER, models.INSTALLER,
+                     '.github/ci-gates/formal-models.py', '.github/workflows/ci-job-formal-models.yaml',
+                     '.github/actions/install-elan/action.yml'):
             with self.subTest(path=path):
                 self.assertEqual(models.select_changed(selected, [path]), selected)
+
+    def test_unknown_go_reads_select_the_model_and_say_why(self):
+        err = io.StringIO()
+        with patch.object(models, 'go_test_reads', side_effect=RuntimeError('go list failed')), redirect_stderr(err):
+            selected = models.select_changed([self.catalog['fixture']], ['unknown.go'])
+        self.assertEqual(selected, [self.catalog['fixture']])
+        self.assertIn('Selecting fixture: Go read set unknown: go list failed', err.getvalue())
 
 
 if __name__ == '__main__':

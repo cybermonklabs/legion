@@ -1,0 +1,21 @@
+name: Formal models deep
+
+# GitHub starts the schedule from main, at 07:23 UTC when no other repository schedule starts.
+# A failed run fails this workflow and lists each failed model, property, fault and witness in
+# the step summary. It keeps the fuzz corpus and test events. It posts no merge-gate check,
+# files no issue and sends no Dispatch result. dispatch://INFRA-6586 owns the Dispatch write.
+# Before this file reaches main, dispatch CI on the issue branch with formal-models-deep=true.
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  formal-models:
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      depth: deep
