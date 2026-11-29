@@ -40,10 +40,10 @@ func wholeBlockContent(issueKey, tail string) string {
 		strings.Repeat("Then **ship** it. ", 30) + tail
 }
 
-// wordsOfWholeBlock is blockWords of wholeBlockContent ending on tail: no link text, no
-// reference.
+// wordsOfWholeBlock is blockWords of wholeBlockContent ending on tail: the link's text without
+// its target (R10 of dispatch://INFRA-4071/spec), and no reference.
 func wordsOfWholeBlock(tail string) string {
-	return "Read and first. " + strings.Repeat("Then ship it. ", 30) + tail
+	return "Read the deploy guide and first. " + strings.Repeat("Then ship it. ", 30) + tail
 }
 
 // requireWholeBlockTree fails unless tree is the display tree of wholeBlockContent ending on
@@ -160,7 +160,7 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 
 	coverage := decodeBody[model.IssueCoverage](t, treesRequest(t, handler, target, true))
 	if got := requirementOf(t, coverage, "r1").Text; got != wordsOfWholeBlock(wholeBlockTail) {
-		t.Errorf("r1's text = %q, want the words it always answered, %q", got, wordsOfWholeBlock(wholeBlockTail))
+		t.Errorf("r1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(wholeBlockTail))
 	}
 	requireFootnotedTree(t, "r6's text_tree", treeAt(t, handler, target, "requirements.5.text_tree"),
 		&footnotedReference{label: "1", follows: "Read the note"}, "Read the note", " first.")
@@ -285,8 +285,9 @@ func readFootnotedTree(t *testing.T, tree json.RawMessage) footnotedTree {
 // holds it: the parse makes a reference with no marks, since the editor's store keeps a mark on
 // text alone, and the rendering closes every mark before one. So the reference stands right
 // after the link's text. The words around each call are in its tree, no tree holds a footnote
-// definition or the stand-in's `x` that the read resolves the calls with, and `text` is what each
-// requirement always answered.
+// definition or the stand-in's `x` that the read resolves the calls with, and `text` is the
+// requirement's words as the read answers them with no tree, a link's text kept and its target
+// left out.
 func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -301,7 +302,7 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 		{id: "r1", content: "Read the note[^k1] first.", words: "Read the note first.",
 			reference: &footnotedReference{label: "k1", follows: "Read the note"},
 			around:    []string{"Read the note", " first."}},
-		{id: "r2", content: "[note[^k1]](https://example.com) first.", words: "first.",
+		{id: "r2", content: "[note[^k1]](https://example.com) first.", words: "note first.",
 			reference: &footnotedReference{label: "k1", follows: "note", followsLink: true},
 			around:    []string{"note", " first."}},
 		{id: "r3", content: "The result[^k1]: it holds.", words: "The result : it holds.",
@@ -325,7 +326,7 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 		requireFootnotedTree(t, row.id+" "+strconv.Quote(row.content),
 			treeAt(t, handler, target, "requirements."+strconv.Itoa(index)+".text_tree"), row.reference, row.around...)
 		if got := requirementOf(t, coverage, row.id).Text; got != row.words {
-			t.Errorf("%s %q: text = %q, want the words it always answered, %q", row.id, row.content, got, row.words)
+			t.Errorf("%s %q: text = %q, want the requirement's words, %q", row.id, row.content, got, row.words)
 		}
 	}
 }
@@ -886,7 +887,7 @@ func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 
 	read := decodeBody[issueResults](t, treesRequest(t, handler, target, true))
 	if got := checkOf(t, read, "k1").Text; got != wordsOfWholeBlock(wholeBlockTail) {
-		t.Errorf("k1's text = %q, want the words it always answered, %q", got, wordsOfWholeBlock(wholeBlockTail))
+		t.Errorf("k1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(wholeBlockTail))
 	}
 }
 
