@@ -140,8 +140,7 @@ func (w waits) holds(task, id string) bool {
 // below the lowest of those on need's side, or the top of need's nesting where no task is above
 // both. One climb finds it by halves, as the lowest task above two names is found: need's task at
 // id's depth, then both climbed together while the tasks above them differ. Each step reads the
-// index once, with no test of holds inside it, so a need costs O(log T) for a plan of T tasks,
-// where a test of holds at each step of the climb cost O(log² T).
+// index once, with no test of holds inside it, so a need costs O(log T) for a plan of T tasks.
 func (w waits) outsideOf(id, need string) (string, bool) {
 	from, known := w.at[need]
 	to, ok := w.at[id]
