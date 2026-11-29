@@ -59,7 +59,7 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import { formatCheckResults } from "./render-results";
+import { formatCheckResults, recorderPhrase } from "./render-results";
 import { notSubscribed } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
@@ -904,13 +904,23 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     }
     throw error;
   }
+  // Dispatch records the role the session holds on the issue, never one the call names. The
+  // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
+  // own paragraph: it says what became of a role the call named, and why a session's result was
+  // stored with no role and what to do about it.
+  const stored = recorded.result;
+  const recorder = `as ${recorderPhrase(stored)}.`;
+  const notice =
+    recorded.role_notice === undefined || recorded.role_notice === ""
+      ? ""
+      : `\n\n${recorded.role_notice}`;
   return {
-    text: `Recorded ${recorded.result.verdict} for check ${recorded.result.check_block_id} of ${recorded.result.check_issue_key} at ${recorded.result.commit_sha}, as ${recorded.result.role}.\n\nPull request body line:\n${recorded.line}`,
+    text: `Recorded ${stored.verdict} for check ${stored.check_block_id} of ${stored.check_issue_key} at ${stored.commit_sha}, ${recorder}${notice}\n\nPull request body line:\n${recorded.line}`,
     details: {
       issue,
-      result: recorded.result.id,
-      check: recorded.result.check_block_id,
-      verdict: recorded.result.verdict,
+      result: stored.id,
+      check: stored.check_block_id,
+      verdict: stored.verdict,
       line: recorded.line,
     },
   };
