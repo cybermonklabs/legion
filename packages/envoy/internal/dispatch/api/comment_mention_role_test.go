@@ -68,7 +68,9 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 			`, issue.Key, earlierID, row.owed); err != nil {
 				t.Fatalf("set the earlier event owing %v: %v", row.owed, err)
 			}
-			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, "s1")
+			// The read a held send makes again before it tries once more, on the mention sender's
+			// own context: the server's work, under the system-work mark (loopContext).
+			by, err := served.mentionCopyHolderFor(loopContext(ctx), model.Event{ID: laterID}, "s1")
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}

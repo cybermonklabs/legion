@@ -157,7 +157,9 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(served.waitBackground)
-	listening, stop := context.WithCancel(t.Context())
+	// The wait a hook call makes for its own lock (testHookFanout.call), under the viewer of the
+	// call's caller, alice.
+	listening, stop := context.WithCancel(testViewer(t, t.Context(), personViewer(t, second, "alice")))
 	defer stop()
 	took := make(chan error, 1)
 	go func() {

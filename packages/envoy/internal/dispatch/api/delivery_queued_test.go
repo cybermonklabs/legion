@@ -457,7 +457,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
 
-	if err := served.resumeOwedDeliveries(ctx); err != nil {
+	if err := served.resumeOwedDeliveries(loopContext(ctx)); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	attempts := messageAttempts(t, database, messageID)
@@ -518,7 +518,7 @@ func TestTheSweepResumesAStrandedSwitchAsConnectedOnly(t *testing.T) {
 				t.Fatalf("strand the attempt: %v", err)
 			}
 
-			if err := served.resumeOwedDeliveries(ctx); err != nil {
+			if err := served.resumeOwedDeliveries(loopContext(ctx)); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 			attempts := messageAttempts(t, database, messageID)

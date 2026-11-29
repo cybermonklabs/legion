@@ -64,6 +64,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -439,7 +440,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 // allocates nothing more is not in it.
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
-	ctx := context.Background()
+	ctx := corpus.asReader(t)
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
 		if _, _, err := corpus.server.readPriorities(ctx, []string{}, summary); err != nil {
@@ -484,7 +485,7 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 // then what is between the two readings is not the relations alone.
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
-	ctx := context.Background()
+	ctx := corpus.asReader(t)
 	faults := func() string {
 		body, _, err := corpus.server.readPriorities(ctx, []string{}, false)
 		if err != nil {
@@ -666,16 +667,16 @@ func (w speedRequestWork) total(generic bool) speedWork {
 }
 
 // countSpeedRequest makes one GET of target on a context the corpus's trace counts (countedRead)
-// and counts what the server sent to answer it: the statements and the round trips, and the work
-// of each statement under both plans (countSpeedStatement), run again with the arguments the
-// request sent it, on a connection of the untraced pool so the counting sends nothing the trace
-// sees.
+// and counts what the server sent to answer it, the request layer's own statements left out
+// (speedTrace.takeRead): the statements and the round trips, and the work of each statement under
+// both plans (countSpeedStatement), run again with the arguments the request sent it, on a
+// connection of the untraced pool so the counting sends nothing the trace sees.
 func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target string) speedRequestWork {
 	t.Helper()
 	ctx := context.Background()
 	corpus.trace.take()
 	speedRequest(t, context.WithValue(ctx, countedRead{}, true), corpus, target)
-	sent, roundTrips := corpus.trace.take()
+	sent, roundTrips := corpus.trace.takeRead()
 	if len(sent) == 0 {
 		t.Fatalf("%s sent no statement the trace saw, so nothing was counted", name)
 	}
@@ -719,6 +720,29 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 	return sent, roundTrips
 }
 
+// takeRead is take for a read's own statements: those of the request layer (requestLayerStatement),
+// the same around every read, are left out of the statements and of the round trips alike.
+func (s *speedTrace) takeRead() ([]speedStatement, int) {
+	trips := s.roundTrips.take()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent := slices.DeleteFunc(s.sent, func(statement speedStatement) bool { return requestLayerStatement(statement.sql) })
+	s.sent = nil
+	return sent, len(slices.DeleteFunc(trips, requestLayerStatement))
+}
+
+// requestLayerStatement reports whether sql is one the request layer sends around a read's own
+// statements, the same for every read: the viewer's resolution on the system store, which
+// withViewer makes once per request (access.Resolve), and what the request store sends around the
+// statements it runs under that viewer (store's viewer.go), the begin, the viewer's settings and
+// the commit or rollback. Each takes a round trip of its own, and no handler sends one.
+func requestLayerStatement(sql string) bool {
+	text := strings.ToLower(strings.TrimSpace(sql))
+	return sql == access.VisibleProjectsSQL() ||
+		text == "begin" || strings.HasPrefix(text, "begin ") || text == "commit" || text == "rollback" ||
+		strings.Contains(text, "set_config('dispatch.viewer_sees'")
+}
+
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	if ctx.Value(countedRead{}) == nil {
 		return
@@ -753,7 +777,7 @@ type speedScan struct {
 // allocates nothing more is not in it.
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
-	ctx := context.Background()
+	ctx := corpus.asReader(t)
 	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
