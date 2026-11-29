@@ -42,6 +42,14 @@ module merge_window_deep {
     any { W::environment, W::evaluate, W::reconcile, W::enterAny, queueResult, W::stutter },
     transitions' = if (transitions < 3) transitions + 1 else 3,
   }
+  // The step's parts, so the inductive step can be checked one part at a time; `step` is their union.
+  pure def nextTransitions(t: int): int = if (t < 3) t + 1 else 3
+  action stepEnvironment = all { W::environment, transitions' = nextTransitions(transitions) }
+  action stepEvaluate = all { W::evaluate, transitions' = nextTransitions(transitions) }
+  action stepReconcile = all { W::reconcile, transitions' = nextTransitions(transitions) }
+  action stepEnter = all { W::enterAny, transitions' = nextTransitions(transitions) }
+  action stepQueue = all { queueResult, transitions' = nextTransitions(transitions) }
+  action stepStutter = all { W::stutter, transitions' = nextTransitions(transitions) }
   // The environment events a behavior has had: each action of R5, a group's failure or time-out among them, and
   // not the loss, which is a property of an event. `step` has at most 13; `stepWithin(k)` at most k, for the
   // temporal check of a smaller environment (README, "TLC, the temporal properties").
