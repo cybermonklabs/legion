@@ -227,9 +227,9 @@ func writeListRefilling(w http.ResponseWriter) {
 // take whole, or a session id or role whose KV key would make a subject too long (bus.ErrTooLarge),
 // is a 413, and any other refusal, a topic or key NATS does not accept in a subject
 // (bus.ErrInvalidSubject) or a key outside nats.go's key alphabet (bus.ErrInvalidKey: `ses:bad`), a
-// 400. A registration or interest write that lost its compare-and-set to other listeners' writes on
-// every attempt (session.ErrWriteConflict, or the interest writer's own give-up,
-// store.ErrInterestTopicsNotMerged and store.ErrInterestTopicsNotRemoved) wrote nothing and is a
+// 400. A write that lost its compare-and-set to other listeners' writes on every attempt and ends
+// as session.ErrWriteConflict, or as the interest writer's own give-up,
+// store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved, wrote nothing and is a
 // 503 with Retry-After: 1, whatever status the caller names, whose message is busUnansweredPrefix
 // followed by err. Deployed envoy-client reads a 503 as the bus not answering only when its error
 // opens with that prefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and any other
@@ -478,9 +478,9 @@ func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, err erro
 // storeAnswered reports whether err, from the store work of a /v1 route that writes, done within
 // ctx, is the store's own answer: a key NATS refuses (bus.ErrRefused), no key (nats.ErrKeyNotFound),
 // a record this build cannot decode (store.ErrMalformedInterest, store.ErrMalformedRoleClaim), a
-// conditional write or delete another writer's change beat (bus.IsCASConflict), or a registration
-// or interest write that lost its compare-and-set on every attempt (session.ErrWriteConflict,
-// store.ErrInterestTopicsNotMerged, store.ErrInterestTopicsNotRemoved), which writeNATSError
+// conditional write or delete another writer's change beat (bus.IsCASConflict), or a write that
+// lost its compare-and-set on every attempt and ends as session.ErrWriteConflict,
+// store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved, which writeNATSError
 // answers as a 503 with Retry-After: 1 under busUnansweredPrefix. Every other error did not
 // answer, whatever it names, and so does any error once ctx has ended. An errors.Join of failures
 // (store.Registry.SetRoleWithPrevious joins a lost claim with its holder read and its rollback)
