@@ -958,7 +958,8 @@ export function createLegionTool(deps: {
         "the deployment defines, each named once, with `implementer` in it, before each `tester`, `reviewer` or `acceptance:owner` " +
         "step and after each other step of the type implementation; a step may carry a key after its role: acceptance carries `owner` " +
         "and no other, any other role any key but `owner` or none, and the steps of one key run as one agent in one claim and one " +
-        "session (`implementer:a tester:a`); a " +
+        "session (`planner:a implementer:a`); a `tester` or `reviewer` step that reads the work of a task gets a key that no " +
+        "step of the type implementation in that task holds, since an agent passes no work that it wrote; a " +
         "task that names none runs the project's default steps, and Legion runs the retro and the merge itself. Give it before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +

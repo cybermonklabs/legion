@@ -232,8 +232,10 @@ since each of those reads the pull request the implementer opens,
 and after each other step of the type implementation,
 since Legion's retro is done by the implementer,
 where `acceptance:owner` is the architect's own acceptance in `accepting`;
-any other step may carry a key after its role (`implementer:a tester:a`),
-the steps of one key running as one agent in one claim and one session. It writes
+any other step may carry a key after its role (`planner:a implementer:a`),
+the steps of one key running as one agent in one claim and one session. To a `tester` or
+`reviewer` step that reads the work of a task, the owner gives a key that no step of the type
+implementation in that task holds, since an agent passes no work that it wrote. It writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
