@@ -238,8 +238,8 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
 		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
 		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
-		// step writes the one task default on the project's default steps (defaultRows) and gives
-		// that task its branch (startTaskCopy) before the transition composes the task.
+		// step writes the one task default on the project's default steps (defaultRows), and its
+		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool

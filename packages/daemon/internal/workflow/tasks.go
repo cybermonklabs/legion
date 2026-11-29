@@ -1,0 +1,134 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// needsDone says whether each task that task needs is done in stored, the plan of its run. A need
+// the plan does not hold is never done: a later version that removes a task another needs is
+// refused (plan.Validate).
+func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
+	for _, need := range task.Needs {
+		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {
+			return false
+		}
+	}
+	return true
+}
+
+// startReady is the one place a task of a plan starts at its first step, whatever the plan's count
+// of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
+// (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
+// done, in task id order, and answers the issue as written. It runs at the gate's opening
+// (gateOpened, trigger TriggerGateOpened), at each move of a task to done (transition, on that
+// move's trigger), and after each version of the plan taken once the work started (afterVersion,
+// on none). No setting bounds how many tasks run at one time: the plan bounds it with each task's
+// needs, so tasks that need nothing of each other start in one transaction.
+//
+// Each start gives its task its branch first (startTaskCopy), as the first step of a plan of one
+// always gave it before its move, and then does what the move out of admitted does (transition): a
+// first step whose role the deployment no longer defines starts no role, and the task stops where
+// it stands (stopLostRole); else the task arrives at its first step, running (arrive: the Dispatch
+// status of the phase its tasks then put the issue in, the move, the issue's write, its movement and
+// the run's start), the step's role is started (start, which starts the owner's acceptance under the
+// agent its step names where that is the first step), the reconcile of the tree's news is queued
+// (queueMovedNews), and the merge forward follows the start (mergeForwardOnEntry). The guard of an
+// open Dispatch child does not reach a start out of admitted (childrenHolding), so none is read,
+// and no start names a pull request, as the move out of admitted never named one.
+//
+// At the gate's opening the run's plan node is written once, after the first task's status and
+// before its start (writePlanOn), and the architect is told the gate's opening once, after that
+// start (noticeFor), so the rows read status, node, start, notice for every plan, as the one task
+// of a plan of one always wrote them; a gate that starts no task writes neither, as the move of a
+// plan of one into a lost role never did. Each task's scope is read on stored as the writes before
+// it left it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the
+// task its branch (startTaskCopy) and where it writes the issue (putScope).
+func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind) (record.Issue, error) {
+	if stored == nil {
+		return issue, nil
+	}
+	var ready []string
+	for _, row := range stored.Tasks {
+		if row.State == record.TaskWaiting && needsDone(stored, row) {
+			ready = append(ready, row.Task)
+		}
+	}
+	gate := trigger == TriggerGateOpened
+	node, told := gate, !gate
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	written := issue
+	for _, id := range ready {
+		s, ok := scopeOn(written, stored, id)
+		if !ok {
+			return record.Issue{}, fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
+		}
+		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+			return record.Issue{}, err
+		}
+		steps := s.walk.steps()
+		if len(steps) == 0 {
+			return record.Issue{}, fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
+		}
+		if lost, ok := s.walk.lostAt(first, e.cfg.Deployment); ok {
+			refusal, err := e.stopLostRole(ctx, tx, s, lost, stepStopped)
+			if err == nil && refusal != nil {
+				err = fmt.Errorf("stop task %s of %s at its lost role: %s", id, issue.Key, refusal.Message)
+			}
+			if err != nil {
+				return record.Issue{}, err
+			}
+			// The stop wrote the issue and the task: the next task reads both again.
+			now, err := e.store.Issue(ctx, tx, issue.Key)
+			if err != nil {
+				return record.Issue{}, err
+			}
+			if now == nil {
+				return record.Issue{}, fmt.Errorf("start the tasks of %s: the issue is no longer recorded", issue.Key)
+			}
+			if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return record.Issue{}, err
+			}
+			written = *now
+			continue
+		}
+		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], first, nil, record.PhaseRow{}, nil, "")
+		if err != nil {
+			return record.Issue{}, err
+		}
+		written, stored = moved, s.plan
+		role := s.walk.RoleAt(first)
+		if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
+			return record.Issue{}, err
+		}
+		if node {
+			if err := e.writePlanOn(ctx, tx, s.issue, s.walk); err != nil {
+				return record.Issue{}, err
+			}
+			node = false
+		}
+		view := s.issue
+		if err := e.start(ctx, tx, s, role, func(at Standing) string {
+			return task(view, at, record.PhaseRow{}, nil, "")
+		}, from, false); err != nil {
+			return record.Issue{}, err
+		}
+		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
+			return record.Issue{}, err
+		}
+		if !told {
+			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
+				return record.Issue{}, err
+			}
+			told = true
+		}
+		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
+			return record.Issue{}, err
+		}
+	}
+	return written, nil
+}

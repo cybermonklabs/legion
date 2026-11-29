@@ -308,19 +308,23 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // observation the caller keeps: the stopped task, or the new task of a later version, waiting at no
 // act.
 //
-// The hold is cleared, the task runs at step 1 with its stop's reason gone (moveTask), and the
-// issue stands where its tasks then put it (putScope): for a task alone, the phase of step 1. The
-// Dispatch status of that phase is queued over the status Dispatch shows, not through
-// Engine.status: a hold changes no status, so the record still reads the status of the phase the
-// hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a raised
-// entry (start), which writes the start of its step, and its entry counts as a move back, since it
-// asks for the work again from the first step. The step the task stood in ended when it stopped
-// (stopTask), so none is ended here. A task that ran raises its pass, so that a completion of this
-// run takes a key of its own (the completion key names the task and its pass), and no pair, round
-// or hook is counted, since no step failed; a new task keeps its counts of zero. After the start,
-// the restart does what a move does after its start: it queues the reconcile of the tree's news
-// (queueMovedNews), and it acts on the pull request's merge forward as a move from the phase the
-// hold is from into step 1's phase does (mergeForwardOnEntry), so a restart into implementing drops
+// Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
+// takes a key of its own (the completion key names the task and its pass), and no pair, round or
+// hook is counted, since no step failed; a task stopped before its first step went out, and a new
+// task, keep their counts. Where a task it needs is not done, it waits at no act, its stop's reason
+// gone (moveTask), and starts when its needs are done (startReady); the issue stands where its tasks
+// then put it (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
+// start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
+// (moveTask), and the issue stands where its tasks then put it (putScope): for a task alone, the
+// phase of step 1. The Dispatch status of that phase is queued over the status Dispatch shows, not
+// through Engine.status: a hold changes no status, so the record still reads the status of the phase
+// the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
+// raised entry (start), which writes the start of its step, and its entry counts as a move back,
+// since it asks for the work again from the first step. The step the task stood in ended when it
+// stopped (stopTask), so none is ended here. After the start, the restart does what a move does
+// after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
+// pull request's merge forward as a move from the phase the hold is from into step 1's phase does
+// (mergeForwardOnEntry), so a restart into implementing drops
 // an ask made before the hold, which would otherwise hold back every later ask of its head
 // (mergeForward asks once for each head). The act is task_restarted, which the log line names: no
 // row of the table moves a held issue.
@@ -342,8 +346,12 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if !s.walk.Stored || len(steps) == 0 {
 		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
 	}
+	row, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok {
+		return fmt.Errorf("restart task %s of %s: its plan holds no such task", s.walk.Task, s.issue.Key)
+	}
 	issue := s.issue
-	if s.walk.State != record.TaskWaiting {
+	if s.walk.Place.Started() {
 		counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task)
 		if err != nil {
 			return err
@@ -352,6 +360,24 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task, counts); err != nil {
 			return err
 		}
+	}
+	if !needsDone(s.plan, row) {
+		if err := e.moveTask(ctx, tx, &s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
+			return err
+		}
+		s.issue.Hold = nil
+		if _, err := e.putScope(ctx, tx, &s); err != nil {
+			return err
+		}
+		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
+			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
+		return nil
+	}
+	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+		return err
 	}
 	from, first := record.StandsAt(issue), steps[0]
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)

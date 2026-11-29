@@ -330,44 +330,107 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-// afterVersion is what a version written on a recorded issue starts. Where it changes the stopped
-// task of an issue held for that task, the stop ends: where the work of the stopped task ran, which
-// the place it stood at says (record.TaskPlace.Started), the task the plan now holds starts again
-// at its first step (startAtFirstStep), and its worker is told which version did it; a task stopped
-// before its first step went out waits for that step again, as a task never stopped does
-// (waitForFirstStep). A version taken after the work started writes the run's plan node again,
-// whole (planNode): the start wrote it at the version then in force, and the node names the plan
-// the run walks now. A version taken before the work starts writes none, since the start writes
-// the version in force. A running task whose text alone the version changes goes on where it
-// stands, and nothing is written or sent for it: every start of it composed after the version reads
-// the text from the plan in force (standingPart), and every start task sent for it after the
-// version, a stored one among them, takes the text at its send (supervise's Deps.TaskText).
+// afterVersion is what a version written on a recorded issue starts, whatever the plan's count of
+// tasks. A version taken after the work started writes the run's plan node again, whole (planNode),
+// before any task of it starts: the start wrote it at the version then in force, and the node names
+// the plan the run walks now. A version taken before the work starts writes none, since the start
+// writes the version in force. Each stop the version ends (stopsEnded) ends on the task read for
+// it: where the work started, which the place of a task of the version before says
+// (record.TaskPlace.Started), the task starts again at its first step where its needs are done, or
+// waits for them (startAtFirstStep), and its worker is told which version did it; before the work
+// starts it waits for its first step, as a task never stopped does (waitForFirstStep). Then, once
+// the work started, each task whose needs are done starts (startReady), in the version's
+// transaction: a task the version adds, and a task left waiting whose needs the version made done.
+// Before the work starts nothing starts: the gate's opening starts each task whose needs are done
+// (gateOpened). A running task whose text alone the version changes goes on where it stands, and
+// nothing is written or sent for it: every start of it composed after the version reads the text
+// from the plan in force (standingPart), and every start task sent for it after the version, a
+// stored one among them, takes the text at its send (supervise's Deps.TaskText).
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
-	ends := len(written.stopped) > 0 && given.stored != nil && record.HeldFor(issue, record.HoldTaskStopped)
-	if !written.started && !ends {
+	ended := stopsEnded(fact, given, written)
+	if !written.started && len(ended) == 0 {
 		return nil
 	}
-	// The plan's first task, on its scope (scopes).
-	scopes, err := e.scopes(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	s := scopes[0]
-	w := s.walk
 	if written.started && recordsSteps(issue) {
-		if err := e.enqueue(ctx, tx, issue.Key, planNode(issue, w)); err != nil {
+		// The node is read on the plan's first task, on its scope (scopes).
+		scopes, err := e.scopes(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, planNode(issue, scopes[0].walk)); err != nil {
 			return err
 		}
 	}
-	if !ends {
+	for _, end := range ended {
+		now, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		s, err := e.ScopeOf(ctx, tx, *now, end.task)
+		if err != nil {
+			return err
+		}
+		reason := fmt.Sprintf("the owner gave version %d of the plan while task %s was stopped", fact.Plan.Version, strings.Join(end.stopped, ", "))
+		if !written.started {
+			err = e.waitForFirstStep(ctx, tx, s, reason)
+		} else {
+			err = e.startAtFirstStep(ctx, tx, s, reason)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if !written.started {
 		return nil
 	}
-	reason := fmt.Sprintf("the owner gave version %d of the plan while task %s was stopped", fact.Plan.Version, strings.Join(written.stopped, ", "))
-	if !written.started {
-		return e.waitForFirstStep(ctx, tx, s, reason)
+	now, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
 	}
-	return e.startAtFirstStep(ctx, tx, s, reason)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	_, err = e.startReady(ctx, tx, *now, stored, "")
+	return err
+}
+
+// endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of
+// the version before that it ends, which the task's worker is told.
+type endedStop struct {
+	task    string
+	stopped []string
+}
+
+// stopsEnded is each stop fact's version ends, in task id order, whatever the plan's count of
+// tasks: a stopped task the version changes and keeps ends its own stop; and a version that keeps
+// no task of the version before replaces the plan whole, so each task it gives ends the stop of
+// every stopped task it removes and starts as that one would have, told the version (the one task
+// of a plan of one that a later version gives in place of its stopped task among them). A version
+// that keeps a task gives its new tasks no stop to end: each starts when its needs are done
+// (startReady). A stopped task the version removes is deleted (writeVersion) and starts nothing
+// itself.
+func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersion) []endedStop {
+	holds := func(id string) bool {
+		return slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id })
+	}
+	var ended []endedStop
+	var removed []string
+	for _, task := range written.stopped {
+		if holds(task) {
+			ended = append(ended, endedStop{task: task, stopped: []string{task}})
+		} else {
+			removed = append(removed, task)
+		}
+	}
+	if len(removed) > 0 && !slices.ContainsFunc(given.stored.Tasks, func(row record.PlanTask) bool { return holds(row.Task) }) {
+		for _, next := range fact.Plan.Tasks {
+			ended = append(ended, endedStop{task: next.ID, stopped: removed})
+		}
+	}
+	slices.SortFunc(ended, func(a, b endedStop) int { return strings.Compare(a.task, b.task) })
+	return ended
 }
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after

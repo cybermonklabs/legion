@@ -964,8 +964,10 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // the step's agent (startClaim) for every start of a run with plan rows, whatever the plan's count
 // of tasks, the claim the step's entry writes on the role's phases row (enter), so the row and the
 // start name one claim; a run with no plan rows names none, and its start reaches the claim of the
-// worker on its role's step when it runs. It carries the session the step's agent leaves
-// (leaveSession).
+// worker on its role's step when it runs. It names the plan task whose step it starts
+// (record.SuperviseRequest.PlanTask) for every start of a run with plan rows, and none for a run
+// with none, which is what Store.EnqueueStart matches a pending start by. It carries the session
+// the step's agent leaves (leaveSession).
 func (e *Engine) startRequest(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64,
 	marks startMarks,
 ) (record.SuperviseRequest, error) {
@@ -974,7 +976,11 @@ func (e *Engine) startRequest(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		return record.SuperviseRequest{}, err
 	}
 	issue := s.issue
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: agent, Task: task,
+	var planTask string
+	if s.plan != nil {
+		planTask = s.walk.Task
+	}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: agent, Task: task, PlanTask: planTask,
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.stored && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, RefusedPod: marks.refusedPod, LeaveSession: leaveSession(issue, s.walk, role)}, nil
@@ -1084,15 +1090,21 @@ const (
 // would stand beside that row rather than in its place.
 //
 // The row is written through Store.EnqueueStart, the one statement that takes out the start the
-// issue already owes and writes this one in its place. It matches that row by issue and not by
-// role because the row's creation time is the issue's place in the waiting line: an issue that
-// already owes a start and has not had its slot keeps that place — what is written is a row of
-// its own carrying that creation time — and carries the later transition's task instead, so two
-// transitions before the slot start the worker once. The superseded role never starts, which is
-// right — the issue has left that phase, so that role never had work to do, while the role the
-// later transition names has it. Where there is no such row — the first start, or one the lane
-// has already leased because the slot came — the same statement writes the caller's own row,
-// which is what the daemon has always done for back-to-back transitions.
+// issue already owes the same task and writes this one in its place: a start of a run with plan
+// rows names the plan task whose step it starts (startRequest), and one of a run with none names
+// none, so the row is matched by its plan task and not by its role or its claim. The starts of two
+// tasks' steps stand side by side, whatever agents work them, and the start of a task's later step
+// takes the place of its earlier step's, of another role and agent as well. The row's creation time
+// is the issue's place in the waiting line: an issue that already owes a start of that task and has
+// not had its slot keeps that place — what is written is a row of its own carrying that creation
+// time — and carries the later transition's task instead, so two transitions of one task before
+// the slot start its worker once. The superseded step never starts, which is right — the task has
+// left it, so its role never had work to do, while the role the later transition names has it. A
+// row that names no plan task, of a run with no plan rows or one the release before wrote, is
+// taken out by any start, as every start was before tasks ran side by side. Where there is no such
+// row — the first start, or one the lane has already leased because the slot came — the same
+// statement writes the caller's own row, which is what the daemon has always done for
+// back-to-back transitions.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row

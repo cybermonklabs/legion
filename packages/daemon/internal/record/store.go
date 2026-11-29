@@ -3982,8 +3982,15 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // of a phase worker (pendingPhaseStart) whose slot mark is the mark row carries and that no live
 // lease holds — and writes row in its place, carrying that row's attempts, next_at, last_error
 // and created_at. Where the issue owes no such row, row is written with its own values, which is
-// the first start of a phase. So two transitions before the worker runs leave one start, the
-// later one, and its caller (workflow.StartOrOwe) has one call to make either way.
+// the first start of a phase. So two transitions of one task before its worker runs leave one
+// start, the later one, and its caller (workflow.StartOrOwe) has one call to make either way. The
+// task is the plan task whose step the start starts (SuperviseRequest.PlanTask): a start that names
+// one takes out a pending start of the same plan task, or one that names none (a start of a run
+// with no plan rows, or one the release before wrote, which names no plan task), and a start that
+// names none takes out only one that names none, as every start did before tasks ran side by side.
+// So the starts of two tasks' steps stand side by side, whatever agents work them, while the start
+// of a task's later step takes the place of its earlier step's, of another agent and another role
+// as well, as a run of one task always had it.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -4093,6 +4100,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
+					and coalesce(payload->>'planTask', '') in ('', coalesce(($2::jsonb)->>'planTask', ''))
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)

@@ -63,11 +63,12 @@ type roleForReader struct {
 // architect's completion there, as its reader took the issue's phase while RoleFor named no role
 // (phase.Of, and the completion route's answerCompletion, which reads the phase LeftBy answers
 // where the role does not work the issue's), or reads only the places of a plan's steps, which
-// admitted never is (reportsBefore, Walk.RoleAt, and Engine.startAtFirstStep, which reads its task's
-// first step: a planner's, an implementer's or a role of the deployment's, as plan.Supported
-// holds every task to an implementer step with each tester, reviewer and acceptance step after
-// it, and record.StoredPlan.Running, which reads the step, the retro or the merge a running task
-// stands at, and answers an error for a task that stands at no act), or reads the retro's own
+// admitted never is (reportsBefore, Walk.RoleAt, Engine.startAtFirstStep and Engine.startReady,
+// which read their task's first step: a planner's, an implementer's or a role of the deployment's,
+// as plan.Supported holds every task to an implementer step with each tester, reviewer and
+// acceptance step after it, and record.StoredPlan.Running, which reads the step, the retro or the
+// merge a running task stands at, and answers an error for a task that stands at no act), or reads
+// the retro's own
 // phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its
 // retro for the issues beneath it, and RetroAgentRole, which names the agent of the retro
 // after a close by the retro's phase alone, the implementer, never the architect, even for an
@@ -215,6 +216,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/steps.go", fn: "agentOf"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent", "TestAnIssueAtAdmittedRunsNoStep",
 		"TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote", "TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
+	// The role of the first step of each task whose needs are done, the step the ready start moves
+	// the task into (Walk.RoleAt of step 1), never admitted.
+	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {calls: 1, tests: []string{
+		"TestEachTaskStartsWhenItsNeedsAreDone", "TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt"}},
 	// The role of a held claim's start that meets its phase waiting on it, read with the issue, so
 	// at step it is the role of the running step.
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
