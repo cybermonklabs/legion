@@ -80,6 +80,18 @@ func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Durat
 	}
 }
 
+// stage sets the run's created_at and its ends_at to the moments given, so a test can place a run
+// against a cut it read from the database (databaseNow) rather than a span from the database's
+// now() at the update.
+func (rig goingRig) stage(t *testing.T, requestID string, created, ends time.Time) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		update going_requests set created_at = $2, ends_at = $3 where id = $1::uuid
+	`, requestID, created, ends); err != nil {
+		t.Fatalf("stage the run: %v", err)
+	}
+}
+
 // A run records what was asked and the window it has: ends_at is contracts.GoingRunWindow past
 // created_at, written by the POST and not by the process running the answer, and the row reads
 // back to whoever holds the id, on any pod. An id the record does not hold is pgx.ErrNoRows, the
@@ -230,11 +242,20 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 // A run past its ends_at with no terminal frame is ended by the sweep, since the pod that was
 // answering it may have died and nobody is reading it: exactly the deadline's error, at the next
 // sequence. A second pass stores nothing more, a run already ended is untouched, and a run still
-// inside its window is left to run. That run's ends_at is staged what is left of the test
-// binary's run (runLeft) past the database's now(), so it is inside its window at both passes and
-// at the reads however long a loaded machine takes over them, and past its window by no more than
-// the run: the window its record gives it, contracts.GoingRunWindow, is seconds long, and a
-// machine that took longer would see the sweep end a run the row holds live.
+// inside its window is left to run.
+//
+// Both passes judge against one cut, the database's now() read once the runs are recorded, so
+// where each run sits against that cut decides the test, and no span of wall-clock time does. The
+// abandoned run and the finished one end exactly at the cut, which a pass counts as past
+// (ends_at <= cut). The live run ends one microsecond after it, the database's resolution, so a
+// pass that ended a run whose ends_at is after the cut, by however little, would end it.
+//
+// The read of a run's state judges the deadline on the database's now() at the read, not on the
+// cut, and that now() is past the live run's ends_at by then, so the live run is asserted to read
+// no ending stored and nothing more. That a run inside its window reads not past its deadline is
+// the inside run's to show: its ends_at is staged what is left of the test binary's run (runLeft)
+// past the database's now(), so it is inside its window at both passes and at the read however
+// long a loaded machine takes over them.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -243,18 +264,21 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	if _, err := rig.server.appendGoingEvent(ctx, abandoned.ID, going.Text("Half an ")); err != nil {
 		t.Fatalf("append the abandoned run's frame: %v", err)
 	}
-	rig.age(t, abandoned.ID, time.Minute, time.Second)
-
 	ended := rig.record(t, "and this one?")
 	if _, err := rig.server.endGoingRun(ctx, ended.ID, going.End(4, 1)); err != nil {
 		t.Fatalf("end the finished run: %v", err)
 	}
-	rig.age(t, ended.ID, time.Minute, time.Second)
-	endedFrames := rig.frames(t, ended.ID)
 	live := rig.record(t, "still thinking")
-	rig.age(t, live.ID, 0, -runLeft(t))
+	inside := rig.record(t, "thinking a while yet")
 
-	if err := sweepGoingRequests(ctx, rig.database.Pool); err != nil {
+	cut := databaseNow(t, rig.database.Pool)
+	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut)
+	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut)
+	rig.stage(t, live.ID, live.CreatedAt, cut.Add(time.Microsecond))
+	rig.age(t, inside.ID, 0, -runLeft(t))
+	endedFrames := rig.frames(t, ended.ID)
+
+	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	deadline := fmt.Sprintf(`2 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
@@ -269,7 +293,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 		t.Fatalf("the sweep ended a run still inside its window: %v", frames)
 	}
 
-	if err := sweepGoingRequests(ctx, rig.database.Pool); err != nil {
+	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {
 		t.Fatalf("second sweep: %v", err)
 	}
 	if frames := rig.frames(t, abandoned.ID); !equalStrings(frames, swept) {
@@ -283,8 +307,11 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	if state.Terminal != 2 || !state.PastDeadline {
 		t.Fatalf("the swept run reads %+v, want its ending at sequence 2 and past its deadline", state)
 	}
-	if _, state, err := rig.server.readGoingStream(ctx, live.ID, 0); err != nil || state.Terminal != 0 || state.PastDeadline {
-		t.Fatalf("the live run reads %+v (%v), want no ending stored and not past its deadline", state, err)
+	if _, state, err := rig.server.readGoingStream(ctx, live.ID, 0); err != nil || state.Terminal != 0 {
+		t.Fatalf("the live run reads %+v (%v), want no ending stored", state, err)
+	}
+	if _, state, err := rig.server.readGoingStream(ctx, inside.ID, 0); err != nil || state.Terminal != 0 || state.PastDeadline {
+		t.Fatalf("the run inside its window reads %+v (%v), want no ending stored and not past its deadline", state, err)
 	}
 }
 
@@ -301,7 +328,7 @@ func TestTheGoingSweepDeletesARunPastItsTTL(t *testing.T) {
 	rig.age(t, old.ID, contracts.GoingRequestTTL+time.Minute, contracts.GoingRequestTTL)
 	young := rig.record(t, "asked just now")
 
-	if err := sweepGoingRequests(ctx, rig.database.Pool); err != nil {
+	if err := sweepGoingRequests(ctx, rig.database.Pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if _, err := rig.server.readGoingRequest(ctx, old.ID); !errors.Is(err, pgx.ErrNoRows) {
@@ -387,7 +414,7 @@ func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 	// them: one missing run neither fails the sweep nor skips its delete.
 	stale := rig.record(t, "asked an age ago")
 	rig.age(t, stale.ID, contracts.GoingRequestTTL+time.Minute, contracts.GoingRequestTTL)
-	if err := sweepGoingRequests(ctx, rig.database.Pool); err != nil {
+	if err := sweepGoingRequests(ctx, rig.database.Pool, nil); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if _, err := rig.server.readGoingRequest(ctx, stale.ID); !errors.Is(err, pgx.ErrNoRows) {

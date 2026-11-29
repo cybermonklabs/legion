@@ -404,7 +404,13 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 // one missing run neither fails the pass nor costs the runs queued behind it their ending. The
 // delete is why a reader that reconnects within the hour still finds its answer, and nothing
 // older is kept.
-func sweepGoingRequests(ctx context.Context, pool *store.Pool) error {
+//
+// cut is the moment the pass judges against: a run is overdue at an ends_at at or before it, and
+// past its TTL at a created_at more than contracts.GoingRequestTTL before it. Production passes
+// none (nil), so the database's own now(), the clock that writes ends_at, judges both; a test
+// passes a cut it read from the database, so where its runs sit against that cut decides what the
+// pass ends, and no span of wall-clock time does.
+func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
 	data, err := json.Marshal(deadline.Data)
 	if err != nil {
@@ -413,9 +419,9 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
 		select r.id::text
 		from going_requests r
-		where r.ends_at <= now()
+		where r.ends_at <= coalesce($2::timestamptz, now())
 		  and not exists (select 1 from going_events e where e.request_id = r.id and e.name = any($1::text[]))
-	`, goingTerminalNames)
+	`, goingTerminalNames, cut)
 	if err != nil {
 		return err
 	}
@@ -433,7 +439,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool) error {
 		}
 	}
 	_, err = pool.Exec(ctx, `
-		delete from going_requests where created_at < now() - make_interval(secs => $1)
-	`, contracts.GoingRequestTTL.Seconds())
+		delete from going_requests where created_at < coalesce($2::timestamptz, now()) - make_interval(secs => $1)
+	`, contracts.GoingRequestTTL.Seconds(), cut)
 	return err
 }

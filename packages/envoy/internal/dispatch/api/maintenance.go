@@ -69,7 +69,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
-	if err := sweepGoingRequests(ctx, pool); err != nil {
+	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
 	}
 	if resumeDeliveries == nil {
