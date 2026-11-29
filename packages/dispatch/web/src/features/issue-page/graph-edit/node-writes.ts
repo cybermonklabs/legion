@@ -266,6 +266,15 @@ export type DeleteOutcome =
   | { readonly status: "refused"; readonly line: RefusalLine }
   | { readonly status: "dropped" };
 
+/** A delete the server refused with the count it takes now (`409 DELETE_COUNT_MOVED`), as the
+ *  outline hears of it (`useDeleteCountMoved`): the node's read id, that count, and the refusal's
+ *  own number, one more at each refusal of the issue, which tells one from the next. */
+export interface MovedCount {
+  readonly node: string;
+  readonly count: DeleteCountMoved["count"];
+  readonly seq: number;
+}
+
 /** What the delete's dry run answered (R6): the count the delete takes; a refusal, with its
  *  line; or no count read (a 5xx, any other code, no answer), which a press asks for again. */
 export type DeleteCount =
@@ -395,7 +404,10 @@ interface Container {
 interface NodeWriteState {
   readonly chains: Map<string, Chain>;
   readonly lines: Map<string, ReadonlyMap<string, NodeLine>>;
-  /** The hooks that hear each change of `lines` (`setLine`). */
+  /** The last delete of each issue the server refused with the count it takes now (`MovedCount`,
+   *  `tellCountMoved`), which the confirm opens again with. */
+  readonly moved: Map<string, MovedCount>;
+  /** The hooks that hear each change of `lines` and of `moved` (`setLine`, `tellCountMoved`). */
   readonly listeners: Set<() => void>;
 }
 
@@ -412,7 +424,7 @@ const GONE: Next = { kind: "drop", reason: undefined };
 function stateOf(client: QueryClient): NodeWriteState {
   let state = states.get(client);
   if (state === undefined) {
-    state = { chains: new Map(), lines: new Map(), listeners: new Set() };
+    state = { chains: new Map(), lines: new Map(), listeners: new Set(), moved: new Map() };
     states.set(client, state);
   }
   return state;
@@ -1136,6 +1148,20 @@ function setLine(
   for (const listener of [...state.listeners]) listener();
 }
 
+/** Tells each hook of the delete of `node` of `issue` the server refused with the count it takes
+ *  now (`MovedCount`), numbered one past the last such refusal, which the confirm opens again
+ *  with (`row-edits.tsx`' `useRowEdits`). */
+function tellCountMoved(
+  client: QueryClient,
+  issue: string,
+  node: string,
+  count: DeleteCountMoved["count"]
+): void {
+  const state = stateOf(client);
+  state.moved.set(issue, { count, node, seq: (state.moved.get(issue)?.seq ?? 0) + 1 });
+  for (const listener of [...state.listeners]) listener();
+}
+
 /** Writes the row's line: `lead`, then how many moves were dropped, where any were. */
 function writeLine(
   client: QueryClient,
@@ -1531,7 +1557,10 @@ function sendDelete(
     },
     (error: unknown) => {
       // The count moved: the rows are drawn again and the confirm opens again with the server's
-      // count, and nothing more is sent for it until the reader confirms that one.
+      // count, and nothing more is sent for it until the reader confirms that one. The outline
+      // hears of that count here, in the task that draws the rows again, so one commit draws
+      // both (this issue's R1); the outcome answers it too, for the line that made the act
+      // again (`RowMenu.tsx`).
       if (
         error instanceof ApiError &&
         error.code === DELETE_COUNT_MOVED &&
@@ -1540,6 +1569,7 @@ function sendDelete(
         chain.acts.shift();
         act.done({ count: error.count, status: "count_moved" });
         dropPending(client, chain.issue, [act.pending]);
+        tellCountMoved(client, chain.issue, chain.node, error.count);
       } else {
         refuse(client, chain, error);
       }
@@ -1837,6 +1867,18 @@ export function useNodeWriteLine(issue: string, node: string | undefined): NodeL
   const subscribe = useLineListener(state);
   return useSyncExternalStore(subscribe, () =>
     node === undefined ? undefined : state.lines.get(issue)?.get(node)
+  );
+}
+
+/** The last delete of `issue` the server refused with the count it takes now (`MovedCount`),
+ *  undefined while none was and where `issue` is undefined - an outline that is not Graph's. The
+ *  caller is drawn again as each such refusal is told, in the change that draws the rows it
+ *  refused again (`sendDelete`). */
+export function useDeleteCountMoved(issue: string | undefined): MovedCount | undefined {
+  const state = stateOf(useQueryClient());
+  const subscribe = useLineListener(state);
+  return useSyncExternalStore(subscribe, () =>
+    issue === undefined ? undefined : state.moved.get(issue)
   );
 }
 

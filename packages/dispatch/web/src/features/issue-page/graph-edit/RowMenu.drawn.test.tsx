@@ -1707,6 +1707,58 @@ test("a refused move draws its row back in one commit at its answer", async () =
   expect(document.activeElement, "the focus did not stay on the row").toBe(back);
 });
 
+// R1 and R6: a delete the server refuses with a `409 DELETE_COUNT_MOVED` draws the rows it cut
+// back and opens the confirm with the server's count in one commit of the outline, and the
+// confirm taking the focus draws no row. The answer is held until the press's own commits are
+// over, and the reads of the tree are held out, as every tree read here is.
+test("a 409 DELETE_COUNT_MOVED draws the rows again and opens the confirm with the new count in one commit", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const out = Promise.withResolvers<void>();
+  answerNodeRoutes({
+    deletes: [deleted.dry_run, { ...deleted.refused.DELETE_COUNT_MOVED, gate: out.promise }],
+  });
+  const heard = { current: undefined as (() => void) | undefined };
+  const commits: string[] = [];
+  const live = drawLive(undefined, undefined, converted, () => heard.current?.());
+  const dialog = await confirmDialog(live.view, user);
+  await user.click(confirmButton(dialog));
+  await waitFor(() =>
+    expect(rowOf(live.view, STATEMENT_3), "the press kept the deleted row").toBeNull()
+  );
+  await waitInAct(50);
+  const count = deleted.refused.DELETE_COUNT_MOVED.body.count;
+  const names = `${ANSWER_LINES.confirm_takes} ${count} ${CONTROL_LABELS.delete_rows}`;
+  // At each commit from the answer on: whether the rows the press cut are drawn again, and what
+  // the confirm names.
+  heard.current = () => {
+    const drawn = document.querySelector('[role="dialog"]')?.textContent ?? "";
+    commits.push(
+      [
+        rowOf(live.view, STATEMENT_3) === null ? "rows out" : "rows drawn again",
+        drawn === ""
+          ? "confirm closed"
+          : drawn.includes(names)
+            ? "confirm names the new count"
+            : "confirm names another count",
+      ].join(", ")
+    );
+  };
+  out.resolve();
+  await waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent ?? "").toContain(names)
+  );
+  expect(rowOf(live.view, STATEMENT_3), "the refusal drew no row back").not.toBeNull();
+  await waitInAct(50);
+  // The answer's commit draws the rows and the confirm whole; the one after it is the second
+  // commit this page draws after a change of its own, with nothing of its own, which draws no
+  // row again (as a move's press leaves one, above).
+  expect(commits, "the refusal drew its rows and its confirm in more than one commit").toEqual([
+    "rows drawn again, confirm names the new count",
+    "rows drawn again, confirm names the new count",
+  ]);
+});
+
 /** Keeps the address the router holds in `into`, its path and its search, at each draw. */
 function AddressOf({ into }: { readonly into: { current: string } }): ReactNode {
   const { pathname, search } = useLocation();
@@ -2889,6 +2941,47 @@ test("a new row is drawn with the caret and writes nothing", async () => {
   expect(fragmentOf(tree), "a new row wrote in the issue's own fragment").toEqual(fragment);
   expect(fragmentOf(spec), "Enter at the end wrote in the spec").toEqual(statement);
   expect(sent.patches, "a new row sent a request").toEqual([]);
+});
+
+// R3 and this issue's R1: Enter at the end of a prose row's text draws the new row below it with
+// the editing already in that row - the editor of the issue's own fragment, which the row the key
+// was pressed in holds too - in one commit of the outline, and the caret lands in it; the outline
+// draws nothing else for that press.
+test("Enter at the end of a row's text draws the new row with the caret in it in one commit", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const heard = { current: undefined as (() => void) | undefined };
+  const commits: string[] = [];
+  const live = drawLive(undefined, undefined, converted, () => heard.current?.());
+  const { editable } = await editRow(live, user, HEADING, TREE_ID);
+  await caretAt(textIn(editable, HEADING.block_id ?? ""), wordsOfNode(HEADING).length);
+  const before = rowIds(live.view);
+  // At each commit from the press on: whether the new row is drawn, and whether it holds the
+  // editing, the editor the caret goes into.
+  heard.current = () => {
+    const made = [...live.view.container.querySelectorAll<HTMLElement>("[data-node-row]")].find(
+      (row) => !before.includes(row.dataset.nodeId ?? "")
+    );
+    commits.push(
+      made === undefined
+        ? "no new row"
+        : made.querySelector('[contenteditable="true"]') === null
+          ? "new row drawn, the editing elsewhere"
+          : "new row drawn, the editing in it"
+    );
+  };
+  expect(pressIn(editable, "Enter"), "Enter at the end was left to the editor").toBe(false);
+  const made = await caretInNewRow(live);
+  expect(before, "Enter drew no new row").not.toContain(made.row.dataset.nodeId);
+  await waitInAct(50);
+  // The press's commit draws the row and the editing in it whole; the one after it is the second
+  // commit this page draws after a reader's act, with nothing of its own, which draws no row
+  // again (as a move's press leaves one, above).
+  expect(commits, "the press drew the new row in more than one commit").toEqual([
+    "new row drawn, the editing in it",
+    "new row drawn, the editing in it",
+  ]);
 });
 
 // R3: a new row the reader leaves before its first character - by Escape, which gives the focus
@@ -4580,7 +4673,12 @@ test("two renders give a transcluded row the same edit object", () => {
   const own = outlineRow(PROSE.id, [CRITERION.id], false);
   const rows = [own, second];
   const edits = { act, editor: undefined, isClosed: false, reveal: undefined, zoomRoot: undefined };
-  const view = renderHook(() => useRowEdits({ ...edits, rows }));
+  const client = signedIn();
+  const view = renderHook(() => useRowEdits({ ...edits, rows }), {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
   const drawn = view.result.current.editOf(second);
   const ownEdit = view.result.current.editOf(own);
   expect(drawn?.row, "the second row is read as its node's own").toEqual({ under: CRITERION.id });
@@ -4614,6 +4712,7 @@ function useEditsGiven(act: LensAct, root: TreeNode): ReadonlyMap<string, RowEdi
     drawTo: DOES_NOTHING,
     edit: DOES_NOTHING,
     editing: undefined,
+    holdFocus: DOES_NOTHING,
     issue: KEY,
     newRows,
     reader: READER_ACTOR.id,

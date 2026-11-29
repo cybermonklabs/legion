@@ -25,6 +25,7 @@ import { useMoveKeyBridge, useMoveKeys } from "./graph-edit/move-keys";
 import { useMovedRowAnchor } from "./graph-edit/moved-row-anchor";
 import { useNewRowEditing } from "./graph-edit/new-row-editing";
 import { useChangesDrawn, useNewRows, useNewRowWords, withNewRows } from "./graph-edit/new-rows";
+import { OUTLINE_DIALOG_ATTRIBUTE } from "./graph-edit/row-edits";
 import { useRowReveal } from "./graph-edit/row-reveal";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { pathToTarget } from "./issue-address";
@@ -493,13 +494,20 @@ export function IssueTree({
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
 
+  // What a row takes as the focus comes to it, but for the facts the panel draws (`takeFocus`):
+  // the outline's own state alone, which a render may set for a row the focus is about to be
+  // moved to - the new row a key just drew (`graph-edit/new-row-editing.ts`) - so the move itself
+  // draws no row again (this issue's R1).
+  const holdFocus = useCallback((row: string) => {
+    setFocused(row);
+    setStop(row);
+    setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
+    // A move to a row is the reader going on from what a key reported.
+    setReport(undefined);
+  }, []);
   const takeFocus = useCallback(
     (row: string, node: TreeNode) => {
-      setFocused(row);
-      setStop(row);
-      setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
-      // A move to a row is the reader going on from what a key reported.
-      setReport(undefined);
+      holdFocus(row);
       setFocusedNode(focusedNodeOf(node));
       if (holdOnFocus.current === node.id) {
         holdOnFocus.current = undefined;
@@ -507,7 +515,7 @@ export function IssueTree({
         if (element !== null && element !== undefined) holdInPlaceOf(element, onScreenHold);
       }
     },
-    [setFocusedNode]
+    [holdFocus, setFocusedNode]
   );
   // The focus a press gives a row is taken once the press is over, and only while that row
   // still holds the focus; a key's move takes it at once (`usePressFocus`).
@@ -635,6 +643,7 @@ export function IssueTree({
     drawTo: setDrawnTo,
     edit,
     editing,
+    holdFocus,
     issue: graphKey,
     newRows,
     reader,
@@ -1789,6 +1798,11 @@ export function useReleaseFocus({
   const letGo = useCallback(
     (tree: HTMLElement, to: EventTarget | null) => {
       if (to instanceof Node && tree.contains(to)) return;
+      // The outline's own delete confirm, which stands over the page in a portal of the tree
+      // (`graph-edit/row-edits.tsx`): the focus going into it is the reader still on the row the
+      // confirm is about, which it gives the focus back to as it closes, so the tree keeps that
+      // row and draws none of them again for it (R1 of this issue).
+      if (to instanceof Element && to.closest(`[${OUTLINE_DIALOG_ATTRIBUTE}]`) !== null) return;
       if (press.current?.pressing !== true) {
         left.current = null;
         onLeave();

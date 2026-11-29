@@ -328,10 +328,17 @@ export function newRowsOf(client: QueryClient, issue: string): readonly NewRow[]
 }
 
 /** Draws a new row of `issue` (`drawn`): nothing is written for it yet. A row made with a field
- *  (`NewRowAsk.field`) opens it with the words the ask gives it. */
+ *  (`NewRowAsk.field`) opens it with the words the ask gives it. The row is drawn under the
+ *  block id the page chose for it, which is the key of a row the drawing holds at one place
+ *  (`rowKeyOf`), so the row holds that key from here and the editing it takes in the render that
+ *  draws it names no new one (`new-row-editing.ts`); a drawing that holds it at more than one
+ *  place names it by its place there (`nameNewRow`). */
 export function drawNewRow(client: QueryClient, issue: string, ask: NewRowAsk): void {
   const held = issueOf(client, issue);
-  held.rows = [...held.rows, { ...ask, stage: "drawn", words: ask.words ?? "" }];
+  held.rows = [
+    ...held.rows,
+    { ...ask, rowKey: ask.blockId, stage: "drawn", words: ask.words ?? "" },
+  ];
   notify(client);
 }
 

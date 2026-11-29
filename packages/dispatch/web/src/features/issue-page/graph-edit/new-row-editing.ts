@@ -186,6 +186,7 @@ export function useNewRowEditing({
   drawTo,
   edit,
   editing,
+  holdFocus,
   issue,
   newRows,
   reader,
@@ -203,6 +204,10 @@ export function useNewRowEditing({
   readonly drawTo: (place: string) => void;
   readonly edit: NodeEditing["edit"];
   readonly editing: EditedRow | undefined;
+  /** Holds the outline's focus on the row of this key, as the focus coming to it does
+   *  (`IssueTree.tsx`'s `holdFocus`): a new row is held from the render that draws it, and the
+   *  focus moved into it after that commit draws no row again for it (this issue's R1). */
+  readonly holdFocus: (row: string) => void;
   readonly issue: string | undefined;
   readonly newRows: readonly NewRow[];
   /** The reader, the author of each row they make. */
@@ -329,6 +334,29 @@ export function useNewRowEditing({
     },
     [bridge, client, dropRow, issue]
   );
+
+  // Each row this outline made, drawn now for the first time: its editing opens on it in this
+  // render, and the outline holds the focus on it from this render (`holdFocus`), so the row,
+  // the editing in it and the focus on it are drawn in one commit (this issue's R1). The focus
+  // and the caret are moved into the drawn row in the effect below, which the commit has drawn
+  // it for, and find the outline holding the row already, so no row is drawn again for them. A
+  // row the drawing does not hold yet - a folded branch or a parent's drawn page hides its
+  // place - stays `starting`, and that effect opens the way to it.
+  if (issue !== undefined) {
+    for (const [blockId, mine] of made.current) {
+      if (mine.phase !== "starting") continue;
+      const drawn = drawnRowOf(rows, blockId);
+      if (drawn === undefined) continue;
+      mine.phase = "asked";
+      mine.key = rowKeyOf(drawn);
+      // A drawing that holds the row at more than one place draws it under that place, and not
+      // under the block id it was made with (`rowKeyOf`): the store hears that key before the
+      // editing opens on it, and hears nothing of the key it holds already (`nameNewRow`).
+      nameNewRow(client, issue, blockId, mine.key);
+      holdFocus(mine.key);
+      edit(mine.key, drawn.node);
+    }
+  }
 
   // A placed node: its row leaves the new rows once the PATCH is taken, and the outline draws the
   // node where the answer put it in the held read. Where that is under another key than the row
@@ -588,7 +616,8 @@ export function useNewRowEditing({
   );
 
   // Each render: the focus a refused placing's move dropped comes back to its row, each new row
-  // drawn takes the focus and its editing, and each left before its first character goes.
+  // the render before drew takes the focus and its caret, and each left before its first
+  // character goes.
   useEffect(() => {
     if (issue === undefined) return;
     const keep = rowOf(kept.current);
@@ -609,39 +638,37 @@ export function useNewRowEditing({
         dropNewRow(client, issue, blockId);
       };
       if (mine.phase === "starting") {
-        const drawn = drawnRowOf(rows, blockId);
-        const key = drawn === undefined ? undefined : rowKeyOf(drawn);
-        const element = rowOf(key);
-        if (drawn === undefined || key === undefined || element === null) {
-          // A folded branch above the row's place, or a parent's drawn page ("N more rows"), is
-          // opened once; a place the outline draws nowhere - outside the zoom - takes no row.
-          const path = ownPathTo(root, blockId);
-          if (mine.unfolded === undefined && path !== undefined) {
-            const above = path.slice(0, -1).map((each) => each.id);
-            const to = placeOf(above, blockId);
-            if (placesAlong(above).some((place) => closed.has(place))) unfoldPath(above);
-            drawTo(to);
-            mine.unfolded = true;
-          } else {
-            left();
-          }
-          continue;
+        // No row of the drawing holds it (the render above takes every drawn one): a folded
+        // branch above the row's place, or a parent's drawn page ("N more rows"), is opened
+        // once; a place the outline draws nowhere - outside the zoom - takes no row.
+        const path = ownPathTo(root, blockId);
+        if (mine.unfolded === undefined && path !== undefined) {
+          const above = path.slice(0, -1).map((each) => each.id);
+          const to = placeOf(above, blockId);
+          if (placesAlong(above).some((place) => closed.has(place))) unfoldPath(above);
+          drawTo(to);
+          mine.unfolded = true;
+        } else {
+          left();
         }
-        mine.phase = "asked";
-        mine.key = key;
-        nameNewRow(client, issue, blockId, key);
-        moveToRow(element);
+        continue;
+      }
+      if (mine.phase === "asked" && editing?.row === mine.key) {
+        // The commit that drew the row opened its editing on it (the render above): the focus
+        // goes into it now, where the outline holds it already, and the caret with it.
+        const element = rowOf(mine.key);
+        mine.phase = "edited";
+        if (element !== null && !element.contains(document.activeElement)) moveToRow(element);
         // A row drawn with a field of its own takes the caret there - at the start of the words
         // Enter left after its own caret, else at their end - so the reader types at once; the
         // pick opens the room all the same, and the editor made of it takes those words and that
         // caret (R3, `bridge.handOver`).
-        const field = element.querySelector<HTMLTextAreaElement>(`[${NEW_ROW_FIELD_ATTRIBUTE}]`);
-        if (field !== null) {
+        const field = element?.querySelector<HTMLTextAreaElement>(`[${NEW_ROW_FIELD_ATTRIBUTE}]`);
+        if (field !== null && field !== undefined) {
           const at = mine.caret ?? field.value.length;
           field.focus({ preventScroll: true });
           field.setSelectionRange(at, at);
         }
-        edit(key, drawn.node);
         continue;
       }
       // A move key drew the row under another key: the row's key follows it there, as the
@@ -651,8 +678,11 @@ export function useNewRowEditing({
       // left it.
       const drawn = drawnRowOf(rows, blockId);
       const key = drawn === undefined ? undefined : rowKeyOf(drawn);
-      if (key !== undefined && key !== mine.key) {
+      if (key !== undefined) {
         mine.key = key;
+        // The row the drawing holds at more than one place is drawn under that place and not
+        // under the block id the row was made with, which the store hears of here; a key the
+        // store holds already tells nothing (`nameNewRow`).
         nameNewRow(client, issue, blockId, key);
       }
       if (editing?.row === mine.key) {

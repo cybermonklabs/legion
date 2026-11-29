@@ -15,6 +15,7 @@ import {
   drawnRead,
   type NewEntry,
   type NodeWritesIssue,
+  useDeleteCountMoved,
   useNodeActs,
 } from "./node-writes";
 import {
@@ -215,6 +216,13 @@ export type NodeDrawnRow = Extract<DrawnRow, { kind: "node" }>;
 /** No read id: the rows' read ids outside Graph, which no row reads. */
 const NO_READ_IDS: ReadonlyMap<string, string> = new Map();
 
+/** The data attribute that marks the dialog the outline draws over the page in a portal of its
+ *  own tree - the delete's confirm - which the tree reads the focus going into as its own
+ *  (`IssueTree.tsx`'s `useReleaseFocus`). */
+export const OUTLINE_DIALOG_ATTRIBUTE = "data-outline-dialog";
+
+const OUTLINE_DIALOG_MARK = { [OUTLINE_DIALOG_ATTRIBUTE]: "" } as const;
+
 /** The read id of each node `rows` draw, by its `TreeNode.id`: the node a second row stands
  *  under, and the node the outline is zoomed to, are named by it. */
 export function readIdsOf(rows: readonly DrawnRow[]): ReadonlyMap<string, string> {
@@ -409,6 +417,18 @@ export function useRowEdits({
     },
     [reveal]
   );
+  // A delete the server refused with the count it takes now (`409 DELETE_COUNT_MOVED`): the
+  // confirm opens again with that count here, in the render that draws the rows the refusal
+  // draws again, so one commit draws them and it (this issue's R1). Each refusal of the issue
+  // drawn now is opened once, by its number; one told before this outline drew that issue is
+  // none of its own.
+  const moved = useDeleteCountMoved(key);
+  const opened = useRef({ issue: key, seq: moved?.seq ?? 0 });
+  const before = opened.current;
+  opened.current = { issue: key, seq: moved?.seq ?? 0 };
+  if (moved !== undefined && before.issue === key && before.seq !== moved.seq) {
+    confirmDelete(moved.node, moved.count);
+  }
   // The hold of the confirm whose Delete was pressed (`RowDelete.gone`), told in the effect of the
   // commit that closes the confirm: the dialog gives the focus back as that commit unmounts it, so
   // the hold reads the focus and the rows as that commit left them.
@@ -455,13 +475,7 @@ export function useRowEdits({
   };
   const confirm =
     outline === undefined || asked === undefined ? null : (
-      <DeleteConfirm
-        ask={asked}
-        issue={outline.issue}
-        key={asked.id}
-        onCountMoved={confirmDelete}
-        onDone={done}
-      />
+      <DeleteConfirm ask={asked} issue={outline.issue} key={asked.id} onDone={done} />
     );
   return { confirm, editOf };
 }
@@ -473,20 +487,19 @@ export function useRowEdits({
  * the confirm, in the same batch of the page's state, so the request leaves before any render;
  * once that render has committed, its dialog having given the focus back, the outline's hold on
  * where the row stood (`RowDelete.gone`, told by `useRowEdits`) hands the focus to the nearest
- * row. The outcome comes once the confirm is gone, so the confirm reads none of it but one: a
- * `409 DELETE_COUNT_MOVED` draws the rows again and opens a confirm again with the server's count
- * (`onCountMoved`), which the reader confirms or cancels. A refusal draws the rows again with
- * their line, and leaves the focus where it is.
+ * row. The outcome comes once the confirm is gone, so the confirm reads none of it: a `409
+ * DELETE_COUNT_MOVED` draws the rows again and opens a confirm again with the server's count,
+ * which the outline hears of in that same change (`node-writes.ts`' `tellCountMoved`) and the
+ * reader confirms or cancels. A refusal draws the rows again with their line, and leaves the
+ * focus where it is.
  */
 function DeleteConfirm({
   ask,
   issue,
-  onCountMoved,
   onDone,
 }: {
   ask: DeleteAsk;
   issue: NodeWritesIssue;
-  onCountMoved: (node: string, count: number) => void;
   onDone: (ask: DeleteAsk, confirmed: boolean) => void;
 }): ReactNode {
   const writes = useNodeActs(issue);
@@ -501,11 +514,8 @@ function DeleteConfirm({
   };
   const confirm = () => {
     if (closed.current) return;
-    const outcome = writes.remove(ask.node, ask.count);
+    void writes.remove(ask.node, ask.count);
     close(true);
-    void outcome.then((answer) => {
-      if (answer.status === "count_moved") onCountMoved(ask.node, answer.count);
-    });
   };
   const unit = rowsUnit(ask.count);
   // The confirm stands over the page, but in the outline's React tree, where a press on it would
@@ -513,7 +523,7 @@ function DeleteConfirm({
   // gives back to the row as it closes: its presses stop at its root.
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing is made interactive here - the handler only keeps the dialog's own presses out of the outline's.
-    <div onMouseDown={(event) => event.stopPropagation()}>
+    <div {...OUTLINE_DIALOG_MARK} onMouseDown={(event) => event.stopPropagation()}>
       <ConfirmDialog
         body={`${ANSWER_LINES.confirm_takes} ${ask.count.toLocaleString()} ${unit}`}
         confirmLabel={CONTROL_LABELS.confirm_delete}

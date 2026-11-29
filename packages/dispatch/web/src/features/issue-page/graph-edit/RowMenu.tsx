@@ -800,10 +800,10 @@ export function RowEditLine({
     press = () => {
       const made = again.act();
       const kept = keepInView(client, edit, node.id, readId, again);
-      void made.then((outcome) => {
-        if (outcome.status === "count_moved") edit.outline.confirmDelete(readId, outcome.count);
-        kept(outcome);
-      });
+      // A delete made again whose count the server has moved opens the confirm again with that
+      // count: the outline hears of it with the rows the refusal draws again (`node-writes.ts`'
+      // `tellCountMoved`), so one commit draws both.
+      void made.then(kept);
     };
   } else if (madeAgain !== undefined) {
     press = madeAgain;
