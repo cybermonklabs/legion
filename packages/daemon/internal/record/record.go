@@ -2736,8 +2736,8 @@ type Store interface {
 	//
 	// PullRequest is the issue's own pull request, its row on the issue's branch
 	// (claim.IssueBranch): the one pull request of an issue of one task. It is the read of each
-	// reader a later part of dispatch://INFRA-4113 moves to the pull request of the task it must
-	// read (internal/textcheck's TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads).
+	// reader that a later part moves to the pull request of the task it must read
+	// (internal/textcheck's TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads).
 	PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
 	// (PullRequest.Task), nil for none ("" is the task of an issue with no plan rows).

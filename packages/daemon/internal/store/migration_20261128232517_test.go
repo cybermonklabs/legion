@@ -25,9 +25,9 @@ const settledHeadsKeys = `select k.conname || ' ' || pg_get_constraintdef(k.oid)
 	where k.conrelid = 'public.pull_request_settled_heads'::regclass and k.contype in ('p', 'f')
 	order by 1`
 
-// releaseBeforesSettledHeadsKeys is settledHeadsKeys as 20261120144241 wrote them, which main holds
-// since cybermonklabs/legion#4590: a key of one memory for each issue, kind and head, and a foreign
-// key on pull_requests (issue), which depends on the key of one row for each issue.
+// releaseBeforesSettledHeadsKeys is settledHeadsKeys as 20261120144241 wrote them: a key of one
+// memory for each issue, kind and head, and a foreign key on pull_requests (issue), which depends
+// on the key of one row for each issue.
 var releaseBeforesSettledHeadsKeys = []string{
 	"pull_request_settled_heads_issue_fkey FOREIGN KEY (issue) REFERENCES pull_requests(issue) ON DELETE CASCADE",
 	"pull_request_settled_heads_pkey PRIMARY KEY (issue, kind, head)",
@@ -46,9 +46,8 @@ var releaseBeforesSettledHeadsKeys = []string{
 // issue's merge and deletes the others, keys the table by the issue again, and deletes its version
 // row, so the roll-forward runs the migration again.
 //
-// The control: commit 47d478ca32e (the migration as it stood before the fix of
-// cybermonklabs/legion#5169), which changes the key of pull_requests with the foreign key still
-// standing, so Migrate fails with 2BP01.
+// The control: commit 47d478ca32e, the migration that changes the key of pull_requests with the
+// foreign key still standing, so Migrate fails with 2BP01.
 func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

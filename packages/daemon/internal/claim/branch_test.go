@@ -6,8 +6,9 @@ import (
 )
 
 // An issue's branch and the issue of a branch are one rule read in both directions: every branch
-// IssueBranch builds names its issue again, and a branch of any other shape is no issue's, so the
-// daemon neither records nor acts on a pull request or a push there.
+// IssueBranch builds names its issue again. The issue's own branch and each task's branch
+// (TestATaskBranchNamesItsIssueAndSlug) are the issue's, and a branch of any other shape is no
+// issue's, so the daemon records no pull request there and takes no push there for the issue's.
 func TestIssueBranchAndBranchIssueAreOneRule(t *testing.T) {
 	for _, issue := range []string{"ACME-1", "ACME-208", "A1-9000"} {
 		branch := IssueBranch(issue)
