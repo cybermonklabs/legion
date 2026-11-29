@@ -37,7 +37,6 @@ values ('attribute', 'plan_task/merges', 'state', 'value', 'live', now(), '{"kin
        ('attribute', 'plan_task/merges', 'store_name', 'value', 'merges', now(), '{"kind": "system", "id": "block-schema-plan-task-merges"}'::jsonb, 0, null, true);
 
 -- Each block type keeps its attributes from version 8 with only the version changed.
--- The primary-key predicates are the same as in 20261128205540.
 update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 11, "position": 0}'::jsonb
 where kind = 'supertag' and id = 'callout';
