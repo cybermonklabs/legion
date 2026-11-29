@@ -601,12 +601,17 @@ JSON log names the issue and the root on each of these lines but one, which the 
 - `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
   root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
   next start runs; nothing to do.
-- `supervise: an item this held task named no longer stands or is owed to another tree; the task is
-  sent without it`, or `supervise: nothing this held task named still stands or is owed to this
-  tree; it is retired rather than sent`: while the task waited, each item it dropped either stands
-  no longer (the person's later word superseded it, or the step's gate now stands open on the kept
-  approval it named) or was decided on an issue that left this tree. What left is owed to the tree
-  it stands in now, whose architect is written a catch-up naming it at once; nothing to do.
+- `supervise: this held task is written again as the record stands at this send, without any item
+  that no longer stands or is owed to another tree`, or `supervise: nothing this held task named
+  still stands or is owed to this tree; it is retired rather than sent`: while the task waited, the
+  record moved under what it named, and the send writes it again from the record as it stands then.
+  It drops an item for reasons such as these: the person's later word superseded it; the step's
+  gate now stands open while it holds the kept approval it named, opened by the person's approval
+  or by an ancestor's approval while the gate keeps the person's apart, so no approval is owed for
+  it; the deployment no longer gates the step of that approval; or it was decided on an issue that
+  left this tree. A rewrite can also drop nothing, where the kept approval it names is now named at
+  a later version of its document. What left is owed to the tree it stands in now, whose architect
+  is written a catch-up naming it at once; nothing to do.
 - `workflow: a session's reply on a parked tree is not relayed`, `workflow: a session's answer or
   resolution on a parked tree is not relayed`, or `workflow: a session's decision on a tree waiting
   for its slot is not kept`: an agent wrote it. It stays on the ask for the person who asked.

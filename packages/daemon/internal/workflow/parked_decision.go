@@ -147,10 +147,12 @@ func ReadKeptGates(ctx context.Context, tx pgx.Tx, store record.Store, tree stri
 // delete, and it stays (Store.ForgetKeptDecisions). A kept approval that is superseded still stays
 // in its row (Store.KeepReadmittedApproval replaces it at the next re-admission). A kept approval
 // that still stands (keptApprovalStands) while the step's gate stands open (record.GateOpen) is
-// forgotten, and that is final: the person's approval opened the step, so nothing is owed for it,
-// and KeptDecisionsTask does not name it. Were the row kept, the next compose after a new version
-// closed the gate again (one that owes its digest, record.DigestOwed) would name it, as a request
-// of a version the document has since passed. The gates a decision is asked of go when a
+// forgotten, and that is final. The gate holds it while the step stands open, whichever approval
+// opened the step: the person's approval itself, or an ancestor's approval on a basis, beside which
+// the gate keeps the person's apart (record.DesignGate.KeptPerson). Nothing is owed for an approval
+// on which the step stood open, so the row goes: kept, it would ask the architect to request
+// approval again once the gate reads closed, after a new version that owes its digest
+// (record.DigestOwed) or after the basis ends. The gates a decision is asked of go when a
 // generation is cleared, so each clear runs this forget first, over the decisions kept on the
 // issues it clears (Engine.ClearGeneration hands it to record.Store.ClearGeneration, which builds
 // that set), and asks what every start and catch-up asks.
@@ -229,9 +231,12 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // a gate of another document approved at its latest version, the kept version, holds it. Each such
 // step stands open, so there too the kept approval is not named. While the latest version owes its
 // digest (record.DigestOwed) the gate reads closed, so the kept approval is named until Dispatch's
-// verdict opens the gate, except on a step open on an ancestor's basis: it reads the version rule
-// in both modes (record.GateOpen), so it stands open while the root's digest is owed, and the kept
-// approval it holds apart (KeptPerson) is not named.
+// verdict opens the gate. A step open on an ancestor's basis reads the version rule in both modes
+// (record.GateOpen): one whose basis opened at the latest version stands open while the root's
+// digest is owed, and the kept approval it holds apart (KeptPerson) is not named. A version
+// written after the basis opened, which owes its digest, raises the latest version and ends no
+// basis, so the version rule reads such a step closed, and the kept approval it holds apart is
+// named at that version, as on any closed gate.
 //
 // The sentence names as the latest version the higher of the pair's and the one the step's gate
 // records, so a version written since the re-admission is the one the architect requests approval

@@ -23,10 +23,13 @@ import (
 // (intake.ReadApproval), so the gate can hold the kept approval of version 7 while the document is at
 // version 8. In both modes the kept approval is named only while the step's gate does not stand open
 // (record.GateOpen): one open on the approval Dispatch reports standing for version 8 needs no
-// request to approve 8, and neither does a step open on an ancestor's basis, which reads the version
-// rule in both modes. A gate that reads closed names the kept approval, at the latest version the
-// gate records where that is above the pair's: version 9, written since and owing its digest
-// (record.DigestOwed), is the one the architect requests approval of.
+// request to approve 8, and neither does a step open on an ancestor's basis that opened at the
+// latest version, 8, which reads the version rule in both modes. Version 9, written after that basis
+// opened and owing its digest, ends no basis, so the version rule reads that step closed and the
+// person's approval of 7 it holds apart is named at version 9. A gate that reads closed names the
+// kept approval, at the latest version the gate records where that is above the pair's: version 9,
+// written since and owing its digest (record.DigestOwed), is the one the architect requests
+// approval of.
 func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 2 of the primary document"
@@ -58,6 +61,14 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 	// version 8: the closed state a registration can leave.
 	notCurrent := record.DesignGate{LatestVersion: 8, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 7},
 		Verdict: &record.GateVerdict{Version: 8, Current: false}}
+	// basisOwed is the step opened on an ancestor's basis at version 8, which keeps the person's
+	// approval of 7 apart, after version 9 is written: a version that owes its digest raises the
+	// latest version and ends no basis (classify.ApplyGateFact).
+	basisOwed := record.OpenOnBasis(notCurrent, record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 3})
+	basisOwed.LatestVersion = 9
+	if !basisOwed.OnBasis() || !record.DigestOwed(basisOwed) || basisOwed.KeptPerson == nil || basisOwed.KeptPerson.Version != 7 {
+		t.Fatalf("the step after version 9 = %#v, want it on its basis, holding the approval of 7 apart, while version 9 owes its digest", basisOwed)
+	}
 	for _, tc := range []struct {
 		name string
 		gate record.DesignGate
@@ -83,6 +94,10 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 		{name: "a step open on an ancestor's basis keeps the approval of 7 apart at version 8, and stands open",
 			gate: record.OpenOnBasis(notCurrent, record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 3}),
 			open: true},
+		// Version 9 owes its digest, so the version rule, which the step on a basis reads, compares
+		// the version the basis opened at, 8, with 9 and reads the step closed.
+		{name: "a step open on an ancestor's basis at version 8 reads closed once version 9 owes its digest, and names version 9",
+			gate: basisOwed, named: true, latest: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if open := record.GateOpen(tc.gate); open != tc.open {
@@ -109,14 +124,14 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 	}
 }
 
-// A kept approval that stood on an open gate is final: the person's approval opened the step, so
-// nothing is owed for it, and the compose that finds it so (ParkedDecisionTask, through
-// ForgetSuperseded) forgets its row as it names nothing. Through a real store: the pair (7, 8) is
-// kept, and the step's gate in hash mode stands open on the approval of 7, which Dispatch reports
+// A kept approval that stood on an open gate is final: nothing is owed for an approval on which the
+// step stood open, so the compose that finds it so (ParkedDecisionTask, through ForgetSuperseded)
+// forgets its row as it names nothing. Through a real store: the pair (7, 8) is kept, and the
+// step's gate in hash mode stands open on the person's approval of 7, which Dispatch reports
 // current for version 8. The compose names nothing and leaves no readmitted_approvals row. Version
 // 9 is then written, owing its digest, so the gate reads closed and still holds the approval of 7;
-// the next compose names nothing either, since the row is gone, and so asks no approval of version
-// 8 of a document at version 9.
+// the next compose names nothing either, since the row is gone, and so does not ask the architect
+// to request approval again, which the row kept would ask, of version 9.
 func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

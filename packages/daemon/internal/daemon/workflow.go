@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1585,8 +1586,18 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // replaced or a later changes request cleared — would tell or ask them what they have since
 // decided otherwise, so the sentence is dropped (workflow.KeptDecisionsTask), and the row of such a
 // decision is deleted in the same write (workflow.ForgetSuperseded). A kept approval the step's
-// gate now stands open on is dropped and its row deleted the same way: the person's approval opened
-// the step, so nothing is owed for it.
+// gate holds while the step stands open is dropped and its row deleted the same way, whichever
+// approval opened the step: the person's own, or an ancestor's, beside which the gate keeps the
+// person's apart (record.DesignGate.KeptPerson). Nothing is owed for an approval the gate held
+// while the step stood open, so no later send asks the architect to request approval again.
+//
+// What stays is written again from the gates as they stand at this send
+// (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does not carry
+// that text as this send writes it, not only where an item was dropped: the kept approval's
+// sentence names as the latest version the higher of the pair's and the one the step's gate
+// records now, so a task held while a newer version was written is sent naming that version. A
+// task that carries the text as this send writes it, and drops nothing, is answered with the bytes
+// it holds.
 func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
 	if len(d.Resume) > 0 {
 		task, err := w.resumeTaskNow(ctx, c, d)
@@ -1614,8 +1625,8 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// through (workflow.ArchitectStartOf). Every such rewrite names the roots that rest on the
 	// root's approval from it (its Resting), and one whose task is of an entry, and so carries the
 	// first-task instruction, takes the first task's shape from it too. The reads are made only
-	// where a decision or the kept approval was dropped (narrowed), since nothing else rewrites the
-	// task.
+	// where the task is rewritten (narrowed): a decision or the kept approval was dropped, or the
+	// held task does not carry decided, as when the latest version the kept approval names moved.
 	var decided string
 	var narrowed bool
 	var root *record.Issue
@@ -1659,7 +1670,8 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
-		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval
+		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
+			!strings.Contains(d.Task, decided)
 		if narrowed {
 			if root, err = w.records.Issue(ctx, tx, c.Tree); err != nil {
 				return err

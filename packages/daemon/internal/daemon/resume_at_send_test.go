@@ -288,6 +288,79 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 	}
 }
 
+// The kept-approval sentence names as the latest version the higher of the pair's and the one the
+// step's gate records (workflow.KeptDecisionsTask), and the held task is written again at its send
+// where it no longer carries that sentence as the send writes it (the daemon's rootTask). In hash
+// mode the start is written while the step's gate holds the person's approval of 7, which
+// Dispatch reports not current for version 8, so the gate reads closed and the start names the
+// pair (7, 8): "now at version 8". Version 9 is then written before the task is sent, owing its
+// digest, so the gate stays closed on the approval of 7, and the task sent asks approval of
+// version 9. With the gate as the start found it, the task is sent as it was held, byte for byte.
+func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *testing.T) {
+	t.Parallel()
+	const sentence = "A person approved version 7 of the primary document"
+	asks := func(version int) string {
+		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	}
+	for _, moved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("version 9 written since %t", moved), func(t *testing.T) {
+			r := newMainPathRig(t, true)
+			r.put(r.waitingRoot())
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.KeepReadmittedApproval(ctx, tx, r.key,
+					record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8})
+			}); err != nil {
+				t.Fatalf("keep the re-admission's approval: %v", err)
+			}
+			ref := r.decide(mainPathAsk)
+			gate := record.DesignGate{LatestVersion: 8, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: r.nextSeq()},
+				Verdict: &record.GateVerdict{Version: 8, Current: false}}
+			r.putSpecGate(gate)
+			r.admitPass()
+			r.runStarts()
+			pending := r.machine().Claim().Pending
+			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
+				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
+			}
+			// specGate is the root's spec gate as the record holds it.
+			specGate := func() record.DesignGate {
+				t.Helper()
+				var gates map[record.DesignStep]record.DesignGate
+				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					gates, err = r.records.GatesOf(ctx, tx, r.key)
+					return err
+				}); err != nil {
+					t.Fatalf("read the gate of %s: %v", r.key, err)
+				}
+				return gates[record.DesignStepSpec]
+			}
+			if written := specGate(); written.Verdict == nil || record.GateOpen(written) || written.LatestVersion != 8 {
+				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed", written)
+			}
+			held := pending.Task
+			if moved {
+				gate.LatestVersion = 9
+				r.putSpecGate(gate)
+				if closed := specGate(); record.GateOpen(closed) || !record.DigestOwed(closed) {
+					t.Fatalf("the gate after version 9 = %#v, want it closed on the approval of 7 while version 9 owes its digest", closed)
+				}
+			}
+			r.bringUp()
+			task := r.prompted()
+			mustName(t, "the held task", task, ref, sentence)
+			if !moved {
+				if task != held {
+					t.Fatalf("the held task was sent as %q, want it as it was held, %q", task, held)
+				}
+				return
+			}
+			mustName(t, "the held task", task, asks(9))
+			mustNotName(t, "the held task", task, asks(8))
+		})
+	}
+}
+
 // A held task a daemon of an earlier release queued carries no resume mark
 // (supervise.Delivery.Resume): it is sent as the text it holds, whatever the gate says now.
 func TestAHeldTaskWithNoResumeMarkIsSentAsItsText(t *testing.T) {

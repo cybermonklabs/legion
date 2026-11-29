@@ -1136,14 +1136,17 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // currentRootTask writes the held task back to what it says now (Deps.RootTask) and answers
 // whether there is still a task to send. Such a task names decisions this delivery holds, and each
 // item it names can stop being this task's to tell while the task waited. It can stand no longer:
-// the person's later word superseded a decision or the kept approval, or the step's gate now stands
-// open on the kept approval, so the answer drops it from the task. Or an issue one of the decisions
-// was decided on can have left this claim's tree: the tree it stands in now owes the person that
-// answer, so the answer drops it from the task, releases this delivery's hold on it and writes that
-// tree's architect a catch-up naming it. This is where the task stops naming it, because it is the
-// machine that owns the pending delivery: the hand-over commits in a transaction of the
-// admission's own, with no lock on this claim, and a task rewritten there would be overwritten by
-// the machine's next write of what memory still held.
+// the person's later word superseded a decision or the kept approval, or the step's gate stands
+// open while it holds the kept approval, opened by the person's approval or by an ancestor's
+// approval beside which the gate keeps the person's apart, so the answer drops it from the task. Or
+// an issue one of the decisions was decided on can have left this claim's tree: the tree it stands
+// in now owes the person that answer, so the answer drops it from the task, releases this
+// delivery's hold on it and writes that tree's architect a catch-up naming it. This is where the
+// task stops naming it, because it is the machine that owns the pending delivery: the hand-over
+// commits in a transaction of the admission's own, with no lock on this claim, and a task
+// rewritten there would be overwritten by the machine's next write of what memory still held. An
+// item that stays can be told otherwise now as well, such as the kept approval at a later version
+// of its document, so a rewrite can drop nothing, and the one line a rewrite logs is true of both.
 //
 // A task left naming nothing is retired rather than sent: there is nothing to tell this architect,
 // and the start row that queued it is recorded on the claim (Claim.DeliveredRows), so no retry
@@ -1151,10 +1154,12 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // text, which its news follows, and the answer renders both again through the one render a send of
 // news goes through, so the news it carries is exactly what its text names and no later send
 // renders a released decision from the text the start wrote. The id is kept across a rewrite of
-// the text and the decisions alone: it is this delivery, under the row that queued it, with less in
-// it than when it was queued, and the prompt that would be deduped against it carried more rather
-// than less. A rewrite that changes the news takes a new id, as currentNews's does (renderedID). The
-// narrowed task is persisted before it is sent, so a restart reads the same task this send carried.
+// the text and the decisions alone, as currentTaskText keeps it: it is this delivery, under the row
+// that queued it, and a send under that id that reached the agent before is one the shim answers
+// from its record, so the agent keeps the text it read then, which named more than the rewrite or
+// told an item as the record held it then. A rewrite that changes the news takes a new id, as
+// currentNews's does (renderedID). The narrowed task is persisted before it is sent, so a restart
+// reads the same task this send carried.
 func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if m.deps.RootTask == nil {
@@ -1182,7 +1187,7 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 			"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
 		return true, nil
 	}
-	m.log.Info("supervise: an item this held task named no longer stands or is owed to another tree; the task is sent without it",
+	m.log.Info("supervise: this held task is written again as the record stands at this send, without any item that no longer stands or is owed to another tree",
 		"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
 	return true, nil
 }
