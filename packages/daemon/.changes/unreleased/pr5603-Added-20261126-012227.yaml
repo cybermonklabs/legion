@@ -30,8 +30,9 @@ body: |-
   than as an empty queue. A migration adds `queue_events`, `queue_progress`, each pull request's
   counts of the entries and the exits kept of it, which the six-hour delete of its events does not
   remove, and `signal_inputs.read_error`, and its header carries the way back; a second migration,
-  above every list of the outbox's kind check, adds the `queue_timeline_read` outbox kind, and the
-  first one's way back deletes that kind's rows.
+  above every list of the outbox's kind check, adds the `queue_timeline_read` outbox kind, and its
+  header carries a way back too, which deletes its version row so that the roll forward writes its
+  list again. The first one's way back deletes that kind's rows.
 
   The daemon also keeps what the approvals signal of admission by signals needs: each ask of the
   project's issues with the person it was handed to (`asked_of`) and whose turn it is, each issue's
