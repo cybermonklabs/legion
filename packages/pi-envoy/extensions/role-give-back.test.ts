@@ -11,6 +11,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
   createPi,
+  rowProbe,
   sessionContext,
   useExtensionHarness,
 } from "../test/extension-harness";
@@ -76,7 +77,10 @@ describe("envoy OMP extension", () => {
         await subscribeLegionNotice("ses_notice", lane, context, role);
         // The role ends: its notice subject is closed and taken out of the registry.
         await claimEnvoyRole("ses_notice", "notice-other", context);
-        await until(`the warning about ${role}'s notices`, () => warnings.length > index);
+        await until(
+          `the warning about ${role}'s notices`,
+          rowProbe(() => warnings.length > index)
+        );
         expect(warnings[index]).toBe(row.warned);
       }
     } finally {

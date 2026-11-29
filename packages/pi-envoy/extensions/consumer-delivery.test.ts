@@ -8,7 +8,7 @@
 // rows of one subject and stays under 1,000 lines.
 // They boot one session (`../test/consumer-delivery-session`) on one harness
 // (`../test/extension-harness`).
-import { describe, expect, test } from "bun:test";
+import { describe, expect } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
 import { until } from "@legion/test-fixtures/wait";
@@ -23,7 +23,15 @@ import {
   STREAM,
 } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
-import { createPi, sessionContext, settle, useExtensionHarness } from "../test/extension-harness";
+import {
+  createPi,
+  onPassClock,
+  rowProbe,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+  useExtensionHarness,
+} from "../test/extension-harness";
 import {
   busOutageAnswer,
   natsState,
@@ -31,6 +39,7 @@ import {
   responseWithRegistration,
   type SubscriptionControls,
   standInFetch,
+  test,
 } from "../test/listener-stand-in";
 
 useExtensionHarness();
@@ -46,7 +55,10 @@ describe("consumer delivery", () => {
     expect(first?.delivery?.resume).toBeUndefined();
 
     const inbox = session.relay(7, peer("registration"));
-    await until("the frame's done", () => session.replies(inbox).includes("done"));
+    await until(
+      "the frame's done",
+      rowProbe(() => session.replies(inbox).includes("done"))
+    );
     await session.tick();
 
     const renewed = session.registrations.at(-1);
@@ -85,40 +97,64 @@ describe("consumer delivery", () => {
   test("answers received before any host work and done only once each card is written, in stream order", async () => {
     const session = await bootConsumer("consumer-order", { turn: "streaming" });
 
-    const inboxes = [1, 2, 3].map((seq) => session.relay(seq, peer(`order-${seq}`)));
-    await until("the third card", () => session.cards("evt-order-3").length > 0);
+    // The row reads each frame's replies whole, and a frame the session holds is sent `progress`
+    // every 20 s (`RELAY_PROGRESS_INTERVAL_MS`) until it is answered, on an interval of this
+    // process that `createConsumerDelivery` arms as it receives the frame. On the real clock the
+    // three frames, held from their relay to the take, raced that interval with the row's work,
+    // and a host slow enough put a `progress` in a list the row reads. So the frames are relayed
+    // on the test's clock (`onPassClock`), as in the BTW row below, where each interval is armed
+    // and ends only once the clock moves, which it never does here. Nothing the row waits for
+    // needs it to: the relay subject stays open, so no redial or resubscribe delay comes into it,
+    // the host writes each card after a microtask, and the stand-in listener answers each call at
+    // once. Everything between runs in process, on real turns, so each wait holds the clock for
+    // its count of turns (`hold`, `run`). The boot runs before, on the real clock: it holds no
+    // frame, so it arms no interval. Most consumer rows boot so; the refused-registration rows
+    // boot on the test's clock instead.
+    await onPassClock(async (clock) => {
+      const inboxes = [1, 2, 3].map((seq) => session.relay(seq, peer(`order-${seq}`)));
+      await clock.hold("the third frame's card", () => session.cards("evt-order-3").length > 0);
 
-    for (const [index, inbox] of inboxes.entries()) {
-      expect(session.replies(inbox)).toEqual(["received"]);
-      expect(session.events.indexOf(`${inbox} received`)).toBeLessThan(
-        session.events.indexOf(`handed evt-order-${index + 1}`)
-      );
-    }
-    expect(
-      session.events.filter((event) => event.startsWith("handed ")).map((event) => event.slice(7))
-    ).toEqual(["evt-order-1", "evt-order-2", "evt-order-3"]);
+      for (const [index, inbox] of inboxes.entries()) {
+        expect(session.replies(inbox)).toEqual(["received"]);
+        expect(session.events.indexOf(`${inbox} received`)).toBeLessThan(
+          session.events.indexOf(`handed evt-order-${index + 1}`)
+        );
+      }
+      expect(
+        session.events.filter((event) => event.startsWith("handed ")).map((event) => event.slice(7))
+      ).toEqual(["evt-order-1", "evt-order-2", "evt-order-3"]);
 
-    await session.take();
+      await clock.run("the take", session.take());
 
-    for (const [index, inbox] of inboxes.entries()) {
-      expect(session.replies(inbox)).toEqual(["received", "done"]);
-      expect(session.events.indexOf(`written evt-order-${index + 1}`)).toBeLessThan(
-        session.events.indexOf(`${inbox} done`)
-      );
-    }
+      for (const [index, inbox] of inboxes.entries()) {
+        expect(session.replies(inbox)).toEqual(["received", "done"]);
+        expect(session.events.indexOf(`written evt-order-${index + 1}`)).toBeLessThan(
+          session.events.indexOf(`${inbox} done`)
+        );
+      }
+    });
+    // What can hang is the boot's wait for its first registration (`bootConsumer`, on the real
+    // clock), which ends at the row's deadline; every wait on the test's clock ends by its own
+    // count of turns (`onPassClock`).
   });
 
   test("a frame written before a restart and relayed again after it is answered done and not shown again", async () => {
     const first = await bootConsumer("consumer-restart-a");
     const frame = peer("restart");
     const before = first.relay(4, frame);
-    await until("the first copy's done", () => first.replies(before).includes("done"));
+    await until(
+      "the first copy's done",
+      rowProbe(() => first.replies(before).includes("done"))
+    );
     await first.stop();
 
     const second = await bootConsumer("consumer-restart-b", { entries: first.entries() });
     expect(second.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
     const again = second.relay(4, frame, { delivered: 2 });
-    await until("the second copy's done", () => second.replies(again).includes("done"));
+    await until(
+      "the second copy's done",
+      rowProbe(() => second.replies(again).includes("done"))
+    );
 
     expect(second.replies(again)).toEqual(["received", "done"]);
     expect(first.cards("evt-restart")).toHaveLength(1);
@@ -132,7 +168,10 @@ describe("consumer delivery", () => {
     await first.follow(issueTopic);
     await settle();
     const inbox = first.relay(4, peer("follows"));
-    await until("the frame's done", () => first.replies(inbox).includes("done"));
+    await until(
+      "the frame's done",
+      rowProbe(() => first.replies(inbox).includes("done"))
+    );
 
     const states = first.fixture.entries
       .filter((entry) => entry.customType === "envoy-consumer-state")
@@ -253,11 +292,12 @@ describe("consumer delivery", () => {
     const first = "ses_probe_first";
     const next = "ses_probe_next";
     const firstContext = sessionContext(first);
+    const stop = rowSessionShutdown(fixture, sessionContext(next));
 
     await fixture.handlers.get("session_start")?.({}, firstContext);
     await until(
       "the first session's relay subject",
-      () => natsState.controls.get(deliverSubject(first))?.active() === true
+      rowProbe(() => natsState.controls.get(deliverSubject(first))?.active() === true)
     );
     const firstRelay = natsState.controls.get(deliverSubject(first));
     const states = consumerStates();
@@ -270,7 +310,7 @@ describe("consumer delivery", () => {
     await fixture.handlers.get("session_switch")?.({}, sessionContext(next));
     await until(
       "the new session's relay subject",
-      () => natsState.controls.get(deliverSubject(next))?.active() === true
+      rowProbe(() => natsState.controls.get(deliverSubject(next))?.active() === true)
     );
     // The switch tells the session its id changed; that notice is the one card it is shown.
     const shown = cards().length;
@@ -284,13 +324,13 @@ describe("consumer delivery", () => {
     // The session subscribes its relay subject again, and is answered again.
     await until(
       "the relay subject subscribed again",
-      () => natsState.controls.get(deliverSubject(next)) !== nextRelay
+      rowProbe(() => natsState.controls.get(deliverSubject(next)) !== nextRelay)
     );
     const reopened = natsState.controls.get(deliverSubject(next));
     expect(await probe(reopened)).toEqual(["done"]);
 
     // The session shuts down: its relay subject closes with its connection.
-    await fixture.handlers.get("session_shutdown")?.({}, sessionContext(next));
+    await stop();
     expect(reopened?.active()).toBe(false);
     expect(cards()).toHaveLength(shown);
   });
@@ -331,12 +371,18 @@ describe("consumer delivery", () => {
     const followed = session.registrations.length;
 
     session.relay(1, removal("INFRA-9", issueTopic));
-    await until("the registration without it", () => session.registrations.length > followed);
+    await until(
+      "the registration without it",
+      rowProbe(() => session.registrations.length > followed)
+    );
     expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
 
     const late = JSON.stringify({ ...JSON.parse(peer("after-removal")), topic: issueSubject });
     const inbox = session.relay(2, late, { subject: issueSubject });
-    await until("the unfollowed frame's done", () => session.replies(inbox).includes("done"));
+    await until(
+      "the unfollowed frame's done",
+      rowProbe(() => session.replies(inbox).includes("done"))
+    );
     expect(session.cards("evt-after-removal")).toHaveLength(0);
   });
 
@@ -376,7 +422,10 @@ describe("consumer delivery", () => {
         await settle();
         answer = row.answer;
         session.relay(index + 1, removal(issue, topic));
-        await until(`the warning about ${issue}'s removal`, () => warnings.length > index);
+        await until(
+          `the warning about ${issue}'s removal`,
+          rowProbe(() => warnings.length > index)
+        );
         expect(warnings[index]).toBe(row.warned);
       }
     } finally {
