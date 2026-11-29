@@ -1697,7 +1697,7 @@ func runListener(credentialWait time.Duration) {
 	// it did before the hand-off existed.
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger, privateProjects: privateProjects}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:            client,
@@ -1755,6 +1755,9 @@ func runListener(credentialWait time.Duration) {
 		// of this configuration reads, given its source below once the session delivery is open
 		// (consumerGrantAnswer).
 		consumerGrant: &consumerGrantAnswer{},
+		// The view of envoy_private_projects the routes read too, which says the form each
+		// message this configuration forwards, keeps, copies or reports on is stored in (inForm).
+		privateProjects: privateProjects,
 	}
 	// The role lane's forwards run off its handler (roleForwarder): the handler resolves each
 	// role message's holder and hands the forward over, and the forwards to one holder are

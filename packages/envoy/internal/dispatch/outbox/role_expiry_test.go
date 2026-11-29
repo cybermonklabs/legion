@@ -70,7 +70,7 @@ func expire(t *testing.T, client *bus.Client, role string, stored bus.StoredMess
 	t.Helper()
 	notice := expiryNoticeOf(t, role, stored)
 	ctx := testwait.Context(t)
-	if err := client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+	if err := client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(role), notice); err != nil {
 		t.Fatalf("store the expiry notice of role %s's copy %d: %v", role, stored.Sequence, err)
 	}
 	return notice
@@ -511,7 +511,7 @@ func TestTheOutboxsCountDecidesAnExpirysAttempt(t *testing.T) {
 	lane := keptLane(t, rig.client, role)
 	notice := expiryNoticeOf(t, role, lane[0])
 	notice.Attempt = 5
-	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+	if err := rig.client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(role), notice); err != nil {
 		t.Fatalf("store the notice: %v", err)
 	}
 
@@ -548,7 +548,7 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	}
 	unrouted := expiryNoticeOf(t, role, lane[0])
 	unrouted.Role, unrouted.Sequence = other, planted.Sequence
-	if err := rig.client.PublishKeptCopyExpiry(ctx, unrouted); err != nil {
+	if err := rig.client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(other), unrouted); err != nil {
 		t.Fatalf("store the notice for a role the event was never routed to: %v", err)
 	}
 	misfiled, err := json.Marshal(expiryNoticeOf(t, role, lane[0]))
@@ -603,7 +603,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	}
 	notice := expiryNoticeOf(t, role, lane[0])
 	notice.Role, notice.Sequence = invalid, planted.Sequence
-	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+	if err := rig.client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(invalid), notice); err != nil {
 		t.Fatalf("store the notice for role %s: %v", invalid, err)
 	}
 	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptExpiredSubject(invalid), 1)

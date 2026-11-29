@@ -900,6 +900,15 @@ const senderStampReadTimeout = 1 * time.Second
 // session that no longer holds the role, unless the send asked connected_only, which is the 409 a
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
+//
+// The message is stored in the form of its project (D8 of dispatch://INFRA-6179): the project
+// its sender names (request.Project), else the one project of a token held to one project
+// (heldProject). While the view of envoy_private_projects reads that project closing or private,
+// the send is stored on private.<P>.notifications.agent.<target> (inForm), its envelope's topic
+// still the public agent subject, and so is its hand-off (legionHandoffTarget.project); a send
+// that names no project from a token that reaches more than one project, and a send of a public
+// project, keep the public subject. The wake a stopped target raises names the session and no
+// project, so it stays public.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record := &requestRecord{logger: logger, line: "listener send", laneKey: "target_session"}
@@ -955,20 +964,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
-		// A send that names a project (request.Project), or comes from a token held to one
-		// project, waits on the view of envoy_private_projects, which says whether that project's
-		// messages take the private form: while the view has failed closed, it is the 503
-		// private_projects_unconfirmed, before the sender limit's take or any read
-		// (refuseUnconfirmed). A send that names no project is served.
-		if (strings.TrimSpace(request.Project) != "" || heldProject(r) != "") && refuseUnconfirmed(w, d.privateProjects, record) {
+		// The send's project (D8 of dispatch://INFRA-6179): the project its sender names, else the
+		// one project of a token held to one project. A send that names one waits on the view of
+		// envoy_private_projects, which says whether that project's messages take the private
+		// form: while the view has failed closed, it is the 503 private_projects_unconfirmed,
+		// before the sender limit's take or any read (refuseUnconfirmed). A send that names no
+		// project is served, and stored in the public form.
+		project := strings.TrimSpace(request.Project)
+		if project == "" {
+			project = heldProject(r)
+		}
+		if project != "" && refuseUnconfirmed(w, d.privateProjects, record) {
 			return
 		}
+		subject := inForm(d.privateProjects, project, item.Topic)
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
 		}
 		defer charge.settle()
-		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession) {
+		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession, project) {
 			return
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
@@ -1007,7 +1022,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// is not handed off: it asks for a stopped target to be refused, and a daemon answering
 			// in the agent's place is not the agent connected.
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
-				session: targetSession, stampSender: true,
+				session: targetSession, project: project, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
 			}, record, senderOf(r, item), &item)
 			if handoffErr != nil {
@@ -1030,7 +1045,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// (senderCharge.published) and wake a pod for a message nothing took. A target neither
 			// store knows is answered 404 below whatever the stream captures, its wake charged.
 			if recorded {
-				if refusal := d.client.UndeployedRefusal(item.Topic); refusal != nil {
+				if refusal := d.client.UndeployedRefusal(subject); refusal != nil {
 					record.refuseBusUnavailable(w, refusal)
 					return
 				}
@@ -1095,7 +1110,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -1412,6 +1427,13 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // of an earlier release sends no post, and its publish is answered that 404 as before, as is
 // every publish of this release's Dispatch to a listener of an earlier release, which ignores the
 // field.
+//
+// A topic that names a project (topicProject: a role's, a Legion notice lane's, the daemon's state
+// lane's, a controller notice lane's) is stored in that project's form (D8 of
+// dispatch://INFRA-6179): while the view of envoy_private_projects reads the project closing or
+// private, on private.<P>.<topic> (inForm), the envelope's topic staying the public one. A role
+// send forwards, keeps and reports its message in the role's project's form (sendToRole). A topic
+// of no project, a team topic among them, keeps its subject.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
@@ -1602,7 +1624,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(sendRequestBudget))
 		defer cancel()
 		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		subject := inForm(d.privateProjects, topicProject(item.Topic), item.Topic)
+		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return

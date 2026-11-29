@@ -257,16 +257,20 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	return dispatchCopyKind(n.DedupeKey, n.SourceEventID)
 }
 
-// PublishKeptCopyExpiry stores notice on its role's expiry subject (KeptExpiredSubject) under the
-// copy's own message id (KeptExpiryMsgID), within ctx's bound as every stored publish is. A
-// notice the stream already holds under that id is no error. Its refusals are those of every raw
-// stored write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
+// PublishKeptCopyExpiry stores notice on subject, its role's expiry subject (KeptExpiredSubject)
+// in the form of the copy's project: KeptExpiredSubject(notice.Role) for a public one, and its
+// private form (contracts.PrivateSubject) for a closing or private project's copy, as the copy
+// itself is kept (D8 of dispatch://INFRA-6179). It stores it under the copy's own message id
+// (KeptExpiryMsgID), which names no form, so the stream holds one notice for each copy whichever
+// form each listener's walk stored it in, within ctx's bound as every stored publish is. A notice
+// the stream already holds under that id is no error. Its refusals are those of every raw stored
+// write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
 // failure that wraps ErrUnacknowledged when the stream may hold the notice.
-func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
+func (c *Client) PublishKeptCopyExpiry(ctx context.Context, subject string, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	_, err = c.publishStoredRaw(ctx, subject, data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
 	return err
 }

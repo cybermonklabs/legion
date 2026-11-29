@@ -17,6 +17,13 @@
 // claim that names the session it replaces adds a handover record, whose passes are these passes
 // with the differences runTakeoverPass names; the claim route's side of it, its rule and its
 // direct copies are in role_handover.go.
+//
+// A role of a closing or private project keeps all of this in that project's private form (D8 of
+// dispatch://INFRA-6179), as the view of envoy_private_projects reads it at each write (roleForm):
+// its takeover and handover records and the copies on its kept lane, each copy under a message id
+// that names the subject it is stored on (takenFrameMsgID). A pass reads the previous holder's
+// agent subject in both forms (nextInEitherForm), since that holder's role messages were forwarded
+// in the form of their own projects.
 
 package main
 
@@ -159,22 +166,36 @@ func warnTakeoverUnrecorded(logger *logging.Logger, role, claimant string, err e
 // own dedupe key (takenFrameDedupeKey) and message id (takenFrameMsgID).
 const keptFrameMark = ":frame:"
 
-// takenFrameMsgID is the message id the copy of the frame stored at seq goes to role's kept lane
-// under: bus.KeptMsgID of the frame's dedupe key without the forward mark, then keptFrameMark and
-// seq. A second copy of the same frame - by a pass that stopped, by the sweep, by another listener,
-// or by the relay of a previous holder that came back - is a duplicate the stream stores once, and
-// the sequence keeps the id apart from every earlier kept copy of the same message, so no copy is
-// dropped as a repeat of one that went to another holder.
-func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
-	return bus.KeptMsgID(dedupeKey, bus.KeptRoleSubject(role)) + keptFrameMark + strconv.FormatUint(seq, 10)
+// takenFrameMsgID is the message id the copy of the frame stored at seq goes to its role's kept
+// lane under, keptSubject being that lane in the form the copy is stored in (roleForm):
+// bus.KeptMsgID of the frame's dedupe key without the forward mark and keptSubject, then
+// keptFrameMark and seq. A second copy of the same frame - by a pass that stopped, by the sweep, by
+// another listener, or by the relay of a previous holder that came back - is a duplicate the stream
+// stores once, and the sequence keeps the id apart from every earlier kept copy of the same
+// message, so no copy is dropped as a repeat of one that went to another holder.
+func takenFrameMsgID(dedupeKey, keptSubject string, seq uint64) string {
+	return bus.KeptMsgID(dedupeKey, keptSubject) + keptFrameMark + strconv.FormatUint(seq, 10)
 }
 
 // takenFrameOf is the frame msgID names when it is a takeover copy's message id on role's kept
-// lane (takenFrameMsgID): the frame's dedupe key without the forward mark, the frame's stream
-// sequence, and whether msgID is such an id. It is the one parse of that id's format, by which a
-// takeover's copy (takenFrameOriginal) and a withdrawal mark (isWithdrawnFrame) are each told.
+// lane in either form (takenFrameMsgID: the lane's public subject, or its private form under the
+// role's project): the frame's dedupe key without the forward mark, the frame's stream sequence,
+// and whether msgID is such an id. It is the one parse of that id's format, by which a takeover's
+// copy (takenFrameOriginal) and a withdrawal mark (isWithdrawnFrame) are each told.
 func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
-	suffix := ":" + bus.KeptRoleSubject(role) + keptFrameMark
+	kept := bus.KeptRoleSubject(role)
+	if key, seq, ok := takenFrameOn(msgID, kept); ok {
+		return key, seq, true
+	}
+	if project := roleProject(role); project != "" {
+		return takenFrameOn(msgID, contracts.PrivateSubject(project, kept))
+	}
+	return "", 0, false
+}
+
+// takenFrameOn is takenFrameOf for a copy stored on keptSubject, one form of a role's kept lane.
+func takenFrameOn(msgID, keptSubject string) (key string, seq uint64, ok bool) {
+	suffix := ":" + keptSubject + keptFrameMark
 	at := strings.LastIndex(msgID, suffix)
 	if at <= 0 {
 		return "", 0, false
@@ -366,12 +387,13 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 }
 
 // publishTakeover writes the takeover record of role taken from previous, on a subject of its own
-// (bus.TakeoverSubject with a fresh attempt id), with the claim's time on the listener's clock. A
-// previous holder whose id no session consumer can be named for (bus.SessionConsumerName) has no
-// subject of its own to copy from, so it gets none. An edge listener writes none (cfg.edge): its
-// grant publishes no takeover lane and no kept role lane (natsgrant.Edge), so its claim of a role
-// another session holds lands with no record, and no pass copies what the previous holder had not
-// read: that stays on the previous holder's own subject, which its relay sends it.
+// (bus.TakeoverSubject with a fresh attempt id) in the form of role's project as the view reads it
+// (roleForm), with the claim's time on the listener's clock. A previous holder whose id no session
+// consumer can be named for (bus.SessionConsumerName) has no subject of its own to copy from, so it
+// gets none. An edge listener writes none (cfg.edge): its grant publishes no takeover lane and no
+// kept role lane (natsgrant.Edge), so its claim of a role another session holds lands with no
+// record, and no pass copies what the previous holder had not read: that stays on the previous
+// holder's own subject, which its relay sends it.
 func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string) error {
 	if cfg.edge != nil {
 		return nil
@@ -387,7 +409,7 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	writeCtx, cancel := context.WithTimeout(ctx, takeoverRecordWindow)
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := cfg.client.WriteTakeoverRecord(writeCtx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := cfg.client.WriteTakeoverRecord(writeCtx, cfg.roleForm(role, bus.TakeoverSubject(role, previous, id.New())), record); err != nil {
 		return fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 	}
 	return nil
@@ -521,9 +543,10 @@ const takeoverRecordRefresh = 15 * time.Minute
 // deletes a consumer and creates it again within moments - the first message stored roleKeepWindow
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
-// until then. It then reads the previous holder's agent subject from there, at most
-// roleKeepScanMax messages, and copies each role message of the record's role stored roleKeepWindow
-// before that base time or later to the role's kept lane (keepTakenRoleFrame). Such a pass writes
+// until then. It then reads the previous holder's agent subject from there, in either form
+// (nextInEitherForm), at most roleKeepScanMax messages, and copies each role message of the
+// record's role stored roleKeepWindow before that base time or later to the role's kept lane
+// (keepTakenRoleFrame). Such a pass writes
 // the record when it changed it (a new sequence, a missed floor, the record finished), or once
 // the record's last write is takeoverRecordRefresh old (settle), so the stream's age limit never
 // removes a record a pass still needs, and the next pass reads only what is new; the first pass
@@ -690,13 +713,13 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for range roleKeepScanMax {
-		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
+		message, err := nextInEitherForm(ctx, cfg.client, agent, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
 		}
 		if err != nil {
-			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
+			return stop(fmt.Errorf("read %s in either form after %d: %w", agent, next, err))
 		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(since) {
@@ -723,7 +746,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
-			if err := keepTakenRoleFrame(ctx, cfg, frame.role, frame.envelope(), message.Sequence); err != nil {
+			if err := keepTakenRoleFrame(ctx, cfg, frame.role, privateProjectOf(message.Subject), frame.envelope(), message.Sequence); err != nil {
 				return stop(err)
 			}
 			copied++
@@ -731,7 +754,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence); err != nil {
+			// The copy takes the form of the message's project, which the subject it was
+			// stored on names (contracts.SplitPrivate): a send that named a closing or
+			// private project went to that project's form, and its copy goes there too.
+			project, _, _ := contracts.SplitPrivate(message.Subject)
+			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence, project); err != nil {
 				return stop(err)
 			}
 			handed++
@@ -779,14 +806,15 @@ const (
 	passRefused
 )
 
-// takeoverStart is where a record's first pass reads the previous holder's subject from: the
-// sequence after the floor of its session consumer, or after the floor the listener recorded when
-// it deleted that consumer (bus.Client.SessionReadFloor). With neither, missed is set on a record
-// whose earlier pass did not miss yet, so the pass ends and the next one reads the consumer again;
-// and on one that did, the start is the first message stored at or after since on the subject (a
-// stored-message read by start time), or for a handover the first message the stream holds on the
-// subject at all, or 0 for a subject that holds none: the floor is unknown, and what the previous
-// holder read in that hour, or for a handover in the stream's retention, is copied too.
+// takeoverStart is where a record's first pass reads the previous holder's subject from, in either
+// form (bus.InEitherForm): the sequence after the floor of its session consumer, or after the
+// floor the listener recorded when it deleted that consumer (bus.Client.SessionReadFloor). With
+// neither, missed is set on a record whose earlier pass did not miss yet, so the pass ends and the
+// next one reads the consumer again; and on one that did, the start is the first message stored at
+// or after since on the subject (a stored-message read by start time), or for a handover the first
+// message the stream holds on the subject at all, or 0 for a subject that holds none: the floor is
+// unknown, and what the previous holder read in that hour, or for a handover in the stream's
+// retention, is copied too.
 func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
@@ -807,17 +835,41 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, 1)
+		first, err = nextInEitherForm(ctx, cfg.client, agent, 1)
 	} else {
-		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
+		first, err = firstInEitherFormSince(ctx, cfg.client, agent, since)
 	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s from %s: %w", agent, from, err)
+		return 0, false, fmt.Errorf("read %s in either form from %s: %w", agent, from, err)
 	}
 	return first.Sequence, false, nil
+}
+
+// firstInEitherFormSince is the first message the stream holds on subject in either form
+// (bus.InEitherForm) that it stored at or after since (bus.Client.FirstStoredMessageSince), read
+// as nextInEitherForm reads the first at a sequence: one read in each form, the lower sequence
+// the answer, and nats.ErrMsgNotFound only where neither form holds one.
+func firstInEitherFormSince(ctx context.Context, client *bus.Client, subject string, since time.Time) (bus.StoredMessage, error) {
+	var first bus.StoredMessage
+	for _, form := range bus.InEitherForm(subject) {
+		stored, err := client.FirstStoredMessageSince(ctx, form, since)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return bus.StoredMessage{}, err
+		}
+		if first.Sequence == 0 || stored.Sequence < first.Sequence {
+			first = stored
+		}
+	}
+	if first.Sequence == 0 {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return first, nil
 }
 
 // writeTakeoverRecord writes record on stored's subject while that subject's newest message is
@@ -888,24 +940,26 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 }
 
 // keepTakenRoleFrame copies item, the frame stored at seq on a session's own subject, to role's
-// kept lane, as its envelope without the forward mark (contracts.RoleForwardDedupePrefix) and with
-// a dedupe key of its own (takenFrameDedupeKey), under takenFrameMsgID. The stream's duplicate
-// answer is a copy already made, which is no error. A clustered stream's refusal of an id still in
-// process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
-// names that publish's copy, as the keep's own is (publishPastInProcess). A copy of a frame
+// kept lane in the form of role's project as the view reads it (roleForm), as its envelope without
+// the forward mark (contracts.RoleForwardDedupePrefix) and with a dedupe key of its own
+// (takenFrameDedupeKey), under takenFrameMsgID of that subject. The stream's duplicate answer is a
+// copy already made, which is no error. A clustered stream's refusal of an id still in process
+// under another publish (bus.ErrDuplicateInProcess) is published again until the answer names that
+// publish's copy, as the keep's own is (publishPastInProcess). A copy of a frame
 // Dispatch's outbox forwarded, which carries no role mark, is an outbox copy to the walk
 // (bus.KeptCopyOutbox): it raises no wake and gets no dead letter. A copy of a send Dispatch's API marked
 // with its role is the listener's own copy, which the sweep's wake report counts, and so is a copy
 // of a forward of Dispatch's delivery of a post, whose source event id and key prefix it keeps, so
 // the walk tells Dispatch of its end as it tells of the copy it was forwarded from
 // (bus.KeptCopyDispatchDelivery).
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) error {
+func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, project string, item contracts.Envelope, seq uint64) error {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
-	msgID := takenFrameMsgID(key, role, seq)
+	subject := cfg.copyForm(role, project, bus.KeptRoleSubject(role))
+	msgID := takenFrameMsgID(key, subject, seq)
 	if _, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID)
+		return cfg.keepPublish(ctx, subject, kept, msgID)
 	}); err != nil {
 		return fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
 	}
@@ -951,9 +1005,10 @@ func isWithdrawnFrame(item contracts.Envelope, msgID, role string) bool {
 // withdrawal mark lands first (withdrawn); and 200 when a takeover's copy landed first (not
 // withdrawn).
 //
-// It publishes the frame's withdrawal mark (withdrawnFrame) to role's kept lane under the message
-// id that a takeover pass's copy and the session relay's copy of that frame take
-// (takenFrameMsgID, keepTakenRoleFrame). So the stream decides, in its own store of whichever
+// It publishes the frame's withdrawal mark (withdrawnFrame) to role's kept lane, in the form of
+// role's project as the view reads it (roleForm), under the message id that a takeover pass's copy
+// and the session relay's copy of that frame take (takenFrameMsgID, keepTakenRoleFrame), which
+// they write in that same form. So the stream decides, in its own store of whichever
 // comes first, which one stands:
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
@@ -982,8 +1037,8 @@ func isWithdrawnFrame(item contracts.Envelope, msgID, role string) bool {
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64) (bool, error) {
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
-	subject := bus.KeptRoleSubject(role)
-	msgID := takenFrameMsgID(key, role, seq)
+	subject := cfg.roleForm(role, bus.KeptRoleSubject(role))
+	msgID := takenFrameMsgID(key, subject, seq)
 	faults := cfg.takeoverFaults.faults()
 	if faults.beforeWithdraw != nil {
 		faults.beforeWithdraw(role, seq)
@@ -1018,7 +1073,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		}
 		withdrawn := !ack.Duplicate
 		if ack.Duplicate && (ack.Resent || attempt > 0) {
-			withdrawn = keptMarkAt(publishCtx, cfg, role, ack.Sequence)
+			withdrawn = keptMarkAt(publishCtx, cfg, role, subject, ack.Sequence)
 		}
 		cancel()
 		cfg.logger.Info("listener role send's forward was stored past its fence",
@@ -1037,10 +1092,11 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return false, failed
 }
 
-// keptMarkAt reports whether the message stored at seq on role's kept lane is a withdrawal mark
-// (isWithdrawnFrame), and true for one it cannot read (withdrawLateForward).
-func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) bool {
-	stored, err := cfg.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+// keptMarkAt reports whether the message stored at seq on subject, role's kept lane in the form
+// the mark was published in, is a withdrawal mark (isWithdrawnFrame), and true for one it cannot
+// read (withdrawLateForward).
+func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, seq uint64) bool {
+	stored, err := cfg.client.NextStoredMessage(ctx, subject, seq)
 	if err != nil || stored.Sequence != seq {
 		return true
 	}
@@ -1111,7 +1167,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return false
 	}
 	item := frame.envelope()
-	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq); err != nil {
+	if err := relayCopyFrame(ctx, m.cfg, role, privateProjectOf(msg.Subject), item, msg.StreamSeq); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
 	if err := msg.Ack(); err != nil {
@@ -1144,7 +1200,7 @@ func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within
 // roleKeepPublishWindow, or the error the relayCopy seam forces.
-func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) error {
+func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, project string, item contracts.Envelope, seq uint64) error {
 	if refuse := cfg.takeoverFaults.faults().relayCopy; refuse != nil {
 		if err := refuse(role, seq); err != nil {
 			return err
@@ -1152,5 +1208,5 @@ func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	}
 	copyCtx, cancel := context.WithTimeout(ctx, roleKeepPublishWindow)
 	defer cancel()
-	return keepTakenRoleFrame(copyCtx, cfg, role, item, seq)
+	return keepTakenRoleFrame(copyCtx, cfg, role, project, item, seq)
 }

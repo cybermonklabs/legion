@@ -648,8 +648,8 @@ func (s *publishSeam) installExpiryNotices(t *testing.T, rig *hourRig) {
 	t.Helper()
 	for i, l := range rig.listeners {
 		client := l.harness.client
-		l.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
-			return s.call(ctx, rig, i, client, bus.KeptExpiredSubject(s.role), func() error { return client.PublishKeptCopyExpiry(ctx, notice) })
+		l.cfg.publishExpiryNotice = func(ctx context.Context, subject string, notice bus.KeptCopyExpiry) error {
+			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishKeptCopyExpiry(ctx, subject, notice) })
 		}
 		l.rewire(t)
 	}

@@ -292,7 +292,7 @@ func (s *roleSend) delivered(outcome sendOutcome) {
 // otherwise answered in the listener's own words (hideHolder); a confirmation read that does not
 // answer fails closed to naming no holder, as shownHolder does.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	held, err := storedCopy(ctx, s.d.client, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, err := storedCopy(ctx, s.d.client, s.agentSubject(recipient), s.forwarded(), seq)
 	if err != nil {
 		if s.unanswered {
 			err = mayBeOwnUnread{err}
@@ -476,7 +476,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if keepable {
 		if tellsNobody {
 			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
+		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, "", s.item); err == nil {
 			s.kept(result, kept)
 			return
 		} else if notSent(err) {
@@ -489,7 +489,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuse(s.w, s.role, s.shownHolder(result))
 	// The 404 is written; the refusal's own bus signal goes out behind it (publishRefusalException).
-	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
+	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.d.delivery.privateProjects, s.item, result)
 	outcome := sendHolderLapsed
 	if result.State == roles.Unclaimed {
 		outcome = sendUnclaimed
@@ -825,6 +825,13 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
+//
+// Every copy of the message a send makes is stored in the form of the role's project as the view
+// of envoy_private_projects reads it at that write (roleForm, D8 of dispatch://INFRA-6179): its
+// forward on private.<P>.notifications.agent.<holder> for a role of a closing or private project
+// (agentSubject), its kept copy (keepForNextHolder), its hand-off (handOffToLegion), its wake
+// (reportRoleWake) and its refusal exception (publishRefusalException); the forwarded envelope's
+// topic stays the role topic.
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
@@ -887,7 +894,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				return
 			}
 			send.attempts++
-			subject := contracts.LegacyAgentSubject(send.holder)
+			subject := send.agentSubject(send.holder)
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
@@ -945,4 +952,10 @@ func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
 	return forwarded
+}
+
+// agentSubject is recipient's agent subject in the form of this send's role's project
+// (roleForm): where the send's forward to recipient is stored, and read back (deliveredHeld).
+func (s *roleSend) agentSubject(recipient string) string {
+	return s.d.delivery.roleForm(s.role, contracts.LegacyAgentSubject(recipient))
 }

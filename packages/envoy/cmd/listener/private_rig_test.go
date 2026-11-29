@@ -28,7 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -55,7 +58,23 @@ const (
 	// listenerBucketGrant is the static grant and the reads of the bucket (natsgrant.KVRead), as
 	// the auth service grants a listener: no write of a key and no create of the bucket.
 	listenerBucketGrant
+	// listenerPrivateGrant is listenerBucketGrant and the private form of what the listener's
+	// grant names (listenerPrivateEntries), which a listener needs to store a closing or private
+	// project's messages: the static grant of this build names none of it, and INFRA-6180 builds
+	// the grant the auth service gives a listener of a hub that has such a project.
+	listenerPrivateGrant
 )
+
+// listenerPrivateEntries adds to grant the private form of the listener's notification publish
+// and of its role lane subscriptions: a publish of private.*.notifications.>, and a subscribe of
+// private.*.notifications.role.> in the machine's queue group and in the one every listener
+// shares, as bus.ConnectRoleLane subscribes the private role lane beside the public one.
+func listenerPrivateEntries(grant natsgrant.Permissions) natsgrant.Permissions {
+	private := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
+	grant.Publish = append(grant.Publish, contracts.PrivateSubject("*", bus.NotificationTopicPrefix+">"))
+	grant.Subscribe = append(grant.Subscribe, private+" "+bus.ListenerQueue(privateRigMachine), private+" "+bus.RoleLaneQueue)
+	return grant
+}
 
 // privateRigOptions is what a test chooses of its rig.
 type privateRigOptions struct {
@@ -66,6 +85,10 @@ type privateRigOptions struct {
 	bucket bool
 	// roleLane opens the listener's role lane (bus.ConnectRoleLane) as its user, as main does.
 	roleLane bool
+	// knownSessions opens the known-session store (envoy_known_sessions) on every copy of the
+	// listener's configuration, as main always opens one: a claim that names the session it
+	// replaces hands that session's messages over only on its record (handoverRefusal).
+	knownSessions bool
 }
 
 // privateRig is the listener of a test of dispatch://INFRA-6179: the relay rig's /v1 routes and
@@ -93,12 +116,19 @@ type privateRig struct {
 
 // newPrivateRig starts a hub whose listener user holds options.grant and whose own user, admin,
 // holds every subject, and the listener over it, its view built and not yet started (startView):
-// until it starts, /v1 and the Slack route answer their gate's "service starting".
+// until it starts, /v1 and the Slack route answer their gate's "service starting". The view is on
+// every copy of the listener's delivery configuration, as main.go puts it on the one it starts
+// from: the routes' (deps.delivery), the durable's and the role lane's (harness.config, whose
+// role forwarder and handlers are built again from it), and the session relays' (relays.cfg),
+// each set before the relays start.
 func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
 	grant := natsgrant.Listener(privateRigMachine)
-	if options.grant == listenerBucketGrant {
+	if options.grant == listenerBucketGrant || options.grant == listenerPrivateGrant {
 		grant.Publish = append(grant.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
+	}
+	if options.grant == listenerPrivateGrant {
+		grant = listenerPrivateEntries(grant)
 	}
 	server, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
 	rig := &privateRig{server: server, adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}}
@@ -116,7 +146,6 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	listenerURL := privateRigUser(t, uri, "listener")
 	rig.relayRig = newRelayRigUnownedOn(t, listenerURL, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = relayReceiptWait
-	rig.relays.setOwned(true)
 	withPublishRoute(t, rig.deps)
 	logger := rig.harness.config.logger
 	wakes, stopWakes := context.WithCancel(context.Background())
@@ -125,12 +154,23 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 
 	rig.view = newPrivateProjects(logger)
 	rig.view.now = rig.clock.now
-	rig.deps.privateProjects = rig.view
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		rig.view.end(ctx)
 	})
+	if options.knownSessions {
+		known := openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+		rig.deps.known, rig.deps.delivery.known, rig.harness.config.known, rig.relays.cfg.known = known, known, known, known
+	}
+	rig.deps.privateProjects = rig.view
+	rig.deps.delivery.privateProjects = rig.view
+	rig.relays.cfg.privateProjects = rig.view
+	rig.harness.config.privateProjects = rig.view
+	rig.harness.config = wireTestRoleForwarder(t, rig.harness.config)
+	rig.harness.handler = durableTestHandler(t, rig.harness.config)
+	rig.harness.coreHandler = coreNATSDeliveryHandler(rig.harness.config)
+	rig.relays.setOwned(true)
 
 	if options.roleLane {
 		lane, _, err := bus.ConnectRoleLane([]string{listenerURL}, privateRigMachine, rig.harness.coreHandler, bus.WithLogger(logger.Slog()))
@@ -378,10 +418,120 @@ type privateSession struct {
 func (r *privateRig) startSession(t *testing.T, token, session string, topics ...string) *privateSession {
 	t.Helper()
 	standIn := startSessionStandIn(t, r.adminURL, session, answerDone)
+	r.register(t, token, session, topics...)
+	return &privateSession{id: session, token: token, standIn: standIn}
+}
+
+// register registers session under token over /v1 for topics, in consumer mode, with no relay
+// stand-in: a session whose process reads none of its frames, so its consumer acknowledges none.
+func (r *privateRig) register(t *testing.T, token, session string, topics ...string) {
+	t.Helper()
 	if answer := r.call(t, http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)); answer.Code != http.StatusOK {
 		t.Fatalf("register %s following %v: status %d %s; want 200", session, topics, answer.Code, answer.Body.String())
 	}
-	return &privateSession{id: session, token: token, standIn: standIn}
+}
+
+// claim has session claim role under token over /v1/roles/set, naming replaced as the session it
+// replaces (previous_session_id) when it is not empty, and fails the test unless it is granted.
+func (r *privateRig) claim(t *testing.T, token, session, role, replaced string) {
+	t.Helper()
+	fields := map[string]any{"session_id": session, "role": role}
+	if replaced != "" {
+		fields["previous_session_id"] = replaced
+	}
+	requireStatus(t, r.post(t, token, "/v1/roles/set", fields), http.StatusOK, session+"'s claim of "+role)
+}
+
+// stop ends session under token as a session that shuts down does: it hands role back (when not
+// empty), deregisters, and its consumer is deleted with a record of its floor.
+func (r *privateRig) stop(t *testing.T, token, session, role string) {
+	t.Helper()
+	if role != "" {
+		requireStatus(t, r.post(t, token, "/v1/interests/unsubscribe", map[string]any{"session_id": session, "topics": []string{contracts.RoleTopicPrefix + role}}),
+			http.StatusOK, session+"'s release of "+role)
+	}
+	requireStatus(t, r.call(t, http.MethodDelete, token, "/v1/sessions/"+session, ""), http.StatusOK, session+"'s deregistration")
+	r.awaitNoConsumer(t, session)
+}
+
+// withLegionAgent puts a Legion agent registry holding entry on the listener, states that entry's
+// Legion project answers, and puts the hand-off over the registry and the view on the routes and on
+// the durable's configuration, as main.go wires it (legionHandoff.privateProjects).
+func (r *privateRig) withLegionAgent(t *testing.T, entry legionagents.Entry) {
+	t.Helper()
+	agents, err := legionagents.Open(t.Context(), r.deps.client.Conn, legionagents.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the legion agent registry: %v", err)
+	}
+	putLegionAgent(t, agents, entry)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := agents.PutProject(ctx, entry.LegionProject, legionagents.Project{Answering: true, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z")}); err != nil {
+		t.Fatalf("state that the Legion project %s answers: %v", entry.LegionProject, err)
+	}
+	r.deps.legionAgents = newLegionAgentRegistry(agents)
+	r.deps.handoff = &legionHandoff{client: r.deps.client, registry: r.deps.registry, sessions: r.deps.sessions, agents: r.deps.legionAgents,
+		logger: r.harness.config.logger, privateProjects: r.view}
+	r.deps.delivery.handoff = r.deps.handoff
+	r.harness.config.handoff = r.deps.handoff
+}
+
+// coreWatch is what the hub's own user heard over core NATS on the subjects a row watches.
+type coreWatch chan *natsgo.Msg
+
+// watchCore subscribes the hub's own user to subjects over core NATS, flushed, so every message
+// published on one of them from here on is in the watch.
+func (r *privateRig) watchCore(t *testing.T, subjects ...string) coreWatch {
+	t.Helper()
+	watch := make(coreWatch, 64)
+	for _, subject := range subjects {
+		subscription, err := r.admin.ChanSubscribe(subject, watch)
+		if err != nil {
+			t.Fatalf("subscribe to %s over core NATS: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	}
+	if err := r.admin.Flush(); err != nil {
+		t.Fatalf("flush the core subscriptions to %v: %v", subjects, err)
+	}
+	return watch
+}
+
+// heard is every message w took within window.
+func (w coreWatch) heard(window time.Duration) []*natsgo.Msg {
+	var heard []*natsgo.Msg
+	deadline := time.After(window)
+	for {
+		select {
+		case message := <-w:
+			heard = append(heard, message)
+		case <-deadline:
+			return heard
+		}
+	}
+}
+
+// bindDurable binds a durable of the test's own named name, filtered on subjects, to the
+// listener's durable handler over a copy of its configuration that logs to the returned buffer,
+// so a row reads what that durable alone did with each message it took.
+func (r *privateRig) bindDurable(t *testing.T, name string, subjects ...string) *cmdtest.LockedBuffer {
+	t.Helper()
+	logs := &cmdtest.LockedBuffer{}
+	cfg := r.harness.config
+	cfg.logger = logging.NewWithWriter("durable", logs)
+	config := natsgo.ConsumerConfig{
+		Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubjects: subjects,
+		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, MaxAckPending: consumerMaxAckPending, MaxDeliver: consumerMaxDeliver,
+	}
+	if _, err := r.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("create the durable %s on %v: %v", name, subjects, err)
+	}
+	subscription, err := r.harness.client.JS().Subscribe("", jetStreamDeliveryHandler(cfg), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	if err != nil {
+		t.Fatalf("bind the durable %s: %v", name, err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	return logs
 }
 
 // awaitFrame waits for the frame s took of the message whose event id is eventID and returns it.
@@ -412,10 +562,13 @@ func envoySubject(frame relayedFrame) string {
 	return frame.msg.Header.Get(relayHeaderSubject)
 }
 
-// privateRigStored is one message the stream holds, with its sequence and its stored subject.
+// privateRigStored is one message the stream holds, with its sequence, its stored subject, the
+// message id it was stored under (Nats-Msg-Id) and its body.
 type privateRigStored struct {
 	seq     uint64
 	subject string
+	msgID   string
+	data    []byte
 	item    contracts.Envelope
 }
 
@@ -445,7 +598,7 @@ func (r *privateRig) storedSince(t *testing.T, after uint64) []privateRigStored 
 		if err := json.Unmarshal(message.Data, &item); err != nil {
 			t.Fatalf("decode message %d on %s: %v", seq, message.Subject, err)
 		}
-		stored = append(stored, privateRigStored{seq: seq, subject: message.Subject, item: item})
+		stored = append(stored, privateRigStored{seq: seq, subject: message.Subject, msgID: message.Header.Get(natsgo.MsgIdHdr), data: message.Data, item: item})
 	}
 	return stored
 }
