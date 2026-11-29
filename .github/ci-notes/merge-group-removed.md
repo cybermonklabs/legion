@@ -136,3 +136,8 @@ A planted removal proves one cancel end to end, on the production queue:
    group's run concluded `cancelled`, the report prints its row, and the row's processing is at
    most 45 s or names its cause. The act never reads why a group was removed, so a person's dequeue
    proves the conflict case too.
+
+A removal the queue makes on its own proves the same where that group's run was still going when
+its branch was deleted: run the report with `<since>` before that run was created and at least
+600 s after its last update, and its row is the line that starts with the group's branch name,
+`gh-readonly-queue/<base>/pr-<n>-<parent sha>`.
