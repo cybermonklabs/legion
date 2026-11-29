@@ -78,6 +78,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261125163328_message_wake_pacing.up.sql
 //   - 20261125171320_launch_model_totals.up.sql
 //   - 20261126164240_run_retros.up.sql
+//   - 20261127171352_production_check_look_id.up.sql
 //   - 20261127193428_claim_left.up.sql
 //   - 20261128210914_task_copies.up.sql
 //   - 20261128232517_pull_requests_by_task.up.sql

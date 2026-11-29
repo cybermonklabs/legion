@@ -584,8 +584,8 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 }
 
 // An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
-// own working copy being "": a branch of any other shape is refused, so the shim never derives a
-// directory from it.
+// own working copy being "": a branch of any other shape is refused, since the shim decides from it
+// which working copy the adoption is of.
 func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
 	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {

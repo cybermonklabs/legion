@@ -57,9 +57,9 @@ const (
 const CloneTimeout = 30 * time.Minute
 
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
-// repository's tree into a workspace that holds none — which is the issue's checkout (`jj sparse
-// reset`, Provision) and a task's (ProvisionTask), so the next such command takes this constant
-// rather than one of its own. One write of the largest repository a project then worked in,
+// repository's tree into a workspace that holds none — which is the issue's checkout alone today
+// (`jj sparse reset`, Provision), so the next such command takes this constant rather than a third
+// one. One write of the largest repository a project then worked in,
 // example-org/oss-verify-proofs-internal, 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
 // in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
 // measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
@@ -150,6 +150,11 @@ type Request struct {
 	// CheckoutTimeout; a test sets a short one to prove the checkout is bounded by this and not by
 	// the runner's slow-command budget.
 	CheckoutBound time.Duration
+	// Steps, when set, is the step clock of the provision (Steps): Provision begins its own steps
+	// on it, and hands it to the issue pod's fill, which begins the fill's. workspace-init's
+	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it nil,
+	// which logs nothing, so a pane's provision gains no line.
+	Steps *Steps
 }
 
 // checkoutPlace waits for one of request's checkout places (CheckoutSlot) and returns its release;
@@ -232,12 +237,6 @@ var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "
 var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
-	// start starts each command (procgroup.Starter, never nil), which every caller names: the
-	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
-	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
-	// This package names none itself, so the start that reaps nothing never flows into a shim's
-	// program (internal/startwalk, which is not told one caller of a function from another).
-	start   procgroup.Starter
 	timeout time.Duration
 	// tools maps each command's name to the executable boot resolved for it.
 	tools map[string]string
@@ -246,19 +245,18 @@ type execRunner struct {
 	environ []string
 }
 
-// NewRunner returns the production process runner, which starts each command with start
-// (execRunner.start). The supplied timeout is applied to every command separately, rather than
-// bounding the whole provisioning sequence. Each child's environment is built from this process's
-// own.
-func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools}
+// NewRunner returns the production process runner. The supplied timeout is applied to every
+// command separately, rather than bounding the whole provisioning sequence. Each child's
+// environment is built from this process's own.
+func NewRunner(timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{timeout: timeout, tools: tools}
 }
 
 // NewRunnerIn is NewRunner whose children's environments are built from environ instead of this
 // process's: the environment `legion workspace-init` was handed, which a test of the command run
 // inside its test process hands it without changing that process's own.
-func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{timeout: timeout, tools: tools, environ: slices.Clone(environ)}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -346,7 +344,7 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	var stdout, stderr bytes.Buffer
 	child.Stdout = &stdout
 	child.Stderr = &stderr
-	err = procgroup.Run(child, r.start)
+	err = child.Run()
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
@@ -898,7 +896,13 @@ func runCheckedOnClone(ctx context.Context, run Runner, cloneDir string, args ..
 	return RunChecked(ctx, run, argv, nil, cloneDir)
 }
 
+// ensureFetchConfiguration writes the clone's jj settings, the step jj-configuration, and fetches
+// from GitHub: for an issue pod's kept clone its delta (fetchIssuePod), imported into jj
+// (jj-import) with the default branches tracked (jj-track); for a clone the issue pod's fill just
+// made, nothing more (issuePodClone fetched it); and for the tmux runtime's clone, the default
+// branch and the issue's.
 func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, source remote) error {
+	source.steps.Begin("jj-configuration")
 	setting, err := runCheckedOnClone(ctx, run, cloneDir, "config", "get", "git.abandon-unreachable-commits")
 	if err != nil {
 		return err
@@ -919,9 +923,11 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if err != nil {
 			return err
 		}
+		source.steps.Begin("jj-import")
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "git", "import"); err != nil {
 			return err
 		}
+		source.steps.Begin("jj-track")
 		for _, branch := range defaults {
 			if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(branch)); err != nil {
 				return err
