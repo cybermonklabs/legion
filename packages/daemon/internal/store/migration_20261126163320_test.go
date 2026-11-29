@@ -24,7 +24,9 @@ const stateEventsVersion = 20261126163320
 // record, a conflict confirm, a merge forward, a design changes reconcile, a pending-basis seed, a
 // re-parent seed and a merge holds' message queued before the migration, which the constraint's
 // validation of the rows it finds would refuse were its kind left out, are kept through it, and a
-// row of each is queued after it. A kind that is none is still refused.
+// row of each is queued after it. A kind that is none is still refused. The test migrates through
+// this version alone, since a later list writes the check again: 20261129041016 leaves the merge
+// holds' kind out (migration_20261129041016_test.go).
 //
 // The rest of the migration is the sequence the rows take at their commit: the three state columns,
 // null on a row of any other kind and on every row the migration found, written on a state row
@@ -59,9 +61,7 @@ func TestTheOutboxTakesTheStateKindsAndTheirSequenceWith20261126163320(t *testin
 		t.Fatalf("queueing a state_change row before the migration = %v, want the kind constraint to refuse it: it is a row the migration exists for", err)
 	}
 	t.Logf("before the migration the state change is refused: %v", err)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the state events: %v", err)
-	}
+	migrateThrough(t, store, stateEventsVersion)
 	// Each kind queued before the migration is kept through it: the constraint's validation of the
 	// rows it finds would have failed the migration on one whose kind it left out.
 	for _, kind := range kept {

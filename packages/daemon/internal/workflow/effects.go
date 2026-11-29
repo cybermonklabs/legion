@@ -37,15 +37,7 @@ func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 	if err != nil {
 		return false, err
 	}
-	return finishedBy(issue, pr), nil
-}
-
-// finishedBy is PhaseFinished's rule over the issue's pull request as its caller read it, nil for
-// none, so a caller that read the pull requests of many issues in one query
-// (record.Store.PullRequestsOf, the merge holds' mergeHoldsChanged) judges each by the same rule
-// with no read of its own. The rule is merging's one statement (record.MergedInMerging).
-func finishedBy(issue record.Issue, pr *record.PullRequest) bool {
-	return record.MergedInMerging(pr, issue.Phase)
+	return record.MergedInMerging(pr, issue.Phase), nil
 }
 
 // RoleFor is phase.RoleFor, which is where the role that works a phase is decided

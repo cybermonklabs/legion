@@ -1157,8 +1157,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
-	case record.MergeHoldsChanged:
-		return r.mergeHoldsChanged(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
@@ -2578,13 +2576,13 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
 // waits behind no architect notice of its issue.
 //
-// It wakes nothing, where mergeQueueRemoval, mergeHoldsChanged and mergeForwardMessage call
-// wakeForDelivery first, and phaseEnded and hookPrompt its body, deliveryWake, through
-// publishKeptToRole. The round does not ask a claim the daemon suspended (its own rule, a root's
-// exit, an idle release, or an unknown source), and does not wait for it (dispatch://INFRA-4109
-// R1, the sweep's roundAsks). A claim a project's pause stopped is the one exception while the
-// pause still keeps it (the sweep's podHolds.owes, roundClock.passesOver): the pause suspends it
-// as released, and the round waits for it and the sweep asks it once its agent is ready.
+// It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
+// and phaseEnded and hookPrompt its body, deliveryWake, through publishKeptToRole. The round does
+// not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, or an unknown
+// source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's roundAsks). A claim a
+// project's pause stopped is the one exception while the pause still keeps it (the sweep's
+// podHolds.owes, roundClock.passesOver): the pause suspends it as released, and the round waits
+// for it and the sweep asks it once its agent is ready.
 // A row the sweep queued before any such suspension still runs, so the machine refuses the ask of
 // every claim the daemon suspended, a claim the pause stopped included, before any publish
 // (supervise.Machine.PublishUpdateAsk answers UpdateAskSuspended), and the row finishes with one
@@ -5218,9 +5216,9 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 // unavailable, and a review history it cannot read is recorded unread (designChangesAttempts), and
 // the start then carries the news (newsForStart).
 //
-// Every held message to a released merger (deliverHeld: a merge-queue removal, a merge forward's
-// hold and landed, and a merge-holds change) reads this same rule before it wakes it, so no such
-// message brings back a merger that its own start would hold.
+// Every held message to a released merger (deliverHeld: a merge-queue removal, and a merge
+// forward's hold and landed) reads this same rule before it wakes it, so no such message brings
+// back a merger that its own start would hold.
 func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue, role claim.Role) error {
 	if role != claim.RoleMerger {
 		return nil
