@@ -95,7 +95,7 @@ func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 			var logs logtest.Buffer
 			fill := testFiller(database, events.NewHorizon(database.Pool), &logs)
 			fill.maxEvents = 1
-			pause := newPauser(rig.latency, fill.logger)
+			pause := newPauser(rig.latency, fill.logger, fill.clock)
 			pause.now = rig.clock
 			pending := row.whilePaused
 			pause.wait = func(ctx context.Context, d time.Duration) error {
