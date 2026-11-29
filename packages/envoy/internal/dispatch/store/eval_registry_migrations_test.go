@@ -300,8 +300,9 @@ func TestAWriteOfReadingsLogsOneChangePerEval(t *testing.T) {
 // TestTheEvalTriggersRecordTheirChangesPendingUntilADrainMovesThem: a transaction writing readings,
 // a version and a day row of an eval and an issue's stored Legion facts holds no change log lock
 // (6900) when it commits, and its four changes wait in the outbox, delivery_changes untouched,
-// until the drain moves them, each keeping the moment it was recorded; a drain with nothing
-// pending moves nothing.
+// until the drain moves them, in the order they were recorded, each stamped at its move, no
+// earlier than its recording (migration 20261127133240); a drain with nothing pending moves
+// nothing.
 func TestTheEvalTriggersRecordTheirChangesPendingUntilADrainMovesThem(t *testing.T) {
 	ctx := context.Background()
 	store := migratedEvalStore(t)
@@ -386,8 +387,8 @@ func TestTheEvalTriggersRecordTheirChangesPendingUntilADrainMovesThem(t *testing
 		if err := movedRows.Scan(&kind, &at); err != nil {
 			t.Fatal(err)
 		}
-		if index >= len(pending) || kind != pending[index].kind || !at.Equal(recordedAt[index]) {
-			t.Errorf("moved change %d is %s at %s, want %v in id order, each at the moment it was recorded", index, kind, at, pending)
+		if index >= len(pending) || kind != pending[index].kind || at.Before(recordedAt[index]) {
+			t.Errorf("moved change %d is %s at %s, want %v in id order, each stamped no earlier than its recording", index, kind, at, pending)
 		}
 		index++
 	}
@@ -400,7 +401,7 @@ func TestTheEvalTriggersRecordTheirChangesPendingUntilADrainMovesThem(t *testing
 	if again := drainPending(t, store); again != 0 {
 		t.Errorf("a drain with nothing pending moved %d", again)
 	}
-	t.Logf("pending %v moved in id order, each keeping its recorded moment", pending)
+	t.Logf("pending %v moved in id order, each stamped at its move", pending)
 }
 
 // TestANewVersionLogsOneEvalVersionsChange: one version of a definition logs one eval_versions

@@ -124,7 +124,9 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: read the CI runs: %v", what, err)
 			}
-			if !reflect.DeepEqual(ci[i], ownCI) {
+			if ci[i].Refused != nil {
+				t.Errorf("%s: the read of %d days refused the day's CI runs (%s), which the history holds far fewer of than the bound", what, len(days), ci[i].Refused)
+			} else if !reflect.DeepEqual(ci[i].CIRows, ownCI) {
 				t.Errorf("%s: the read of %d days holds %d PR-checks and %d push runs of the day, the day's own read %d and %d, and they differ",
 					what, len(days), len(ci[i].Checks.Runs), len(ci[i].Deploys.Runs), len(ownCI.Checks.Runs), len(ownCI.Deploys.Runs))
 			}
