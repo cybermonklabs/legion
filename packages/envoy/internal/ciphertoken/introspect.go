@@ -280,8 +280,8 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 // the broker's 503 to an introspection as serverwait.Read reads it, never capped here. Whoever
 // mounts this check answers its own caller 503 with a Retry-After no shorter (Dispatch's
 // brokerTokenActor, the listener's refuseBrokerToken), so it needs the broker's whole wait: a cap
-// here would tell that caller to come back sooner than the broker asked. The caller's own client,
-// a client on its own schedule, reads a wait above 60 s as 60 s. ok is false for an error that
-// carries none: every other ErrBrokerUnreachable, a 503 that named no wait or a wait of zero among
-// them, which each keeps answering as it did before the broker named one.
+// here would tell that caller to come back sooner than the broker asked. Each such caller bounds
+// the wait by its own rule. ok is false for an error that carries none: every other
+// ErrBrokerUnreachable, a 503 that named no wait or a wait of zero among them, which each keeps
+// answering as it did before the broker named one.
 func RetryAfter(err error) (time.Duration, bool) { return serverwait.WaitIn(err) }

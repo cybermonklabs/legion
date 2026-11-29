@@ -426,12 +426,13 @@ func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 // when it could not check the pod's token because the issuer's key set could not be read, is tried
 // again after the larger of renew's own backoff (2 s, doubling to 10 s) and that wait, a wait
 // above a minute read as a minute. Each answer is the broker's own (unreadablekeysettest) with its
-// Retry-After alone changed per row, and each of the loop's waits is a step of the test
-// (releaseHeld), which reads how long the loop asked it to be. "5 s at 2 s": the first retry
-// waits the 5 s over the 2 s backoff. "5 s at 10 s": the backoff passes the 5 s at its third
-// step, 8 s, and the fourth waits the backoff's 10 s. "90 s": 60 s. "a front door's 503": a 503
-// that is not the broker's ISSUER_UNAVAILABLE, such as a front door's with no broker behind it,
-// keeps the 2 s backoff whatever wait it names, the schedule the broker's lease bound walks.
+// Retry-After alone changed per row, and each of the loop's waits is held by the test: the
+// injected wait sends how long the loop asked on asked, where the row reads it, and releaseHeld
+// releases it. "5 s at 2 s": the first retry waits the 5 s over the 2 s backoff. "5 s at 10 s":
+// the backoff passes the 5 s at its third step, 8 s, and the fourth waits the backoff's 10 s.
+// "90 s": 60 s. "a front door's 503": a 503 that is not the broker's ISSUER_UNAVAILABLE, such as
+// a front door's with no broker behind it, keeps the 2 s backoff whatever wait it names, the
+// schedule the broker's lease bound walks.
 //
 // The stand-in answers a row's 503s, one for each wait the row names, then the 200 a renewal gets
 // in this file's other tests, a lease of an hour, and counts the renewals it is sent. None reaches

@@ -86,9 +86,9 @@ const (
 // errRepositoriesUnknown is a read of a project's repositories that gave no whole answer: the
 // broker's refusal or 503, a transport failure, a body that does not decode, or the listener's
 // own account unread. It is never a list, so nothing is admitted on it. A 503 that named a wait
-// carries it in a serverwait.Waited as serverwait.Read reads it, never capped at
-// edgeRepositoryMaxRetryAfter, which a registration refused on it is answered no sooner than
-// (answerRepositoryOutage): its session's client, on its own schedule, bounds the wait itself.
+// carries it whole in a serverwait.Waited, as serverwait.Read reads it, which a registration
+// refused on it is answered no sooner than (answerRepositoryOutage); edgeRepositoryMaxRetryAfter
+// caps only the refresh's own schedule (notBefore).
 var errRepositoriesUnknown = errors.New("the repositories of the project's issues could not be read")
 
 // repositoryAnswer is one project's answer and when it was read.

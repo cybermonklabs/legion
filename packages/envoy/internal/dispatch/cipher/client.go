@@ -109,8 +109,7 @@ type Error struct {
 	// because the key set of that token's issuer could not be read; the routes forward the wait
 	// with the status and the body (internal/dispatch/api, relayBrokerResponse). It is not capped
 	// here: a route relays it to the page it serves, which must be asked to wait no shorter than
-	// the broker asked, and a bound on the wait is the bound of a client on its own schedule, which
-	// the page's own client keeps when it reads the relayed wait.
+	// the broker asked, and the page's own client bounds the relayed wait by its own rule.
 	RetryAfter time.Duration
 }
 
