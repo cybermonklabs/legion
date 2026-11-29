@@ -397,11 +397,13 @@ type DispatchArtifact struct {
 	Actor dispatch.Actor
 	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
 	// the daemon's workflowRuntime.prepareArtifact, for a person's approval that is not a carried
-	// one (CarriedApproval), outside the fact lock; nil for every other fact, a seed's or the boot
-	// catch-up's among them. MayQueueHandover reads its parent, label, status and primary document,
-	// for the preparation to decide whether to read the issue's event log and for the workflow to
-	// decide whether the approval queues the root: a nil view queues nothing and is never an
-	// error, since nothing but that decision reads it.
+	// one (CarriedApproval), outside the fact lock: the issue's row in the listing of its project's
+	// labelled issues in backlog or icebox (dispatch.Client.LabelledInBacklogOrIcebox). It is nil
+	// for an issue that listing holds no row of, which is in neither status or carries no label, and for every other fact, a seed's
+	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
+	// primary document, for the preparation to decide whether to read the issue's event log and
+	// for the workflow to decide whether the approval queues the root: a nil view queues nothing
+	// and is never an error, since nothing but that decision reads it.
 	Issue *dispatch.Issue
 	// StatusChangedSeq is the sequence of the first issue event of the issue's Dispatch event log
 	// after the approval (Mark.Seq) that carries another status than the issue event before it
@@ -442,18 +444,17 @@ func (a DispatchArtifact) PersonApproval() bool {
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
 // document of a root in backlog or icebox, as Dispatch's view (Issue) shows it: no parent, the
-// legion label, status backlog or icebox. Such an approval queues the root as the person's handover
-// unless the root's tree is live or its status changed after the approval (StatusChangedSeq),
-// which the workflow decides. The daemon reads the issue's event log for it when it prepares the
-// fact (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side
-// test one predicate.
+// legion label, a status of dispatch.BacklogOrIceboxStatuses. Such an approval queues the root as
+// the person's handover unless the root's tree is live or its status changed after the approval
+// (StatusChangedSeq), which the workflow decides. The daemon reads the issue's event log for it
+// when it prepares the fact (NeedsEventLog), and the workflow decides from it, so the read side and
+// the deciding side test one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	inBacklogOrIcebox := view.Status == "backlog" || view.Status == "icebox"
-	return view.Parent == nil && view.HandedOver && inBacklogOrIcebox && view.PrimaryArtifactID == a.ArtifactID
+	return view.Parent == nil && view.HandedOver && dispatch.InBacklogOrIcebox(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version

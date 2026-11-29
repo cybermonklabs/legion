@@ -952,13 +952,14 @@ func (e *Engine) artifactIgnored(gate record.DesignGate, fact intake.DispatchArt
 // applies it, takes the tree out (leave).
 //
 // The decision reads Dispatch's view of the issue (fact.Issue), which the daemon's prepare stage
-// sets for a person's non-carried approval and nothing else: a nil view — the gate seed's or the
-// boot catch-up's fact, a version event, a session's or Dispatch's own review — queues nothing,
-// since the daemon reads the issue only when a person's own act could queue it. A carried approval
-// (CarriedApproval) queues nothing either: it is the review Dispatch writes in the person's name
-// when their answer to a decision block was the whole change since the version they approved, or
-// when a later version's text is that version's, Dispatch's bookkeeping of an earlier approval and
-// not a new act of theirs.
+// sets for a person's non-carried approval of an issue Dispatch lists labelled and in backlog or icebox, and
+// nothing else: a nil view — the gate seed's or the boot catch-up's fact, a version event, a
+// session's or Dispatch's own review, a person's approval of an issue in neither status or that carries
+// no label — queues nothing, since the daemon reads the issue only when a person's own act could
+// queue it. A carried approval (CarriedApproval) queues nothing either: it is the review Dispatch
+// writes in the person's name when their answer to a decision block was the whole change since the
+// version they approved, or when a later version's text is that version's, Dispatch's bookkeeping
+// of an earlier approval and not a new act of theirs.
 //
 // The controller's walk of roots in backlog or icebox
 // (skill://legion-controller/references/kept-decisions.md, "The walk", step 3) repeats this

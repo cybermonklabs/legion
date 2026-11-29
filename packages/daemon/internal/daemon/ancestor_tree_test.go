@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,15 +29,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// chainDispatch answers ListIssues with listed and GetIssue with each issue's detail as Dispatch
+// chainDispatch answers ListIssues with listed, GetIssue with each issue's detail as Dispatch
 // shows it in issues, refusing a key it shows none of, or one failing names, with Dispatch's
-// trouble. reads counts each key's GetIssue calls.
+// trouble, and LabelledInBacklogOrIcebox with the issues of issues it shows labelled and in
+// backlog or icebox, as Dispatch's listing filters them, in key order, refusing the read where
+// failing names any issue of the project. reads counts each key's GetIssue calls, and
+// listingReads each project's LabelledInBacklogOrIcebox calls.
 type chainDispatch struct {
 	outboxDispatch
-	listed  []dispatch.IssueSummary
-	issues  map[string]dispatch.Issue
-	failing string
-	reads   map[string]int
+	listed       []dispatch.IssueSummary
+	issues       map[string]dispatch.Issue
+	failing      string
+	reads        map[string]int
+	listingReads map[string]int
 }
 
 func (d *chainDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -52,6 +58,27 @@ func (d *chainDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue,
 		return dispatch.Issue{}, errors.New("Dispatch is restarting")
 	}
 	return issue, nil
+}
+
+func (d *chainDispatch) LabelledInBacklogOrIcebox(_ context.Context, project string) ([]dispatch.IssueSummary, error) {
+	if d.listingReads == nil {
+		d.listingReads = map[string]int{}
+	}
+	d.listingReads[project]++
+	if strings.HasPrefix(d.failing, project+"-") {
+		return nil, errors.New("Dispatch is restarting")
+	}
+	var matching []dispatch.IssueSummary
+	for _, key := range slices.Sorted(maps.Keys(d.issues)) {
+		issue := d.issues[key]
+		if !strings.HasPrefix(issue.Key, project+"-") || !issue.HandedOver || !dispatch.InBacklogOrIcebox(issue.Status) {
+			continue
+		}
+		matching = append(matching, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
+			HandedOver: issue.HandedOver, Labels: issue.Labels, PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq,
+			ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy})
+	}
+	return matching, nil
 }
 
 // shownUnder is key as Dispatch shows it at status under parent ("" for none), on acme/widgets.
