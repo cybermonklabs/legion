@@ -26,6 +26,7 @@ import (
 // withheld are not answered, and an enrollment with no grant, or a read naming no name, answers
 // none.
 func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("SECOND_TOKEN", "example")))
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	_, first := grantOf(t, m, enr, key, "read the first for ACME-7", "AUTO_TOKEN")
@@ -145,6 +146,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 // in answered 503. The control: a read whose names include TEAM_TOKEN still fails closed,
 // ErrProjectAccessUnavailable, and once Dispatch answers it answers both grants.
 func TestAGrantHoldingNoBoundNameIsNotCheckedWhileDispatchIsDown(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("TEAM_TOKEN", "example")), publicTeam)
 	_, untagged := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 	_, tagged := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
@@ -176,6 +178,7 @@ func TestAGrantHoldingNoBoundNameIsNotCheckedWhileDispatchIsDown(t *testing.T) {
 // each grant's own placeholder would end it. The control: the same read while Dispatch calls the
 // person a full member answers both grants and ends neither.
 func TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("SECOND_TOKEN", "example")))
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	_, first := grantOf(t, m, enr, key, "read the first", "AUTO_TOKEN")
@@ -220,6 +223,7 @@ func TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered(t *testing.T) {
 // healthy grant out as well. The controls: before the tag, and with the tag while TEAM is public,
 // the same read answers both grants and ends neither.
 func TestAGrantTheProjectRuleEndsIsLeftOutBesideAHealthyGrant(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("SECOND_TOKEN", "example")), publicTeam)
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	both := []string{"AUTO_TOKEN", "SECOND_TOKEN"}
@@ -266,6 +270,7 @@ func TestAGrantTheProjectRuleEndsIsLeftOutBesideAHealthyGrant(t *testing.T) {
 // enrollment that records no issuer, which is the first issuer's, the second issuer's pod names no
 // project, and its PRIV grant would be ended for good. The first issuer's pod is the control.
 func TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder(t *testing.T) {
+	t.Parallel()
 	both := []string{"PRIV_KEY", "PRIV_SECOND"}
 	for _, c := range []struct {
 		name   string
@@ -321,6 +326,7 @@ func TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder(t *testing.T) {
 // sweep deletes its rows; a placeholder the broker never minted names none, and so does an ended
 // grant's once its rows are gone.
 func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 	release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
@@ -353,6 +359,7 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 // under another entry digest than this broker's, nor a minted placeholder of a kind this broker
 // does not serve.
 func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	grants := &memoryGrants{}
 	withMintedKind(m, grants, &mintedTokens{})

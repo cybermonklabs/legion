@@ -37,6 +37,7 @@ func logLines(logged *bytes.Buffer, message string) []string {
 // none. A token of C whose caller hung up while C's discovery document could not be read writes
 // no line.
 func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	logged := captureLog(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key")
@@ -126,6 +127,7 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 // line more. Once B answers, tokens of B are sent from four callers while the background read of
 // B succeeds too, and the two paths write one issuerReadableMessage line naming B between them.
 func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	logged := captureLog(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "a-key")

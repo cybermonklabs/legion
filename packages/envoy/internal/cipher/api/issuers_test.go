@@ -85,6 +85,7 @@ func (ts *testServer) enrolledPod(t *testing.T, key *ecdsa.PrivateKey, credentia
 // Every entry names both issuers, so nothing but the read can refuse it, and the first issuer's
 // tokens are served throughout.
 func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing.T) {
+	t.Parallel()
 	both := []string{"first", "second"}
 	for _, fault := range []struct {
 		name  string
@@ -168,6 +169,7 @@ func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing
 // answered 503, none 429, and the bucket is still whole after them: the first issuer's daemon logs
 // in twice from that address and is refused the third time.
 func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
+	t.Parallel()
 	second := oidctest.New(t)
 	secondKey := second.PublishKey(t, "second-key")
 	second.FailDiscovery(http.StatusServiceUnavailable)
@@ -199,6 +201,7 @@ func TestATokenLoginWhoseIssuerCannotBeReadSpendsNoAddressBucket(t *testing.T) {
 // that names both takes both. A login of the second issuer then holds a credential only while its
 // entry names that issuer.
 func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		names    []string

@@ -59,6 +59,7 @@ func connectService(t *testing.T, url, token string) error {
 // verify: B's token of the entry naming none verifies, against B's keys, for
 // BROKER_NATS_K8S_AUDIENCE, which the broker reads through the issuer set its pod routes read.
 func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
 	const (
 		namingNone = "system:serviceaccount:legion-system:legion-daemon-one"
 		namingBoth = "system:serviceaccount:legion-system:legion-daemon-both"

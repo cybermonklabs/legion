@@ -56,6 +56,7 @@ func privatePod(t *testing.T, m *Machine, runtimeID string) (string, *ecdsa.Priv
 // and approved it (request.granted, decided_by alice@example.com); the pod's PRIV_HUMAN page told
 // carol "PRIV, private, which the session does not name".
 func TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	pod, podKey := privatePod(t, m, "pod-priv-"+t.Name())
 
@@ -135,6 +136,7 @@ var (
 // no issuer, made before enrollments recorded one, is the first issuer's, and one that records an
 // issuer the setting no longer holds is no issuer's.
 func TestAServicesPodNamesItsEntrysProjectOnlyForAnIssuerTheEntryNames(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	m.Issuers = []oidc.NamedIssuer{firstIssuer, secondIssuer}
 	for i, c := range []struct {

@@ -169,8 +169,10 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		// architect claim had ended, before this relaunch), and one a start or catch-up that
 		// reached no architect handed over, are told here. The catch-up names only what no other
 		// start or catch-up claims (a start still queued keeps its own), and claims what it names
-		// in this transaction; its publish forgets those rows (the outbox's notice), and a
-		// catch-up a newer one supersedes hands them to a fresh catch-up (HandOverKept).
+		// in this transaction; its publish forgets those rows (the outbox's notice), but for a kept
+		// approval that the told standing alone withholds from the text it is delivered with, which
+		// stays KEPT (KeptApprovalWithheld), and a catch-up a newer one supersedes hands them to a
+		// fresh catch-up (HandOverKept).
 		var decided string
 		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, steps, issue); err != nil {
 			return err
@@ -426,7 +428,9 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		for _, step := range required {
 			stated := record.CatchUpGate{Step: step, Gated: slices.Contains(gated, step)}
 			if recorded, ok := gates[step]; ok {
-				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, classify.DesignGateOpen(recorded)
+				// Whether the step is open is the standing the tree was last told
+				// (record.ToldStanding), as every text says it (dispatch://INFRA-6065).
+				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, record.ToldStanding(recorded)
 				// A step open on an ancestor's approval holds the version the root registered as
 				// its ApprovedVersion, which no person approved, so it states no approved version:
 				// the basis beside it is what opened the step (dispatch://INFRA-3320, R2).

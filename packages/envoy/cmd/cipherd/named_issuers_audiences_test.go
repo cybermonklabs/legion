@@ -21,6 +21,7 @@ import (
 // one audience. The second row fails if B's verifier stops checking the audience, since the
 // refused token then enrolls.
 func TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod(t *testing.T) {
+	t.Parallel()
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "cluster-key")
 	bKey := b.PublishKey(t, "cluster-key")

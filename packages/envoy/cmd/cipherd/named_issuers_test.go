@@ -37,6 +37,7 @@ import (
 // the status and code a token of another issuer gets on a broker of one issuer, and so does a
 // token that names A and carries a signature of B's key, under a key id A publishes.
 func TestTheBrokerTrustsEachNamedIssuer(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	// One key id across the three, so the token that names A and carries B's signature names a key
@@ -159,6 +160,7 @@ func TestTheBrokerTrustsEachNamedIssuer(t *testing.T) {
 // none says B cannot be read, the boot's line having said so. The control boots with B up and sees
 // B's first token pass, so the 503 is the unread issuer's.
 func TestTheBrokerBootsWithAnIssuerItCannotRead(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
@@ -280,6 +282,7 @@ func TestTheBrokerBootsWithAnIssuerItCannotRead(t *testing.T) {
 // at most two key-set requests. Once the key set answers, a token of B passes both routes within
 // 15 seconds.
 func TestAKeySetTheBrokerCannotReadIsAnswered503(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`elapsed >= 5*time.Second`).
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
 	b.FailKeys(http.StatusServiceUnavailable)
@@ -371,6 +374,7 @@ const namedRegistrationAudience = "https://broker.example/pod-registration"
 // audience refuses its audience before it needs D's key. A token of the registration audience
 // from E, an issuer BROKER_K8S_OIDC_ISSUER does not name, is 401 POD_TOKEN_INVALID.
 func TestARegistrationTokenIsCheckedByTheIssuerItNames(t *testing.T) {
+	t.Parallel()
 	a, b, c, d, e := oidctest.New(t), oidctest.New(t), oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey, dKey, eKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key"), d.PublishKey(t, "d-key"), e.PublishKey(t, "e-key")
 	c.FailDiscovery(http.StatusServiceUnavailable)
@@ -445,6 +449,7 @@ func TestARegistrationTokenIsCheckedByTheIssuerItNames(t *testing.T) {
 // issuer and no BROKER_EXCHANGE_K8S_ISSUER, the exchange takes that issuer's token for an entry
 // that names no issuer, whether the issuer is named or is one bare URL.
 func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
+	t.Parallel()
 	const (
 		// namingA's entry names A alone, and namingNone's names no issuer; namedWorker's names A
 		// and B. Each fixes a session of its own, so its pods exchange with no registration.
@@ -629,6 +634,7 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 // names B, the credential B's token login made stops authenticating, while the credential A's
 // login made under the entry that names no issuer still does.
 func TestAnAccountIsAcceptedFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
 	const (
 		callerNamingNone = "system:serviceaccount:example-ns:example-dispatch-one"
 		callerNamingBoth = "system:serviceaccount:example-ns:example-dispatch-both"
@@ -738,6 +744,7 @@ func TestAnAccountIsAcceptedFromTheIssuersItsEntryNames(t *testing.T) {
 // is then shown live from each named issuer: movedAccount's pod trading a token of A takes the
 // name, and oldAccount's pod enrolling with a token of B takes it back, each take logged once.
 func TestAPairedAccountsPodTakesNoNameWithATokenOfAnIssuerItsEntryDoesNotName(t *testing.T) {
+	t.Parallel()
 	const (
 		oldAccount   = namedWorker
 		movedAccount = "system:serviceaccount:legion:legion-worker-next"
@@ -835,6 +842,7 @@ func TestAPairedAccountsPodTakesNoNameWithATokenOfAnIssuerItsEntryDoesNotName(t 
 // token of an issuer its entry does not name is, so it logs in for no one; and its token of C is
 // answered 503 OIDC_ISSUER_UNAVAILABLE.
 func TestAPersonsPodLogsInThroughTheIssuersItsLoginNames(t *testing.T) {
+	t.Parallel()
 	const (
 		person  = "ada@example.com"
 		account = "system:serviceaccount:people:ada"
