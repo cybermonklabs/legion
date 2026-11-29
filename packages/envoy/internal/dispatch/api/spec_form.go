@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -24,10 +24,11 @@ import (
 // that a person approved, its terms.md among them, with one definition of each term
 // (approvedSpecTexts), and a covered document that defines a term of the list again is refused.
 // refuseSpecForm refuses, at its two call sites: the opening or hand-back of an approval request
-// (requestArtifactApproval), and an approval in a person's name (approvalDocuments), which gives
-// the documents that approval covers and judges each of them. Every writer of an approval in a
-// person's name asks approvalDocuments: her review on either review route and her answer to an
-// approval request (queueApprovalReviews), and the carry of an approval to a new version
+// (requestApproval, the work both versions' route hands it: requestArtifactApproval at /api/v1,
+// requestArtifactApprovalV2 at /api/v2), and an approval in a person's name (approvalDocuments),
+// which gives the documents that approval covers and judges each of them. Every writer of an
+// approval in a person's name asks approvalDocuments: her review and her answer to an approval
+// request (queueApprovalReviews), and the carry of an approval to a new version
 // (carryBreaksForm, docs.FormGate), which carries nothing over a break. A person's approval
 // decides against the list and then changes it, so it takes the lock of the root's list before it
 // reads the list (lockSpecTerms), and two approvals under one root take turns. A move into a root
@@ -47,9 +48,6 @@ import (
 // the root, as an approval from before the setting named the root can. The list still holds one
 // definition of that term, the one that joined it first, each definition at its own date
 // (approvedSpecTexts), and the read of the other document names it as a finding.
-
-// specFormCode is the code of the refusal.
-const specFormCode = "SPEC_FORM"
 
 // specFormFindingsHeld is how many findings a refusal's body holds. findings_total counts them all.
 const specFormFindingsHeld = 500
@@ -411,11 +409,12 @@ func (r *specFormRefusal) Error() string {
 	return r.words().String()
 }
 
-// body is the refusal's 409 SPEC_FORM body.
-func (r *specFormRefusal) body() specFormError {
+// body is the refusal's 409 SPEC_FORM body, its code the name the request's version answers
+// apicode.SpecForm with (refusalPair, writeHandlerError).
+func (r *specFormRefusal) body(code string) specFormError {
 	words := r.words()
 	body := specFormError{
-		Code:          specFormCode,
+		Code:          code,
 		Error:         words.String(),
 		Refusal:       words.Refusal,
 		NextStep:      words.NextStep,
@@ -725,7 +724,7 @@ func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, v
 	var markdown string
 	err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2`, artifact.ID, version).Scan(&markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(http.StatusNotFound, "VERSION_NOT_FOUND", "%s has no version %d", artifact.Name, version)
+		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
 		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)

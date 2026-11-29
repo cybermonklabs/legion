@@ -230,6 +230,7 @@ func TestAppRoleForEveryRole(t *testing.T) {
 		{claim.RoleReviewer, Review},
 		{claim.RoleMerger, Implement},
 		{claim.RoleController, Review},
+		{claim.RoleSubOwner, Review},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			if got := AppRoleFor(tc.role); got != tc.want {
