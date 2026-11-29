@@ -74,7 +74,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if check != nil && check.Open() {
-		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun); err != nil {
+		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
 			return err
 		}
 	}

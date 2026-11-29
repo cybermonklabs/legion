@@ -1260,8 +1260,8 @@ assert_round_handoff() {
 # look, and the state shows it as `.issues[KEY].check` (repo, pullRequest, mergeCommit, openedAt,
 # role, looks, lookOpen, lastWake{kind, detail, at}, nextWakeAt, last) while it is open, and omits
 # it once it has closed. A look's report is that role's `handoff_complete` with `check_opened_at`
-# from its look task, a verdict and no commit. A `pending` before the last look ends the look and
-# suspends the role's claim, so the check stays open with `lookOpen` false; in `verifying` the
+# and `look_id` from its look task, a verdict and no commit. A `pending` before the last look ends
+# the look and suspends the role's claim, so the check stays open with `lookOpen` false; in `verifying` the
 # report deletes nothing of the issue's pod, which the idle release frees. That report carries
 # `wake_at`, when the agent wants its next look, and the daemon starts the next look then
 # (`nextWakeAt`): it is the only thing that starts a look before the bound, since no deploy, no

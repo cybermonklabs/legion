@@ -233,7 +233,11 @@ func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64) {
 			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}})
 	}
 	read("read:"+key, time.Second)
-	if result := r.apply("look:"+key, intake.CheckReport{Issue: key, Look: 1, Verdict: "pass", Summary: "the change works in production"}); result.Refusal != nil {
+	check := productionCheck(t, r.pool, key)
+	if check == nil {
+		t.Fatalf("%s has no production check after the read of its checks", key)
+	}
+	if result := r.apply("look:"+key, intake.CheckReport{Issue: key, Look: 1, OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "the change works in production"}); result.Refusal != nil {
 		t.Fatalf("the pass of %s's production check was refused: %+v", key, result.Refusal)
 	}
 	read("read-after-the-pass:"+key, 2*time.Second)
@@ -1300,9 +1304,9 @@ func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 }
 
 // A todo on a closed child while its retro after the close is open takes the child into a new run
-// (ReenterChild) and ends that retro: its step row ends stopped with no rating, as the re-entry
-// ends an open production check as not run, and the run's record ends stopped by the todo. The new
-// run stands at admitted at the next generation, as any re-entry leaves it.
+// (ReenterChild) and ends that retro: its step row ends stopped with no rating, and the run's
+// record ends stopped by the todo. The new run stands at admitted at the next generation, as any
+// re-entry leaves it.
 func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
