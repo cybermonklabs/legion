@@ -16,13 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectWithHandler connects a client with opts and subscribes a core handler on its connection
-// that signals when a delivery reaches it, holds the delivery until hold returns, and then sends
-// what hold returned on the channel it returns, so the delivery has finished once that channel
-// receives. hold runs on nats.go's delivery goroutine, which has no t: a hold that waits for a fact
-// waits through testwait.InHelper and returns its error for the test to read. A nil hold holds
-// nothing.
-func connectWithHandler(t *testing.T, hold func(*natsgo.Conn) error, opts ...bus.ConnectOption) (*bus.Client, <-chan error) {
+// connectWithHandler connects a client with opts, subscribes a core handler on its connection, and
+// publishes one delivery to it, returning once the delivery has reached the handler. The handler
+// holds the delivery until release is called, and finished is closed once the handler has returned.
+// The test's cleanup calls release too, so a failed test never leaves the handler blocked; a test
+// whose handler holds nothing calls release at once.
+func connectWithHandler(t *testing.T, opts ...bus.ConnectOption) (client *bus.Client, release func(), finished <-chan struct{}) {
 	t.Helper()
 	_, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, opts...)
@@ -30,24 +29,23 @@ func connectWithHandler(t *testing.T, hold func(*natsgo.Conn) error, opts ...bus
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	conn := client.Conn
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
 	started := make(chan struct{})
-	finished := make(chan error, 1)
-	if _, err := conn.Subscribe("drain.in-flight", func(*natsgo.Msg) {
+	returned := make(chan struct{})
+	if _, err := client.Conn.Subscribe("drain.in-flight", func(*natsgo.Msg) {
 		close(started)
-		var err error
-		if hold != nil {
-			err = hold(conn)
-		}
-		finished <- err
+		<-held
+		close(returned)
 	}); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := conn.Publish("drain.in-flight", nil); err != nil {
+	if err := client.Conn.Publish("drain.in-flight", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	testwait.Receive(t, "the delivery to reach its handler", started)
-	return client, finished
+	return client, release, returned
 }
 
 // A drain lets a delivery already in its handler finish before the connection closes. nats.go's
@@ -59,24 +57,23 @@ func connectWithHandler(t *testing.T, hold func(*natsgo.Conn) error, opts ...bus
 // wait for the close.
 func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	releaseHandler := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHandler)
 	start := time.Now()
 	fake := clocktest.New(start)
-	client, finished := connectWithHandler(t, func(*natsgo.Conn) error {
-		<-release
-		return nil
-	}, bus.WithClock(fake))
+	client, release, finished := connectWithHandler(t, bus.WithClock(fake))
 	const timeout = 5 * time.Second
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(timeout) }()
 	// The handler's subscription is the connection's, not one the client holds, so the client's
-	// deliveries drain at once, on a timer due before the deadline: the timer due at the deadline
-	// is the one Drain arms after nats.go's Drain.
+	// deliveries drain at once, on a timer due before the deadline. The client has no drain hook,
+	// so runDrainHooks arms nothing and the timer due at the deadline is the one Drain arms after
+	// nats.go's Drain; a drain hook would arm one due at the same moment before it.
 	fake.AwaitArmedAt(t, "the timer of Drain's wait for the close", start.Add(timeout))
-	bus.RequireNothingYet(t, drained, "Drain's return with the delivery still in its handler")
-	releaseHandler()
+	select {
+	case err := <-drained:
+		t.Fatalf("Drain returned (err %v) while the delivery was still in its handler, before the connection's close", err)
+	default:
+	}
+	release()
 	if err := testwait.Receive(t, "Drain to return once the delivery finished", drained); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
@@ -98,22 +95,16 @@ func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
 // wait for Drain fails.
 func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	releaseHandler := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHandler)
 	start := time.Now()
 	fake := clocktest.New(start)
-	client, _ := connectWithHandler(t, func(*natsgo.Conn) error {
-		<-release
-		return nil
-	}, bus.WithClock(fake))
+	client, release, _ := connectWithHandler(t, bus.WithClock(fake))
 	const timeout = 200 * time.Millisecond
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(timeout) }()
 	// The handler's subscription is the connection's, not one the client holds, so the client's
 	// deliveries drain at once and Drain waits on the connection's own drain, until its deadline.
 	err := bus.EndsOnlyAt(t, fake, start.Add(timeout), "the drain of the connection the handler holds", drained)
-	releaseHandler()
+	release()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
 	}
@@ -131,7 +122,8 @@ func TestDrainDoesNotReconnect(t *testing.T) {
 	t.Parallel()
 	clientLogs := captureBusLogs()
 	const name = "drain-does-not-reconnect"
-	client, _ := connectWithHandler(t, nil, bus.WithName(name), bus.WithLogger(clientLogs.logger))
+	client, release, _ := connectWithHandler(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))
+	release()
 	if _, err := client.SubscribeCore("notifications.role.>", func(*natsgo.Msg) {}, "drain-test"); err != nil {
 		t.Fatalf("subscribe role lane: %v", err)
 	}
@@ -231,7 +223,8 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 // an error rather than dialling a new connection nothing will drain.
 func TestAPublishAfterDrainDoesNotReconnect(t *testing.T) {
 	t.Parallel()
-	client, _ := connectWithHandler(t, nil)
+	client, release, _ := connectWithHandler(t)
+	release()
 	if err := client.Drain(5 * time.Second); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
