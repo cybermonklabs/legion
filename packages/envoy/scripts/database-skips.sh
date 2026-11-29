@@ -5,6 +5,8 @@
 # test as a pass and, without -v, prints nothing for it, so a package run with its database
 # variable unset, or with a t.Skip left in one of its tests, reads as green. This script runs
 # `go test -json` and counts the skips in that report, and fails on any.
+# On CI, tee keeps the same events in $RUNNER_TEMP/go-test-events/database-skips-*.jsonl for
+# the job's artifact. Locally only the temporary report is written, and it is removed on exit.
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...]
 #   database-skips.sh --report FILE [PACKAGE...]
@@ -45,7 +47,7 @@
 # failure of theirs fails go test and so this script. A run whose PACKAGEs hold no package of the
 # table counts nothing, and says so: it prints `database_skips=NONE` and passes or fails on go
 # test's result alone. It needs a PACKAGE.
-# `--report FILE` reads FILE instead and runs nothing, which the controls use; the six options
+# `--report FILE` reads FILE instead: it runs no test and writes no events. The six options
 # that shape a run (--var, --race, --timeout, --skip, --count-table, -run) are refused beside it.
 #
 # It prints each skipped test of a package the patterns name (as `go list` names them under the
@@ -102,9 +104,13 @@ github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs D
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
+github.com/sjawhar/envoy/internal/dispatch/api TestAsOfCostOnACorpusCopy is a measurement on a copy of the production event log that DISPATCH_ASOF_CORPUS_URL names (as_of_cost_test.go says how to make one), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestAsOfMeaningCostOnASyntheticCorpus is a measurement on a synthetic corpus at the counts of production in the database DISPATCH_ASOF_SYNTHETIC_URL names (as_of_meaning_cost_test.go says how to run it), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestThreadPagesHoldTheirBoundOnTheLargestIssues is a measurement on a database DISPATCH_BENCH_DATABASE_URL names, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measurement on the seeded database DISPATCH_BENCH_DATABASE_URL names (benchtime.Open), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
 github.com/sjawhar/envoy/internal/dispatch/api TestGrowsLinearlyRejectsQuadraticFinalRungHelper is a subprocess helper, which its parent test starts with GROWS_LINEARLY_SLOW_FIRST set
 github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
 
@@ -325,8 +331,16 @@ if [ -z "$report" ]; then
   # patterns name, in go list's order.
   tested=("${runs[@]}")
   [ -z "$count_table" ] || tested=("${given[@]}")
-  go_test_exit=0
-  go test -json -count=1 "${race[@]}" "${skip[@]}" "${run[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" >"$report" 2>"$work/stderr" || go_test_exit=$?
+  artifacts=()
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    mkdir -p "$RUNNER_TEMP/go-test-events"
+    artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
+  fi
+  pipeline_status=(0 0)
+  go test -json -count=1 "${race[@]}" "${skip[@]}" "${run[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
+    tee "${artifacts[@]}" >"$report" || pipeline_status=("${PIPESTATUS[@]}")
+  go_test_exit=${pipeline_status[0]}
+  [ "${pipeline_status[1]}" -eq 0 ] || unknown "tee could not write the test events"
 fi
 
 [ -e "$report" ] || unknown "the report $report does not exist"
