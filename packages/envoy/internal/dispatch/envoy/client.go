@@ -86,6 +86,21 @@ type noRoleHolderError struct{ reason string }
 func (e noRoleHolderError) Error() string        { return e.reason }
 func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
 
+// ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
+// kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
+// no session holds the role live and no Legion daemon took the message, and the send names no
+// source session, so a kept copy would have ended with no word to anyone. The listener raised the
+// role's wake report, so a released pod may claim the role again, and a send made again then
+// reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
+// which a delivery records as before.
+var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
+
+// roleNotKeptError is an ErrRoleNotKept carrying the listener's own reason as its text.
+type roleNotKeptError struct{ reason string }
+
+func (e roleNotKeptError) Error() string        { return e.reason }
+func (e roleNotKeptError) Is(target error) bool { return target == ErrRoleNotKept }
+
 // ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
 // copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
 // followed it for longer than its stale bound (cmd/listener writeListRefilling). It is not
@@ -1121,8 +1136,9 @@ func sendTransportError(err error, requestWritten bool) error {
 // 408, so each is "ask again" rather than the listener's verdict on the request. Any other status
 // with a JSON reason is that reason alone, which a delivery records and a person reads verbatim
 // ("no live session <id>", "message is required", "unauthorized"). The reason is kept on the
-// unavailable error too, for the same reader. Any other status without one is ErrUnavailable
-// alone: the listener answered, and asking again repeats it.
+// unavailable error too, for the same reader. A send's 404 whose code says a marked send kept
+// nothing (listenerwire.CodeRoleNotKept) is ErrRoleNotKept, its text that same reason. Any other
+// status without one is ErrUnavailable alone: the listener answered, and asking again repeats it.
 func listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -1130,6 +1146,9 @@ func listenerResponseError(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+	}
+	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
+		return roleNotKeptError{reason: body.Error}
 	}
 	return listenerRefusal(response, body.Error)
 }

@@ -144,8 +144,14 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // its hour with no dead letter and no expiry notice to anyone, so it keeps nothing and is answered
 // the 404 a role publish that names no source session gets from a role with no live holder
 // (roleSend.noHolder), recorded role_no_source_session (requestRecord.refuseRoleSendNoSourceSession),
-// with the resolution's reason and holder fields: Dispatch, its sender, records the answer on the
-// delivery's attempt. A message for a role that a session holds live is kept for that holder
+// with the resolution's reason and holder fields and the code listenerwire.CodeRoleNotKept.
+// Dispatch, its sender, keeps a targeted message's attempt pending on that code and sends it again
+// on its delivery sweep, about once a minute, until a session holds the role or the hour a kept
+// copy would have waited (roleKeepWindow) has passed since the attempt opened, and then records
+// the answer on the attempt (awaitRoleHolder in internal/dispatch/api); a comment's mention of the
+// role records the answer at once, and Dispatch's outbox keeps the comment's copy on the role's
+// kept lane for its next holder (fallbackRoleForward in internal/dispatch/outbox). A message for a
+// role that a session holds live is kept for that holder
 // whether or not it names a source session, as above, and so is one that names one, which the
 // walk sends a dead letter when its hour ends.
 //
@@ -156,8 +162,9 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // sent anything, because the deployed stream, as the listener's client last read its subjects,
 // does not capture the role's kept lane (keptLaneRefusal), and answers such a refusal the not-sent
 // 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged. A send
-// refused for naming no source session raises the wake too, as the publish route's refusal does,
-// since only the wake brings back the released pod the sender's next attempt reaches.
+// refused for naming no source session raises the wake too, as the publish route's refusal does:
+// the wake brings back a released pod, and Dispatch's next send of the attempt reaches it once it
+// has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string) {
 	result := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {

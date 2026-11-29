@@ -30,15 +30,17 @@ const noSourceSessionSendRefusal = "; nothing was kept, because the send names n
 // live and no Legion daemon takes the message, the send route keeps nothing and answers the 404 a
 // role publish that names no source session gets (handOffOrKeepRoleSend,
 // requestRecord.refuseRoleSendNoSourceSession): the role holder refusal's reason and holder fields,
-// its error saying that nothing was kept and why, the request line's outcome
+// its error saying that nothing was kept and why, the code role_not_kept that Dispatch sends the
+// attempt again on (listenerwire.CodeRoleNotKept), the request line's outcome
 // role_no_source_session, and the role's wake report still raised, since only the wake brings back
 // a released pod for the sender's next attempt. That holds for a role nobody claims and for a
 // claim whose holder's session has gone.
 //
-// The preserved rows: a marked send whose role another session holds live is kept for that holder,
-// 202 kept, and the keep hands it to that holder at once, on the holder's own agent subject; and a
-// marked send that names a source session is kept for the role's next holder, 202 kept, since its
-// sender gets the copy's dead letter when its hour ends.
+// The preserved rows: a role publish that names no source session is refused 404 as before, with
+// no code; a marked send whose role another session holds live is kept for that holder, 202 kept,
+// and the keep hands it to that holder at once, on the holder's own agent subject; and a marked
+// send that names a source session is kept for the role's next holder, 202 kept, since its sender
+// gets the copy's dead letter when its hour ends.
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -59,13 +61,18 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		}
 		before := len(requestLines())
 		answer := sendMarkedByDispatch(t, rig.mux, principal, target, role, message)
-		var refusal listenerwire.RoleRefusal
+		// The code is spelled here, not read from listenerwire, so the row also runs against a
+		// listener that predates it and fails there on the code alone.
+		var refusal struct {
+			listenerwire.RoleRefusal
+			Code string `json:"code"`
+		}
 		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil {
 			t.Fatalf("decode the refusal %s: %v", answer.raw, err)
 		}
 		if answer.status != http.StatusNotFound || string(refusal.Reason) != want || refusal.Holder != holder ||
-			!strings.HasSuffix(refusal.Error, noSourceSessionSendRefusal) {
-			t.Fatalf("a send marked with %s that names no source session: status %d, body %s; want 404 with reason %s naming holder %q, its error ending %q",
+			refusal.Code != "role_not_kept" || !strings.HasSuffix(refusal.Error, noSourceSessionSendRefusal) {
+			t.Fatalf("a send marked with %s that names no source session: status %d, body %s; want 404 with code role_not_kept and reason %s naming holder %q, its error ending %q",
 				role, answer.status, answer.raw, want, holder, noSourceSessionSendRefusal)
 		}
 		lines := requestLines()
@@ -94,6 +101,23 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 			t.Fatalf("end %s's session: %v", holder, err)
 		}
 		sendRefused(t, role, "are you there?", "holder_lapsed", holder)
+	})
+
+	t.Run("preserved: a role publish that names no source session to a role nobody claims is refused 404 with no code", func(t *testing.T) {
+		role := "no-source-publish-" + id.New()
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", messageJSON(t, map[string]any{
+			"topic": contracts.RoleTopicPrefix + role, "message": "a publish that names no sender",
+		}, nil)))
+		var refusal listenerwire.RoleRefusal
+		if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusNotFound ||
+			refusal.Reason != "unclaimed" || strings.Contains(recorder.Body.String(), `"code"`) ||
+			!strings.HasSuffix(refusal.Error, "; nothing was kept, because the publish names no source_session: "+
+				"a kept copy that no session took within its hour would expire with no notice to its sender") {
+			t.Fatalf("a role publish that names no source session to %s: status %d, body %s; want the 404 unclaimed it got before, with no code",
+				role, recorder.Code, recorder.Body.String())
+		}
+		assertNothingKept(t, client, role)
 	})
 
 	t.Run("preserved: a role another session holds live is kept for that holder, 202 kept, and handed to it at once", func(t *testing.T) {

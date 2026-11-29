@@ -109,12 +109,16 @@ func (s *server) resolveMentionTarget(
 // sendOutcome is what one send of an already-resolved delivery did, as the attempt row and its
 // receipt record it: the envelope the listener minted, whether the stream already held the
 // message, whether the listener stored it for a stopped session rather than handing it to a
-// running one (queued), and the failure to record otherwise.
+// running one (queued), and the failure to record otherwise. roleNotKept says that failure is the
+// listener's refusal of a send marked with a role no session holds live, which kept nothing
+// (dispatchenvoy.ErrRoleNotKept): a targeted message's sender keeps its attempt pending for the
+// delivery sweep to send again on it (awaitRoleHolder).
 type sendOutcome struct {
-	envelopeID *string
-	duplicate  bool
-	queued     bool
-	failure    string
+	envelopeID  *string
+	duplicate   bool
+	queued      bool
+	failure     string
+	roleNotKept bool
 }
 
 // sendResolvedDelivery sends one already-resolved delivery and reports what the listener did.
@@ -171,7 +175,7 @@ func (s *server) sendResolvedDelivery(
 		return sendOutcome{failure: storeUnconfirmedText}
 	}
 	if err != nil {
-		return sendOutcome{failure: deliveryErrorText(err)}
+		return sendOutcome{failure: deliveryErrorText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
 	}
 	// The listener's own word for what it did with the message: handed to a running session, or
 	// stored for one it knows that is not running. A listener that predates the field answers

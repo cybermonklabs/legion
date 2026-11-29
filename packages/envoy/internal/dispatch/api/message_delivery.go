@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -813,7 +814,11 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // (queueForUnknownSession) while this sender still holds the attempt, so every sender of a
 // targeted message queues it alike: the request, a keyed repeat, a broadcast's copy, a Retry and
 // the delivery sweep. The queued copy is a send too, so the sender re-checks its claim
-// immediately before it (holdMessageDeliveryClaim), as it does before every try.
+// immediately before it (holdMessageDeliveryClaim), as it does before every try. A last try the
+// listener refused for a role no session holds live, keeping nothing (sendOutcome.roleNotKept),
+// leaves the attempt pending and unclaimed for the delivery sweep to send again
+// (awaitRoleHolder) while it opened less than roleHolderWait ago, and is answered as it stands,
+// pending; past that wait it settles with the listener's reason as any refusal does.
 func (s *server) deliverMessageResuming(
 	ctx context.Context,
 	message model.Message,
@@ -879,6 +884,15 @@ func (s *server) deliverMessageResuming(
 	)
 	if err != nil {
 		return model.MessageDelivery{}, err
+	}
+	if held && outcome.roleNotKept {
+		waiting, ok, err := s.awaitRoleHolder(ctx, message, pending)
+		if err != nil {
+			return model.MessageDelivery{}, err
+		}
+		if ok {
+			return waiting, nil
+		}
 	}
 	if held && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
 		// The last try was a listener call with nothing held, and a delete that committed during it
@@ -952,6 +966,57 @@ func (s *server) holdMessageDeliveryClaim(
 		return pending, false, err
 	}
 	return next, true, nil
+}
+
+// roleHolderWait is how long, from the moment an attempt of a targeted message to a role opened,
+// Dispatch keeps sending it again after the listener refused it for a role no session holds live
+// (awaitRoleHolder): the hour the listener's kept lane would have kept the message for the role's
+// next holder (roleKeepWindow in cmd/listener), which the listener now refuses to keep for a send
+// that names no source session, as Dispatch's never do.
+const roleHolderWait = time.Hour
+
+// awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
+// the message is for has no live holder and no Legion daemon took it, and the send named no source
+// session, so nothing was kept (dispatchenvoy.ErrRoleNotKept, sendOutcome.roleNotKept). The
+// listener raised the role's wake report with that answer, and a released pod that the wake brings
+// back claims the role again; the delivery sweep then sends the attempt again
+// (owedMessageAttempt), about once a minute, the maintenance loop's interval
+// (MaintenanceSweepInterval), and its send reaches the new holder through the listener's kept lane
+// as any send whose role moved does. One statement, scoped to the claim this sender holds, gives
+// that claim up, so the sweep and a person's Retry both find the attempt free to send at once, and
+// does so only while the attempt opened less than roleHolderWait ago, by Postgres's clock as every
+// delivery predicate reads it. It answers the attempt as it now stands and ok; and ok = false when
+// the wait has passed or the claim is no longer this sender's, so the caller settles the attempt
+// with the listener's reason as before, or reads what settled it.
+//
+// A comment's mention of a role is not kept waiting: its attempt settles failed at once, and the
+// outbox's fallback pass keeps the comment's copy on the role's kept lane for the role's next
+// holder (fallbackRoleForward in internal/dispatch/outbox).
+func (s *server) awaitRoleHolder(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery,
+) (model.MessageDelivery, bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.MessageDelivery{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	waiting, err := scanMessageDelivery(tx.QueryRow(ctx, `
+		update message_deliveries set claimed_at = null
+		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
+		  and created_at > now() - make_interval(secs => $4)
+		returning `+messageDeliveryColumns,
+		message.ID, pending.attempt, pending.claimedAt, roleHolderWait.Seconds(),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.MessageDelivery{}, false, nil
+	}
+	if err != nil {
+		return model.MessageDelivery{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.MessageDelivery{}, false, err
+	}
+	return waiting, true, nil
 }
 
 // messageReplyInput is the body of POST /api/v1/messages/{id}/reply.

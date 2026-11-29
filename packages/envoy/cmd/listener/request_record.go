@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // requestOutcome is what became of one inbound send or publish, in the fixed vocabulary those two
@@ -233,22 +234,25 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 // says that nothing was kept and why (noSourceSessionNotKept), and records it under
 // outcomeRoleNoSourceSession, carrying a lapsed holder as refuseRoleHolder does.
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept)
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")
 }
 
 // refuseRoleSendNoSourceSession answers a send Dispatch marks with its role that names no source
 // session, to a role with no live holder that no daemon took (handOffOrKeepRoleSend), as
 // refuseRoleNoSourceSession answers such a publish, its error saying the send, not the publish,
-// names none (noSourceSessionSendNotKept).
+// names none (noSourceSessionSendNotKept), and its code saying so to a program
+// (listenerwire.CodeRoleNotKept), which Dispatch sends the attempt again on.
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionSendNotKept)
+	rec.refuseNothingKept(w, role, result, noSourceSessionSendNotKept, listenerwire.CodeRoleNotKept)
 }
 
 // refuseNothingKept writes the 404 of a role whose claim has no live holder (roleHolderRefusal)
-// with why after its error, recorded outcomeRoleNoSourceSession, carrying a lapsed holder.
-func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, why string) {
+// with why after its error and code as its code, recorded outcomeRoleNoSourceSession, carrying a
+// lapsed holder.
+func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, why, code string) {
 	refusal := roleHolderRefusal(role, result)
 	refusal.Error += why
+	refusal.Code = code
 	writeJSON(w, http.StatusNotFound, refusal)
 	rec.holder = result.Holder
 	rec.write(http.StatusNotFound, outcomeRoleNoSourceSession)

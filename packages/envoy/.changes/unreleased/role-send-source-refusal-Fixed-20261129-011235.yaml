@@ -6,9 +6,15 @@ body: |-
   source session, so the copy the listener kept was answered `202 kept` and, when no session took
   it within its hour, dropped with no dead letter and no expiry notice: the person who sent it was
   never told. The 404 carries the role publish's `reason` (`unclaimed`, or `holder_lapsed` with the
-  holder fields), its `error` names the role and says that nothing was kept because the send names
-  no `source_session`, the request's log line names the outcome `role_no_source_session`, and the
-  role's wake report is still raised. Dispatch records the 404 on the delivery's attempt. A marked
+  holder fields) and the code `role_not_kept`, its `error` names the role and says that nothing was
+  kept because the send names no `source_session`, the request's log line names the outcome
+  `role_no_source_session`, and the role's wake report is still raised. On that code Dispatch keeps
+  a person's message's attempt pending and its delivery sweep sends it again about once a minute,
+  so a pod the wake brings back that claims the role within an hour of the attempt's start gets it;
+  a send refused the same way after that hour settles the attempt failed with the listener's
+  reason. A comment's mention of the role settles failed at once, as before, and Dispatch's outbox
+  keeps the comment's copy on the role's kept lane for its next holder. The hand-off to a Legion
+  daemon saves no such send until a daemon writes its project's answering record. A marked
   send whose role moved to another session that holds it live is kept for that holder as before,
   and so is one that names a `source_session`. A kept role copy that names no source session and
   that Dispatch does not answer for, whose end therefore tells no one, is now logged at ERROR when
