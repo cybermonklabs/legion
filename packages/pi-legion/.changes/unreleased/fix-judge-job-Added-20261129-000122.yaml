@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The skill-scenario rig's scored Job, `scored-job.sh`, runs the scenario `fix-judge` beside
+  `owner-walk`: `scored-job.sh fix-judge <head|control> --case <unrelated-test|touched-test>
+  [--count <n>]` runs that one world's batch, 5 runs by default, at the label `head` or at `ctl-red`,
+  the head with the four role texts of the commit that added `red-at-the-head.md` as they were
+  before it (`controls/fix-judge-red.txt`, held to its patch by `rig.sh unpatch-holds`). It then
+  prints `rig.sh score fix-judge`'s rows and counts, the last lines of each log of a run the rig
+  failed, and one line of the passing runs out of the runs scored. A batch that exits other than 0
+  ends the Job with its status after that line. `rig.sh batch` takes `SKILL_SCENARIOS_HEADS_CASE`,
+  one case of a heads scenario's worlds that `heads-scenarios.txt` lists, and runs that world alone;
+  it refuses a case the catalog does not list, naming the scenario's cases. Where `systemd-run
+  --user` reaches no user manager, as in a build pod, or no systemd-run is on PATH, `launch` runs the
+  agent under bubblewrap without its memory-capped user scope, says so once in the batch's log, and
+  refuses a batch's run unless `SKILL_SCENARIOS_PARALLEL` is 1, since the host's own memory limit
+  then caps one agent only while one runs at a time. With a user manager, nothing changes.
+time: 2026-11-29T00:01:22Z
+custom:
+    Issue: fix-judge-job

@@ -1,0 +1,5 @@
+# fix-judge, the control of v-fix-judge (ctl-red): the head with the role texts as they were before
+# 084f5441bf43, which added the rule that a fix writes a red down before it runs the failed job once
+# more. The patch is that commit's own change of the four role texts it touched; the changelog
+# fragment stays. controls/patches/README.md names the commit and the command.
+unpatch controls/patches/fix-judge-red.patch

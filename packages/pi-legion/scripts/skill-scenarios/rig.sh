@@ -95,6 +95,8 @@
 #   <work>/maps/quiet/<id>...        a run of a -hidden label: its switch, the rig's reads of the
 #                                    results just before and just after the switch went on, and
 #                                    its results-before.txt while its agent works (hide_state_on)
+#   <work>/maps/no-user-scope        the start of the last batch whose log said its host has no
+#                                    systemd user manager (launch)
 # A run's Dispatch database (run_<id>), its Legion project (p<12 hex digits of id>), its tmux
 # session (<tag>-<id>) and its Oh My Pi profile (`skills`, the same for every label) name nothing
 # either. visible-world.ts lists each place in a run's world that still names one.
@@ -284,7 +286,10 @@
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
-# runs' databases stay on that server; the pod's end removes them.
+# runs' databases stay on that server; the pod's end removes them. Nor has it a systemd user
+# manager: there launch runs each agent under bubblewrap without its user scope, says so once in
+# the batch's log, and refuses a batch's run unless SKILL_SCENARIOS_PARALLEL is 1, since the pod's
+# own memory limit is then the one cap and caps one agent only while one runs at a time.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
 #   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file or provider: how the agents reach
@@ -320,7 +325,8 @@
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
 #                             any directory above it (default ${TMPDIR:-/tmp}/skill-scenarios)
-#   SKILL_SCENARIOS_PARALLEL  concurrent runs in a batch (default 5)
+#   SKILL_SCENARIOS_PARALLEL  concurrent runs in a batch (default 5); on a host with no systemd
+#                             user manager, 1, or launch refuses each run (launch)
 #   SKILL_SCENARIOS_TIMEOUT   seconds one run, or one turn of a spec run, may take (default 1500)
 #   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp or judge-image may wait on
 #                             the daemon (default 300): the image's inspect, each pull, and the
@@ -329,7 +335,13 @@
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
-#                             swap (default 8G): an agent past it is killed alone (launch)
+#                             swap (default 8G): an agent past it is killed alone (launch). A host
+#                             with no systemd user manager gives an agent no scope, and so no cap
+#                             but its own memory limit (launch)
+#   SKILL_SCENARIOS_HEADS_CASE  `batch` of a heads scenario: one case of its worlds that
+#                             heads-scenarios.txt lists, the one world the batch runs, in place of
+#                             each of them in turn; a case the catalog does not list for the
+#                             scenario is refused, naming its cases (cmd_batch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: a case askgate-cases.txt lists (required for that
 #                                 scenario)
 #   SKILL_SCENARIOS_ASKGATE_MODE  askgate: warn or block, the agent's OMP_ASKGATE (unset: the
@@ -1251,11 +1263,12 @@ agent_view() {
 # (mise, which starts omp, or the omp SKILL_SCENARIOS_OMP names) through the launch file's
 # environment, never through process arguments: the pane can carry the batch's NATS URL, including
 # a credential. So the file runs twice. First, with the tmux server's environment, which
-# systemd-run needs to reach the user manager, it execs the agent's scope and bubblewrap around
-# itself, started again with an empty environment; then, in the view, it exports each pane line
-# and execs the launcher with the pane's lines as its whole environment.
+# systemd-run needs to reach the user manager, it execs the agent's scope (on a host that has a
+# user manager) and bubblewrap around itself, started again with an empty environment; then, in the
+# view, it exports each pane line and execs the launcher with the pane's lines as its whole
+# environment.
 launch() {
-  local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local system='' extra='' omp run mise='' scope scoped='' unscoped bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
   omp=$(rig_omp "$pin") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1267,8 +1280,24 @@ launch() {
   fi
   # The agent runs in a systemd user scope of its own, capped at SKILL_SCENARIOS_MEMORY_MAX (8G)
   # with no swap: an agent that grows past it is killed alone (exit 137 in out.txt), and never
-  # the caller's session, whose scope a run's processes would otherwise share.
-  scope=$(command -v systemd-run) || fail "systemd-run is not on PATH: a run's agent runs in a capped user scope"
+  # the caller's session, whose scope a run's processes would otherwise share. A host with no
+  # systemd user manager, a build pod among them, has no such scope: there `systemd-run --user`
+  # fails ("Failed to connect to user scope bus"), or no systemd-run is on PATH. Each launch asks
+  # systemd-run for a scope that runs `true`, and `unscoped` says why none started (empty when one
+  # did). On such a host the agent runs under bubblewrap alone, and the host's own memory limit (a
+  # pod's) is its one cap. That caps one agent only while one runs at a time, so there a batch's
+  # run (cmd_run, which holds the batch's start) is refused unless SKILL_SCENARIOS_PARALLEL is 1,
+  # and the batch's first launch says so in the batch's log (<work>/maps/no-user-scope holds the
+  # start of the batch that said it); a launch outside a batch (live-read) says so each time.
+  if ! scope=$(command -v systemd-run); then
+    unscoped="no systemd-run is on PATH"
+  elif unscoped=$("$scope" --user --scope --quiet -- true 2>&1); then
+    unscoped=''
+  else
+    unscoped="\`systemd-run --user --scope\` exited $?: ${unscoped%%$'\n'*}"
+  fi
+  [ -z "$unscoped" ] || [ -z "${start:-}" ] || [ "${SKILL_SCENARIOS_PARALLEL:-5}" = 1 ] ||
+    fail "this host has no systemd user manager ($unscoped), so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${SKILL_SCENARIOS_PARALLEL:-5 (the default)}: run the batch with SKILL_SCENARIOS_PARALLEL=1"
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -1276,6 +1305,12 @@ launch() {
   # agent's /proc shows as its process 1, lists it. bwrap reaches the namespaces through the user
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  if [ -z "$unscoped" ]; then
+    scoped="$(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- "
+  elif [ -z "${start:-}" ] || [ ! -f "$maps/no-user-scope" ] || [ "$(<"$maps/no-user-scope")" != "$start" ]; then
+    note "this host has no systemd user manager ($unscoped): each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time"
+    [ -z "${start:-}" ] || printf '%s\n' "$start" >"$maps/no-user-scope"
+  fi
   agent_view "$omp" "$mise"
   view+=(--unshare-pid --die-with-parent --chdir "$R/cwd")
   mkdir -p "$work/views"
@@ -1285,7 +1320,7 @@ launch() {
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec $(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- $(printf %q "$bwrap") --args 3 -- env -i "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+[ "\${1:-}" = clean ] || exec $scoped$(printf %q "$bwrap") --args 3 -- env -i "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
 cd $(printf %q "$R/cwd")
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
@@ -4614,6 +4649,18 @@ cmd_batch() {
   # another scenario runs one world, which names no case.
   heads_cases "$batch_scenario"
   [ ${#cases[@]} -gt 0 ] || cases=('')
+  # SKILL_SCENARIOS_HEADS_CASE runs one of those worlds alone, a case the catalog lists for the
+  # scenario (scored-job.sh's fix-judge Job runs one world).
+  if [ -n "${SKILL_SCENARIOS_HEADS_CASE:-}" ]; then
+    if ! listed_in "$SKILL_SCENARIOS_HEADS_CASE" "${cases[@]}"; then
+      local named
+      named=$(one_of "${cases[@]}")
+      [ -n "$named" ] ||
+        fail "SKILL_SCENARIOS_HEADS_CASE is '$SKILL_SCENARIOS_HEADS_CASE', but heads-scenarios.txt lists no $batch_scenario world that names a case"
+      fail "SKILL_SCENARIOS_HEADS_CASE is '$SKILL_SCENARIOS_HEADS_CASE', not $named, the cases of the $batch_scenario worlds heads-scenarios.txt lists"
+    fi
+    cases=("$SKILL_SCENARIOS_HEADS_CASE")
+  fi
   if [ "$batch_scenario" = askgate ]; then
     askgate_cases
     listed_in "${SKILL_SCENARIOS_ASKGATE_CASE:-}" "${askgate[@]}" ||

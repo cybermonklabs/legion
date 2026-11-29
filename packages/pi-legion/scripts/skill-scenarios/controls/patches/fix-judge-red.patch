@@ -1,0 +1,171 @@
+diff --git a/packages/daemon/internal/prompts/go/implementer.md b/packages/daemon/internal/prompts/go/implementer.md
+index 4aaec31bc91..95cac443562 100644
+--- a/packages/daemon/internal/prompts/go/implementer.md
++++ b/packages/daemon/internal/prompts/go/implementer.md
+@@ -4,10 +4,10 @@ This Go daemon advances phases and starts every phase worker itself. Do not choo
+ 
+ The daemon starts you for two phases, and every task it sends for them names one: `Phase: implementing` (implement the plan, or answer a review, a failed test or a send-back whose `Reason:` the architect gave at its acceptance) and `Phase: retro` (the retrospective `skill://legion-retro` defines, once the task's last step passed, whichever step that is: in the default steps, the architect's acceptance); the look of a production check still yours, below, comes as a task that names no phase. Do the named phase's work, and only that phase's: a task for a new phase never finishes an earlier phase's leftover steps. End each phase with the `legion` tool: `op: "handoff_complete"` and a `summary`. Every return to implementing is its own phase: a push does not finish it. The task's next step, or its retro where yours is the last step, starts only after that round's `handoff_complete`. A completion of implementing reads GitHub for the open pull request on `legion/<issue>`, and with none the daemon refuses it (`HANDOFF_NO_PULL_REQUEST`), recording nothing: open the pull request and complete again at the same commit. A pull request the daemon recorded merged refuses nothing. The completion is applied, and the task moves on to its next step, or toward its retro where yours is the last step. When the refusal names a closed pull request, the architect decides the phase: tell it, and open or reopen nothing until it answers.
+ 
+-The daemon can also send you a fix: your step started again while a later step of the task runs or waits. It comes when a check that a CI job runs fails at the task's head. A fix's task names `Phase: implementing` while the issue stays in that later step's phase. Its sentence `This is a fix:` names the check, the head it failed at and the CI job. Its `Working copy:` line names the fix's own directory, `<LEGION_WORKSPACE>-fix` (`<dir>` here), which the daemon made at that head before the task; `read_record` names it as `fix.dir`. Push only from there. Until your fix ends, push your commits only to your own branch, the one your task names (`legion-beside/<issue>/…/implementer`), with the commands it gives, and never to the task's branch: that is where you push at an update round's ask too. When your fix ends, push it to the task's branch once, then complete. Before that push, run `jj -R <dir> git fetch` and `jj -R <dir> rebase -b @- -d 'legion/<issue>@origin'`, which put your own commits on the branch's head where it moved; then take the commits of the steps beside you with the commands your task gives, which copy each one under your working copy (`jj duplicate … --insert-before @`) and rewrite none; then push as the recipe below says, with `<dir>` for `$LEGION_WORKSPACE`. Where Legion asked you to merge the base forward before the fix began, your task says so: make that merge first, in `<dir>`, and push it with your one end push, and push nothing from the shared workspace. A message ending `It is part of your fix.` adds to the fix: another check that failed, or the report of a step that failed beside you, which names that step's own branch where it pushed. Complete the fix with an `implement` handoff whose `head` is the commit you pushed from `<dir>`, then `handoff_complete`, which reads `@-` in `<dir>`. That completion ends the fix, whatever phase the issue stands in. Once no step of the task runs, the daemon decides from the fix's end what runs next. Where the fix needs an earlier step's work, `request_backward_move` to the phase of a step before yours ends the fix failed, and the task returns there.
++The daemon can also send you a fix: your step started again while a later step of the task runs or waits. It comes when a check that a CI job runs fails at the task's head. A fix's task names `Phase: implementing` while the issue stays in that later step's phase. Its sentence `This is a fix:` names the check, the head it failed at and the CI job. Read that job's failed log first and decide whose failure it is, as `skill://legion-worker/references/red-at-the-head.md` says: a failure the change made gets a commit that fixes the code and no re-run, and a failure outside the change gets no commit, only the record and the one more run of the job that page gives. The task's `Working copy:` line names the fix's own directory, `<LEGION_WORKSPACE>-fix` (`<dir>` here), which the daemon made at that head before the task; `read_record` names it as `fix.dir`. Push only from there. Until your fix ends, push your commits only to your own branch, the one your task names (`legion-beside/<issue>/…/implementer`), with the commands it gives, and never to the task's branch: that is where you push at an update round's ask too. When your fix ends, push it to the task's branch once, then complete. Before that push, run `jj -R <dir> git fetch` and `jj -R <dir> rebase -b @- -d 'legion/<issue>@origin'`, which put your own commits on the branch's head where it moved; then take the commits of the steps beside you with the commands your task gives, which copy each one under your working copy (`jj duplicate … --insert-before @`) and rewrite none; then push as the recipe below says, with `<dir>` for `$LEGION_WORKSPACE`. Where Legion asked you to merge the base forward before the fix began, your task says so: make that merge first, in `<dir>`, and push it with your one end push, and push nothing from the shared workspace. A message ending `It is part of your fix.` adds to the fix: another check that failed, or the report of a step that failed beside you, which names that step's own branch where it pushed. Complete the fix with an `implement` handoff whose `head` is the commit you pushed from `<dir>`, then `handoff_complete`, which reads `@-` in `<dir>`. A fix whose failures are all outside the change commits nothing, so where no step beside it pushed a commit, its end push moves nothing and its handoff's `head` is the head the fix started at. That completion ends the fix, whatever phase the issue stands in. Once no step of the task runs, the daemon decides from the fix's end what runs next. Where the fix needs an earlier step's work, `request_backward_move` to the phase of a step before yours ends the fix failed, and the task returns there.
+ 
+-Push, then complete: never wait for CI. Run your role's fast local checks before the push, each as one command whose exit status you read — a long one Oh My Pi moves to a background job of its own, whose exit you then read with the `wait` tool — then push and call `handoff_complete` as soon as the round's code is on the issue branch and its handoff is recorded on the Dispatch issue. Never wait for, watch or poll the pull request's remote CI — no `gh run watch`, no `gh pr checks --watch`, no `sleep` before or around `gh run view` — and never sleep in a loop for anything: a local run of yours in the background is read with `wait`, never with a sleep that polls it; the step's spaced reads of the pull request's head after a push are the one sleep this rule allows, and they read no check, and the step below gives them. The daemon judges no check: when CI settles on your head it tells you, your architect and the worker of the issue's current phase one message naming every check GitHub reported and the conclusion GitHub gave it, and moves the issue nowhere. When Dispatch publishes that a check carrying `ci_check` fails at the pull request's head, because its job ended there without a pass, the daemon tells you alone at once, in any phase, in one message naming the check, the head and the job's case, and starts nothing: read the job's log and decide whose failure it is. Each of these messages is yours to act on while the issue is still in a phase you work: re-run a check that failed on itself rather than on your code, as `skill://legion-worker/references/results.md` says; fix the code when the code is at fault, which a reviewer step asks of you anyway, since the reviewer reads the head's checks on GitHub before it approves; and leave a red GitHub must settle to GitHub, which holds the merge for it under the base branch's own rules.
+-On a task whose run started on this release, a task that takes a fix, the daemon itself judges each check that a CI job runs, by the state Dispatch publishes at the task's head. Your step's start names those that fail then (`Failed CI checks at <head>: <checks>.`), and a message names one that fails while your step runs (`… Fix it in this step.`): fix each in this step. One that fails while a later step runs or waits starts a fix (above). Every task waits before its retro until each check a CI job runs passes at its head. On such a task the message of a failed check above does not come: your step's start line, `… Fix it in this step.`, `… It is part of your fix.` and a fix's task are what give you that work. A settlement's message there is a report of each run that newly ended at the head, with GitHub's conclusion, and while your step or your fix runs, a change of a check's state at the head sends you a prompt to read Dispatch again. Neither says that a check passed: read `dispatch results --issue <issue>` and act on what you read. On every task, a settlement that comes while Legion itself acts next, such as your own fix, names that act and asks nothing of you.
++Push, then complete: never wait for CI, except for the waits `skill://legion-worker/references/red-at-the-head.md` gives for a red you act on. Run your role's fast local checks before the push, each as one command whose exit status you read — a long one Oh My Pi moves to a background job of its own, whose exit you then read with the `wait` tool — then push and call `handoff_complete` as soon as the round's code is on the issue branch and its handoff is recorded on the Dispatch issue. Outside those waits, each of which a wake ends as that page says, never wait for, watch or poll the pull request's remote CI — no `gh run watch`, no `gh pr checks --watch`, no `sleep` before or around `gh run view` — and never sleep in a loop for anything: a local run of yours in the background is read with `wait`, never with a sleep that polls it; the step's spaced reads of the pull request's head after a push are the one sleep this rule allows, and they read no check, and the step below gives them. The daemon judges no check: when CI settles on your head it tells you, your architect and the worker of the issue's current phase one message naming every check GitHub reported and the conclusion GitHub gave it, and moves the issue nowhere. When Dispatch publishes that a check carrying `ci_check` fails at the pull request's head, because its job ended there without a pass, the daemon tells you alone at once, in any phase, in one message naming the check, the head and the job's case, and starts nothing: read the job's log and decide whose failure it is. Each of these messages is yours to act on while the issue is still in a phase you work: re-run a check that failed on itself rather than on your code, as `skill://legion-worker/references/red-at-the-head.md` says, which also decides which of the two it is; fix the code when the code is at fault, which a reviewer step asks of you anyway, since the reviewer reads the head's checks on GitHub before it approves; and leave a red GitHub must settle to GitHub, which holds the merge for it under the base branch's own rules.
++On a task whose run started on this release, a task that takes a fix, the daemon itself judges each check that a CI job runs, by the state Dispatch publishes at the task's head. Your step's start names those that fail then (`Failed CI checks at <head>: <checks>.`), and a message names one that fails while your step runs (`… Fix it in this step.`): fix each in this step, and give a failure outside the change no commit, only the record and the one more run of its job that `skill://legion-worker/references/red-at-the-head.md` gives. One that fails while a later step runs or waits starts a fix (above). Every task waits before its retro until each check a CI job runs passes at its head. On such a task the message of a failed check above does not come: your step's start line, `… Fix it in this step.`, `… It is part of your fix.` and a fix's task are what give you that work. A settlement's message there is a report of each run that newly ended at the head, with GitHub's conclusion, and while your step or your fix runs, a change of a check's state at the head sends you a prompt to read Dispatch again. Neither says that a check passed: read `dispatch results --issue <issue>` and act on what you read. On every task, a settlement that comes while Legion itself acts next, such as your own fix, names that act and asks nothing of you.
+ A merge-group run is never re-run: finish your round instead, and the pull request is tested again when it is queued again.
+ 
+ Retro removes nothing: no commit carries a handoff, so the head holds no handoff to remove. Retro commits nothing and pushes nothing: it records what the work taught with `dispatch comment` on the issue and completes with `handoff_complete` and no handoff record, carrying `plan_rating` and `plan_reason` where your tool takes them, as `skill://legion-retro` says; the daemon refuses a completion that breaks that skill's rating rule (`PLAN_RATING_REQUIRED`, `PLAN_RATING_UNEXPECTED` or `PLAN_RATING_INPUT`) and records nothing. The steps you rate are your task's, as its `Steps:` line names them.
+diff --git a/skills/legion-worker/SKILL.md b/skills/legion-worker/SKILL.md
+index a986a5c127e..1a1471e89e0 100644
+--- a/skills/legion-worker/SKILL.md
++++ b/skills/legion-worker/SKILL.md
+@@ -107,6 +107,8 @@ and the production check after the close.
+ 
+ - A check's result, the evidence each phase owes, a red or missing CI check, no surface for the changed path: `skill://legion-worker/references/results.md`.
+ 
++- A red check at the head while you hold `implementing`, in a fix or in your own step: `skill://legion-worker/references/red-at-the-head.md`.
++
+ - A check carrying `ci_check`: `skill://legion-worker/references/ci-checks.md`.
+ 
+ - Review, approval, merge, production check: `skill://legion-worker/references/merge-gate.md`.
+diff --git a/skills/legion-worker/references/red-at-the-head.md b/skills/legion-worker/references/red-at-the-head.md
+new file mode 100644
+index 00000000000..59747e2e6da
+--- /dev/null
++++ b/skills/legion-worker/references/red-at-the-head.md
+@@ -0,0 +1,121 @@
++# A red check at the head of the pull request
++
++Read it when you hold `implementing`, in a fix or in your own step, and a check is red at the head of the issue's pull request: your role prompt says how each such failure reaches you.
++Retro re-runs nothing.
++
++A red the change did not make costs the task a lap: a commit, a new CI pass and each later step again.
++So such a red gets no commit: write it down, then run its failed jobs once more, at most once for each head.
++
++## Which red is the change's
++
++1. A check that judges the pull request itself, such as the title check, is the change's when its output names the pull request's own field (its title, body, labels, branch name or commits) as the cause.
++   Where its output names a comment or a review, tell the architect: nobody re-runs it.
++   A fetch, a limit or a runner that failed in that check is read by the fourth reading.
++
++2. An aggregate check is resolved to the lane that failed it, which is judged in its place.
++
++3. A failing test is the change's when its own package is one the pull request changes: the Go package for a Go test, the directory of the test file for a Bun or a Playwright suite.
++   A pass in your own pod does not move it.
++
++4. A failure in no test is the change's only when the failing step reads a file the pull request changes: the workflow file the job runs, the manifest or the lock file the step installs from, or the Dockerfile it builds.
++
++A lint, type, build or format failure of the change's own code is the change's.
++These are not the change's: a fetch that answered 5xx, a name that did not resolve, a registry, a cache or a package index that refused the step, a runner that ended, a job GitHub cancelled, and a job its own time limit killed.
++
++## What each red gets
++
++- A red the change made gets no re-run: fix its cause, the code with a commit or the pull request's own field with an edit.
++  In a fix, commit in the fix's working copy and push as your role prompt's fix paragraph says.
++
++- A red outside the change gets the record, the one re-run and no commit.
++  Once the re-run settles, a fix that holds no other failure ends with no commit of yours, as your role prompt's fix paragraph says: the full `implement` record carries `redAtTheHead` again, and its `head` is the head the fix started at unless the end push took a commit of a step beside you.
++  In your own step, go on with the step.
++
++## The record comes first
++
++Before the `gh run rerun` call, write an `implement` handoff record with `dispatch handoff-write --issue <issue> --phase implement --body-file -`.
++Its body carries `redAtTheHead`, a list with one entry per red, and each entry names all eight of these:
++
++1. the repository
++
++2. the pull request
++
++3. the head commit
++
++4. the check
++
++5. the run id
++
++6. the attempt
++
++7. the failed job
++
++8. the failing test or step, with the first line that states the failure
++
++For example: `{"redAtTheHead":[{"repository":"<owner>/<repo>","pullRequest":<n>,"head":"<sha>","check":"<check>","runId":<run-id>,"attempt":<a>,"failedJob":"<job>","failure":"<test or step>: <first line>"}]}`.
++
++Read that first line with `gh run view <run-id> --log-failed`.
++A read that fails is recorded as failed, with its error, and the re-run goes ahead.
++A log with no line that states the failure is recorded so, with the step and what the log did hold.
++This record is a version of its own: the full `implement` record you write later repeats `redAtTheHead`, and `handoff_complete` reports the newest version.
++A re-run pressed before Dispatch recorded the first version loses the failure.
++
++The run that holds the failed job must have completed first.
++A lane can fail while other lanes of its run still run, and until the run ends GitHub refuses both the log read and the re-run.
++So read `gh run view <run-id> --json status --jq .status` first, and read the log and press the re-run only on `completed`.
++A re-run GitHub refuses all the same starts no attempt and spends nothing: record GitHub's answer, and read the spend again on the next wake before you press.
++
++## One re-run belongs to the head
++
++The counted set is what GitHub counts for the pull request at its head: `gh pr checks <n>`.
++Never add `--required`, which leaves out the lanes under an aggregate and the checks the base does not require.
++
++The spend is read on the head's own `pull_request` runs, since the rollup keeps only the newest run of each check:
++
++```bash
++gh api "repos/<o>/<r>/actions/runs?head_sha=<head>&event=pull_request&per_page=100" \
++  --jq '.workflow_runs[] | [.id,.name,.run_attempt,.conclusion] | @tsv'
++```
++
++Read it once the run has completed, before any re-run, over every run it lists: another run's second attempt spends the head's re-run too.
++A run whose `run_attempt` is above 1 holds a re-run already pressed.
++Read each of its earlier attempts, `<a>` from 1 to one below its `run_attempt`:
++
++```bash
++gh api --paginate "repos/<o>/<r>/actions/runs/<run-id>/attempts/<a>/jobs?per_page=100" \
++  --jq '.total_count, (.jobs[] | [.name,.conclusion] | @tsv)'
++```
++
++Count the jobs against `total_count`: a short count is a read to make again, never a decision.
++The re-run after an attempt spent nothing only when each job of that attempt that did not succeed or skip is `cancelled`, or is an aggregate that failed over such a lane.
++Any other conclusion spent it.
++A lane cancelled at two attempts of one run is read as `failure`.
++
++The one re-run is `gh run rerun <run-id> --failed` in the head's own `pull_request` run.
++When it is spent, re-run nothing: record the red, tell the architect, and end your fix or your step, naming the check and saying that the head's one re-run is spent.
++
++## The act and the wait
++
++Act on a red in the head's own `pull_request` run once that run has completed, however you learned of it.
++A run that is not a `pull_request` run of the head, such as a by-hand `workflow_dispatch` run, counts for no pull request: press nothing there.
++While the run is queued or in progress, or once while no `pull_request` run of the head holds the check, press nothing and end nothing on it: wait as below.
++If after that wait no such run holds the check and the counted set settled without it, record the red and what the counted set holds, re-run nothing, and tell the architect.
++
++In the turn that presses the re-run:
++
++1. Subscribe to the pull request's topic, `github.<owner>.<repo>.pr.<n>.>`, as `skill://envoy` says under *Wait for CI or a merge*.
++
++2. Go on only with work that reads none of the head's checks or runs.
++
++3. End the turn with a last line that starts `WAITING` and names the re-run.
++
++The wait is the end of the turn, never time inside it: no read of the head's checks or runs in that turn, no `gh run watch` and no `gh pr checks --watch`.
++The next wake about the head allows one read: the settlement on that topic, the daemon's report of it or its prompt to read Dispatch again, your task sent again, or the phase reminder.
++Read `gh run view <run-id> --json status,conclusion`; on a task that takes a fix, Dispatch's state of the check (`dispatch results --issue <issue>`) decides.
++Any other wake, such as a subagent's result, is no leave to read: finish that work and end the turn `WAITING` again.
++
++- Still queued or in progress: end the turn `WAITING` again.
++
++- Green: record that you re-ran, with the run and the attempt, and go on as *What each red gets* says.
++
++- Red again: record the red, tell the architect, and end your fix or your step, naming the check and saying that the head's one re-run is spent.
+diff --git a/skills/legion-worker/references/results.md b/skills/legion-worker/references/results.md
+index b4a9a75a88d..6a676bde377 100644
+--- a/skills/legion-worker/references/results.md
++++ b/skills/legion-worker/references/results.md
+@@ -50,7 +50,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
+ 
+ ## Never waiting on CI
+ 
+-- The implementer re-runs once a red check whose failure is not in this pull request's code, with `gh run rerun <run-id> --failed`, and is woken by its settlement as `skill://envoy` says, never by sleeping.
++- A red check at the head while the implementer holds `implementing`, in a fix or in its own step: `skill://legion-worker/references/red-at-the-head.md` decides whose it is, and gives the record, the one re-run and the wait.
+   A merge-group run is never re-run.
+ 
+ - A required check missing at the head: read `gh pr view <n> --json mergeStateStatus` first.

@@ -33,6 +33,41 @@ with `unpatch`, so D's tree is the head with the owner's prompt part as it was b
 The rig holds the patch against the label's own commit when it builds D's tree (scored-job.sh runs
 `rig.sh unpatch-holds` on it): D differs from that commit in #4902's lines alone.
 
+## `fix-judge-red.patch` (`controls/fix-judge-red.txt`)
+
+The change that `084f5441bf43575cf1e4ab0caf39afcb7f8d4800` ("feat(legion): a fix writes a red down
+before it runs the failed job once more", on #6129's branch) made to the four role texts it
+touched: the fix's sentences of `packages/daemon/internal/prompts/go/implementer.md`, the link of
+`skills/legion-worker/SKILL.md` to the new page, the new page
+`skills/legion-worker/references/red-at-the-head.md`, and the line of
+`skills/legion-worker/references/results.md` that sends a red to that page. The commit's changelog
+fragment is no role text, and the patch leaves it out. The control of v-fix-judge, the label
+`ctl-red`, takes the change out with `unpatch`. So its tree is the head with each of those four
+files as it was at the commit's parent, whose texts hold no rule to write a red down before the
+failed job runs again.
+
+- The commit: `084f5441bf43575cf1e4ab0caf39afcb7f8d4800`, whose parent is
+  `3b68ee53253ed5500ed5fd8d8412bde0cc486910`.
+- The command, in a checkout that holds the commit:
+
+  ```bash
+  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
+    084f5441bf43575cf1e4ab0caf39afcb7f8d4800^ 084f5441bf43575cf1e4ab0caf39afcb7f8d4800 \
+    -- packages/daemon/internal/prompts/go/implementer.md skills/legion-worker/SKILL.md \
+    skills/legion-worker/references/red-at-the-head.md skills/legion-worker/references/results.md
+  ```
+
+- `git apply --numstat` of the patch reads `3 3`, `2 0`, `121 0` and `1 1`, in that order, the same
+  as `git diff --numstat` of the commit and its parent. Its sha256 is
+  `4127557b14399275fdcab60e532798fc625320671ad3d8fb8f9a02a5118d7dd1`.
+- `git apply --cached -R --check` of the patch passes on an index of the commit, and fails on an
+  index of its parent (`patch does not apply`, and `red-at-the-head.md: does not exist in index`).
+
+The rig holds the patch against the label's own commit when it builds the control's tree
+(scored-job.sh runs `rig.sh unpatch-holds` on it): `ctl-red` differs from that commit in the
+commit's lines alone. A later commit of the label that changes one of those lines stops the Job
+before any run, since the patch no longer applies in reverse.
+
 ## #4902's head's two files (`controls/pr-4902-head/`)
 
 `architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`

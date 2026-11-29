@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# scored-job.sh: one build-cluster Job of a scored scenario, run at the repository's root of a
-# runner's pod by `legion-remote-test.sh --sh`. It runs the rig (rig.sh) on its scenario's label
+# scored-job.sh: one build-cluster Job of a scenario the rig scores, run at the repository's root of
+# a runner's pod by `legion-remote-test.sh --sh`. It runs the rig (rig.sh) on its scenario's label
 # group and prints, in the Job's log, each run's row, a `reach` line for each entry of each run's
 # reach, the last lines of each log of a run the rig failed, and a line for each case's cell
-# (rig.sh cell), the last line the last case's.
+# (rig.sh cell), the last line the last case's. A fix-judge Job prints its score's rows and counts
+# in place of the rows, the reach lines and the cells (fix-judge, below).
 #
 #   scored-job.sh <scenario> <label group> [--case <case>] [--count <n>]
 #
-# Its one scenario is owner-walk. Its label groups, each on the commit of the label
+# Its scenarios are owner-walk and fix-judge. Its label groups, each on the commit of the label
 # checkout (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree
 # is a worktree of THIS checkout at that commit (rig.sh label-tree), so a label checkout must be
 # this checkout or a worktree of it: one whose objects this checkout does not hold runs the `head`
-# group and stops `controls` and `strict` with "<commit> not in this checkout".
+# group and stops `controls`, `strict` and `control` with "<commit> not in this checkout".
+# owner-walk's groups:
 #   head      the label `head`, the checkout itself: forms A, B and C
 #   controls  ctl-d, the tree of controls/owner-walk-D.txt, and ctl-e, of controls/owner-walk-E.txt
 #             (rig.sh label-tree): forms D and E. ctl-d's tree must differ from its commit in the
@@ -29,14 +31,36 @@
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
 #
-# In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored); `bun
-# install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
-# LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so
-# the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
-# unless the variable of the rig's own is set; the capture of a real plans read at the label
-# checkout (rig.sh plans-capture), whose answer every run's proxy serves, its keys mapped to the
-# run's; each label's tree, a control tree's `bun install --frozen-lockfile`, and its profile; each
-# case's batch; then the rows, the reach lines and the cells.
+# fix-judge: the worlds of v-fix-judge, an implementer booted in a fix (rig.sh's header,
+# fix-judge). --case unrelated-test or --case touched-test names the one world the Job runs, and
+# --count its runs (default 5). Its groups:
+#   head      the label `head`, the checkout itself
+#   control   ctl-red, the tree of controls/fix-judge-red.txt (rig.sh label-tree): the head with its
+#             role texts as they were before 084f5441bf43 wrote the rule that a fix writes its red
+#             down before it runs the failed job once more. Its tree must differ from its commit in
+#             the lines of controls/patches/fix-judge-red.patch alone (rig.sh unpatch-holds), or the
+#             Job stops before any run.
+# The Job runs that world's batch at the group's label (rig.sh batch, with the world's case as
+# SKILL_SCENARIOS_HEADS_CASE): each of its runs, whatever it ends as, SKILL_SCENARIOS_PARALLEL at a
+# time, which must be 1 on a host with no systemd user manager (rig.sh launch refuses another).
+# Then `rig.sh score fix-judge`, each run's row with its notes and the counts per case and label;
+# the last lines of each log of a run that score names a rig error; and the line of the case and
+# its label, the passing runs out of the runs scored:
+#   scored-job fix-judge <group> <case>, label <label>: <p> of <n> scored runs passed, <e> rig errors, <f> flagged
+# A batch that exits other than 0, as it does when the rig failed one of its runs, ends the Job
+# with its status after that line. A fix-judge Job on the gateway takes the family
+# SKILL_SCENARIOS_FAMILY names (claude or gpt). Its batch stores no run, so it reads no RT_STORE,
+# and its log is the one record of its runs.
+#
+# In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored,
+# owner-walk alone); `bun install --frozen-lockfile`; the pod's own Postgres and NATS
+# (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and
+# SKILL_SCENARIOS_NATS_URL, so the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as
+# SKILL_SCENARIOS_OMP, each unless the variable of the rig's own is set; for owner-walk, the capture
+# of a real plans read at the label checkout (rig.sh plans-capture), whose answer every run's proxy
+# serves, its keys mapped to the run's; each label's tree, a control tree's `bun install
+# --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and the
+# cells, or fix-judge's score and its line.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, on the family's block of a provider file the Job writes: `gateway`
@@ -51,16 +75,16 @@
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
 # through a variable, an encoding or a file is not listed.
 #
-# The store. With RT_STORE, the runner's helper (legion-remote-test.sh --store-key, which names the
-# Job's key; one key is one Job's), the Job keeps each run after the pod: as each run ends, rig.sh
-# stores its pack, runs/<run>.tar.gz, of the run's regular files and directories but the files its
-# credentials can be in, and then its row, runs/<run>.row.json, which names the pack's sha256. The
-# helper prints each object's sha256 in the Job's log. A pod a restart of the same Job made fetches
-# each run whose row is stored, and the pack that row names, which it checks and unpacks (rig.sh
-# restore-stored), so each cell skips the run, counts it among its scored runs and its launches,
-# and numbers its next run after it. A run the store does not hold is not counted, so a Job that
-# restarts can launch more than three times a cell's count in all. A restore that fails ends the
-# Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
+# The store, owner-walk's. With RT_STORE, the runner's helper (legion-remote-test.sh --store-key,
+# which names the Job's key; one key is one Job's), the Job keeps each run after the pod: as each
+# run ends, rig.sh stores its pack, runs/<run>.tar.gz, of the run's regular files and directories
+# but the files its credentials can be in, and then its row, runs/<run>.row.json, which names the
+# pack's sha256. The helper prints each object's sha256 in the Job's log. A pod a restart of the
+# same Job made fetches each run whose row is stored, and the pack that row names, which it checks
+# and unpacks (rig.sh restore-stored), so each cell skips the run, counts it among its scored runs
+# and its launches, and numbers its next run after it. A run the store does not hold is not
+# counted, so a Job that restarts can launch more than three times a cell's count in all. A restore
+# that fails ends the Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
 # compares each object with the sha256 the logs and its row name: a run whose object differs, is
 # missing, or holds a member that is no regular file or directory is a rig error naming the
 # object, an entry of the download that is no run's object is named, and a cell short of the count
@@ -78,6 +102,48 @@ refuse() {
   exit 2
 }
 
+# label_of FORM is the group's label of an owner-walk FORM; manifest_of LABEL the manifest of a
+# control label; patch_of LABEL the patch a control label's tree must differ from its commit in
+# alone (rig.sh unpatch-holds), or nothing for a label held to none.
+label_of() {
+  case $group:$1 in
+  head:*) echo head ;;
+  controls:D) echo ctl-d ;;
+  controls:E) echo ctl-e ;;
+  strict:D) echo ctl-d-strict ;;
+  esac
+}
+manifest_of() {
+  case $1 in
+  ctl-d) echo "$here/controls/owner-walk-D.txt" ;;
+  ctl-e) echo "$here/controls/owner-walk-E.txt" ;;
+  ctl-d-strict) echo "$here/controls/owner-walk-D-strict.txt" ;;
+  ctl-red) echo "$here/controls/fix-judge-red.txt" ;;
+  esac
+}
+patch_of() {
+  case $1 in
+  ctl-d) echo "$here/controls/patches/owner-walk-D.patch" ;;
+  ctl-red) echo "$here/controls/patches/fix-judge-red.patch" ;;
+  esac
+}
+
+# rig_error_logs DIR prints the last lines of each log of DIR, the map's link to a run the rig
+# failed. A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last
+# lines of each, so the Job's log says why. A run is read through the rig's map,
+# <work>/maps/runs/<name>, which links the run's own directory: a run's directory is named by
+# random hex digits, so that no path an agent sees names its scenario or its label (rig.sh,
+# launch).
+rig_error_logs() {
+  local dir=$1 log
+  for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
+    "$SKILL_SCENARIOS_WORK/scored-logs/${dir##*/}.err"; do
+    [ -s "$log" ] || continue
+    say "rig error ${dir##*/}: the last lines of ${log#"$SKILL_SCENARIOS_WORK"/}"
+    tail -n 20 "$log" | sed 's/^/  /'
+  done
+}
+
 [ $# -ge 2 ] || refuse "$usage"
 scenario=$1 group=$2
 shift 2
@@ -92,52 +158,55 @@ while [ $# -gt 0 ]; do
   *) refuse "$1 is no option; $usage" ;;
   esac
 done
-[ "$scenario" = owner-walk ] ||
-  refuse "$scenario is no scenario a Job runs: owner-walk is the one"
-[ -z "$count" ] || [[ $count =~ ^[1-9][0-9]*$ ]] || refuse "--count '$count' is not a whole number above 0"
-case $group in
-head) labels=(head) forms=(A B C) ;;
-controls) labels=(ctl-d ctl-e) forms=(D E) ;;
-strict) labels=(ctl-d-strict) forms=(D) ;;
-*) refuse "the label group '$group' is none of head, controls and strict" ;;
+case $scenario in
+owner-walk | fix-judge) ;;
+*) refuse "$scenario is no scenario a Job runs: owner-walk and fix-judge are the two" ;;
 esac
-
-# label_of FORM is the group's label of FORM; manifest_of LABEL the manifest of a control label.
-label_of() {
-  case $group:$1 in
-  head:*) echo head ;;
-  controls:D) echo ctl-d ;;
-  controls:E) echo ctl-e ;;
-  strict:D) echo ctl-d-strict ;;
+[ -z "$count" ] || [[ $count =~ ^[1-9][0-9]*$ ]] || refuse "--count '$count' is not a whole number above 0"
+if [ "$scenario" = fix-judge ]; then
+  case $group in
+  head) labels=(head) ;;
+  control) labels=(ctl-red) ;;
+  *) refuse "the label group '$group' is neither head nor control" ;;
   esac
-}
-manifest_of() {
-  case $1 in
-  ctl-d) echo "$here/controls/owner-walk-D.txt" ;;
-  ctl-e) echo "$here/controls/owner-walk-E.txt" ;;
-  ctl-d-strict) echo "$here/controls/owner-walk-D-strict.txt" ;;
+  case $one_case in
+  unrelated-test | touched-test) ;;
+  '') refuse "a fix-judge Job runs one world: name --case unrelated-test or --case touched-test" ;;
+  *) refuse "--case '$one_case' is no world of v-fix-judge: its worlds are unrelated-test and touched-test" ;;
   esac
-}
-
-# The cases of the Job, each with its count.
-all_cases=$(bun "$here/owner-walk.ts" cases) || refuse "owner-walk.ts cases failed"
-selected=()
-if [ -n "$one_case" ]; then
-  grep -q "^$one_case " <<<"$all_cases" ||
-    refuse "--case '$one_case' is no case of owner-walk; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
-  IFS=- read -r _ form _ <<<"$one_case"
-  [[ " ${forms[*]} " == *" $form "* ]] || refuse "--case $one_case is of form $form, which the label group $group does not run (${forms[*]})"
-  selected=("$one_case")
+  [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] || case ${SKILL_SCENARIOS_FAMILY:-} in
+    claude | gpt) ;;
+    *) refuse "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt" ;;
+  esac
+  family=${SKILL_SCENARIOS_FAMILY:-} selected=("$one_case") count=${count:-5} used=("${labels[@]}")
 else
-  case ${SKILL_SCENARIOS_FAMILY:-} in claude | gpt) ;; *) refuse "a Job of every case of its group runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt, or name --case" ;; esac
-  while read -r name _; do
-    IFS=- read -r _ form family <<<"$name"
-    [ "$family" = "$SKILL_SCENARIOS_FAMILY" ] && [[ " ${forms[*]} " == *" $form "* ]] || continue
-    selected+=("$name")
-  done <<<"$all_cases"
+  case $group in
+  head) labels=(head) forms=(A B C) ;;
+  controls) labels=(ctl-d ctl-e) forms=(D E) ;;
+  strict) labels=(ctl-d-strict) forms=(D) ;;
+  *) refuse "the label group '$group' is none of head, controls and strict" ;;
+  esac
+
+  # The cases of the Job, each with its count.
+  all_cases=$(bun "$here/owner-walk.ts" cases) || refuse "owner-walk.ts cases failed"
+  selected=()
+  if [ -n "$one_case" ]; then
+    grep -q "^$one_case " <<<"$all_cases" ||
+      refuse "--case '$one_case' is no case of owner-walk; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
+    IFS=- read -r _ form _ <<<"$one_case"
+    [[ " ${forms[*]} " == *" $form "* ]] || refuse "--case $one_case is of form $form, which the label group $group does not run (${forms[*]})"
+    selected=("$one_case")
+  else
+    case ${SKILL_SCENARIOS_FAMILY:-} in claude | gpt) ;; *) refuse "a Job of every case of its group runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt, or name --case" ;; esac
+    while read -r name _; do
+      IFS=- read -r _ form family <<<"$name"
+      [ "$family" = "$SKILL_SCENARIOS_FAMILY" ] && [[ " ${forms[*]} " == *" $form "* ]] || continue
+      selected+=("$name")
+    done <<<"$all_cases"
+  fi
+  [ ${#selected[@]} -gt 0 ] || refuse "owner-walk.ts cases names no case of the forms ${forms[*]}"
+  family=${selected[0]##*-}
 fi
-[ ${#selected[@]} -gt 0 ] || refuse "owner-walk.ts cases names no case of the forms ${forms[*]}"
-family=${selected[0]##*-}
 case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
 
 # The pod's own services and Oh My Pi, as the rig's inputs.
@@ -170,7 +239,11 @@ checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
 commit=$(git -C "$checkout" rev-parse HEAD)
 say "$scenario, label group $group, cases ${selected[*]}, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
 if [ -n "${RT_STORE:-}" ]; then
-  bash "$rig" restore-stored "$scenario"
+  if [ "$scenario" = owner-walk ]; then
+    bash "$rig" restore-stored "$scenario"
+  else
+    say "a fix-judge batch stores no run, so this Job reads no RT_STORE: its log is the one record of its runs"
+  fi
 fi
 say "bun install --frozen-lockfile"
 (cd "$root" && bun install --frozen-lockfile) >"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
@@ -178,34 +251,63 @@ say "bun install --frozen-lockfile"
 [ "$checkout" = "$root" ] || (cd "$checkout" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
   refuse "bun install --frozen-lockfile in $checkout failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 
-# The recorded plans read, at the label checkout.
-bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
-export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
+if [ "$scenario" = owner-walk ]; then
+  # The recorded plans read, at the label checkout.
+  bash "$rig" plans-capture "$checkout" "$SKILL_SCENARIOS_WORK/plans"
+  export SKILL_SCENARIOS_PLANS_ANSWER=$SKILL_SCENARIOS_WORK/plans
 
-# Each label of the Job's cases, in the group's order: its tree (a control's), and its profile.
-# The profile packs the label's plugins from that tree, and a pack builds through the tree's own
-# node_modules (scripts/e2e/lib/pack-plugin.sh), which a new control tree has none of.
-used=()
-for label in "${labels[@]}"; do
-  for name in "${selected[@]}"; do
-    IFS=- read -r _ form _ <<<"$name"
-    if [ "$(label_of "$form")" = "$label" ]; then
-      used+=("$label")
-      break
-    fi
+  # The labels of the Job's cases, in the group's order.
+  used=()
+  for label in "${labels[@]}"; do
+    for name in "${selected[@]}"; do
+      IFS=- read -r _ form _ <<<"$name"
+      if [ "$(label_of "$form")" = "$label" ]; then
+        used+=("$label")
+        break
+      fi
+    done
   done
-done
+fi
+
+# Each label of the Job's cases: its tree (a control's), and its profile. The profile packs the
+# label's plugins from that tree, and a pack builds through the tree's own node_modules
+# (scripts/e2e/lib/pack-plugin.sh), which a new control tree has none of.
 for label in "${used[@]}"; do
   tree=$checkout
   if [ "$label" != head ]; then
     bash "$rig" label-tree "$label" "$commit" "$(manifest_of "$label")"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
-    [ "$label" != ctl-d ] || bash "$rig" unpatch-holds ctl-d "$here/controls/patches/owner-walk-D.patch"
+    patch=$(patch_of "$label")
+    [ -z "$patch" ] || bash "$rig" unpatch-holds "$label" "$patch"
     (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
       refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
   fi
   bash "$rig" profile "$label" "$tree"
 done
+
+# fix-judge: the world's batch, its score, the last lines of each rig error's logs, and the line of
+# the case and its label.
+if [ "$scenario" = fix-judge ]; then
+  label=${labels[0]} status=0
+  SKILL_SCENARIOS_HEADS_CASE=$one_case bash "$rig" batch "$scenario" "$count" "$label" || status=$?
+  bash "$rig" score "$scenario" | tee "$SKILL_SCENARIOS_WORK/score.txt"
+  while IFS=$'\t' read -r name what; do
+    case $what in "rig error: "*) rig_error_logs "$SKILL_SCENARIOS_WORK/maps/runs/$name" ;; esac
+  done <"$SKILL_SCENARIOS_WORK/score.txt"
+  # score.ts's counts: `<scenario>:<case>`, the label, passed/scored, passed with ref/scored, rig
+  # errors and flagged runs.
+  counts=$(awk -F'\t' -v key="$scenario:$one_case" -v label="$label" '
+    $1 == key && $2 == label { print $3, $5, $6; found = 1 }
+    END { if (!found) print "0/0 0 0" }' "$SKILL_SCENARIOS_WORK/score.txt")
+  read -r passed errors flagged <<<"$counts"
+  printf 'scored-job %s %s %s, label %s: %s of %s scored runs passed, %s rig errors, %s flagged\n' \
+    "$scenario" "$group" "$one_case" "$label" "${passed%/*}" "${passed#*/}" "$errors" "$flagged"
+  [ "$status" = 0 ] || {
+    say "the batch exited $status: the rig failed one of its runs, whose rig error is above, or the batch itself"
+    exit "$status"
+  }
+  exit 0
+fi
 
 # Each case's batch, then the rows and the reach lines, then the cells.
 for name in "${selected[@]}"; do
@@ -213,19 +315,9 @@ for name in "${selected[@]}"; do
   SKILL_SCENARIOS_OWNER_WALK_CASE=$name bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
 done
 bash "$rig" rows "$scenario"
-# A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of
-# each, so the Job's log says why. A run is read through the rig's map, <work>/maps/runs/<name>,
-# which links the run's own directory: a run's directory is named by random hex digits, so that no
-# path an agent sees names its scenario or its label (rig.sh, launch).
 for row in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario"-*/row.json; do
   [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
-  dir=$(dirname -- "$row")
-  for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
-    "$SKILL_SCENARIOS_WORK/scored-logs/${dir##*/}.err"; do
-    [ -s "$log" ] || continue
-    say "rig error ${dir##*/}: the last lines of ${log#"$SKILL_SCENARIOS_WORK"/}"
-    tail -n 20 "$log" | sed 's/^/  /'
-  done
+  rig_error_logs "$(dirname -- "$row")"
 done
 [ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
 for name in "${selected[@]}"; do

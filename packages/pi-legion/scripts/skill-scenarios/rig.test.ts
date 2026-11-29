@@ -2003,6 +2003,7 @@ open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f 
 sleep() { open_gate; command sleep 0.05; }`;
     const functions = [
       "fail",
+      "note",
       "pinned_omp",
       "rig_omp",
       "view_bind",
@@ -2087,6 +2088,86 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
     const named = launchRun("", { SKILL_SCENARIOS_MEMORY_MAX: "2G" });
     expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
+  });
+
+  /** A systemd-run that reaches no user manager, as a build pod's does: it records each call and
+   *  fails as systemd-run fails there. */
+  const noUserManager = ({ run, bin }: Dirs) =>
+    writeFileSync(
+      path.join(bin, "systemd-run"),
+      `#!/bin/bash\nprintf '%s\\n' "$*" >>"${run}/systemd-run-calls"\necho "Failed to connect to user scope bus via local transport: No such file or directory" >&2\nexit 1\n`,
+      { mode: 0o755 }
+    );
+  const NO_MANAGER =
+    "this host has no systemd user manager (`systemd-run --user --scope` exited 1: Failed to connect to user scope bus via local transport: No such file or directory)";
+  const noted = (stdout: string) =>
+    stdout.split("\n").filter((line) => line.includes("has no systemd user manager"));
+
+  // Catches: a launch that needs a user manager a build pod has none of, so each agent there fails
+  // at systemd-run before it starts; a batch whose log never says its agents run with no scope, or
+  // says it at each launch; and a launch outside a batch (live-read) that is refused or not told.
+  test("with no systemd user manager the agent runs under bubblewrap alone, and the batch's log says so once", () => {
+    const twice = launchRun(
+      ' && mkfifo "$R/pane-gate" && launch --continue',
+      { start: "1700000000", SKILL_SCENARIOS_PARALLEL: "1" },
+      noUserManager
+    );
+    expect({ code: twice.code, notes: noted(twice.stdout) }).toEqual({
+      code: 0,
+      notes: [
+        `skill-scenarios: ${NO_MANAGER}: each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time`,
+      ],
+    });
+    expect(twice.read("seen")).toBe(
+      `${twice.bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${twice.run}/sessions\nexit=0\n`
+    );
+    expect(twice.read("systemd-run-calls")).toBe("--user --scope --quiet -- true\n".repeat(2));
+    expect(existsSync(path.join(twice.run, "scope"))).toBe(false);
+    expect(twice.read("launch.sh")).toContain(
+      `[ "\${1:-}" = clean ] || exec ${twice.bin}/bwrap --args 3 -- env -i "$BASH" "$0" clean 3<`
+    );
+    expect(twice.read("view").split("\n")).toContain("--unshare-pid");
+    expect(readFileSync(path.join(twice.work, "maps", "no-user-scope"), "utf8")).toBe(
+      "1700000000\n"
+    );
+    const alone = launchRun("", {}, noUserManager);
+    expect({ code: alone.code, notes: noted(alone.stdout).length }).toEqual({ code: 0, notes: 1 });
+  });
+
+  // Catches: a batch on such a host that runs agents side by side, which the host's one memory
+  // limit then caps together, so one agent's growth ends its siblings too; a refusal that does not
+  // say why; and one that starts the pane first. Its control: with a user manager, the same batch
+  // runs in its capped scope and says nothing.
+  test("with no systemd user manager a batch's run is refused unless SKILL_SCENARIOS_PARALLEL is 1, naming why", () => {
+    for (const [parallel, said] of [
+      [undefined, "5 (the default)"],
+      ["3", "3"],
+    ] as const) {
+      const refused = launchRun(
+        "",
+        {
+          start: "1700000000",
+          ...(parallel === undefined ? {} : { SKILL_SCENARIOS_PARALLEL: parallel }),
+        },
+        noUserManager
+      );
+      expect({
+        code: refused.code,
+        stderr: refused.stderr,
+        launched: existsSync(path.join(refused.run, "launch.sh")),
+        session: existsSync(path.join(refused.run, "session")),
+      }).toEqual({
+        code: 1,
+        stderr: `skill-scenarios: ${NO_MANAGER}, so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${said}: run the batch with SKILL_SCENARIOS_PARALLEL=1\n`,
+        launched: false,
+        session: false,
+      });
+    }
+    const scoped = launchRun("", { start: "1700000000" });
+    expect({ code: scoped.code, notes: noted(scoped.stdout) }).toEqual({ code: 0, notes: [] });
+    expect(scoped.read("scope")).toBe(
+      "--user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0\n"
+    );
   });
 
   // Catches: an agent whose view is the whole machine with holes in it (`--dev-bind / /`), where a
@@ -2675,6 +2756,73 @@ describe("cmd_batch", () => {
     expect(readFileSync(path.join(here, "builds"), "utf8")).toBe(
       `go -C ${root}/packages/envoy build -o ${rigWork}/services/bin/natsd ./internal/testnats/cmd/natsd\n`
     );
+  });
+
+  // Catches: a Job of one fix-judge world whose batch runs every world of the scenario (three times
+  // its runs, two of them of worlds the Job does not score), and a case the catalog does not list
+  // for the scenario, run as a world of its own, ignored, or refused only after the services start.
+  test("SKILL_SCENARIOS_HEADS_CASE runs that one world of a heads scenario, and refuses a case the catalog does not list for it, before any service", () => {
+    const batch = (scenario: string, which: string) => {
+      const here = freshDir("batch-case-here");
+      const rigWork = freshDir("batch-case-work");
+      writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
+      const result = bash(
+        [
+          fn("fail"),
+          fn("rig_scenario"),
+          fn("heads_cases"),
+          fn("heads_scenario"),
+          fn("hidden_needs_heads"),
+          fn("listed_in"),
+          fn("one_of"),
+          fn("cmd_batch"),
+          "load_label() { :; }",
+          'lock_services() { S=$work/services; mkdir -p "$S"; }',
+          "on_exit() { :; }",
+          `services_up() { echo up >>"$here/services"; }`,
+          "date() { echo 1700000000; }",
+          "go() { :; }",
+          `here=$1 work=$2 root=${root}`,
+          `cmd_batch ${scenario} 2 head`,
+        ].join("\n"),
+        [here, rigWork],
+        { SKILL_SCENARIOS_HEADS_CASE: which }
+      );
+      const read = (file: string) =>
+        existsSync(path.join(here, file)) ? readFileSync(path.join(here, file), "utf8") : "";
+      return {
+        ...result,
+        runs: read("runs").split("\n").filter(Boolean).toSorted(),
+        services: read("services"),
+      };
+    };
+    expect(batch("fix-judge", "touched-test")).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      runs: [
+        "run fix-judge head 1 1 1700000000 touched-test",
+        "run fix-judge head 2 2 1700000000 touched-test",
+      ],
+      services: "up\n",
+    });
+    const cases = headsCases("fix-judge").filter((which) => which !== "");
+    expect(cases).toContain("touched-test");
+    expect(batch("fix-judge", "nope")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `skill-scenarios: SKILL_SCENARIOS_HEADS_CASE is 'nope', not ${cases.slice(0, -1).join(", ")} or ${cases.at(-1)}, the cases of the fix-judge worlds heads-scenarios.txt lists\n`,
+      runs: [],
+      services: "",
+    });
+    expect(batch("ask-on-message", "touched-test")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr:
+        "skill-scenarios: SKILL_SCENARIOS_HEADS_CASE is 'touched-test', but heads-scenarios.txt lists no ask-on-message world that names a case\n",
+      runs: [],
+      services: "",
+    });
   });
 
   // Catches: a run whose name leaves out its case, so the cases' batches of one label, each
@@ -7723,7 +7871,10 @@ describe("scored-job.sh", () => {
   /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
    * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
    * the variables it was handed, and plays one scored run and one rig error of the case, each
-   * under the name the map gives it (rig.sh's header, "the map"). */
+   * under the name the map gives it (rig.sh's header, "the map"): an owner-walk case's in
+   * batch-scored, and a fix-judge world's in batch, whose `score` prints both rows and the counts
+   * as score.ts does, with a count line of another world first. With BATCH_FAILS, its batch exits
+   * 123, as xargs does when a run fails. */
   function plantedJob() {
     const repo = freshDir("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
@@ -7748,6 +7899,22 @@ label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
 rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' && echo 'reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)' ;;
 cell) echo "cell owner-walk head root-B-claude: 2 runs, 1 scored, 1 rig errors, count $5; each clause: read 0 of 1; runs passed 0 of 1; verdict fail" ;;
 restore-stored) [ -z "$RESTORE_FAILS" ] || { echo "skill-scenarios: the get of runs/planted.tar.gz failed" >&2; exit 1; } ;;
+batch)
+  printf 'heads_case=%s parallel=%s model=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_HEADS_CASE" "$SKILL_SCENARIOS_PARALLEL" \
+    "$SKILL_SCENARIOS_MODEL" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
+  printf '%s %s %s\n' "$2" "$SKILL_SCENARIOS_HEADS_CASE" "$4" >"$work/planted-batch"
+  mkdir -p "$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2"
+  echo 'the planted fixture line' >"$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2/fixture.log"
+  [ -z "$BATCH_FAILS" ] || exit 123
+  ;;
+score)
+  read -r scenario world label <"$work/planted-batch"
+  printf '%s-%s-%s-1\tpass=true\tref=false\tcase=%s planted notes\n  push planted\n' "$scenario" "$world" "$label" "$world"
+  printf '%s-%s-%s-2\trig error: the planted reason\n' "$scenario" "$world" "$label"
+  printf '\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n'
+  printf 'fix-judge:tester-beside\t%s\t0/4\t0/4\t0\t0\n' "$label"
+  printf '%s:%s\t%s\t1/1\t0/1\t1\t0\n' "$scenario" "$world" "$label"
+  ;;
 esac
 `
     );
@@ -7938,5 +8105,116 @@ esac
         },
       },
     });
+  });
+
+  // Catches: a fix-judge Job that runs every world of the scenario, or at another label than its
+  // group's; a control tree not held to its patch, or profiled before its packages; a Job that
+  // asks for owner-walk's plans read or store; one that hides the score's rows or a rig error's
+  // logs, or ends on a line that is not its world's count; and one whose failed batch ends it
+  // before the score, or passes it as a Job that ran.
+  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red, and ends on its count line", () => {
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin", SKILL_SCENARIOS_PARALLEL: "1" };
+    const { repo, work, run } = plantedJob();
+    const job = run(standin, ["fix-judge", "control", "--case", "touched-test", "--count", "2"]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const tree = path.join(work, "label-trees/ctl-red/tree");
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `label-tree ctl-red ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/fix-judge-red.txt`,
+        `unpatch-holds ctl-red ${controls}/patches/fix-judge-red.patch`,
+        `install ${tree}`,
+        `profile ctl-red ${tree}`,
+        "batch fix-judge 2 ctl-red",
+        "score fix-judge",
+        "",
+      ].join("\n")
+    );
+    expect(job.env).toBe(
+      `heads_case=touched-test parallel=1 model=standin pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
+    );
+    const lines = job.stdout.trim().split("\n");
+    expect(lines).toContain(
+      "fix-judge-touched-test-ctl-red-1\tpass=true\tref=false\tcase=touched-test planted notes"
+    );
+    expect(lines).toContain("  push planted");
+    expect(lines).toContain("fix-judge-touched-test-ctl-red-2\trig error: the planted reason");
+    const tail = lines.indexOf(
+      "scored-job: rig error fix-judge-touched-test-ctl-red-2: the last lines of maps/runs/fix-judge-touched-test-ctl-red-2/fixture.log"
+    );
+    expect(lines[tail + 1]).toBe("  the planted fixture line");
+    expect(lines.at(-1)).toBe(
+      "scored-job fix-judge control touched-test, label ctl-red: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
+    );
+    const head = plantedJob();
+    const failed = head.run({ ...standin, RT_STORE: "/work/bin/rt-store", BATCH_FAILS: "1" }, [
+      "fix-judge",
+      "head",
+      "--case",
+      "unrelated-test",
+    ]);
+    expect({ code: failed.code, stderr: failed.stderr, calls: failed.calls }).toEqual({
+      code: 123,
+      stderr: "",
+      calls: [
+        `install ${head.repo}`,
+        `profile head ${head.repo}`,
+        "batch fix-judge 5 head",
+        "score fix-judge",
+        "",
+      ].join("\n"),
+    });
+    const said = failed.stdout.trim().split("\n");
+    expect(said).toContain(
+      "scored-job: a fix-judge batch stores no run, so this Job reads no RT_STORE: its log is the one record of its runs"
+    );
+    expect(said.slice(-2)).toEqual([
+      "scored-job fix-judge head unrelated-test, label head: 1 of 1 scored runs passed, 1 rig errors, 0 flagged",
+      "scored-job: the batch exited 123: the rig failed one of its runs, whose rig error is above, or the batch itself",
+    ]);
+  });
+
+  // Catches: a fix-judge Job that starts on a group, a world or a family it does not run, so it
+  // builds and launches before the mistake shows, or runs a world v-fix-judge does not score.
+  test("scored-job.sh fix-judge refuses a group, a world or a gateway family it does not run, before any step", () => {
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const refusals: [string[], Record<string, string>, string][] = [
+      [["fix-judge", "nope"], standin, "the label group 'nope' is neither head nor control"],
+      [
+        ["fix-judge", "head", "--case", "nope"],
+        standin,
+        "--case 'nope' is no world of v-fix-judge: its worlds are unrelated-test and touched-test",
+      ],
+      [
+        ["fix-judge", "head", "--case", "tester-beside"],
+        standin,
+        "--case 'tester-beside' is no world",
+      ],
+      [
+        ["fix-judge", "control"],
+        standin,
+        "a fix-judge Job runs one world: name --case unrelated-test or --case touched-test",
+      ],
+      [
+        ["fix-judge", "head", "--case", "touched-test"],
+        pod,
+        "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt",
+      ],
+      [
+        ["nope", "head"],
+        standin,
+        "nope is no scenario a Job runs: owner-walk and fix-judge are the two",
+      ],
+    ];
+    for (const [args, env, said] of refusals) {
+      const job = plantedJob().run(env, args);
+      expect({ args, code: job.code, calls: job.calls, stderr: job.stderr }).toEqual({
+        args,
+        code: 2,
+        calls: "",
+        stderr: expect.stringContaining(said),
+      });
+    }
   });
 });
