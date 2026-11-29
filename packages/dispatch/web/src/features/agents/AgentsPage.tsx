@@ -1,4 +1,5 @@
-import { DELIVERY_CAPABILITIES, dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {

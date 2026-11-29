@@ -1,13 +1,12 @@
+import { shortSessionId } from "@legion/contracts/actor-label";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { ASK_URGENCIES } from "@legion/contracts/dispatch-constants";
+import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
-  ASK_URGENCIES,
-  decodeBlockId,
-  hasControlCharacter,
   isSessionId,
-  itemFromSearch,
   PLAIN_ISSUE_TABS,
   SESSION_ID_PATTERN,
-  shortSessionId,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-text-rules";
 import { matchPath } from "react-router-dom";
 
 import type { ArtifactOwner } from "../../api/client";

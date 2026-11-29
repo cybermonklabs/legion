@@ -1,4 +1,5 @@
-import { dispatchWritingBox, ISSUE_TITLE_MAX } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
