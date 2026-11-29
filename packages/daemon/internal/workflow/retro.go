@@ -120,9 +120,11 @@ func (p retroClosePlan) handsTask() bool {
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
 // start queued for news alone brings it none). Its bound counts from the start of the retro's row
 // that runs now, which, in a run whose work went back from an earlier retro, is later than the
-// run's first retro start.
+// run's first retro start. Under a slot rule whose releases came before the retro after a close
+// (record.SlotRule.RetroAfterClose off, the recorded rules a replay runs) no close owes one or
+// keeps one: the close closes every claim of the issue, as those releases did.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
-	if status != record.DoneStatus || !recordsSteps(issue) {
+	if status != record.DoneStatus || !recordsSteps(issue) || !e.cfg.SlotRule.RetroAfterClose {
 		return retroClosePlan{}, nil
 	}
 	newest, err := e.store.NewestRunRetro(ctx, tx, issue.Key)
