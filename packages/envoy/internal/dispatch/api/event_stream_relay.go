@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,15 +70,17 @@ const EventsChannel = "dispatch_events"
 // first read after the gap is found held or the horizon moved: one that leaves the horizon where
 // it was sends the next back through the window.
 //
-// first is the fallback's first delay, zero for eventRelayGapMin (a test sets it); timer is the
-// fallback, nil while none is scheduled, and now an immediate re-read; wait the fallback's current
-// delay, zero while no gap is open; safe the horizon the read that scheduled it read through;
-// held whether that read found the gap held; eager whether the next notification reads without
-// the coalescing window. Its one generation's read goroutine alone touches it, and receives the
-// re-read from due.
+// first is the fallback's first delay, zero for eventRelayGapMin (a test sets it); clock is what
+// the fallback is armed on, the relay's (eventStreamRelay.clock), and the real clock where it is
+// nil; timer is the fallback, nil while none is scheduled, and now an immediate re-read; wait the
+// fallback's current delay, zero while no gap is open; safe the horizon the read that scheduled
+// it read through; held whether that read found the gap held; eager whether the next notification
+// reads without the coalescing window. Its one generation's read goroutine alone touches it, and
+// receives the re-read from due.
 type eventGapReread struct {
 	first time.Duration
-	timer *time.Timer
+	clock clock.Clock
+	timer clock.Timer
 	now   bool
 	wait  time.Duration
 	safe  int64
@@ -119,7 +122,11 @@ func (g *eventGapReread) schedule(safe int64, gap events.Gap) {
 		g.wait, g.eager = min(2*g.wait, max(eventRelayGapMax, first)), false
 	}
 	g.held = true
-	g.timer = time.NewTimer(g.wait)
+	timers := g.clock
+	if timers == nil {
+		timers = clock.Real()
+	}
+	g.timer = timers.NewTimer(g.wait)
 }
 
 // stop drops the scheduled re-read, if any; a stopped one delivers nothing on due afterwards.
@@ -138,7 +145,7 @@ func (g *eventGapReread) due() <-chan time.Time {
 	case g.now:
 		return gapRereadNow
 	case g.timer != nil:
-		return g.timer.C
+		return g.timer.C()
 	}
 	return nil
 }
@@ -182,6 +189,10 @@ type eventStreamRelay struct {
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
+	// clock is what the coalescing window, the retry's wait and the gap's fallback re-read run on;
+	// nil is the real clock. A test sets a fake it moves, so a row reads what the relay has armed
+	// rather than waiting a span of the relay's out on the wall clock.
+	clock clock.Clock
 	// aroundPage runs before each page a read takes of the event log (page), and the function it
 	// answers runs once that page's read has returned; nil in production. The read itself is
 	// always the production one: a test counts the pages through the hook, or holds one before
@@ -443,7 +454,11 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // page the check refuses publishes nothing, and the read's check of the cursor that follows ends
 // the generation.
 func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
-	gaps := eventGapReread{first: r.gapFallback}
+	timers := r.clock
+	if timers == nil {
+		timers = clock.Real()
+	}
+	gaps := eventGapReread{first: r.gapFallback, clock: timers}
 	defer gaps.stop()
 	for {
 		checkReset := true
@@ -451,7 +466,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		case <-ctx.Done():
 			return
 		case <-g.wake:
-			if !gaps.eager && !waitFor(ctx, r.window()) {
+			if !gaps.eager && timers.Sleep(ctx, r.window()) != nil {
 				return
 			}
 		case <-gaps.due():
@@ -476,7 +491,7 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		}
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
-			if !waitFor(ctx, eventRelayRetry) {
+			if timers.Sleep(ctx, eventRelayRetry) != nil {
 				if ended != nil {
 					ended()
 				}
