@@ -123,16 +123,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/phase/phase.go", fn: "Of"}: {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, tests: []string{
 		"TestProjectShowsARootsArchitectHandshake", "TestTheServedStateNamesTheRunningDeploymentRole"}},
-	// The worker of the place an issue stands at that a merge forward's hold and landed reach:
-	// Engine.mergeForward, heldWorker, which the start's hold and the completion fence read, and
-	// Engine.mergeForwardLanded read it, the engine's two through Engine.mergeForwardWorker, which
-	// tells no role the deployment lost. At admitted it answers the architect, whom
-	// MergeForwardReaches reaches with neither message, so the architect is told nothing there, as at
-	// accepting. A merge forward is never asked at admitted in any case (classify.MergeForwardStands:
-	// admitted stands on no task's line).
-	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
-		"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole",
-		"TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
 	// The worker a merge forward's review tells beside the architect: the role of the phase the row
 	// names, and at step the role of the running step, which the landing writes into the row
 	// (MergeForwardMessage.Worker), since the review is delivered with no issue to read it from.
