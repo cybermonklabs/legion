@@ -30,7 +30,7 @@ import (
 // previous release's block index (indexVersionAsThePreviousRelease, which
 // TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore drives through its version
 // write) index it first, and then drives this build's reconciliation until nothing is owed. The
-// service holds its writes to a bound of a few blocks (deferBlockIndexBound) in place of
+// service holds its writes to a bound of a few blocks (blockIndexBound) in place of
 // deferBlockIndexBlocks, so that version is a list a few blocks long: neither the deferral nor
 // what the test checks reads how many blocks the bound is.
 func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) {
@@ -41,7 +41,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	// deferredItems is against deferBlockIndexBlocks.
 	const bound = 3
 	const items = bound + 1
-	service.deferBlockIndexBound = bound
+	service.blockIndexBound = bound
 	ctx := context.Background()
 
 	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
