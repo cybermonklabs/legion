@@ -2485,13 +2485,18 @@ file of a kind no line names, under one of those directories, keeps the fallback
 packages/daemon/docker/ that is `shell`, which ShellCheck then reads. So a new kind of file there
 needs its own line.
 
-The lint job's step "Check every tracked path has a quality class" refuses a path with no class,
-which `git ls-files ':(attr:!quality-class)'` lists, and names it: the ShellCheck gate below reads
-the `shell` class, and a shell file with no class is one it would never read. A value the table
-does not hold passes that step, since the path has a value, and fails the quality report's check
-instead (`tools/quality/internal/census/census.go#Check` counts it as unknown). To add a class,
-add its line to .gitattributes and its row to classes.go: the census package's test
-TestRootGitattributesUsesOnlyKnownClassesAndEveryClass holds the two to each other.
+The lint job's step "Check every tracked path has a quality class" refuses a path with no class
+value and names it: `git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)'
+':(attr:quality-class)'` lists each path whose attribute is unspecified, unset (a line
+`x -quality-class`) or set with no value (a bare `quality-class`). The ShellCheck gate below reads
+the `shell` class, and a shell file with no class is one it would never read. The step also
+refuses a tracked .gitattributes outside the root: one could move files into or out of `shell`
+where the gate's sweep trigger, which watches the root file alone, cannot see it. A value the
+table does not hold passes that step, since the path has a value, and fails the quality report's
+check instead (`tools/quality/internal/census/census.go#Check` counts it, `set` and `unset`
+among them, as unknown). To add a class, add its line to .gitattributes and its row to
+classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
+and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
 The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
 severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
@@ -2510,16 +2515,19 @@ since every path still has a value, and would leave this step nothing to read an
 in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
 class value. A dispatched run of main skips the step, as it skips the daemon API contract step
 of the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change
-has merged, and no base is there to compare with. xargs runs four `docker run` at a time, 32
-files each, and each container runs one ShellCheck process per file. One ShellCheck process over
-32 files holds the memory of every file it read: on the run that first read every `shell` file
-(pull request #6297, run 46281498376), the step went silent for 12 minutes on a 16 GB arm64
-runner and exited 123 with no finding printed, and the same command with a 3 GiB cap on each
-container ended two batches with status 137 (killed for memory) and printed nothing either. A
-process per file holds only that file: the largest, scripts/e2e/stage4b-sandbox-tree.sh, peaks
-near 3.7 GiB, and the whole sweep ran in 64 s with 1 CPU and a 6 GiB cap on each container.
-The 6 GiB cap keeps one file that grows past it from taking the runner's memory: the kernel kills
-that file's ShellCheck alone, and the loop prints an error naming the file and the status. A file
+has merged, and no base is there to compare with. xargs runs 32 files to a `docker run`, and each
+container runs one ShellCheck process per file, with `--` before the file's name. One ShellCheck
+process over 32 files holds the memory of every file it read: on the run that first read every
+`shell` file (pull request #6297, run 46281498376), the step went silent for 12 minutes on a
+16 GB arm64 runner and exited 123 with no finding printed, and the same command with a 3 GiB cap
+on each container ended two batches with status 137 (killed for memory) and printed nothing
+either. A process per file holds only that file: the largest, scripts/e2e/stage4b-sandbox-tree.sh,
+peaks near 3.7 GiB, so a 3 GiB cap kills it (status 137, measured on 2026-11-29) and a 4 GiB cap
+holds it. Each container gets 4 GiB with no swap and 1 CPU, and as many run at once as the
+runner's available memory holds in 4 GiB parts, at least one and no more than its CPUs, so the
+caps together fit the runner. The whole sweep of 528 files ran in 72 s that way on a workstation.
+The cap keeps one file that grows past it from taking the runner's memory: the kernel kills that
+file's ShellCheck alone, and the loop prints an error naming the file and the status. A file
 with a finding prints it in gcc form, and its status 1 needs no other line. A container that ends
 non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
@@ -2549,6 +2557,14 @@ The build and report steps run on `pull_request` alone, never on a merge group o
 the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
 `timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
 cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
+deadline starts with the report, so it covers the git reads, the base worktree's checkout (a
+partial clone fetches each base blob then) and the queue read as well as the tools. The step
+passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and the report ends earlier
+where that limit, counted from the job's `started_at` in the record the queue read reads, leaves
+less than 3 minutes for the upload, the check and the job's end; the summary names such a
+deadline, and with no time left each selected tool's row is FAILED, naming the job's limit. On a
+runner (`GITHUB_ACTIONS=true`) the report removes none of its worktrees or files, since GitHub
+throws the runner away, so no cleanup runs between the summary and the step's limit. The
 report's verdict is the check run `quality-report`, posted complete through
 .github/scripts/post-check-run.sh, which no ruleset requires: success, or failure when a tool
 could not read its input, ran past its deadline or was not at its pin, or when a path has no

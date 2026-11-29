@@ -36,8 +36,12 @@ func (depcruise) Plan(context.Context, run.Env, []string, []string, bool) (run.P
 	return run.Plan{Whole: true}, nil
 }
 
-// Run cruises packages and scripts in the side's root with the base's configuration.
-func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+// Run cruises packages and scripts in the side's root with the base's configuration. A side with
+// no package.json, such as an empty base, has nothing to cruise and installs nothing.
+func (d depcruise) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+	if !jsPackageAt(side.Root) {
+		return run.Result{Version: d.Pin()}, nil
+	}
 	if err := PrepareJS(ctx, side.Root); err != nil {
 		return run.Result{}, err
 	}

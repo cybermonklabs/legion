@@ -98,6 +98,13 @@ var (
 	prepareJSRoots = map[string]*prepareJSRoot{}
 )
 
+// jsPackageAt reports whether root holds a package.json: a side without one, such as the empty
+// tree, has no JavaScript project to install or read.
+func jsPackageAt(root string) bool {
+	_, err := os.Stat(filepath.Join(root, "package.json"))
+	return err == nil
+}
+
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
 // --frozen-lockfile`; then, where packages/contracts/package.json exists, the check that the

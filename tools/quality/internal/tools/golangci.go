@@ -321,6 +321,13 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	if err != nil {
 		return run.Result{}, err
 	}
+	unread, err := golangciUnread(ctx, side.Root, side.Files, calls)
+	if err != nil {
+		return run.Result{}, err
+	}
+	if len(unread) > 0 {
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint loads packages with the default build tags, whose constraints leave out %s", strings.Join(unread, ", "))}
+	}
 	bin, err := golangciInstall(ctx, env)
 	if err != nil {
 		return run.Result{}, err
@@ -347,6 +354,52 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 		result.Findings = append(result.Findings, findings...)
 	}
 	return result, nil
+}
+
+// golangciIgnored reads `go list -e -f '{{.Dir}}{{range .IgnoredGoFiles}}<TAB>{{.}}{{end}}'`: each
+// line a package directory and the Go files of it that its build constraints leave out under the
+// default tags. It returns the absolute path of each such file.
+func golangciIgnored(out []byte) map[string]bool {
+	ignored := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Split(line, "\t")
+		for _, name := range fields[1:] {
+			ignored[filepath.Join(fields[0], name)] = true
+		}
+	}
+	return ignored
+}
+
+// golangciUnread returns, sorted, each changed Go file of the side that its package's build
+// constraints leave out under the default tags, which golangci-lint loads packages with: a file
+// the tool would never read. It asks `go list` in each call's module, under the call's GOWORK.
+func golangciUnread(ctx context.Context, root string, files []string, calls []golangciCall) ([]string, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	ignored := map[string]bool{}
+	for _, call := range calls {
+		args := append([]string{"list", "-e", "-f", "{{.Dir}}{{range .IgnoredGoFiles}}\t{{.}}{{end}}"}, call.Patterns...)
+		out, err := command(ctx, filepath.Join(real, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", args...)
+		if err != nil {
+			return nil, err
+		}
+		if out.Exit != 0 {
+			return nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, lastLines(out.Stderr, 20))}
+		}
+		for file := range golangciIgnored(out.Stdout) {
+			ignored[file] = true
+		}
+	}
+	var unread []string
+	for _, f := range files {
+		if strings.HasSuffix(f, ".go") && ignored[filepath.Join(real, filepath.FromSlash(f))] {
+			unread = append(unread, f)
+		}
+	}
+	slices.Sort(unread)
+	return unread, nil
 }
 
 // golangciRunCall runs golangci-lint for one call and reads its JSON report.

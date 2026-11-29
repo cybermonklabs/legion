@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"sync"
 	"testing"
@@ -75,6 +76,34 @@ func TestClassOfReadsEachSidesAttributes(t *testing.T) {
 	}
 }
 
+// TestHeadSideReadsTheHeadCommitNotTheWorkTree: on a workstation the checked-out tree need not be
+// the head, so the head side's classes and configuration come from the head commit itself.
+func TestHeadSideReadsTheHeadCommitNotTheWorkTree(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{".gitattributes": "x quality-class=shell\n", "x": "echo\n"})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{".gitattributes": "x quality-class=sql\n", ".tool.json": "{\"head\": true}\n"}, nil, "reclassify")
+	// The work tree is moved off the head: other attributes and another configuration copy.
+	testgit.Write(t, repo, map[string]string{".gitattributes": "x quality-class=markdown\n", ".tool.json": "{\"worktree\": true}\n"})
+	env, err := NewEnv(repo, base, head, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := env.ClassOf("head", "x"); got != "sql" {
+		t.Errorf("ClassOf(head, x) = %q, want the head commit's sql, not the work tree's", got)
+	}
+	path, headCopy, err := env.ConfigSource(".tool.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !headCopy || string(data) != "{\"head\": true}\n" {
+		t.Errorf("the configuration the base lacks reads %q (head copy %v), want the head commit's copy", data, headCopy)
+	}
+}
+
 func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	files := map[string]string{".gitattributes": "*.sh quality-class=shell\n*.md quality-class=markdown\n"}
 	head := map[string]string{}
@@ -117,8 +146,8 @@ func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	row := Execute(context.Background(), tool, env, changes)
 	requireStatus(t, row, StatusRan)
 	// One batch of the five changed files at each side, then one of the two paths that only the
-	// findings name at each side.
-	want := []batch{{baseSHA, 5}, {"", 5}, {baseSHA, 2}, {"", 2}}
+	// findings name at each side. Each side reads its own commit's attributes.
+	want := []batch{{baseSHA, 5}, {headSHA, 5}, {baseSHA, 2}, {headSHA, 2}}
 	if !reflect.DeepEqual(batches, want) {
 		t.Fatalf("classify batches = %+v, want %+v", batches, want)
 	}

@@ -57,6 +57,36 @@ func TestPlantedFilesAreTheFindingsAndTheStops(t *testing.T) {
 	}
 }
 
+// TestNoStoredPlantedFileIsAShellFile holds that the repository adds no shell file for the plant:
+// each file it keeps under testdata has no .sh name and no execute bit, and Files maps a stored
+// .planted name back to the path it is planted at.
+func TestNoStoredPlantedFileIsAShellFile(t *testing.T) {
+	n := 0
+	err := filepath.WalkDir("testdata", func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		n++
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(p, ".sh") {
+			t.Errorf("%s is stored as a shell file; store it as %s.planted", p, filepath.Base(p))
+		}
+		if info.Mode().Perm()&0o111 != 0 {
+			t.Errorf("%s is stored executable (%v)", p, info.Mode())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("UNKNOWN: testdata holds no file")
+	}
+}
+
 func TestPlantedFilesAreGofmtClean(t *testing.T) {
 	files, err := Files()
 	if err != nil {

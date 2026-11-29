@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -92,7 +93,7 @@ func TestAddWorktreeChecksOutTheRevisionAndRemoveWorktreeRemovesIt(t *testing.T)
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{"a.sh": "echo head\n"}, nil, "head")
 	dir := filepath.Join(t.TempDir(), "base")
-	if err := AddWorktree(repo, base, dir); err != nil {
+	if err := AddWorktree(context.Background(), repo, base, dir); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join(dir, "a.sh"))

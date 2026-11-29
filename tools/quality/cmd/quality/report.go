@@ -55,9 +55,16 @@ var pinFiles = []string{
 	".github/workflows/ci-job-lint.yaml",
 }
 
+// jobMargin is the time the report leaves, inside the job's limit, for the steps after it (the
+// upload and the check) and the job's own end.
+const jobMargin = 3 * time.Minute
+
+// nowFunc is the clock the job's time left is read by. A test replaces it.
+var nowFunc = time.Now
+
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
-	busyLimit, deadline                   time.Duration
+	busyLimit, deadline, jobTimeout       time.Duration
 }
 
 func newReport(stdout io.Writer) *cobra.Command {
@@ -88,7 +95,8 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
 	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
 	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "skip the whole-tree tools when this job waited longer than this for its runner")
-	fl.DurationVar(&f.deadline, "deadline", 14*time.Minute, "the deadline of all the tools together")
+	fl.DurationVar(&f.deadline, "deadline", 14*time.Minute, "the deadline of the whole report, from its start")
+	fl.DurationVar(&f.jobTimeout, "job-timeout", 0, "the job's timeout-minutes: the report ends where it leaves the steps after it 3m (default: none known)")
 	return cmd
 }
 
@@ -96,6 +104,14 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The deadline covers the whole report from here: the git reads, the base worktree's checkout
+	// and the queue read as well as the tools. Execute names this cause on each tool it ends.
+	passed := fmt.Sprintf("the report's %s deadline passed", shortDuration(f.deadline))
+	ctx, cancel := context.WithTimeoutCause(ctx, f.deadline, errors.New(passed))
+	defer cancel()
+	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
+	// and spends none of the step's limit on it.
+	onRunner := getenv("GITHUB_ACTIONS") == "true"
 	out := f.out
 	if out == "" {
 		dir, err := os.MkdirTemp("", "quality-report-")
@@ -134,25 +150,29 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
-	defer func() {
-		if err := os.RemoveAll(temp); err != nil {
-			log.Printf("quality: remove report directory %s: %v", temp, err)
-		}
-	}()
+	if !onRunner {
+		defer func() {
+			if err := os.RemoveAll(temp); err != nil {
+				log.Printf("quality: remove report directory %s: %v", temp, err)
+			}
+		}()
+	}
 
 	// The head side is the work tree when it is checked out at the head, as in CI; else a
 	// worktree of its own.
 	headRoot := repo
 	if current, err := revParse(ctx, repo, "HEAD"); err != nil || current != head {
 		headRoot = filepath.Join(temp, "head")
-		if err := gitx.AddWorktree(repo, head, headRoot); err != nil {
+		if err := gitx.AddWorktree(ctx, repo, head, headRoot); err != nil {
 			return false, err
 		}
-		defer func() {
-			if err := gitx.RemoveWorktree(repo, headRoot); err != nil {
-				log.Printf("quality: remove head worktree %s: %v", headRoot, err)
-			}
-		}()
+		if !onRunner {
+			defer func() {
+				if err := gitx.RemoveWorktree(repo, headRoot); err != nil {
+					log.Printf("quality: remove head worktree %s: %v", headRoot, err)
+				}
+			}()
+		}
 	}
 	c, err := census.Check(headRoot)
 	if err != nil {
@@ -171,6 +191,10 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
+	unreadClasses, err := unread(env, changes)
+	if err != nil {
+		return false, err
+	}
 	r := report.Report{
 		Schema:         report.Schema,
 		Base:           base,
@@ -179,7 +203,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 		Census:         c,
 		ChangedPins:    changedOf(changes, func(p string) bool { return slices.Contains(pinFiles, p) }),
 		ChangedConfigs: changedOf(changes, isConfig(all)),
-		Unread:         unread(env, changes),
+		Unread:         unreadClasses,
 	}
 	selected := map[string]bool{}
 	for _, t := range all {
@@ -192,14 +216,24 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	skipped := map[string]string{}
 	if anySelected(selected) {
 		if q, ok := busy.FromEnv(getenv); ok {
-			wait, err := busy.Wait(ctx, client, q)
-			switch {
-			case err != nil:
+			job, err := busy.Read(ctx, client, q)
+			if err != nil {
 				r.Notes = append(r.Notes, fmt.Sprintf("queue wait unknown: %v", err))
-			case wait > f.busyLimit:
-				for _, t := range all {
-					if wholeTree[t.Name()] && selected[t.Name()] {
-						skipped[t.Name()] = fmt.Sprintf("lint waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit))
+			} else {
+				if wait := job.Wait(); wait > f.busyLimit {
+					for _, t := range all {
+						if wholeTree[t.Name()] && selected[t.Name()] {
+							skipped[t.Name()] = fmt.Sprintf("lint waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit))
+						}
+					}
+				}
+				if f.jobTimeout > 0 {
+					var stop context.CancelFunc
+					var note string
+					ctx, stop, note = jobDeadline(ctx, job.Started, f.jobTimeout)
+					defer stop()
+					if note != "" {
+						r.Notes = append(r.Notes, note)
 					}
 				}
 			}
@@ -208,30 +242,32 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 		for _, t := range all {
 			needBase = needBase || (wholeTree[t.Name()] && selected[t.Name()] && skipped[t.Name()] == "")
 		}
-		if needBase {
-			env.BaseRoot = filepath.Join(temp, "base")
-			if err := gitx.AddWorktree(repo, base, env.BaseRoot); err != nil {
-				return false, err
-			}
-			defer func() {
-				if err := gitx.RemoveWorktree(repo, env.BaseRoot); err != nil {
-					log.Printf("quality: remove base worktree %s: %v", env.BaseRoot, err)
+		if needBase && ctx.Err() == nil {
+			baseRoot := filepath.Join(temp, "base")
+			if err := gitx.AddWorktree(ctx, repo, base, baseRoot); err != nil {
+				// With no base worktree, Execute fails each whole-tree tool ("no base worktree"),
+				// and the other tools still run.
+				r.Notes = append(r.Notes, fmt.Sprintf("the base worktree could not be made: %v", err))
+			} else {
+				env.BaseRoot = baseRoot
+				if !onRunner {
+					defer func() {
+						if err := gitx.RemoveWorktree(repo, baseRoot); err != nil {
+							log.Printf("quality: remove base worktree %s: %v", baseRoot, err)
+						}
+					}()
 				}
-			}()
+			}
 		}
 	}
-	passed := fmt.Sprintf("the report's %s deadline passed", shortDuration(f.deadline))
-	// Execute names this cause on each tool the deadline ends.
-	deadlineCtx, cancel := context.WithTimeoutCause(ctx, f.deadline, errors.New(passed))
-	defer cancel()
 	for _, t := range all {
 		switch {
 		case skipped[t.Name()] != "":
 			r.Rows = append(r.Rows, run.Row{Tool: t.Name(), Status: run.StatusSkipped, Reason: skipped[t.Name()]})
-		case selected[t.Name()] && deadlineCtx.Err() != nil:
-			r.Rows = append(r.Rows, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: passed})
+		case selected[t.Name()] && ctx.Err() != nil:
+			r.Rows = append(r.Rows, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
 		default:
-			r.Rows = append(r.Rows, run.Execute(deadlineCtx, t, env, changes))
+			r.Rows = append(r.Rows, run.Execute(ctx, t, env, changes))
 		}
 	}
 	if err := report.WriteJSON(filepath.Join(out, "report.json"), r); err != nil {
@@ -306,9 +342,13 @@ func changedOf(changes []gitx.Change, keep func(string) bool) []string {
 	return out
 }
 
-// isConfig says whether a path is a tool's configuration file or a tsconfig.
+// isConfig says whether a path is a tool's configuration file, a tsconfig, or the census
+// (.gitattributes), whose edit can move a changed file out of a tool's class.
 func isConfig(all []run.Tool) func(string) bool {
 	return func(p string) bool {
+		if p == ".gitattributes" {
+			return true
+		}
 		if ok, _ := path.Match("tsconfig*.json", path.Base(p)); ok {
 			return true
 		}
@@ -321,24 +361,38 @@ func isConfig(all []run.Tool) func(string) bool {
 	}
 }
 
-// unread lists each class of a changed path that no tool reads, as "class: reason".
-func unread(env run.Env, changes []gitx.Change) []string {
-	var out []string
+// unread lists each class of a changed path that no tool reads, as "class: reason". Each side's
+// paths are classed in one batch: a change against the empty tree adds every tracked path.
+func unread(env run.Env, changes []gitx.Change) ([]string, error) {
+	paths := map[string][]string{}
 	for _, ch := range changes {
 		side := "head"
 		if ch.Status == 'D' {
 			side = "base"
 		}
-		class, ok := census.Lookup(env.ClassOf(side, ch.Path))
-		if !ok || len(class.Tools) > 0 {
+		paths[side] = append(paths[side], ch.Path)
+	}
+	var out []string
+	for _, side := range []string{"base", "head"} {
+		if len(paths[side]) == 0 {
 			continue
 		}
-		if line := class.Name + ": " + class.Reason; !slices.Contains(out, line) {
-			out = append(out, line)
+		classes, err := env.Classes(side, paths[side])
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths[side] {
+			class, ok := census.Lookup(classes[p])
+			if !ok || len(class.Tools) > 0 {
+				continue
+			}
+			if line := class.Name + ": " + class.Reason; !slices.Contains(out, line) {
+				out = append(out, line)
+			}
 		}
 	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }
 
 // pullRequest reads the pull request's number from the event payload GitHub Actions writes, 0
@@ -413,6 +467,25 @@ func gitOut(ctx context.Context, repo string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+// jobDeadline narrows ctx to the time the job's limit leaves the report: the job started at
+// started and ends at timeout, and the steps after the report keep jobMargin. It returns the note
+// that names a deadline it narrowed, or "" where the report's own deadline comes first; with no
+// time left, ctx comes back already ended, with a cause that names the job's limit.
+func jobDeadline(ctx context.Context, started time.Time, timeout time.Duration) (context.Context, context.CancelFunc, string) {
+	left := started.Add(timeout - jobMargin).Sub(nowFunc()).Truncate(time.Second)
+	if left <= 0 {
+		ended, stop := context.WithCancelCause(ctx)
+		stop(fmt.Errorf("the job's %s limit leaves the report no time: it keeps %s for the steps after it", shortDuration(timeout), shortDuration(jobMargin)))
+		return ended, func() {}, ""
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Add(left).Before(deadline) {
+		return ctx, func() {}, ""
+	}
+	cause := fmt.Errorf("the report's %s deadline passed, what the job's %s limit leaves less %s", shortDuration(left), shortDuration(timeout), shortDuration(jobMargin))
+	narrowed, stop := context.WithTimeoutCause(ctx, left, cause)
+	return narrowed, stop, fmt.Sprintf("the report's deadline is %s, what the job's %s limit leaves less %s", shortDuration(left), shortDuration(timeout), shortDuration(jobMargin))
 }
 
 // shortDuration writes d as a person writes it: 5m for 5m0s, 1h for 1h0m0s.

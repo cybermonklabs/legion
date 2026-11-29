@@ -504,8 +504,12 @@ func TestConfigurationNewInTheHeadIsUsedAndNamed(t *testing.T) {
 	env, changes := gitEnv(t,
 		map[string]string{".gitattributes": yamlClass, "a.yaml": "on: yes\n"},
 		map[string]string{".ryl.toml": truthyOn, "a.yaml": "on: yes\nb: 1\n"}, nil)
-	if got, want := env.Config(".ryl.toml"), filepath.Join(env.HeadRoot, ".ryl.toml"); got != want {
-		t.Fatalf("Config(.ryl.toml) = %q, want the head's copy %q", got, want)
+	path, headCopy, err := env.ConfigSource(".ryl.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !headCopy || string(data) != truthyOn {
+		t.Fatalf("Config(.ryl.toml) reads %q from %s (head copy %v, err %v), want the head commit's copy", data, path, headCopy, err)
 	}
 	row := Execute(context.Background(), fakeRyl(t), env, changes)
 	requireStatus(t, row, StatusRan)

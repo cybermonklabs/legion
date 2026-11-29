@@ -276,6 +276,150 @@ func TestReportRemovesTheBaseWorktree(t *testing.T) {
 	}
 }
 
+// TestReportKeepsTheWorktreesOnARunner: a GitHub runner is thrown away after the job, so the
+// report spends none of its step's limit removing its worktrees there.
+func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	useTools(t, &fakeTool{name: census.Golangci, classes: []string{"go"}, units: []string{"."}})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	onRunner := func(k string) string {
+		if k == "GITHUB_ACTIONS" {
+			return "true"
+		}
+		return ""
+	}
+	if _, _, _, err := reportIn(t, repo, reportFlags{}, onRunner, nil); err != nil {
+		t.Fatal(err)
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 2 {
+		t.Fatalf("worktree list %q, want the base worktree kept beside the repository's own", list)
+	}
+}
+
+// TestReportDeadlineCoversTheQueueRead: the deadline starts when the report does, so a queue read
+// that never answers ends at it, with the wait named unknown and the selected tool FAILED.
+func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(done) })
+	env := map[string]string{
+		"GITHUB_API_URL": srv.URL, "GH_TOKEN": "t", "GITHUB_REPOSITORY": "acme/repo",
+		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
+	}
+	type answer struct {
+		failed bool
+		out    string
+		r      report.Report
+		err    error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 2 * time.Second}, func(k string) string { return env[k] }, srv.Client())
+		got <- answer{failedRow, out, r, err}
+	}()
+	select {
+	case a := <-got:
+		if a.err != nil {
+			t.Fatal(a.err)
+		}
+		if !strings.Contains(a.out, "queue wait unknown") {
+			t.Errorf("summary %q does not say the queue wait is unknown", a.out)
+		}
+		if row := rowOf(t, a.r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 2s deadline passed") {
+			t.Errorf("row %+v, want FAILED: the report's 2s deadline passed", row)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the report did not end within 20s of its 2s deadline: the queue read is outside the deadline")
+	}
+}
+
+// TestReportDeadlineIsTheJobsTimeLeft: with --job-timeout, the report ends where the job's limit
+// leaves the steps after it their margin, and names that deadline.
+func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	started := time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC) // waitAPI: created 10:00, a 1m wait
+	saved := nowFunc
+	t.Cleanup(func() { nowFunc = saved })
+
+	nowFunc = func() time.Time { return started.Add(20 * time.Minute) }
+	getenv, client := waitAPI(t, time.Minute, http.StatusOK)
+	_, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusRan {
+		t.Fatalf("row %+v, want ran with 7m left", row)
+	}
+	if !strings.Contains(out, "the report's deadline is 7m, what the job's 30m limit leaves less 3m") {
+		t.Errorf("summary %q does not name the deadline the job's limit sets", out)
+	}
+
+	nowFunc = func() time.Time { return started.Add(28 * time.Minute) }
+	getenv, client = waitAPI(t, time.Minute, http.StatusOK)
+	_, _, r, err = reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
+		t.Fatalf("row %+v, want FAILED naming the job's 30m limit", row)
+	}
+}
+
+// TestReportNamesAGitattributesChangeAsAConfiguration: a census edit can move a changed file out
+// of a tool's class and turn its base findings Fixed, so the summary names it beside the tools'
+// configuration files.
+func TestReportNamesAGitattributesChangeAsAConfiguration(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	repo, _ := mergeRepo(t, map[string]string{".gitattributes": testCensus + "notes/** quality-class=text\n", "a.sh": "echo\n"})
+	_, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.ChangedConfigs, ".gitattributes") {
+		t.Fatalf("ChangedConfigs = %v, want .gitattributes named", r.ChangedConfigs)
+	}
+}
+
+// TestUnreadClassifiesEachSideInOneBatch: a change against the empty tree adds every tracked
+// path, so classing them one git process each took minutes; each side is one batch.
+func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
+	batches, single := 0, 0
+	env := run.Env{
+		Classes: func(side string, paths []string) (map[string]string, error) {
+			batches++
+			out := map[string]string{}
+			for _, p := range paths {
+				out[p] = "text"
+			}
+			return out, nil
+		},
+		ClassOf: func(side, path string) string {
+			single++
+			return "text"
+		},
+	}
+	changes := []gitx.Change{{Status: 'A', Path: "a.txt"}, {Status: 'M', Path: "b.txt"}, {Status: 'D', Path: "c.txt"}, {Status: 'A', Path: "d.txt"}}
+	got, err := unread(env, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"text: Plain text that tests or people read. No linter applies."}) {
+		t.Fatalf("unread = %q", got)
+	}
+	if batches > 2 || single != 0 {
+		t.Fatalf("unread asked %d batches and %d single paths, want at most 2 batches and no single path", batches, single)
+	}
+}
+
 // waitAPI answers the jobs route with one job on runner "runner-9" that waited wait.
 func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string, *http.Client) {
 	t.Helper()

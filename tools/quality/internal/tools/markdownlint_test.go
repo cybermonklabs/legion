@@ -153,7 +153,7 @@ func markdownlintFixture(t *testing.T, path string) (run.Env, run.Side, run.Side
 	baseRoot := filepath.Join(t.TempDir(), "base")
 	testgit.Git(t, root, "worktree", "add", "--detach", baseRoot, base)
 	head := testgit.Commit(t, root, map[string]string{path: "# A\n\n### B\n"}, nil, "plant a heading increment")
-	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: t.TempDir(), Config: func(name string) string { return filepath.Join(baseRoot, name) }}
+	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: integrationCache(t), Config: func(name string) string { return filepath.Join(baseRoot, name) }}
 	return env, run.Side{Name: "base", Root: baseRoot, Files: []string{path}}, run.Side{Name: "head", Root: root, Files: []string{path}}
 }
 

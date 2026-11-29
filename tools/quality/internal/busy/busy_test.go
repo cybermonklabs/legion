@@ -62,12 +62,15 @@ func TestBusyReadsThisRunnersJobWait(t *testing.T) {
 		{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}},
 		{{Name: "lint / lint", RunnerName: "GitHub Actions 9", CreatedAt: "2026-11-29T10:01:00Z", StartedAt: "2026-11-29T10:08:12Z"}},
 	}, &asked)
-	got, err := Wait(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
+	job, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 7*time.Minute+12*time.Second {
-		t.Fatalf("Wait = %v, want 7m12s", got)
+	if job.Wait() != 7*time.Minute+12*time.Second {
+		t.Fatalf("Wait = %v, want 7m12s", job.Wait())
+	}
+	if want := time.Date(2026, 11, 29, 10, 8, 12, 0, time.UTC); !job.Started.Equal(want) {
+		t.Fatalf("Started = %v, want %v", job.Started, want)
 	}
 	if len(asked) != 2 || !strings.Contains(asked[0], "per_page=100") {
 		t.Fatalf("asked %v, want two pages of per_page=100", asked)
@@ -79,7 +82,7 @@ func TestBusyReadOfARefusedCallIsAnError(t *testing.T) {
 	srv := fakeAPI(t, [][]fakeJob{{}}, &asked)
 	q := query(srv, "GitHub Actions 9")
 	q.Token = "wrong"
-	_, err := Wait(context.Background(), srv.Client(), q)
+	_, err := Read(context.Background(), srv.Client(), q)
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v, want one naming the status 401", err)
 	}
@@ -88,7 +91,7 @@ func TestBusyReadOfARefusedCallIsAnError(t *testing.T) {
 func TestBusyReadWithNoJobOfThisRunnerIsAnError(t *testing.T) {
 	var asked []string
 	srv := fakeAPI(t, [][]fakeJob{{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}}}, &asked)
-	_, err := Wait(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
+	_, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
 	if err == nil || !strings.Contains(err.Error(), "GitHub Actions 9") {
 		t.Fatalf("err = %v, want one naming the runner", err)
 	}

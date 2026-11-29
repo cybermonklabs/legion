@@ -117,7 +117,7 @@ func rylIntegration(t *testing.T, path string) {
 	baseRoot := filepath.Join(t.TempDir(), "base")
 	testgit.Git(t, root, "worktree", "add", "--detach", baseRoot, base)
 	head := testgit.Commit(t, root, map[string]string{path: "on:\n  enabled: yes\n"}, nil, "plant a truthy value")
-	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: t.TempDir(), Config: func(name string) string { return filepath.Join(baseRoot, name) }}
+	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: integrationCache(t), Config: func(name string) string { return filepath.Join(baseRoot, name) }}
 	tool := NewRyl()
 	plan, err := tool.Plan(context.Background(), env, []string{path}, []string{path}, false)
 	if err != nil {

@@ -20,6 +20,10 @@ import (
 //go:embed testdata
 var planted embed.FS
 
+// storedSuffix ends the stored name of a planted shell file: the repository adds no shell file
+// (no .sh name, no execute bit), so Files strips it and Write makes the file executable.
+const storedSuffix = ".planted"
+
 // Files returns each planted file's repository path and its bytes.
 func Files() (map[string][]byte, error) {
 	files := map[string][]byte{}
@@ -31,7 +35,7 @@ func Files() (map[string][]byte, error) {
 		if err != nil {
 			return err
 		}
-		files[strings.TrimPrefix(p, "testdata/")] = data
+		files[strings.TrimSuffix(strings.TrimPrefix(p, "testdata/"), storedSuffix)] = data
 		return nil
 	})
 	return files, err

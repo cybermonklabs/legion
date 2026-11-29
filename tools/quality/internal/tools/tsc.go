@@ -68,7 +68,8 @@ func (*tsc) Configs() []string  { return nil }
 
 // Plan reads the pin from the head's bun.lock, then picks the programs: with whole, every
 // program of either side; else, on each side, the programs whose file list (tsc --listFilesOnly)
-// holds a changed file of that side. The plan is the union.
+// holds a changed file of that side. The plan is the union. A changed file that no program's list
+// holds is one tsc never reads, so the plan is unreadable and names it.
 func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
@@ -79,9 +80,10 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 	}
 	var units []string
 	for _, side := range []struct {
+		name  string
 		root  string
 		files []string
-	}{{env.BaseRoot, base}, {env.HeadRoot, head}} {
+	}{{"base", env.BaseRoot, base}, {"head", env.HeadRoot, head}} {
 		if !whole && len(side.files) == 0 {
 			continue
 		}
@@ -97,6 +99,8 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		}
 		if whole {
 			units = tscUnion(units, programs)
+		}
+		if len(side.files) == 0 {
 			continue
 		}
 		if err := PrepareJS(ctx, env.HeadRoot); err != nil {
@@ -113,14 +117,27 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		if err != nil {
 			return run.Plan{}, err
 		}
+		if unlisted := tscUnlisted(lists, real, side.files); len(unlisted) > 0 {
+			return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("tsc reads no program on the %s side that holds %s", side.name, strings.Join(unlisted, ", "))}
+		}
 		units = tscUnion(units, tscSelect(lists, real, side.files))
 	}
 	return run.Plan{Units: units, Whole: whole}, nil
 }
 
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
-// head's tsc.
+// head's tsc. A side that holds none of them, such as an empty base, reads nothing and installs
+// nothing.
 func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+	var programs []string
+	for _, p := range plan.Units {
+		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
+			programs = append(programs, p)
+		}
+	}
+	if len(programs) == 0 {
+		return run.Result{Version: t.pin}, nil
+	}
 	if err := PrepareJS(ctx, env.HeadRoot); err != nil {
 		return run.Result{}, err
 	}
@@ -131,12 +148,6 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	version, err := prepareJSToolVersion(ctx, side.Root, compiler)
 	if err != nil {
 		return run.Result{}, err
-	}
-	var programs []string
-	for _, p := range plan.Units {
-		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
-			programs = append(programs, p)
-		}
 	}
 	found := make([][]tscDiagnostic, len(programs))
 	err = tscEach(programs, func(i int, program string) error {
@@ -260,6 +271,27 @@ func tscSelect(lists map[string][]string, root string, changed []string) []strin
 	}
 	sort.Strings(programs)
 	return programs
+}
+
+// tscUnlisted returns, sorted, each changed repository-relative file that no program's list
+// (absolute paths under root) holds: a file tsc never reads.
+func tscUnlisted(lists map[string][]string, root string, changed []string) []string {
+	listed := map[string]bool{}
+	for _, files := range lists {
+		for _, abs := range files {
+			if rel, err := filepath.Rel(root, abs); err == nil {
+				listed[filepath.ToSlash(rel)] = true
+			}
+		}
+	}
+	var unlisted []string
+	for _, f := range changed {
+		if !listed[f] {
+			unlisted = append(unlisted, f)
+		}
+	}
+	sort.Strings(unlisted)
+	return unlisted
 }
 
 // tscUnion is the sorted union of two program lists.

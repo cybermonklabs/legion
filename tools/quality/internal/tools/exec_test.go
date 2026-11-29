@@ -76,6 +76,18 @@ func TestCommandAddsItsEnvironment(t *testing.T) {
 	}
 }
 
+// integrationCache is the cache an integration test installs the real tools into: QUALITY_CACHE,
+// else the report's own default (run.DefaultCache), which outlives the test, so the package's
+// integration tests install each tool once and remove no install. A cache per test made each
+// test install the npm tools again and spend minutes removing them, past go test's 10m limit.
+func integrationCache(t *testing.T) string {
+	t.Helper()
+	if cache := run.DefaultCache(); cache != "" {
+		return cache
+	}
+	return t.TempDir()
+}
+
 func TestLastLinesKeepsTheTail(t *testing.T) {
 	if got := lastLines([]byte("a\nb\nc\nd\n"), 2); got != "c\nd" {
 		t.Fatalf("lastLines = %q, want c\\nd", got)

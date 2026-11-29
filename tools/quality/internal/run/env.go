@@ -3,7 +3,6 @@ package run
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -33,10 +32,11 @@ func DefaultCache() string {
 	return filepath.Join(dir, "legion-quality")
 }
 
-// NewEnv is the Env of one report over the commits base and head of repo, whose work tree is the
-// head. BaseRoot is "": the caller sets it once it has made the base worktree. Config copies
-// each base configuration file under temp; ClassOf reads the base side's classes from the base
-// commit (git check-attr --source) and the head side's from the work tree, each path once.
+// NewEnv is the Env of one report over the commits base and head of repo. BaseRoot is "": the
+// caller sets it once it has made the base worktree, and HeadRoot is repo until the caller sets
+// the head's own tree. Config copies each base configuration file under temp, and the head
+// commit's copy where the base holds none; ClassOf reads each side's classes from that side's
+// commit (git check-attr --source), each path once, so the checked-out tree decides nothing.
 func NewEnv(repo, base, head, temp, cache string) (Env, error) {
 	return newEnv(repo, base, head, temp, cache, census.ClassifyAt)
 }
@@ -64,11 +64,11 @@ func newEnv(repo, base, head, temp, cache string, classify func(repo, source str
 	}
 	classes := &classMemo{
 		repo:     repo,
-		sources:  map[string]string{"base": baseSHA, "head": ""},
+		sources:  map[string]string{"base": baseSHA, "head": headSHA},
 		classify: classify,
 		known:    map[string]map[string]string{"base": {}, "head": {}},
 	}
-	configs := &configStore{repo: repo, base: baseSHA, headRoot: repo, dir: filepath.Join(temp, "config", "base"), read: map[string]configAnswer{}}
+	configs := &configStore{repo: repo, base: baseSHA, head: headSHA, dir: filepath.Join(temp, "config"), read: map[string]configAnswer{}}
 	return Env{
 		Repo: repo, HeadRoot: repo,
 		Base: baseSHA, Head: headSHA,
@@ -133,10 +133,10 @@ func (m *classMemo) classOf(side, path string) string {
 	return got[path]
 }
 
-// configStore copies each configuration file from the base commit into dir once, and answers
-// with the head's copy where the base holds none.
+// configStore copies each configuration file from the base commit into dir/base once, and the
+// head commit's copy into dir/head where the base holds none.
 type configStore struct {
-	repo, base, headRoot, dir string
+	repo, base, head, dir string
 
 	mu   sync.Mutex
 	read map[string]configAnswer
@@ -169,26 +169,25 @@ func (s *configStore) copy(name string) configAnswer {
 	if !filepath.IsLocal(local) {
 		return configAnswer{err: fmt.Errorf("the configuration file %q is not a path inside the repository", name)}
 	}
-	blobs, err := gitx.Blobs(s.repo, s.base, []string{name})
-	if err != nil {
-		return configAnswer{err: err}
-	}
-	if content, ok := blobs[name]; ok {
-		p := filepath.Join(s.dir, local)
+	for _, side := range []struct {
+		name, rev string
+	}{{"base", s.base}, {"head", s.head}} {
+		blobs, err := gitx.Blobs(s.repo, side.rev, []string{name})
+		if err != nil {
+			return configAnswer{err: err}
+		}
+		content, ok := blobs[name]
+		if !ok {
+			continue
+		}
+		p := filepath.Join(s.dir, side.name, local)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return configAnswer{err: err}
 		}
 		if err := os.WriteFile(p, content, 0o644); err != nil {
 			return configAnswer{err: err}
 		}
-		return configAnswer{path: p}
+		return configAnswer{path: p, headCopy: side.name == "head"}
 	}
-	head := filepath.Join(s.headRoot, local)
-	if _, err := os.Stat(head); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return configAnswer{err: fmt.Errorf("the configuration file %s is in neither the base nor the head", name)}
-		}
-		return configAnswer{err: err}
-	}
-	return configAnswer{path: head, headCopy: true}
+	return configAnswer{err: fmt.Errorf("the configuration file %s is in neither the base nor the head", name)}
 }

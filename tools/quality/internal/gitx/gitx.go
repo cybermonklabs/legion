@@ -3,6 +3,7 @@ package gitx
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os/exec"
@@ -55,9 +56,10 @@ func Changes(repo, base, head string) ([]Change, error) {
 	return changes, nil
 }
 
-// AddWorktree checks rev out, detached, into a new worktree at dir.
-func AddWorktree(repo, rev, dir string) error {
-	_, err := git(repo, nil, "worktree", "add", "--detach", dir, rev)
+// AddWorktree checks rev out, detached, into a new worktree at dir. The checkout of a partial
+// clone fetches every blob it needs, so it can be slow: the context bounds it.
+func AddWorktree(ctx context.Context, repo, rev, dir string) error {
+	_, err := gitContext(ctx, repo, nil, "worktree", "add", "--detach", dir, rev)
 	return err
 }
 
@@ -130,7 +132,11 @@ func Blobs(repo, rev string, paths []string) (map[string][]byte, error) {
 }
 
 func git(repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	return gitContext(context.Background(), repo, stdin, args...)
+}
+
+func gitContext(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

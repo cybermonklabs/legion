@@ -1,8 +1,10 @@
 package census
 
 //ci:reads .gitattributes TestRootGitattributesUsesOnlyKnownClassesAndEveryClass reads the root census under ../../../..
+//ci:reads .gitattributes TestRootGitattributesSetsEveryClassByValue reads the root census under ../../../..
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
@@ -179,4 +181,62 @@ func TestRootGitattributesUsesOnlyKnownClassesAndEveryClass(t *testing.T) {
 	if len(unknown) > 0 || len(unused) > 0 {
 		t.Fatalf("the root .gitattributes uses %v, which Table() lacks, and never uses %v, which Table() holds", unknown, unused)
 	}
+}
+
+// TestRootGitattributesSetsEveryClassByValue: a line may set quality-class only to a value. A
+// token -quality-class (unset), !quality-class (unspecified) or a bare quality-class (set) leaves
+// a path with no class that `:(attr:!quality-class)` does not list.
+func TestRootGitattributesSetsEveryClassByValue(t *testing.T) {
+	data, err := os.ReadFile("../../../../.gitattributes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problems := classTokenProblems(string(data)); len(problems) > 0 {
+		t.Fatalf("the root .gitattributes sets quality-class to no value:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
+func TestClassTokenProblemsNamesEachTokenWithNoValue(t *testing.T) {
+	text := "# quality-class in a comment\n*.sh quality-class=shell\na.sh -quality-class\nb.sh !quality-class\nc.sh quality-class\nd.sh text quality-class=text\n"
+	got := classTokenProblems(text)
+	want := []string{"line 3: -quality-class", "line 4: !quality-class", "line 5: quality-class"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("classTokenProblems = %q, want %q", got, want)
+	}
+}
+
+func TestCheckNamesASetOrUnsetClassAsUnknown(t *testing.T) {
+	repo := initRepo(t, map[string]string{
+		".gitattributes": ".gitattributes quality-class=config\na.sh -quality-class\nb.sh quality-class\n",
+		"a.sh":           "echo\n",
+		"b.sh":           "echo\n",
+	})
+	c, err := Check(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.Unknown, map[string][]string{"set": {"b.sh"}, "unset": {"a.sh"}}) {
+		t.Fatalf("Unknown = %v, want set: [b.sh] and unset: [a.sh]", c.Unknown)
+	}
+}
+
+// classTokenProblems names each attribute token of text, outside comments, that names
+// quality-class with no value: "line N: <token>".
+func classTokenProblems(text string) []string {
+	var problems []string
+	for i, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		for _, token := range fields[1:] {
+			if strings.TrimLeft(token, "-!") == Attribute {
+				problems = append(problems, fmt.Sprintf("line %d: %s", i+1, token))
+			}
+		}
+	}
+	return problems
 }

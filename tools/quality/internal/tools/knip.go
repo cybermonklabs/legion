@@ -40,8 +40,12 @@ func (knip) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, 
 }
 
 // Run runs Knip in the side's root with the base's configuration. Its inputs are the side's
-// tracked typescript and javascript files.
-func (knip) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+// tracked typescript and javascript files. A side with no package.json, such as an empty base,
+// has no project for Knip and installs nothing.
+func (k knip) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+	if !jsPackageAt(side.Root) {
+		return run.Result{Version: k.Pin()}, nil
+	}
 	if err := PrepareJS(ctx, side.Root); err != nil {
 		return run.Result{}, err
 	}

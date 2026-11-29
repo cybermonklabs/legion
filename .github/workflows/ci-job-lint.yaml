@@ -315,10 +315,16 @@ jobs:
       - name: Check every tracked path has a quality class
         if: ${{ !cancelled() }}
         run: |
-          unclassified=$(git ls-files ':(attr:!quality-class)')
+          unclassified=$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)')
           if [ -n "$unclassified" ]; then
-            echo "::error file=.gitattributes::these tracked paths have no quality-class; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"
+            echo "::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"
             printf '%s\n' "$unclassified"
+            exit 1
+          fi
+          nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
+          if [ -n "$nested" ]; then
+            echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"
+            printf '%s\n' "$nested"
             exit 1
           fi
 
@@ -334,9 +340,13 @@ jobs:
           [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
           git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"
           echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
-          xargs -0 -r -n 32 -P 4 -a "$RUNNER_TEMP/shell-files" docker run --rm --memory 6g --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh \
+          # One ShellCheck process per file, 4 GiB and 1 CPU each, as many at once as the runner's
+          # available memory holds and no more than its CPUs (.github/ci-notes/ci.md says why).
+          per=$(awk '/^MemAvailable:/ {print int($2 / 4194304)}' /proc/meminfo)
+          jobs=$(( per < 1 ? 1 : per )); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
+          xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/shell-files" docker run --rm --memory 4g --memory-swap 4g --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh \
             ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -c \
-            'for f; do shellcheck --norc --severity=error --format=gcc "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"' sh
+            'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"' sh
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
@@ -353,7 +363,7 @@ jobs:
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-        run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY"
+        run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
 
       - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
         continue-on-error: true
