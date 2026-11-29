@@ -23,7 +23,7 @@ Everything else waits for the operator: a first contact with a project that has 
 1. **Research the audience.** Read the repository's contributing guide, its issue and pull-request templates, its code of conduct, its last ten issues or pull requests, and what was already discussed about your subject.
 2. **Write in their conventions:** their template, their terms, their level of detail. Run `skill://asd-ste100` and `skill://plain-words` over the text, and your session's pass over AI writing tells where it has one.
 3. **Match their form.** A pull request uses their pull-request template, an issue their issue template, and a thread reply matches the thread.
-4. **A fresh reviewer cuts.** Give a subagent that has not seen the drafting the message and the research, and tell it to remove everything not needed to understand the core message. Give it a different model from yours where your session can. It returns what it removed, or "the reviewer removed nothing".
+4. **A fresh reviewer cuts.** Give a subagent that has not seen the drafting the message and the research, and tell it to remove everything not needed to understand the core message. It returns what it removed, or "the reviewer removed nothing".
 
 The operator approves the text the reviewer cut, byte for byte. Any edit after the cut, even one line of fact, sends the text back through step 1 and a new review.
 
@@ -42,4 +42,4 @@ Link the research, not the message. An ask with no removal line has not had step
 
 ## Upstream reports, patches and public posts
 
-These go into the review batch your stream's brief names, never into a per-message ask. Write the entry into the batch (what it is and how serious; who receives it and what they do; the exact text or patch; its evidence; a non-author reviewer's APPROVE under your stream's reviewer-model rule; what the operator decides; its owner), add it under the batch's Waiting list, and tell the batch owner. Where the brief names no batch, ask the operator for one or hold the entry.
+These go into the review batch your stream's brief names, never into a per-message ask. Write the entry into the batch (what it is and how serious; who receives it and what they do; the exact text or patch; its evidence; an approval from a reviewer who did not write it; what the operator decides; its owner), add it under the batch's Waiting list, and tell the batch owner. Where the brief names no batch, ask the operator for one or hold the entry.
