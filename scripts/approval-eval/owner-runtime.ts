@@ -44,7 +44,8 @@ export interface OwnerRuntime {
     packet: string,
     principles?: readonly string[],
     alwaysAsk?: readonly string[],
-    format?: "proxy" | "comparison"
+    format?: "proxy" | "comparison",
+    accept?: (answer: ProxyResult) => boolean
   ): Promise<ProxyResult>;
 }
 export function digest(text: string): string {
@@ -331,7 +332,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
       packet,
       principles = [],
       alwaysAsk = DEFAULT_ALWAYS_ASK,
-      format = "proxy"
+      format = "proxy",
+      accept
     ) {
       const request = await prepare(
         arm,
@@ -349,8 +351,11 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
       if (pending) return pending;
       const execute = async (): Promise<ProxyResult> => {
         const answerPath = join(cache, "answer.json");
-        if (await Bun.file(answerPath).exists())
-          return Result.parse(await Bun.file(answerPath).json());
+        if (await Bun.file(answerPath).exists()) {
+          const cached = Result.parse(await Bun.file(answerPath).json());
+          if (!accept || accept(cached)) return cached;
+          await unlink(answerPath);
+        }
         await mkdir(cache, { recursive: true });
         const attempts = (await readdir(cache)).filter((name) =>
           /^attempt-\d+\.json$/.test(name)
@@ -408,6 +413,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
             failure: failure ? clean(failure) : null,
             attempts: attempt,
           };
+          if (!saved.failure && accept && !accept(saved))
+            saved.failure = "Invalid answer for this request";
           await Bun.write(
             join(cache, `attempt-${attempt}.json`),
             JSON.stringify({ ...saved, violations }, null, 2)

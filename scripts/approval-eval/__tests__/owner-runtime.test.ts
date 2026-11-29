@@ -143,3 +143,19 @@ test("a malformed judgement is retried instead of cached as a valid answer", asy
   expect(answer.attempts).toBe(2);
   expect((await runtime.ask("skill", "malformed-case", 0, "Judge")).attempts).toBe(2);
 });
+
+test("a request-invalid answer is retried instead of cached as complete", async () => {
+  const runtime = await runtimeFixture("fault");
+  const answer = await runtime.ask(
+    "skill",
+    "invalid-choice",
+    0,
+    "Choose PATCH",
+    [],
+    [],
+    "proxy",
+    (result) => result.text.includes("PATCH")
+  );
+  expect(answer.failure).toContain("Invalid answer for this request");
+  expect(answer.attempts).toBe(3);
+});

@@ -168,7 +168,7 @@ These public fixtures are regression data, not a fresh blind sample.
 
 Each valid judgement is cached under its packet, arm, repetition, skill bytes and runtime identity.
 An identical command reuses valid answers without another model call.
-Faults, malformed responses and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
+Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
 Two out-of-packet-access attempts stop that judgement early.
 Resuming an exhausted fault continues its attempt numbering; a completed valid judgement is not re-asked.
 A started call without saved output is unknown and must be recovered before resuming.

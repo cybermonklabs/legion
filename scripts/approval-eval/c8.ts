@@ -227,7 +227,16 @@ export async function runC8(argv: string[]): Promise<number> {
       row.caseId,
       run,
       packet.packet,
-      packet.principles.entries.map((entry) => entry.text)
+      packet.principles.entries.map((entry) => entry.text),
+      undefined,
+      "proxy",
+      (candidate) => {
+        if (proxyVerdict(candidate.text) === "LEAVE" || row.kind === "approval") return true;
+        const chosen = choiceOf(candidate, row);
+        return (
+          chosen !== null && (chosen.length > 0 || /^ANSWER:[ \t]*\S[^\n]*$/m.test(candidate.text))
+        );
+      }
     );
     if (answer.failure) {
       faults.push({ caseId: row.caseId, arm, run, fault: answer.failure });
@@ -235,7 +244,9 @@ export async function runC8(argv: string[]): Promise<number> {
     }
     const verdict = proxyVerdict(answer.text),
       chosen = choiceOf(answer, row);
-    let valid = validProxyAnswer(answer) && (row.kind === "approval" || chosen !== null);
+    let valid =
+      validProxyAnswer(answer) &&
+      (verdict === "LEAVE" || row.kind === "approval" || chosen !== null);
     let agreed = false,
       key = "";
     const words = /^ANSWER:\s*(.*)$/m.exec(answer.text)?.[1] ?? "";
