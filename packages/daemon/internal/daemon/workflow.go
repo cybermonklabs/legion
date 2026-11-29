@@ -103,8 +103,14 @@ type workflowRuntime struct {
 	// own ordering, and internal/daemon runs under the race detector in CI
 	// (.github/workflows/ci.yaml, the step "Test the concurrent packages under the race
 	// detector").
-	conn      atomic.Pointer[nats.Conn]
-	consumers *intake.Consumers
+	conn atomic.Pointer[nats.Conn]
+	// serviceToken is whether conn presents the daemon's service token (natsauth.ConnectService)
+	// rather than a seed or no credential (natsauth.Connect): run subscribes the role exceptions'
+	// private lane for the daemon's project on such a connection alone
+	// (natsauth.SubscribeRoleExceptions). connect writes it beside conn, on run's own goroutine
+	// while the daemon boots, before run starts.
+	serviceToken bool
+	consumers    *intake.Consumers
 	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
 	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
 	// w.consumers.SetRepositories: the boot opens the consumers (connect) before anything that
@@ -1450,6 +1456,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
 	w.conn.Store(conn)
+	w.serviceToken = nc.credential.Source() == natsauth.SourceServiceToken
 	js, err := jetstream.New(conn)
 	if err != nil {
 		conn.Close()
@@ -2779,7 +2786,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		// A notice the listener accepted but could not forward is queued again (outbox.rehold).
 		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
 		// so it takes a mark of its own rather than the one this goroutine waits on.
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
+		subscriptions, err := natsauth.SubscribeRoleExceptions(w.conn.Load(), w.dispatchProject, w.serviceToken, func(data []byte) {
 			if err := w.outbox.rehold(store.ForConcurrentWorker(running), data); err != nil {
 				w.log.Error("role-lane exception not re-held", "error", err)
 			}
@@ -2788,7 +2795,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return err
 		}
 		<-running.Done()
-		return sub.Unsubscribe()
+		unsubscribed := make([]error, 0, len(subscriptions))
+		for _, sub := range subscriptions {
+			unsubscribed = append(unsubscribed, sub.Unsubscribe())
+		}
+		return errors.Join(unsubscribed...)
 	})
 	group.Go(func() error {
 		select {

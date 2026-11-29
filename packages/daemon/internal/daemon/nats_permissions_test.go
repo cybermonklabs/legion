@@ -70,11 +70,16 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				conn := restarted.conn.Load()
 
 				exception := make(chan []byte, 1)
-				subscription, err := subscribeNoticeExceptions(conn, func(data []byte) { exception <- append([]byte(nil), data...) })
+				subscriptions, err := natsauth.SubscribeRoleExceptions(conn, daemonGrantConfig(uri).Project, restarted.serviceToken,
+					func(data []byte) { exception <- append([]byte(nil), data...) })
 				if err != nil {
 					t.Fatalf("subscribe to role-lane exceptions: %v", err)
 				}
-				defer subscription.Unsubscribe()
+				defer func() {
+					for _, subscription := range subscriptions {
+						_ = subscription.Unsubscribe()
+					}
+				}()
 				if err := conn.Flush(); err != nil {
 					t.Fatalf("flush the exceptions subscription: %v", err)
 				}

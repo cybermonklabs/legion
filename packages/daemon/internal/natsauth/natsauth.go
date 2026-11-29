@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
@@ -293,8 +294,15 @@ var permissionRefusal = regexp.MustCompile(`(?i)(publish|subscription) to "([^"]
 // names, and every disconnect, with its cause; at info, every reconnect, with the server, named by
 // its position in the servers the connection was configured with (natsconn.ServerPosition), never by
 // its URL: nats.go presents a URL's user name as the connection's token, ConnectedUrlRedacted masks
-// only a password, and the rest of a URL is a person's to write. Every error and cause prints as
-// its class (natsconn.ConnectionClass): a dial's error names the server by its host and port, and an
+// only a password, and the rest of a URL is a person's to write. One refusal is logged at warn, in
+// words of its own, in place of the error every other refusal gets: the subscribe of a private
+// role-exception lane (SubscribeRoleExceptions), which the grant of an auth service earlier than
+// the private subjects does not carry. That grant costs the daemon only the reports of a private
+// project's listener, and nats.go sends the subscribe again at each reconnect, so the server
+// refuses it, and this logs it, once for each connect. It is read by the refused subject alone:
+// the private form of a project (subjectforms.SplitPrivate) whose public name is under the
+// role-exception lanes' prefix. Every error and cause prints as its class
+// (natsconn.ConnectionClass): a dial's error names the server by its host and port, and an
 // error nats.go formats from what the server sent quotes those bytes; nats.go's own fixed words and
 // a server's refusal, a permission's subject among them, print as they are. nats.go's
 // default handler writes a refusal to stderr unlabelled and nothing for the rest. It owns the
@@ -318,6 +326,11 @@ func LogEvents(log *slog.Logger) nats.Option {
 			if m := permissionRefusal.FindStringSubmatch(err.Error()); m != nil {
 				operation, subject = strings.ToLower(m[1]), m[2]
 			}
+			if project, private := privateRoleExceptionLane(operation, subject); private {
+				log.Warn("NATS refused the daemon the private role-exception lane: the grant of this auth service does not carry it, and the daemon subscribes it again at each reconnect",
+					"project", project, "subject", subject, "error", natsconn.ConnectionClass(err))
+				return
+			}
 			log.Error("NATS refused the daemon a permission: its NATS user lacks that grant", "operation", operation, "subject", subject, "error", natsconn.ConnectionClass(err))
 		}
 		// A nil cause is a terminal close, which ClosedCB logs with its cause.
@@ -340,6 +353,59 @@ func LogEvents(log *slog.Logger) nats.Option {
 		}
 		return nil
 	}
+}
+
+// roleExceptionPrefix begins every name the Envoy listener reports a role-lane forward it could
+// not complete on: notifications.envoy.exceptions.<the original role topic>
+// (packages/envoy/cmd/listener/delivery.go, publishDeliveryException). noticeExceptionSubjects,
+// every name under it, is the public role-exception lane. A role topic is outside the notification
+// stream, so the report goes over core NATS and reaches only a subscriber connected when it is
+// sent. The role topic has two forms while every reader takes both (dispatch://INFRA-3862), the
+// role alone and its project first, so the lane takes every name under the role lanes' prefix,
+// which the daemon's grant names whole (natsgrant.Daemon), and the daemon's reader of a report
+// (internal/daemon's exceptionNotice) reads either form.
+const (
+	roleExceptionPrefix     = "notifications.envoy.exceptions." + subjectforms.RoleTopicPrefix
+	noticeExceptionSubjects = roleExceptionPrefix + ">"
+)
+
+// SubscribeRoleExceptions subscribes handle to every role-lane exception on conn, handing it each
+// report's data: the public lane (noticeExceptionSubjects) always, and, when serviceToken says
+// conn presents the daemon's service token (ConnectService), also its private form for project,
+// subjectforms.PrivateSubject(project, noticeExceptionSubjects), where the listener of a private
+// project reports. The auth service's answers to that token carry the private lane: the held grant
+// for each project of its exchange entry (natsgrant.WithinProjects) and a daemon/-/* entry's for
+// every project (natsgrant.DaemonAnswer). A seed's connection (Connect) subscribes the public lane
+// alone: a hub's static users carry no private project, and their grant (natsgrant.Daemon) holds no
+// private lane. Under the answer of an auth service earlier than the private subjects,
+// natsgrant.Daemon whole, the server refuses the private subscribe after it is made, and LogEvents
+// logs that refusal at warn once for each connect, while the public lane is heard all the same.
+// The subscriptions come back public first. A subscribe that fails here, on a connection that is
+// closed or draining, ends the ones made before it and fails naming its lane.
+func SubscribeRoleExceptions(conn *nats.Conn, project string, serviceToken bool, handle func(data []byte)) ([]*nats.Subscription, error) {
+	lanes := []string{noticeExceptionSubjects}
+	if serviceToken {
+		lanes = append(lanes, subjectforms.PrivateSubject(project, noticeExceptionSubjects))
+	}
+	subscriptions := make([]*nats.Subscription, 0, len(lanes))
+	for _, lane := range lanes {
+		sub, err := conn.Subscribe(lane, func(msg *nats.Msg) { handle(msg.Data) })
+		if err != nil {
+			for _, made := range subscriptions {
+				_ = made.Unsubscribe()
+			}
+			return nil, fmt.Errorf("subscribe to role-lane exceptions on %s: %w", lane, err)
+		}
+		subscriptions = append(subscriptions, sub)
+	}
+	return subscriptions, nil
+}
+
+// privateRoleExceptionLane reports whether a refused operation on subject is the subscribe of a
+// private role-exception lane (SubscribeRoleExceptions), and the project whose lane it is.
+func privateRoleExceptionLane(operation, subject string) (project string, private bool) {
+	project, public, ok := subjectforms.SplitPrivate(subject)
+	return project, ok && operation == "subscription" && strings.HasPrefix(public, roleExceptionPrefix)
 }
 
 // WithLastError is err naming the last error of conn, when conn is closed: the cause of a terminal

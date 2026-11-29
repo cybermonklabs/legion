@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,7 +29,7 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
 	conn := testnats.Connect(t, testnats.URL(t))
 	failed := make(chan error, 1)
-	sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
+	subscriptions, err := natsauth.SubscribeRoleExceptions(conn, "LEGION", false, func(data []byte) {
 		if err := runner.rehold(context.Background(), data); err != nil {
 			failed <- err
 		}
@@ -36,7 +37,11 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	t.Cleanup(func() {
+		for _, sub := range subscriptions {
+			_ = sub.Unsubscribe()
+		}
+	})
 	topic := "notifications.role.LEGION.legion-legion-legion-1-architect"
 	report := laneReport{"evt-exception", "delivery_failed", topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
 	if err := conn.Publish("notifications.envoy.exceptions."+topic, report.envelope(t)); err != nil {
@@ -55,6 +60,59 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	}
 }
 
+// A private project's report of a failed forward arrives on the private form of the exceptions
+// subject, private.<P>.notifications.envoy.exceptions.<the role topic>, which a token connection
+// subscribes beside the public one (natsauth.SubscribeRoleExceptions). Its original topic may name
+// the role lane in either form, the public one or the private form of the daemon's Dispatch
+// project, and the daemon reads each as the public form and queues the notice again.
+//
+// Negative control, run when this was written: drop the SplitPrivate read from exceptionNotice;
+// the row whose original topic is in the private form queues nothing.
+func TestARoleLaneExceptionInThePrivateFormQueuesTheNoticeAgain(t *testing.T) {
+	t.Parallel()
+	const lane = "notifications.role.LEGION.legion-legion-legion-1-architect"
+	for _, original := range []string{lane, "private.LEGION." + lane} {
+		t.Run(original, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
+			conn := testnats.Connect(t, testnats.URL(t))
+			failed := make(chan error, 1)
+			subscriptions, err := natsauth.SubscribeRoleExceptions(conn, "LEGION", true, func(data []byte) {
+				if err := runner.rehold(context.Background(), data); err != nil {
+					failed <- err
+				}
+			})
+			if err != nil {
+				t.Fatalf("subscribe: %v", err)
+			}
+			t.Cleanup(func() {
+				for _, sub := range subscriptions {
+					_ = sub.Unsubscribe()
+				}
+			})
+			report := laneReport{"evt-exception", "delivery_failed", original, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
+			if err := conn.Publish("private.LEGION.notifications.envoy.exceptions."+lane, report.envelope(t)); err != nil {
+				t.Fatalf("publish the report: %v", err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for len(queuedNotices(t, pool)) == 0 && time.Now().Before(deadline) {
+				select {
+				case err := <-failed:
+					t.Fatalf("rehold: %v", err)
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+			if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-1 {"kind": "design-approved", "resends": 1, "version": 3, "resend_of": 9}` {
+				t.Fatalf("queued %v, want the design-approved notice of LEGION-1", got)
+			}
+		})
+	}
+}
+
 // A report on an architect's lane in the new form is this daemon's only under its own Dispatch
 // project: the same role token under another project, or under no project, is another lane's, and
 // changes nothing, as a report of another project's architect in the old form changes nothing.
@@ -68,6 +126,7 @@ func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 		"notifications.role.OTHER.legion-legion-legion-1-architect",
 		"notifications.role._.legion-legion-legion-1-architect",
 		"notifications.role.LEGION.legion-other-legion-1-architect",
+		"private.OTHER.notifications.role.LEGION.legion-legion-legion-1-architect",
 	} {
 		t.Run(topic, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)

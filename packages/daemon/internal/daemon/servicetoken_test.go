@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ import (
 
 // tokenAccount is the ServiceAccount whose projected token the daemon presents in these tests;
 // tokenServices is the hub's BROKER_NATS_SERVICES, that account under a daemon/-/* entry, which the
-// auth service answers with natsgrant.Daemon() whole; and tokenUser is the user the service admits
+// auth service answers with natsgrant.DaemonAnswer; and tokenUser is the user the service admits
 // the daemon's connection as (its decision's name), which /connz?auth=true reports as that
 // connection's authorized user. internal/natsauth's tests of the connection itself
 // (service_test.go) name the same three.
@@ -234,15 +235,17 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 
 // The workflow's own NATS connection presents the daemon's service token through the real NATS
 // auth service and does every NATS call the workflow's connect makes under the grant the service
-// answers, natsgrant.Daemon() under a daemon/-/* entry (the shape of
+// answers, natsgrant.DaemonAnswer under a daemon/-/* entry (the shape of
 // TestDaemonPermissionsOnRealServers' connectDaemonGrant, on testnatscallout's hub rather than a
 // server whose static user holds the grant). The credential nats_daemon_service_token_file names
 // (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
 // dials it through natsauth.ConnectService: the auth service is given the file's token at every
 // CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
 // (natsauth.ConnectionName). On that connection the connect creates the project's three durable
-// consumers, subscribeNoticeExceptions receives the admin's role-lane exception, and neither the
-// daemon's log nor the server's names a refused permission.
+// consumers; natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
+// presents the service token, receives the admin's role-lane exception in the public form and in
+// the project's private form; and neither the daemon's log nor the server's names a refused
+// permission.
 //
 // The control is a connection with no credential (natsConnection{}): the hub sends it to the auth
 // service too, which refuses it as no_credential, and workflow.connect fails with the
@@ -284,8 +287,8 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		}
 	}
 
-	exception := make(chan []byte, 1)
-	subscription, err := subscribeNoticeExceptions(conn, func(data []byte) {
+	exception := make(chan []byte, 2)
+	subscriptions, err := natsauth.SubscribeRoleExceptions(conn, cfg.Project, w.serviceToken, func(data []byte) {
 		select {
 		case exception <- append([]byte(nil), data...):
 		default:
@@ -294,30 +297,41 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	if err != nil {
 		t.Fatalf("subscribe to role-lane exceptions: %v", err)
 	}
-	defer subscription.Unsubscribe()
+	defer func() {
+		for _, subscription := range subscriptions {
+			_ = subscription.Unsubscribe()
+		}
+	}()
 	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the exceptions subscription: %v", err)
+		t.Fatalf("flush the exceptions subscriptions: %v", err)
 	}
-	if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
-		t.Fatalf("publish the role-lane exception as the admin: %v", err)
+	sent := map[string]string{
+		"notifications.envoy.exceptions.notifications.role.example":                 "retry this notice",
+		"private.CAPTURE.notifications.envoy.exceptions.notifications.role.example": "retry this private notice",
+	}
+	for subject, data := range sent {
+		if err := admin.Publish(subject, []byte(data)); err != nil {
+			t.Fatalf("publish the role-lane exception on %s as the admin: %v", subject, err)
+		}
 	}
 	if err := admin.Flush(); err != nil {
-		t.Fatalf("flush the role-lane exception: %v", err)
+		t.Fatalf("flush the role-lane exceptions: %v", err)
 	}
-	var got []byte
-	testwait.Eventually(t, "the daemon receiving the role-lane exception, or a refusal of its subscription", func() bool {
+	var got []string
+	testwait.Eventually(t, "the daemon receiving the role-lane exception in each form, or a refusal of its subscriptions", func() bool {
 		select {
-		case got = <-exception:
-			return true
+		case data := <-exception:
+			got = append(got, string(data))
+			return len(got) == len(sent)
 		default:
 			return tokenPermissionRefusals(logs, hub) != ""
 		}
 	})
-	if got == nil {
-		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions:\n%s", tokenPermissionRefusals(logs, hub))
+	if len(got) != len(sent) {
+		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions after it received %q:\n%s", got, tokenPermissionRefusals(logs, hub))
 	}
-	if string(got) != "retry this notice" {
-		t.Fatalf("the role-lane exception = %q, want %q", got, "retry this notice")
+	if want := slices.Sorted(maps.Values(sent)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+		t.Fatalf("the role-lane exceptions = %q, want %q", got, want)
 	}
 	if refusals := tokenPermissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)

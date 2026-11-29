@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -24,16 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
-
-// noticeExceptionSubjects is where the Envoy listener reports a role-lane forward it could not
-// complete: notifications.envoy.exceptions.<the original role topic>
-// (packages/envoy/cmd/listener/delivery.go, publishDeliveryException). A role topic is outside the
-// notification stream, so the report goes over core NATS and reaches only a subscriber connected
-// when it is sent. The role topic has two forms while every reader takes both
-// (dispatch://INFRA-3862), the role alone and its project first, so the subscription takes every
-// name under the role lanes' prefix, which the daemon's grant names whole (natsgrant.Daemon), and
-// exceptionNotice reads either form.
-const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleTopicPrefix + ">"
 
 // The listener's own liveness windows for a role holder (packages/envoy/internal/session), read
 // through sessiontiming (the one public door onto the generated contracts numbers the listener
@@ -82,15 +71,6 @@ type roleLaneException struct {
 	DedupeKey        string `json:"dedupe_key"`
 }
 
-// subscribeNoticeExceptions subscribes rehold to every role-lane exception on conn.
-func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
-	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
-	if err != nil {
-		return nil, fmt.Errorf("subscribe to role-lane exceptions: %w", err)
-	}
-	return sub, nil
-}
-
 // rehold queues a notice again when a listener of a release before the confirmed publish route
 // (packages/envoy/cmd/listener/confirmed.go) reports that its forward to the owning architect's
 // session did not complete after it answered the publish 200: the forward failed
@@ -99,11 +79,11 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // release answers no `receipt_timeout`: no session confirms a forward any more, and every
 // forward the stream did not store is `delivery_failed` (dispatch://INFRA-771). The reason is
 // still handled here because a listener of the deployed, older build raises it until the rollout
-// finishes. Such a listener sends a
-// role message on its role lane, which forwards it once and reports a failure on
-// noticeExceptionSubjects instead of answering it; a listener of the confirmed route answers the
-// publish itself, and the notice executor re-holds from that answer (notice). Both run one policy,
-// reholdNotice. The subscription stays while a deployment may run an earlier listener.
+// finishes. Such a listener sends a role message on its role lane, which forwards it once and
+// reports a failure on the role-exception lanes (natsauth.SubscribeRoleExceptions) instead of
+// answering it; a listener of the confirmed route answers the publish itself, and the notice
+// executor re-holds from that answer (notice). Both run one policy, reholdNotice. The subscription
+// stays while a deployment may run an earlier listener.
 //
 // rehold reads the report: an envelope the listener itself sent, whose payload names a reason it
 // knows and a notice of this daemon's outbox to an architect of this project (exceptionNotice). A
@@ -491,14 +471,22 @@ type reportedNotice struct {
 // dedupe key names a row) to the role topic of an architect of this project, in either form of
 // the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. ok is false for a report about anything else, a lane of another project
-// among them.
+// is that notice. A report of a private project's lane may name its topic in the private form of
+// this daemon's Dispatch project (subjectforms.SplitPrivate), which reads as the public form it
+// holds. ok is false for a report about anything else, a lane of another project among them.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false
 	}
-	lane, isRole := strings.CutPrefix(exception.OriginalTopic, notify.RoleTopicPrefix)
+	topic := exception.OriginalTopic
+	if private, public, isPrivate := subjectforms.SplitPrivate(topic); isPrivate {
+		if private != r.dispatchProject {
+			return reportedNotice{}, false
+		}
+		topic = public
+	}
+	lane, isRole := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if !isRole {
 		return reportedNotice{}, false
 	}
