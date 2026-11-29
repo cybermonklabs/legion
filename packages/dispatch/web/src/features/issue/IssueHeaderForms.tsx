@@ -175,8 +175,11 @@ interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
   onEditingChange: (editing: boolean) => void;
 }
 
-/** Focus the returning opener once, only when Save closes its editor. */
-function useFocusAfterSave(onEditingChange: DetailsEditorProps["onEditingChange"]) {
+/** Focus the returning opener once, only when the editor closes itself. */
+function useFocusOnClose(
+  onEditingChange: DetailsEditorProps["onEditingChange"],
+  onCancel: DetailsEditorProps["onCancel"]
+) {
   const returning = useRef(false);
   const openerRef = useCallback((button: HTMLButtonElement | null) => {
     if (button === null || !returning.current) return;
@@ -185,6 +188,10 @@ function useFocusAfterSave(onEditingChange: DetailsEditorProps["onEditingChange"
   }, []);
   return {
     openerRef,
+    onCancel: () => {
+      returning.current = true;
+      onCancel();
+    },
     onSaved: () => {
       returning.current = true;
       onEditingChange(false);
@@ -205,7 +212,7 @@ export function IssueRouteDetails({
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText();
-  const { onSaved, openerRef } = useFocusAfterSave(onEditingChange);
+  const { onCancel, onSaved, openerRef } = useFocusOnClose(onEditingChange, form.onCancel);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(drafts.route);
@@ -233,7 +240,7 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={onSaved} />
+        <IssueRouteForm {...form} onCancel={onCancel} onSaved={onSaved} />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
@@ -264,9 +271,9 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
-  const { onSaved, openerRef } = useFocusAfterSave(onEditingChange);
+  const { onCancel, onSaved, openerRef } = useFocusOnClose(onEditingChange, form.onCancel);
   if (editing) {
-    return <IssueParentForm {...form} onSaved={onSaved} project={project} />;
+    return <IssueParentForm {...form} onCancel={onCancel} onSaved={onSaved} project={project} />;
   }
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">

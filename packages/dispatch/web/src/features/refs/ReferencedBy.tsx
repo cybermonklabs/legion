@@ -502,7 +502,7 @@ export function ReferencedBy({
             ref={retryRef}
             type="button"
           >
-            Retry
+            {query.isFetching ? "Retrying…" : "Retry"}
           </button>
         </p>
       ) : null}

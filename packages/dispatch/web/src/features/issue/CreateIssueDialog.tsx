@@ -68,6 +68,7 @@ export function CreateIssueDialog({
   const [project, setProject] = useState<string | undefined>(undefined);
   const [title, setTitle] = useState("");
   const [spec, setSpec] = useState("");
+  const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
   // The dialog shows a refusal itself, beside the draft it was refused over.
   const mutation = useKeyedWrite({
@@ -103,28 +104,30 @@ export function CreateIssueDialog({
   const trimmedTitle = title.trim();
   const trimmedSpec = spec.trim();
   const hasRequiredFields = selectedProject !== "" && trimmedTitle !== "";
+  const duplicate =
+    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
+      ? mutation.error
+      : undefined;
+  const forcing = held && mutation.variables?.force === true;
+  const duplicateMessage =
+    forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
+  const showCreateAnyway = duplicateMessage !== undefined;
   const submit = (force: boolean) => {
     if (held || !hasRequiredFields) return;
-    submitGuard.guard(() =>
+    submitGuard.guard(() => {
+      setForcedDuplicateMessage(force ? duplicate?.message : undefined);
       mutation.mutate({
         project: selectedProject,
         title: trimmedTitle,
         ...(trimmedSpec === "" ? {} : { spec: trimmedSpec }),
         ...(force ? { force } : {}),
-      })
-    );
+      });
+    });
   };
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     submit(false);
   };
-  const duplicate =
-    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
-      ? mutation.error
-      : undefined;
-  // A forced create clears the duplicate error as it starts. Keep the button the reader
-  // pressed in place until that write is answered.
-  const showCreateAnyway = duplicate !== undefined || (held && mutation.variables?.force === true);
 
   return (
     <>
@@ -200,27 +203,25 @@ export function CreateIssueDialog({
           {mutation.unanswered === undefined ? null : (
             <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
           )}
-          {mutation.isError ? (
-            duplicate === undefined ? (
-              <QueryError
-                message={
-                  // A create the reader stopped may have made the issue, and Retry makes that
-                  // very press again (`retryLast`); Create is a press of its own.
-                  stoppedNote(mutation, "the new issue", "made") ??
-                  (mutation.error instanceof ApiError
-                    ? mutation.error.message
-                    : "Could not create the issue.")
-                }
-                onRetry={() => {
-                  if (!held) submitGuard.retryLast(mutation);
-                }}
-                retrying={mutation.isPending}
-              />
-            ) : (
-              <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
-                {duplicate.message}
-              </p>
-            )
+          {showCreateAnyway ? (
+            <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
+              {duplicateMessage}
+            </p>
+          ) : mutation.isError ? (
+            <QueryError
+              message={
+                // A create the reader stopped may have made the issue, and Retry makes that
+                // very press again (`retryLast`); Create is a press of its own.
+                stoppedNote(mutation, "the new issue", "made") ??
+                (mutation.error instanceof ApiError
+                  ? mutation.error.message
+                  : "Could not create the issue.")
+              }
+              onRetry={() => {
+                if (!held && submitGuard.retryLast(mutation)) setForcedDuplicateMessage(undefined);
+              }}
+              retrying={mutation.isPending}
+            />
           ) : null}
           <div className="flex items-center justify-end gap-2">
             <button

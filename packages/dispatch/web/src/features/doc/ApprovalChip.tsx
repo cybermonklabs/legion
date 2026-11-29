@@ -557,7 +557,9 @@ export function ApprovalChip({
 
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const requestChangesLabel = "Request changes";
+  const submittingChanges =
+    page === null && review.isPending && review.variables?.input.state === "changes_requested";
+  const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   // Each name begins with the words its action draws (`actionsDocument` says why it is given).
   const actionNames =
     page === null || actionsDocument === undefined
@@ -644,7 +646,7 @@ export function ApprovalChip({
               }
               setRequestChangesOpen(true);
             })}
-            aria-label={actionNames?.requestChanges}
+            aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
