@@ -1,4 +1,4 @@
-// The views the Evals tab's first paint reads, from its address alone (dispatch://INFRA-2918, T33):
+// The views the Evals tab's first paint reads, from its address alone (dispatch://INFRA-2918):
 // the route opens them as it matches (`holdFirstPaint`, firstPaint.ts), and before that the page's
 // head subscribes them as the document is parsed (`bootFirstPaint`), so Dispatch reads them while
 // the page's scripts load. Both read them here, so the head's views are the route's, which the
@@ -9,7 +9,13 @@ import { startLiveBoot } from "../../api/live-boot";
 import { evalsLiveView, itemsLiveView, legionReadLiveView } from "../../api/live-views";
 import type { EvalKind, EvalsViewParams, ItemsViewParams } from "../../api/queries";
 import type { DeliveryLiveView } from "../../api/types";
-import { compareRange, liveWindow, readCompare, readWindow } from "../delivery/lib/window";
+import {
+  compareRange,
+  liveWindow,
+  readCompare,
+  readRepos,
+  readWindow,
+} from "../delivery/lib/window";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
 
 /**
@@ -33,9 +39,9 @@ export interface FirstPaintViews {
  * The live views the Evals tab of `project` opens for its first paint at an address whose query is
  * `search`, at `now`: one evals view of each of FIRST_PAINT_KINDS over the header's window, its
  * compare range and the repositories the address names, none narrowed, since the first paint is
- * never narrowed (plan D25 step 2, `useTabScopes`), and the header's legion-read view (plan D23),
- * which its first render opens; and the CI section's two job lists' items views, which the lists
- * open only once the CI evals view has answered (`CiHealth`). They are the views `useEvalsScope`,
+ * never narrowed (plan D25, `useTabScopes`), and the header's legion-read view (plan D23), which
+ * its first render opens; and the CI section's two job lists' items views, which the lists open
+ * only once the CI evals view has answered (`CiHealth`). They are the views `useEvalsScope`,
  * `useEvalsViews` and the job lists build from the same address, so the tab takes over their
  * subscriptions rather than opening its own.
  */
@@ -49,14 +55,12 @@ export function firstPaintViews(
     project,
     window: liveWindow(choice),
     compare: compareRange(readCompare(search), choice, now),
-    repos: [...new Set(search.getAll("repo").filter((name) => name !== ""))],
+    repos: readRepos(search),
     narrowing: "",
   };
   return {
     evals: FIRST_PAINT_KINDS.map((kind) => ({ ...scope, kind, offset: 0 })),
-    jobLists: JOB_LISTS.map(
-      (id) => [id, jobListView(id, project, scope.window, scope.repos)] as const
-    ),
+    jobLists: JOB_LISTS.map((id) => [id, jobListView(id, scope)] as const),
     legionRead: project,
   };
 }
@@ -89,9 +93,8 @@ export function firstPaintLiveViews(views: FirstPaintViews): DeliveryLiveView[] 
 /**
  * What the page's head runs (`web/src/head.ts`): on an address of the Evals tab, it opens the
  * page's live socket and subscribes the views of the tab's first paint at `now`
- * (`startLiveBoot`), so Dispatch reads them while the page's scripts load (dispatch://INFRA-2918,
- * T33: at the reference speed the page's own socket opened 385 ms after the navigation, once the
- * shell had mounted and read its own reads). On any other address it does nothing.
+ * (`startLiveBoot`), so Dispatch reads them while the page's scripts load
+ * (dispatch://INFRA-2918). On any other address it does nothing.
  */
 export function bootFirstPaint(location: { pathname: string; search: string }, now: number): void {
   const project = evalsTabProject(location.pathname);

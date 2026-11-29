@@ -1,6 +1,6 @@
 // The merge timeline once the reader opens it (`TimelineSection`, which loads this module only
 // then, so the Evals route's first paint loads none of its chart, facets, list or drill-down:
-// dispatch://INFRA-2918, T33).
+// dispatch://INFRA-2918).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
@@ -22,7 +22,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   borderStrong,
-  dragHandleBg,
   linkText,
   surfaceBg,
   surfaceMutedBg,
@@ -33,8 +32,6 @@ import {
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-  textSecondaryOnCanvas,
 } from "../../theme/classes";
 import { DrillDown } from "../delivery/DrillDown";
 import { FacetPanel } from "../delivery/FacetPanel";
@@ -46,13 +43,13 @@ import {
   shortRepoLabel,
 } from "../delivery/lib/facets";
 import { parentAgentLabel } from "../delivery/lib/parentAgent";
-import { PRList } from "../delivery/PRList";
+import { PRList, TimeCell } from "../delivery/PRList";
 import { Timeline, type TimelineSelection } from "../delivery/Timeline";
-import { type ChartMode, ChartModeToggle } from "./EvalChart";
+import { plural } from "./chart-model";
+import { type ChartMode, ChartModeToggle, SegmentedToggle } from "./EvalChart";
 import { EvalTable } from "./EvalTable";
 import type { BrushWindow } from "./evals-url";
 import {
-  type TimelineMode,
   type TimelineView,
   timelineQuery,
   useSettledSearch,
@@ -71,22 +68,15 @@ const NO_COUNTS: Readonly<Record<string, number>> = {};
 const NO_GROUPS: readonly DeliverySessionGroup[] = [];
 const NO_TITLES: NonNullable<ProjectTimelineResponse["session_titles"]> = {};
 
-/** Where the section stands: closed (no view, no row), subscribed until its first snapshot,
- *  painted, growing while a growth's rows are out, or failed while its view is refused. */
-export type TimelineState = "closed" | "subscribed" | "painted" | "growing" | "failed";
+/** Where the open section stands: subscribed until its first snapshot, painted, growing while a
+ *  growth's rows are out, or failed while its view is refused. */
+export type TimelineState = "subscribed" | "painted" | "growing" | "failed";
 
 const KIND_LABELS: Readonly<Record<ProjectTimelineRow["kind"], string>> = {
   merge: "Merge",
   deploy: "Deploy",
   failed_run: "Failed run",
 };
-
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
 
 function isMerge(row: ProjectTimelineRow): row is ProjectTimelineMergeRow {
   return row.kind === "merge";
@@ -119,9 +109,7 @@ function timelineColumns(allRepos: readonly string[]): ColumnDef<ProjectTimeline
       },
       cell: ({ getValue }) => {
         const at = getValue<number | undefined>();
-        return at === undefined ? null : (
-          <span title={new Date(at).toLocaleString()}>{dateTime.format(at)}</span>
-        );
+        return at === undefined ? null : <TimeCell ms={at} />;
       },
       enableColumnFilter: false,
       header: "Time",
@@ -212,35 +200,6 @@ function timelineColumns(allRepos: readonly string[]): ColumnDef<ProjectTimeline
   ];
 }
 
-/** The Timeline | List segmented toggle: the chart, or the merged pull request list. */
-function ViewToggle({
-  mode,
-  onChange,
-}: {
-  mode: TimelineMode;
-  onChange: (mode: TimelineMode) => void;
-}): ReactNode {
-  const item = (value: TimelineMode, label: string) => (
-    <button
-      aria-pressed={mode === value}
-      className={`h-8 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-        mode === value ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}` : textSecondaryOnCanvas
-      }`}
-      onClick={() => onChange(value)}
-      type="button"
-    >
-      {label}
-    </button>
-  );
-  return (
-    <fieldset aria-label="View" className={`mr-4 flex rounded-md border ${borderStrong}`}>
-      {item("timeline", "Timeline")}
-      <span aria-hidden="true" className={`w-px ${dragHandleBg}`} />
-      {item("list", "List")}
-    </fieldset>
-  );
-}
-
 /** The Swimlanes switch. */
 function LanesSwitch({
   checked,
@@ -298,7 +257,7 @@ function OwnColourPicker({
       onOpenChange={setOpen}
       open={open}
       optionDetail={(value) => String(countOf(value))}
-      optionDetailLabel={(value) => `${countOf(value)} PR${countOf(value) === 1 ? "" : "s"}`}
+      optionDetailLabel={(value) => plural(countOf(value), "PR")}
       optionLabel={(value) => parentAgentLabel(value, groups)}
       options={[...new Set([...selected, ...options])]}
       searchLabel="Search parent agents…"
@@ -381,13 +340,7 @@ export function OpenTimeline({
     if (growProjectTimelineView(queryClient, params, limit)) setAsked({ key: viewKey, limit });
   }, [atEnd, answered, growing, params, queryClient, viewKey]);
 
-  const state: TimelineState = query.isError
-    ? "failed"
-    : answered === undefined
-      ? "subscribed"
-      : growing
-        ? "growing"
-        : "painted";
+  const state = timelineState(query.isError, answered !== undefined, growing);
   useLayoutEffect(() => onState(state), [onState, state]);
 
   const items = data?.items ?? NO_ROWS;
@@ -438,10 +391,13 @@ export function OpenTimeline({
     () => brush ?? { start: windowFrom, end: windowTo },
     [brush, windowFrom, windowTo]
   );
+  const refused = (
+    <QueryError error={query.error} message="Merge timeline: could not load." onRetry={retry} />
+  );
   if (data === undefined) {
     if (unserved || isUnservedView(query.error)) return <UnservedViews what="Merge timeline" />;
     return query.isError ? (
-      <QueryError error={query.error} message="Merge timeline: could not load." onRetry={retry} />
+      refused
     ) : (
       <p className={`text-sm ${textMutedOnCanvas}`} role="status">
         Merge timeline: loading…
@@ -450,11 +406,19 @@ export function OpenTimeline({
   }
   return (
     <div className="flex flex-col gap-3">
-      {query.isError ? (
-        <QueryError error={query.error} message="Merge timeline: could not load." onRetry={retry} />
-      ) : null}
+      {query.isError ? refused : null}
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <ViewToggle mode={url.view.mode} onChange={(mode) => setView({ ...url.view, mode })} />
+        <SegmentedToggle
+          className="mr-4 "
+          label="View"
+          onChange={(mode) => setView({ ...url.view, mode })}
+          options={[
+            ["timeline", "Timeline"],
+            ["list", "List"],
+          ]}
+          size="h-8 px-3 text-sm"
+          value={url.view.mode}
+        />
         <label className={`flex items-center gap-2 ${textMutedOnCanvas}`}>
           Color merges by
           <select
@@ -569,11 +533,7 @@ export function OpenTimeline({
             ref={setEnd}
             role="status"
           >
-            {data.total === 0
-              ? "No merge, deploy or failed run in the window."
-              : items.length >= data.total
-                ? `All ${data.total} rows of the window loaded.`
-                : `The newest ${items.length} of ${data.total} rows loaded${growing ? "; loading older rows…" : "; older rows load as you scroll."}`}
+            {endLine(data.total, items.length, growing)}
           </p>
         </div>
         <DrillDown
@@ -589,4 +549,20 @@ export function OpenTimeline({
       </div>
     </div>
   );
+}
+
+/** Where the open section stands: failed while its view is refused, subscribed until its first
+ *  snapshot has `answered`, growing while a growth's rows are out, else painted. */
+function timelineState(failed: boolean, answered: boolean, growing: boolean): TimelineState {
+  if (failed) return "failed";
+  if (!answered) return "subscribed";
+  return growing ? "growing" : "painted";
+}
+
+/** The line under the rows: that the window holds none, that every row of its `total` is held,
+ *  or how many of the newest are, and how the older ones come. */
+function endLine(total: number, held: number, growing: boolean): string {
+  if (total === 0) return "No merge, deploy or failed run in the window.";
+  if (held >= total) return `All ${total} rows of the window loaded.`;
+  return `The newest ${held} of ${total} rows loaded${growing ? "; loading older rows…" : "; older rows load as you scroll."}`;
 }

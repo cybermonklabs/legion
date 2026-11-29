@@ -18,7 +18,7 @@ const OpenTimeline = lazy(() =>
 /**
  * The tab's merge timeline section (dispatch://INFRA-2918/spec R13, R6, R7; plan D8). Closed on
  * the first paint: it subscribes nothing, holds no row and loads none of the open timeline's code
- * until the reader opens it (`OpenTimeline`, dispatch://INFRA-2918, T33), and closing it lets its
+ * until the reader opens it (`OpenTimeline`, dispatch://INFRA-2918), and closing it lets its
  * view go. While the brush is set, the section says so and clears it, whether open or closed,
  * since the brush sets the target cards' days too.
  */

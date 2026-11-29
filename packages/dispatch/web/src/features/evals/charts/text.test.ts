@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -12,7 +12,7 @@ import { readingsOf } from "./readings";
 import { textKind } from "./text";
 import { isTextModel, type TextModel } from "./text-model";
 
-// The text kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's rows, headers,
+// The text kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's rows, headers,
 // cells, states, notes and order from the readings of `__fixtures__/text-readings.json`, each
 // value's compare value and change, and its table holding every number its drawing prints.
 
@@ -264,15 +264,6 @@ test("it draws 40 rows at most and says how many it leaves out; with no reading,
     "No reading of nothing in this window."
   );
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test("the table holds every number the drawing prints", async () => {
   const user = userEvent.setup();

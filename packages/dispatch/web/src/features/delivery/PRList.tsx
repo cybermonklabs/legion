@@ -27,6 +27,11 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+/** A table cell's time: its month, day and minute, and its whole time on hover. */
+export function TimeCell({ ms }: { ms: number }): ReactNode {
+  return <span title={new Date(ms).toLocaleString()}>{dateTime.format(ms)}</span>;
+}
+
 /** Newest merge first until the reader sorts by another column. */
 const NEWEST_FIRST = [{ desc: true, id: "merged" }];
 
@@ -66,11 +71,7 @@ function prColumns(
     {
       accessorFn: (row) => row.mergedMs,
       cell: ({ row }) =>
-        row.original.mergedMs === undefined ? null : (
-          <span title={new Date(row.original.mergedMs).toLocaleString()}>
-            {dateTime.format(row.original.mergedMs)}
-          </span>
-        ),
+        row.original.mergedMs === undefined ? null : <TimeCell ms={row.original.mergedMs} />,
       enableColumnFilter: false,
       header: "Merged",
       id: "merged",

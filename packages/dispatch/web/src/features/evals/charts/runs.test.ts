@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -12,7 +12,7 @@ import { readingsOf } from "./readings";
 import { runsKind } from "./runs";
 import { isRunsModel, RUN_COLUMNS, type RunsModel } from "./runs-model";
 
-// The runs kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20; spec R20): each run a row of
+// The runs kind (dispatch://INFRA-2918/artifact/plan-md, D10; spec R20): each run a row of
 // the readings of `__fixtures__/runs-readings.json`, with its settings, tags and final numbers in
 // the run table and its numbers over steps for the runs a reader picks; each run that started in
 // the compare range marked, its numbers the compare range's; and the chart's table holding every
@@ -340,15 +340,6 @@ test("the picked runs draw over their steps, and their settings stand side by si
       .map((item) => item.textContent)
   ).toEqual(["run-b", "run-a", "run-c (compare range)"]);
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test("the table holds every number the graph draws", async () => {
   const user = userEvent.setup();

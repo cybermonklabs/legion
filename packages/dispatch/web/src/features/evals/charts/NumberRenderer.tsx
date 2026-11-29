@@ -73,28 +73,26 @@ function SmallNumber(props: {
   const place = placeOf(props.model, point);
   return (
     <div
-      className="flex min-w-0 gap-2"
+      className="flex min-w-0 flex-col"
       data-number-part={point.part}
       data-number-place={point.x}
       data-state={point.state ?? undefined}
       title={point.state ?? undefined}
     >
-      <div className="flex min-w-0 flex-col">
-        <span className={`flex flex-wrap items-baseline gap-x-1 ${textPrimaryOnSurface}`}>
-          <Valued
-            className={`${point.part === "headline" ? "text-[22px]" : "text-[15px]"} font-semibold ${
-              point.state === null ? "" : STATE_TEXT[point.state]
-            }`}
-            place={place}
-          />
-          {point.date === null ? null : (
-            <span className={`text-xs ${textMutedOnSurface}`}>{point.date}</span>
-          )}
-          <ComparedText compare={props.compare} place={place} statistic="value" />
-        </span>
-        <span className={`text-xs ${textPrimaryOnSurface}`}>{point.label}</span>
-        <GreyLine interval={point.interval} place={place} />
-      </div>
+      <span className={`flex flex-wrap items-baseline gap-x-1 ${textPrimaryOnSurface}`}>
+        <Valued
+          className={`${point.part === "headline" ? "text-[22px]" : "text-[15px]"} font-semibold ${
+            point.state === null ? "" : STATE_TEXT[point.state]
+          }`}
+          place={place}
+        />
+        {point.date === null ? null : (
+          <span className={`text-xs ${textMutedOnSurface}`}>{point.date}</span>
+        )}
+        <ComparedText compare={props.compare} place={place} statistic="value" />
+      </span>
+      <span className={`text-xs ${textPrimaryOnSurface}`}>{point.label}</span>
+      <GreyLine interval={point.interval} place={place} />
     </div>
   );
 }

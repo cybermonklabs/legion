@@ -22,6 +22,7 @@ import {
 } from "../../../theme/classes";
 import type { ChartModel, ChartRendererProps } from "../chart-model";
 import { PlainEvalTable } from "../EvalTable";
+import { cut, KeyList, MockupLine, MockupStamp, PlotEmpty, PlotNotes } from "./chart-parts";
 import type { GridKeyEntry, GridLine, GridModel, GridPoint, GridRow, GridSeries } from "./grid";
 import { STATE_TEXT, type Tone, toneClasses } from "./kind";
 
@@ -53,8 +54,12 @@ function shadeOpacity(shade: number): number {
   return SHADE_LOW + (SHADE_HIGH - SHADE_LOW) * shade;
 }
 
-function clipped(name: string): string {
-  return name.length > NAME_CHARS ? `${name.slice(0, NAME_CHARS - 1)}\u2026` : name;
+/** The fill of a square of the squares form: its state's colour (`stateFill`), else its shade's
+ *  hue, else the band of a cell with no value and white for one with no reading. */
+function squareFill(stateFill: string | null, shade: number | null, value: number | null): string {
+  if (stateFill !== null) return stateFill;
+  if (shade !== null) return chartGroup[0].fill;
+  return value === null ? chartPlot.band : chartPlot.hollow;
 }
 
 /** A key's colour: a state's mark, as a chart's key draws it. */
@@ -350,7 +355,7 @@ function SquareGrid({ compare, model }: { compare: boolean; model: GridModel }):
             x={NAMES + column * SQUARE + SQUARE / 2 + 4}
             y={HEADS - 4}
           >
-            {clipped(one.label)}
+            {cut(one.label, NAME_CHARS)}
           </text>
         ))}
         {grid.rows.map((row, index) => (
@@ -362,7 +367,7 @@ function SquareGrid({ compare, model }: { compare: boolean; model: GridModel }):
             x={NAMES - 6}
             y={HEADS + index * SQUARE + SQUARE / 2 + 4}
           >
-            {clipped(row.label)}
+            {cut(row.label, NAME_CHARS)}
           </text>
         ))}
         {series.map((one, column) =>
@@ -372,14 +377,7 @@ function SquareGrid({ compare, model }: { compare: boolean; model: GridModel }):
             const value = point.values.value?.value ?? null;
             const stated =
               point.state === null ? null : toneClasses(point.state, grid.notStartedGrey);
-            const fill =
-              stated !== null
-                ? stated.fill
-                : point.shade !== null
-                  ? chartGroup[0].fill
-                  : value === null
-                    ? chartPlot.band
-                    : chartPlot.hollow;
+            const fill = squareFill(stated === null ? null : stated.fill, point.shade, value);
             const thenValue = point.compare?.value?.value ?? null;
             return (
               <g data-grid-cell={`${point.x}\n${one.col}`} key={`${one.name}:${point.x}`}>
@@ -429,6 +427,29 @@ function SquareGrid({ compare, model }: { compare: boolean; model: GridModel }):
   );
 }
 
+/** A grid's cells in the form their count gives: a line that says so where it is too large to
+ *  draw, else its squares or its table, under the mock-up's word where it draws one. */
+function GridBody({ compare, model }: { compare: boolean; model: GridModel }): ReactNode {
+  const { grid } = model;
+  if (grid.form === "none") {
+    return (
+      <p className={`text-xs ${textMutedOnSurface}`} data-grid-too-large>
+        {`This grid has ${grid.cells.toLocaleString("en-US")} cells: a grid of more than 10,000 is not drawn. Its table holds every reading.`}
+      </p>
+    );
+  }
+  return (
+    <div className="relative">
+      {grid.form === "squares" ? (
+        <SquareGrid compare={compare} model={model} />
+      ) : (
+        <TextGrid compare={compare} model={model} />
+      )}
+      {grid.mockup === null ? null : <MockupStamp />}
+    </div>
+  );
+}
+
 /**
  * Draws a `grid` model (`gridModel`): its mock-up line, the key of its shade or its states, the
  * line that says its values are in more than one unit, its cells in the form their count gives,
@@ -439,16 +460,9 @@ export function GridRenderer({ compare, model }: ChartRendererProps): ReactNode 
   const { grid } = model;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-grid={grid.form}>
-      {grid.mockup === null ? null : (
-        <p className={`text-xs font-medium ${textMutedOnSurface}`} data-mockup-line>
-          {grid.mockup}
-        </p>
-      )}
+      <MockupLine line={grid.mockup} />
       {grid.key.length === 0 ? null : (
-        <ul
-          aria-label="Key"
-          className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-        >
+        <KeyList>
           {grid.key.map((entry) => (
             <KeyEntry
               entry={entry}
@@ -456,46 +470,15 @@ export function GridRenderer({ compare, model }: ChartRendererProps): ReactNode 
               notStartedGrey={grid.notStartedGrey}
             />
           ))}
-        </ul>
+        </KeyList>
       )}
       {grid.mixedUnits.length === 0 ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} data-mixed-units>
           {`These readings are in more than one unit (${grid.mixedUnits.join(", ")}), so the grid shades no cell.`}
         </p>
       )}
-      {grid.rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnSurface}`} data-plot-empty>
-          No reading of this chart's series in the window.
-        </p>
-      ) : grid.form === "none" ? (
-        <p className={`text-xs ${textMutedOnSurface}`} data-grid-too-large>
-          {`This grid has ${grid.cells.toLocaleString("en-US")} cells: a grid of more than 10,000 is not drawn. Its table holds every reading.`}
-        </p>
-      ) : (
-        <div className="relative">
-          {grid.form === "squares" ? (
-            <SquareGrid compare={compare} model={model} />
-          ) : (
-            <TextGrid compare={compare} model={model} />
-          )}
-          {grid.mockup === null ? null : (
-            <span
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-semibold opacity-60 ${textMutedOnSurface}`}
-              data-mockup
-            >
-              MOCK-UP
-            </span>
-          )}
-        </div>
-      )}
-      {grid.notes.length === 0 ? null : (
-        <div className={`flex flex-col text-[11px] ${textMutedOnSurface}`} data-plot-notes>
-          {grid.notes.map((note) => (
-            <p key={note}>{note}</p>
-          ))}
-        </div>
-      )}
+      {grid.rows.length === 0 ? <PlotEmpty /> : <GridBody compare={compare} model={model} />}
+      <PlotNotes notes={grid.notes} />
     </div>
   );
 }

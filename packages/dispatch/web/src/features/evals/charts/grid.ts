@@ -11,9 +11,10 @@
 // (D4), each holding a point at every row, so the table, one row per row of the grid, holds every
 // number a cell draws, and its compare value and change. Pure.
 //
-// The helpers `lanes.ts` shares with it, `value_states` and the words of a value and of a mock-up,
-// are exported here: a lane chart maps each reading's number to a state as a grid does.
+// The helpers `lanes.ts` shares with it, `value_states` and the words of a value, are exported
+// here: a lane chart maps each reading's number to a state as a grid does.
 import {
+  ABSENT,
   type ChartAxis,
   type ChartModel,
   type ChartPoint,
@@ -21,6 +22,7 @@ import {
   type ChartStatistic,
   type ChartValue,
   NO_DATA,
+  NO_WINDOW_FIGURES,
   writerOf,
 } from "../chart-model";
 import { GridRenderer } from "./GridRenderer";
@@ -30,24 +32,21 @@ import {
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
+  entryOf,
   type MarkState,
   markState,
+  orderFirst,
   specList,
   specNumber,
   specObject,
   specText,
+  type ValueStateEntry,
 } from "./kind";
-import { rangesLine } from "./plot";
+import { mockupLine, notMeasuredLabel, rangesLine, writeNumber } from "./plot";
 import { type Bound, type DeclaredReading, newestByCell } from "./readings";
 
-/** One entry of a chart's `value_states`: the state a value takes from `from` up (the first entry
- *  has none: it covers every value below the second's), and the words its key gives it. */
-export interface ValueStateEntry {
-  readonly state: MarkState;
-  readonly label: string;
-  readonly from: number | null;
-}
-
+/** A chart's `value_states`: each entry that names a state and a label. */
 export function valueStatesOf(spec: DeclaredSpec): ValueStateEntry[] {
   return specList(spec.value_states).flatMap((item) => {
     const entry = specObject(item);
@@ -55,18 +54,6 @@ export function valueStatesOf(spec: DeclaredSpec): ValueStateEntry[] {
     const label = specText(entry.label);
     return state === null || label === null ? [] : [{ from: specNumber(entry.from), label, state }];
   });
-}
-
-/** The entry `value` takes: the last whose `from` is at or below it, else the first. */
-export function entryOf(
-  entries: readonly ValueStateEntry[],
-  value: number
-): ValueStateEntry | null {
-  let held = entries[0] ?? null;
-  for (const entry of entries.slice(1)) {
-    if (entry.from !== null && entry.from <= value) held = entry;
-  }
-  return held;
 }
 
 /** The units a chart writes as its own words: minutes and hours as durations, a ratio as a share,
@@ -81,33 +68,12 @@ export function valueText(value: number, unit: string, bound: Bound | null = nul
   return bound === null ? text : `${bound === ">=" ? "\u2265" : "\u2264"} ${text}`;
 }
 
-/** The number alone, as `valueText` writes it before its unit. */
-function numberText(value: number, unit: string, bound: Bound | null): string {
-  const number = writerOf(unit, "value")(value)(0);
-  return bound === null ? number : `${bound === ">=" ? "\u2265" : "\u2264"} ${number}`;
-}
-
 /** A change from a compare value to a value, with its sign and its unit. */
-export function changeText(change: number, unit: string): string {
+function changeText(change: number, unit: string): string {
   return change === 0
     ? "no change"
     : `${change > 0 ? "+" : "\u2212"}${valueText(Math.abs(change), unit)}`;
 }
-
-/** A time as a chart's table names it. */
-export function timeLabel(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-}
-
-/** The line that says a chart draws its owner's mock-up, as the xy's says it (`plotModel`). */
-export function mockupLine(mockup: DeclaredSpec): string {
-  const by = specText(mockup.submitted_by) ?? "its owner";
-  const at = specText(mockup.submitted_at) ?? "";
-  return `Mock-up: nothing is measured yet; ${by} drew it${at === "" ? "" : ` on ${at.slice(0, 10)}`}.`;
-}
-
-/** A value of nothing: no reading at the place. */
-export const ABSENT: ChartValue = { label: NO_DATA, note: null, state: "absent", value: null };
 
 /** The change from the compare range's value to the window's of each statistic, in `units`. */
 export function changeOf(
@@ -130,9 +96,19 @@ export function changeOf(
 }
 
 /** More cells than this draw as squares with no text. */
-export const GRID_TEXT_CELLS = 1000;
+const GRID_TEXT_CELLS = 1000;
 /** More cells than this are not drawn. */
-export const GRID_MAX_CELLS = 10000;
+const GRID_MAX_CELLS = 10000;
+
+/** What shades a cell: its state, its share of its total, or its value across the grid's; nothing
+ *  where the grid's values are in more than one unit. */
+type Shading = "state" | "share" | "value" | "none";
+
+function shadingOf(states: boolean, of: string | null, mixedUnits: boolean): Shading {
+  if (states) return "state";
+  if (of !== null) return "share";
+  return mixedUnits ? "none" : "value";
+}
 
 /** How the grid draws: a cell of text each, a square each, or not at all. */
 export type GridForm = "text" | "squares" | "none";
@@ -301,7 +277,7 @@ function cellValue(
       if (reading.value === null) {
         const reason = reading.absentReason;
         return {
-          label: reason === "" ? "not measured" : `not measured: ${reason}`,
+          label: notMeasuredLabel(reason),
           note: reason === "" ? null : reason,
           state: "absent",
           value: null,
@@ -355,7 +331,7 @@ function cellLines(
       ? [words(reading.absentReason === "" ? "\u2014" : `\u2014 ${reading.absentReason}`)]
       : totalled
         ? [
-            number("value", numberText(reading.value, reading.unit, reading.bound)),
+            number("value", writeNumber(reading.value, reading.unit, reading.bound)),
             words(" of "),
             number("total", values.total?.label ?? ""),
           ]
@@ -363,7 +339,7 @@ function cellLines(
   ];
   if (reading.ciLow !== null && reading.ciHigh !== null) {
     lines.push([
-      number("ci_low", numberText(reading.ciLow, reading.unit, null)),
+      number("ci_low", writeNumber(reading.ciLow, reading.unit)),
       words(" to "),
       number("ci_high", values.ci_high?.label ?? ""),
     ]);
@@ -383,11 +359,7 @@ function rowsOf(
   for (const reading of readings) {
     if (!groups.has(reading.row)) groups.set(reading.row, reading.rowGroup);
   }
-  const order = specList(spec.order).filter(
-    (row): row is string => typeof row === "string" && groups.has(row)
-  );
-  const named = [...new Set(order)];
-  const keys = [...named, ...[...groups.keys()].filter((row) => !named.includes(row))];
+  const keys = orderFirst(spec.order, [...groups.keys()]);
   const groupOrder = [...new Set(keys.map((row) => groups.get(row) ?? ""))];
   return keys
     .map((key) => ({ group: groups.get(key) ?? "", key, label: key === "" ? label : key }))
@@ -422,7 +394,7 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
   const measured = drawable.filter((reading) => reading.series === ySeries);
   const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
   const mocked = mockup !== null && !measured.some((reading) => reading.value !== null);
-  const readings = mocked && mockup !== null ? mockReadings(mockup, ySeries) : measured;
+  const readings = mocked ? mockReadings(mockup, ySeries) : measured;
   const totals =
     of === null || of === "n" || mocked ? [] : drawable.filter((reading) => reading.series === of);
   const [window, compare] = (["window", "compare"] as const).map((range) =>
@@ -448,8 +420,7 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
   const valued = drawn.filter((reading) => reading.value !== null);
   const units = [...new Set(valued.map((reading) => reading.unit))].filter((unit) => unit !== "");
   const mixedUnits = units.length > 1 ? units.sort() : [];
-  const shading: "state" | "share" | "value" | "none" =
-    entries.length > 0 ? "state" : of !== null ? "share" : mixedUnits.length > 0 ? "none" : "value";
+  const shading = shadingOf(entries.length > 0, of, mixedUnits.length > 0);
   const values = valued.map((reading) => reading.value as number);
   const low = Math.min(...values);
   const high = Math.max(...values);
@@ -573,14 +544,7 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
       statistics,
       target: null,
       unit: held[0]?.reading.unit ?? "",
-      window: {
-        change: null,
-        compare: null,
-        label: "Window",
-        partial: false,
-        values: {},
-        x: "window",
-      },
+      window: NO_WINDOW_FIGURES,
     };
   });
 
@@ -589,28 +553,14 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
   const unvalued =
     drawn.some((reading) => reading.value === null) ||
     (form === "squares" && window.newest.size < cellCount);
-  const empty: GridKeyEntry[] = unvalued ? [{ kind: "empty", label: "no value" }] : [];
-  const unit = units[0] ?? "";
-  const key: GridKeyEntry[] =
-    shading === "state"
-      ? [
-          ...entries.map(({ label, state }): GridKeyEntry => ({ kind: "state", label, state })),
-          ...empty,
-        ]
-      : shading === "share"
-        ? [{ high: "100% of its total", kind: "shade", low: "0%" }, ...empty]
-        : shading === "value" && values.length > 0
-          ? [
-              {
-                high: high === low ? null : valueText(high, unit),
-                kind: "shade",
-                low: valueText(low, unit),
-              },
-              ...empty,
-            ]
-          : [];
+  const key = gridKey(
+    shading,
+    entries,
+    values.length > 0 ? { high, low, unit: units[0] ?? "" } : null,
+    unvalued ? [{ kind: "empty", label: "no value" }] : []
+  );
 
-  const ranges = rangesLine(spec, [...window.newest.values(), ...compare.newest.values()]);
+  const ranges = rangesLine(spec, [...drawn, ...compare.newest.values()]);
   const axis: ChartAxis = {
     label: specText(y.label) || "Row",
     many: "rows",
@@ -626,7 +576,7 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
       form,
       key,
       mixedUnits,
-      mockup: mocked && mockup !== null ? mockupLine(mockup) : null,
+      mockup: mocked ? mockupLine(mockup) : null,
       notStartedGrey: spec.not_started_outline === "grey",
       notes: ranges === null ? [] : [ranges],
       rowTitle: specText(y.label) || null,
@@ -635,8 +585,32 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
     kind: "grid",
     name: declaredChartName(input.slug, spec),
     series,
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
+}
+
+/** The key over a grid: each state's colour and label, or the two ends of its shade of values
+ *  (`shade`, null where it holds none), and the cell with no value where it has one (`empty`). */
+function gridKey(
+  shading: Shading,
+  entries: readonly ValueStateEntry[],
+  shade: { readonly high: number; readonly low: number; readonly unit: string } | null,
+  empty: readonly GridKeyEntry[]
+): GridKeyEntry[] {
+  if (shading === "state") {
+    return [
+      ...entries.map(({ label, state }): GridKeyEntry => ({ kind: "state", label, state })),
+      ...empty,
+    ];
+  }
+  if (shading === "share")
+    return [{ high: "100% of its total", kind: "shade", low: "0%" }, ...empty];
+  if (shading !== "value" || shade === null) return [];
+  const { high, low, unit } = shade;
+  return [
+    { high: high === low ? null : valueText(high, unit), kind: "shade", low: valueText(low, unit) },
+    ...empty,
+  ];
 }
 
 export const gridKind: ChartKind = {

@@ -2,7 +2,7 @@
 // the tab loads it only once it has committed its first render (`LaterSection`, EvalsTab.tsx), so
 // the code the route loads and runs before the target cards draw is the cards', the tab's frame
 // and each other section's box (`sectionBoxes.tsx`), which this module's sections draw into at
-// the same size (dispatch://INFRA-2918, T33).
+// the same size (dispatch://INFRA-2918).
 import type { ReactNode } from "react";
 
 import { CiHealth } from "./CiHealth";

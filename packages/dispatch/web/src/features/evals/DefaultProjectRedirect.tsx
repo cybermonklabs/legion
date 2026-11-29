@@ -1,9 +1,10 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, Navigate, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import { legionDaemonQuery, projectDeliverySettingsQuery, projectsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
+import { AddressRedirect } from "../../lib/page-address";
 import { linkText, textMutedOnCanvas } from "../../theme/classes";
 import { buildProjectPath } from "../refs/routes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -20,7 +21,6 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
  */
 export function DefaultProjectRedirect(): ReactNode {
   useDocumentTitle("Evals · Dispatch");
-  const location = useLocation();
   const projects = useQuery(projectsQuery());
   const daemons = useQueries({
     queries: (projects.data ?? []).map((project) => legionDaemonQuery(project.key)),
@@ -84,13 +84,5 @@ export function DefaultProjectRedirect(): ReactNode {
       );
     }
   }
-  return (
-    <Navigate
-      replace
-      to={{
-        pathname: buildProjectPath({ kind: "evals", project: chosen }),
-        search: location.search,
-      }}
-    />
-  );
+  return <AddressRedirect keepQuery to={buildProjectPath({ kind: "evals", project: chosen })} />;
 }

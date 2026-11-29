@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import {
+  chart,
   evalItem,
   evalSeries,
   evalsView,
@@ -18,7 +19,7 @@ import { api } from "../../api/client";
 import { EvalsTab } from "./EvalsTab";
 import { LegionSection } from "./LegionSection";
 
-// The Legion section's rows (dispatch://INFRA-2918/artifact/plan-md, T9). Main's issue table takes
+// The Legion section's rows (dispatch://INFRA-2918/artifact/plan-md). Main's issue table takes
 // no done view and no closed-day filter, so each group link opens the issues it counts by their
 // keys (`only=`), read from the eval's rows over the days the number names (plan D13).
 
@@ -102,10 +103,6 @@ function renderSection(items = LEGION): void {
       </Routes>
     </MemoryRouter>
   );
-}
-
-function chart(title: string): HTMLElement {
-  return screen.getByRole("article", { name: title });
 }
 
 /** The address the issue table opened at, once a link has opened it. */

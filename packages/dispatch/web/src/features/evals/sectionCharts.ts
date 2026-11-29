@@ -2,7 +2,7 @@
 // chart's model, the CI section's job lists' words and the height of their tables, and which evals
 // each kind's section draws by name. Both the box each section shows from the tab's first chunk
 // (`sectionBoxes.tsx`) and the section's own code, loaded after (`laterSections.tsx`), read them
-// here, so the box is laid out as the section draws (dispatch://INFRA-2918, T33). Pure.
+// here, so the box is laid out as the section draws (dispatch://INFRA-2918). Pure.
 import type { EvalKind } from "../../api/queries";
 import type {
   EvalItemRow,
@@ -22,6 +22,7 @@ import {
   categoryChartModel,
   dayChartModel,
   type EvalRanges,
+  plural,
   type SeriesSpec,
   targetOf,
 } from "./chart-model";
@@ -145,7 +146,7 @@ export function chartRoles(chart: RoleChart, item: EvalListItem, cut: Cut): read
       values.data_since !== null && !own.has(role) && inCut(role, cut) === values.series;
     return drawn ? [role] : [];
   });
-  steps.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  steps.sort();
   return [...roles, ...steps.map((name) => ({ label: name, name })), noRole];
 }
 
@@ -369,8 +370,8 @@ export function legionHeadline(
 /** What a CI eval's timing states of each day and of the window (measures.FoldTiming), in its
  *  table's columns; the figures beside the chart are all of them. */
 const TIMING: readonly ChartStatistic[] = [
-  { id: "median", label: "Median" },
-  { id: "p90", label: "p90" },
+  MEDIAN,
+  P90,
   { id: "n", label: "Runs" },
   { id: "success_rate", label: "Success" },
   { id: "success", label: "Succeeded" },
@@ -378,8 +379,7 @@ const TIMING: readonly ChartStatistic[] = [
   { id: "cancelled", label: "Cancelled" },
 ];
 
-/** The four CI evals, in order, each drawn as a timing chart of its `minutes` series, as the
- *  Pipeline page drew its four timing cards. */
+/** The four CI evals, in order, each drawn as a timing chart of its `minutes` series. */
 export const CI_CHARTS: readonly { readonly slug: string; readonly title: string }[] = [
   { slug: "pr-ci", title: "PR CI" },
   { slug: "staging-e2e", title: "Staging end-to-end gate" },
@@ -404,7 +404,7 @@ export function ciChartModel(
       {
         name: "minutes",
         spec: {
-          headline: ["median", "p90", "n", "success_rate", "success", "failure", "cancelled"],
+          headline: TIMING.map(({ id }) => id),
           label: title,
           noun: "runs",
           statistics: TIMING,
@@ -437,7 +437,7 @@ export const JOB_LIST_TITLES: Readonly<Record<JobListId, string>> = {
 function slowestFloor(answer: EvalItemsResponse | undefined): string | null {
   const floor = answer?.min_n ?? null;
   if (floor === null) return null;
-  return `${floor} timed result${floor === 1 ? "" : "s"}`;
+  return plural(floor, "timed result");
 }
 
 /** The words over CI job list `id`, read from its answer (`answer`): the slowest jobs' how it

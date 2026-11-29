@@ -12,42 +12,45 @@
 // beside it (D10). Pure.
 
 import { pct } from "../../delivery/lib/format";
-import type {
-  ChartModel,
-  ChartPoint,
-  ChartSeries,
-  ChartStatistic,
-  ChartValue,
+import {
+  ABSENT,
+  type ChartModel,
+  type ChartPoint,
+  type ChartSeries,
+  type ChartStatistic,
+  type ChartValue,
+  NO_WINDOW_FIGURES,
 } from "../chart-model";
 import {
   type ChartRead,
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   type MarkState,
-  markState,
   specLines,
   specList,
   specNumber,
   specObject,
   specText,
+  type ValueStateEntry,
+  valueStateEntries,
 } from "./kind";
 import { type DeclaredReading, newestByCell } from "./readings";
-import { carriesUnit, changeValue, figureValue, NOTHING, notMeasured } from "./small-number";
+import { carriesUnit, changeValue, figureValue, missingFigure, notMeasured } from "./small-number";
 
 /** A text table draws this many rows at most. */
-export const TEXT_ROWS_MAX = 40;
+const TEXT_ROWS_MAX = 40;
 
 /** A dots cell draws a total of at most this many dots; a larger one draws as a bar. */
 const DOTS_MAX = 20;
 
-/** One entry of a column's `value_states`: a value at or above `from` (the first entry, every
- *  value) takes its state, whose label names it. */
-export interface ValueState {
-  readonly state: MarkState;
-  readonly label: string;
-  readonly from: number | null;
-}
+/** The value at which a share's spark line draws its dotted done line, by the unit of its
+ *  values. */
+const DONE_AT: ReadonlyMap<string, number> = new Map([
+  ["ratio", 1],
+  ["%", 100],
+]);
 
 export type TextColumnKind = "value" | "note" | "spark";
 
@@ -62,7 +65,7 @@ export interface TextColumn {
   readonly width: number | null;
   readonly bar: boolean;
   readonly lead: boolean;
-  readonly valueStates: readonly ValueState[];
+  readonly valueStates: readonly ValueStateEntry[];
   /** A share's spark line: the value its dotted done line stands at. */
   readonly done: number | null;
 }
@@ -111,25 +114,15 @@ export function textReads(spec: DeclaredSpec): ChartRead[] {
   return [...new Set([...(own === null ? [] : [own]), ...sparks])].map((series) => ({ series }));
 }
 
-function valueStatesOf(value: unknown): ValueState[] {
-  return specList(value).flatMap((item) => {
-    const entry = specObject(item);
-    const state = markState(entry.state);
-    return state === null
-      ? []
-      : [{ from: specNumber(entry.from), label: specText(entry.label) ?? "", state }];
-  });
-}
-
 /** The state of the last entry whose `from` is at or below `value`. */
 function stateOf(
-  states: readonly ValueState[],
+  states: readonly ValueStateEntry[],
   value: number | null
 ): { state: MarkState; label: string } | null {
   if (value === null) return null;
   // The entries' `from` rise, so the last one at or below the value is its state (ES2022 has no
   // `findLast`).
-  let entry: ValueState | undefined;
+  let entry: ValueStateEntry | undefined;
   for (const one of states) if (one.from === null || one.from <= value) entry = one;
   return entry === undefined ? null : { label: entry.label, state: entry.state };
 }
@@ -155,7 +148,7 @@ interface ColumnSpec {
   readonly bar: boolean;
   readonly dots: boolean;
   readonly lead: boolean;
-  readonly valueStates: readonly ValueState[];
+  readonly valueStates: readonly ValueStateEntry[];
   /** It prints the part of its reading that no column of the same col prints: a value column
    *  the note under its value, a note column the value under its note. */
   readonly under: boolean;
@@ -178,7 +171,7 @@ function columnsOf(spec: DeclaredSpec): ColumnSpec[] {
       label: specText(column.label) ?? col,
       lead: column.lead === true,
       under: kind !== "spark" && !fields.includes(other),
-      valueStates: valueStatesOf(column.value_states),
+      valueStates: valueStateEntries(column.value_states),
       width: specNumber(column.width),
     };
   });
@@ -197,15 +190,15 @@ function figuresOf(
   const showsNote = column.kind === "note" || column.under;
   const showsValue = column.kind !== "note" || column.under;
   if (reading === undefined) {
-    if (column.kind !== "note") figures.value = NOTHING;
+    if (column.kind !== "note") figures.value = ABSENT;
     return figures;
   }
   if (showsNote && reading.note !== "") {
     figures.note = { label: reading.note, note: null, state: "plain", value: null };
   }
   if (!showsValue) return figures;
-  // A note column prints its value as a value cell does, with its unit, under its note.
-  const headed = bare && column.kind !== "note";
+  // A note column's `bare` is false: it prints its value as a value cell does, with its unit,
+  // under its note.
   if (reading.value === null) {
     if (column.kind !== "note") figures.value = notMeasured(reading);
     return figures;
@@ -214,11 +207,11 @@ function figuresOf(
   const total = column.kind === "spark" ? null : reading.n;
   const totalUnit = reading.nUnit || reading.unit;
   figures.value = figureValue(reading.value, reading.unit, {
-    bare: headed || total !== null,
+    bare: bare || total !== null,
     bound: reading.bound,
   });
   if (total !== null) {
-    figures.n = figureValue(total, totalUnit, { bare: headed && totalUnit === unit });
+    figures.n = figureValue(total, totalUnit, { bare: bare && totalUnit === unit });
     if (column.bar && total > 0) {
       const share = reading.value / total;
       figures.share = { label: pct(share, 1), note: null, state: "plain", value: share };
@@ -251,26 +244,25 @@ const STATISTICS: Readonly<Record<TextColumnKind, readonly ChartStatistic[]>> = 
   ],
 };
 
-/** A range's figure of `id` where the other range has one and this one has none: a note is
- *  left out, an interval reads "no interval", and any other figure "no data". */
-function missing(id: string): ChartValue | undefined {
-  if (id === "note") return undefined;
-  return id === "ci_low" || id === "ci_high"
-    ? { label: "no interval", note: null, state: "absent", value: null }
-    : NOTHING;
-}
-
-/** Each figure `ids` names of one range, the missing ones as `missing` reads them. */
+/** Each figure `ids` names of one range; a missing one, which the other range has, left out where
+ *  it is a note, else as `missingFigure` reads it. */
 function filled(
   figures: Readonly<Record<string, ChartValue>>,
   ids: readonly string[]
 ): Record<string, ChartValue> {
   return Object.fromEntries(
     ids.flatMap((id) => {
-      const value = figures[id] ?? missing(id);
+      const value = figures[id] ?? (id === "note" ? undefined : missingFigure(id));
       return value === undefined ? [] : [[id, value]];
     })
   );
+}
+
+/** A bar cell's length, a share of the bar's room from 0 to 1: its value out of its total, else
+ *  out of the column's largest value. */
+function barLength(value: number, total: number | null, largest: number): number {
+  const of = total !== null && total > 0 ? total : largest;
+  return of > 0 ? Math.min(1, Math.max(0, value / of)) : 0;
 }
 
 /**
@@ -287,7 +279,7 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
   const seen = [...new Set(window.map((reading) => reading.row))];
   const sorted = [
     ...order.filter((name) => seen.includes(name)),
-    ...seen.filter((name) => !order.includes(name)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    ...seen.filter((name) => !order.includes(name)).sort(),
   ];
   const rows = sorted.slice(0, TEXT_ROWS_MAX);
   const left = sorted.length - rows.length;
@@ -355,16 +347,7 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
         total >= 0 &&
         total <= DOTS_MAX;
       return {
-        bar:
-          column.bar && !dotted && value !== null
-            ? Math.min(
-                1,
-                Math.max(
-                  0,
-                  total !== null && total > 0 ? value / total : largest > 0 ? value / largest : 0
-                )
-              )
-            : null,
+        bar: column.bar && !dotted && value !== null ? barLength(value, total, largest) : null,
         change:
           compareValues === null
             ? null
@@ -392,7 +375,7 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
       column: {
         bar: column.bar,
         col: column.col,
-        done: spark && units.size === 1 ? (unit === "ratio" ? 1 : unit === "%" ? 100 : null) : null,
+        done: spark && units.size === 1 ? (DONE_AT.get(unit) ?? null) : null,
         header,
         kind: column.kind,
         lead: column.lead,
@@ -409,14 +392,7 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
       statistics,
       target: null,
       unit,
-      window: {
-        change: null,
-        compare: null,
-        label: "Window",
-        partial: false,
-        values: {},
-        x: "window",
-      },
+      window: NO_WINDOW_FIGURES,
     };
   });
 
@@ -438,6 +414,6 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
             ],
       rows: rows.map((name) => ({ name, subtitles: specLines(subtitles[name]) })),
     },
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }

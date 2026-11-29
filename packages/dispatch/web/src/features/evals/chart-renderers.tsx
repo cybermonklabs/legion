@@ -5,7 +5,7 @@
 // series of its model, names every value it draws in the DOM (`data-chart`, `data-series`, and
 // each value's place and value: `data-x` and `data-value` on a node of one value, `data-xs` and
 // `data-values` on the group that draws a whole range of a per-day chart, whose days one path
-// draws, dispatch://INFRA-2918, T33), and, while the compare range is shown, draws it as a muted
+// draws, dispatch://INFRA-2918), and, while the compare range is shown, draws it as a muted
 // second series at the same places, empty where the range has no data. Each draws only its frame,
 // the same elements at the same size with no mark in them, while the section around holds its
 // charts back (`drawn`, `ChartRendererProps`).
@@ -50,6 +50,18 @@ function valuesOf(
   return series.points.map((point) => point[range]?.[statistic]?.value ?? null);
 }
 
+/** `series`' window values of `statistic` as a day's bars take them, a day at a time. */
+function barPoints(
+  series: ChartSeries,
+  statistic: string
+): { label: string; partial: boolean; value: number | null }[] {
+  return series.points.map((point) => ({
+    label: point.x,
+    partial: point.partial,
+    value: point.values[statistic]?.value ?? null,
+  }));
+}
+
 /** One bar per day of each series' first statistic, toned by the series' target where it judges a
  *  day's value of it. A share is drawn on a scale up to 100%. */
 export function PerDayBars({ model, compare, drawn }: ChartRendererProps): ReactNode {
@@ -72,11 +84,7 @@ export function PerDayBars({ model, compare, drawn }: ChartRendererProps): React
         key={series.name}
         marks={marksOf(model, series, statistic)}
         max={series.unit === "ratio" ? 1 : undefined}
-        points={series.points.map((point) => ({
-          label: point.x,
-          partial: point.partial,
-          value: point.values[statistic]?.value ?? null,
-        }))}
+        points={barPoints(series, statistic)}
         write={writerOf(series.unit, statistic)}
       />
     );
@@ -244,7 +252,7 @@ export function PerDayLine({ model, compare, drawn = true }: ChartRendererProps)
   });
 }
 
-/** A job's timing (the Pipeline page's timing card): each day's median and p90 with its count of
+/** A job's timing: each day's median and p90 with its count of
  *  runs in the day's title, and each day's success rate under them. */
 export function Timing({ model, compare, drawn }: ChartRendererProps): ReactNode {
   return model.series.map((series) => (
@@ -255,11 +263,7 @@ export function Timing({ model, compare, drawn }: ChartRendererProps): ReactNode
         drawn={drawn}
         marks={marksOf(model, series, "success_rate")}
         max={1}
-        points={series.points.map((point) => ({
-          label: point.x,
-          partial: point.partial,
-          value: point.values.success_rate?.value ?? null,
-        }))}
+        points={barPoints(series, "success_rate")}
         write={writerOf(series.unit, "success_rate")}
       />
     </div>

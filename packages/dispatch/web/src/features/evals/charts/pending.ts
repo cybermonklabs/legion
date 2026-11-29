@@ -2,15 +2,14 @@
 // kind is not built yet. It draws its owner's mock-up, a line through each series' points or a bar
 // for each, on axes of its own that name no scale, under a hatched MOCK-UP; or, with none, a
 // placeholder that names the chart. Its `builder`, the issue that builds the kind, stands in an
-// attribute, never in the text, as the eval platform (at commit 4f9223b9) keeps it. It reads no
-// readings and takes no compare range (`comparable: false`, spec R20): its table holds the
-// mock-up's points. Pure.
+// attribute, never in the text, as the eval platform keeps it. It reads no readings and takes no
+// compare range (`comparable: false`, spec R20): its table holds the mock-up's points. Pure.
 import {
+  ABSENT,
   type ChartModel,
   type ChartPoint,
   type ChartSeries,
-  type ChartValue,
-  NO_DATA,
+  NO_WINDOW_FIGURES,
   writerOf,
 } from "../chart-model";
 import {
@@ -18,6 +17,7 @@ import {
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   groupTones,
   specList,
   specNumber,
@@ -26,6 +26,7 @@ import {
   type Tone,
 } from "./kind";
 import { PendingRenderer } from "./PendingRenderer";
+import { writeNumber } from "./plot";
 
 /** A mock-up's form, as its `shape` names it: x a number on a line, a category under a bar. */
 export type SketchShape = "line" | "bar";
@@ -75,7 +76,7 @@ function sketchTitle(axis: DeclaredSpec, fallback: string): string {
 function placeName(shape: SketchShape, x: unknown): string | null {
   if (shape === "line") {
     const number = specNumber(x);
-    return number === null ? null : writerOf("", "value")(number)(0);
+    return number === null ? null : writeNumber(number);
   }
   return typeof x === "string" && x !== "" ? x : null;
 }
@@ -89,7 +90,7 @@ function placeName(shape: SketchShape, x: unknown): string | null {
  * placeholder that names the chart.
  */
 export function pendingModel(spec: DeclaredSpec, input: DeclaredInput): PendingModel {
-  const title = specText(spec.title) ?? specText(spec.id) ?? "";
+  const title = declaredChartTitle(spec);
   const builder = specText(spec.builder);
   const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
   const shape: SketchShape | null =
@@ -149,7 +150,6 @@ export function pendingModel(spec: DeclaredSpec, input: DeclaredInput): PendingM
       x: place.x,
     })
   );
-  const absent: ChartValue = { label: NO_DATA, note: null, state: "absent", value: null };
   const yLabel = specText(yAxis.label) || "y";
   const tones = groupTones(spec, [...bySeries.keys()]);
   const series = tones.map(({ name, tone }): PendingSeries => {
@@ -164,7 +164,7 @@ export function pendingModel(spec: DeclaredSpec, input: DeclaredInput): PendingM
         values: {
           y:
             y === undefined
-              ? absent
+              ? ABSENT
               : { label: write(y)(0), note: "mock-up", state: "plain", value: y },
         },
         x: place.x,
@@ -182,14 +182,7 @@ export function pendingModel(spec: DeclaredSpec, input: DeclaredInput): PendingM
       target: null,
       tone,
       unit,
-      window: {
-        change: null,
-        compare: null,
-        label: "Window",
-        partial: false,
-        values: {},
-        x: "window",
-      },
+      window: NO_WINDOW_FIGURES,
     };
   });
   const by = specText(mockup.submitted_by) || "its owner";

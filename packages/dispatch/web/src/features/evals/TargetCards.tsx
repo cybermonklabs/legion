@@ -1,8 +1,7 @@
 import { memo, type ReactNode, useMemo } from "react";
 
 import type { EvalKind } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
-import { borderDefault, linkText, surfaceBg, textMutedOnSurface } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/classes";
 import { targetLabel } from "../delivery/lib/target";
 import { lastUtcDate, utcDate } from "../delivery/lib/window";
 import { TargetBadge } from "../delivery/TargetBadge";
@@ -15,8 +14,8 @@ import {
   targetOf,
 } from "./chart-model";
 import { PerDayBars, PerDaySpread } from "./chart-renderers";
-import { EvalChart } from "./EvalChart";
-import { openWords, readIssueKeys, useIssuesLink } from "./issue-links";
+import { EvalChart, TILE } from "./EvalChart";
+import { IssuesLinkControl, readIssueKeys, useIssuesLink } from "./issue-links";
 import { NarrowedChart, narrowingOf } from "./narrowing";
 import type { EvalsViewState } from "./useEvalsViews";
 
@@ -213,7 +212,7 @@ function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode
     <article
       aria-busy={link.state.kind === "resolving" ? true : undefined}
       aria-label={spec.title}
-      className={`flex min-w-0 flex-col gap-1 rounded border px-2.5 py-2 ${surfaceBg} ${borderDefault}`}
+      className={TILE}
       data-card={spec.slug}
       data-state={state}
     >
@@ -251,23 +250,11 @@ function TargetCardOf({ days, project, spec, view }: TargetCardProps): ReactNode
       )}
       {unowned === null || unowned === 0 ? null : (
         <div className="text-xs">
-          {link.state.kind === "failed" ? (
-            <QueryError
-              error={link.state.error}
-              message="Could not read the P0 issues with no owner."
-              onRetry={link.open}
-            />
-          ) : (
-            <button
-              className={`hover:underline disabled:opacity-50 ${linkText}`}
-              data-group-count={unowned}
-              disabled={link.state.kind === "resolving"}
-              onClick={link.open}
-              type="button"
-            >
-              {link.state.kind === "resolving" ? "Reading the issues\u2026" : openWords(unowned)}
-            </button>
-          )}
+          <IssuesLinkControl
+            count={unowned}
+            link={link}
+            message="Could not read the P0 issues with no owner."
+          />
         </div>
       )}
     </article>

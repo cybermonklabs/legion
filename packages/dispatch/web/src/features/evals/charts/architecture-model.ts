@@ -18,32 +18,34 @@ import {
   type ChartSeries,
   type ChartValue,
   NO_DATA,
+  NO_WINDOW_FIGURES,
 } from "../chart-model";
 import {
+  attributeText,
+  drawnEdges,
   EDGE_ROW_KIND,
   edgesOf,
   type GraphEdge,
   graphPoint,
-  NO_WINDOW_FIGURES,
   newestByRow,
-  plural,
   wholeOf,
-  writeNumber,
 } from "./graph";
 import {
   type ChartRead,
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   specList,
   specNumber,
   specObject,
   specText,
 } from "./kind";
+import { writeNumber } from "./plot";
 import type { DeclaredReading } from "./readings";
 
 /** The row kind of the readings that are an architecture's parts. */
-export const PART_ROW_KIND = "part";
+const PART_ROW_KIND = "part";
 
 const ARCHITECTURE_AXIS: ChartAxis = { label: "Part", many: "parts", one: "part" };
 
@@ -142,11 +144,6 @@ export function architectureReads(spec: DeclaredSpec): ChartRead[] {
   ];
 }
 
-function attributeText(reading: DeclaredReading, name: string): string {
-  const value = reading.attributes[name];
-  return typeof value === "string" ? value : "";
-}
-
 /** How the diagram writes a value: with `decimals` decimals where the spec gives them, a trailing
  *  zero kept; else, and for 0, a value under 0.001 and one of a million or more, as a chart
  *  writes any number. */
@@ -220,11 +217,11 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
     : new Map<string, DeclaredReading>();
 
   const kindOf = (reading: DeclaredReading): PartKind => {
-    const kind = attributeText(reading, "kind");
+    const kind = attributeText(reading.attributes, "kind");
     return kind === "place" || kind === "kernel" ? kind : "part";
   };
-  const labelOf = (id: string, reading: DeclaredReading | undefined): string => {
-    const label = reading === undefined ? "" : attributeText(reading, "label");
+  const labelOf = (id: string, reading: DeclaredReading): string => {
+    const label = attributeText(reading.attributes, "label");
     return label === "" ? id : label;
   };
   const cells = cellsOf(layout);
@@ -235,10 +232,7 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
     new Set(secondSeries === null ? [valueSeries] : [valueSeries, secondSeries])
   );
   // An edge from a part to itself has no line to draw: the notes name it.
-  const withEnds = windowEdges.edges.filter((edge) => layout.has(edge.from) && layout.has(edge.to));
-  const drawn = withEnds.filter((edge) => edge.from !== edge.to);
-  const loops = withEnds.length - drawn.length;
-  const strays = windowEdges.edges.length - withEnds.length;
+  const { drawn, notes } = drawnEdges(windowEdges, (id) => layout.has(id), "part");
 
   const binOf = (value: number): number => {
     const index = limits.findIndex((limit) => value <= limit);
@@ -263,7 +257,7 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
     // Only a place holds parts, and only a place's `reached` and `span` read them.
     const held =
       kind === "place"
-        ? [...layout].filter(([, part]) => attributeText(part, "contained_in") === id)
+        ? [...layout].filter(([, part]) => attributeText(part.attributes, "contained_in") === id)
         : [];
     const heldCells = held.flatMap(([heldId]) => {
       const heldCell = cells.get(heldId);
@@ -291,7 +285,7 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
               row: cell.row,
             }
           : { column: cell.column, lastColumn: cell.column, lastRow: cell.row, row: cell.row },
-      within: attributeText(reading, "contained_in"),
+      within: attributeText(reading.attributes, "contained_in"),
     };
   });
   parts.sort((a, b) => a.column - b.column || a.row - b.row);
@@ -413,19 +407,7 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
         ? (specText(key.kernel) ?? "a kernel's line")
         : null,
       links: [...values.values()].flatMap((reading) => reading.links),
-      notes: [
-        ...(strays === 0
-          ? []
-          : [`${plural(strays, "edge")} not drawn: an end names no part of the window.`]),
-        ...(loops === 0
-          ? []
-          : [`${plural(loops, "edge")} not drawn: it starts and ends at one part.`]),
-        ...(windowEdges.unnamed === 0
-          ? []
-          : [
-              `${plural(windowEdges.unnamed, "edge reading")} not drawn: no from and to in its attributes.`,
-            ]),
-      ],
+      notes,
       parts,
       rows,
       sources: [...new Set([...values.values()].map((reading) => reading.source))]
@@ -438,6 +420,6 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
     kind: "architecture",
     name: declaredChartName(input.slug, spec),
     series,
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }

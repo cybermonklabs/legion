@@ -6,8 +6,9 @@
 // `data-range`, `data-value`). It draws no compare: a pending chart takes none.
 import { type ReactNode, useId } from "react";
 
-import { chartPlot, textMutedOnSurface, textSecondaryOnCanvas } from "../../../theme/classes";
+import { chartPlot, textMutedOnSurface } from "../../../theme/classes";
 import type { ChartModel, ChartRendererProps } from "../chart-model";
+import { Hatch, KeyDot, KeyList, MockupCover, MockupLine } from "./chart-parts";
 import { toneClasses } from "./kind";
 import type { PendingModel, PendingSeries, Sketch } from "./pending";
 
@@ -151,9 +152,7 @@ export function PendingRenderer({ model }: ChartRendererProps): ReactNode {
       data-builder={builder ?? undefined}
       data-plot="pending"
     >
-      <p className={`text-xs font-medium ${textMutedOnSurface}`} data-mockup-line>
-        {sketch.line}
-      </p>
+      <MockupLine line={sketch.line} />
       <svg
         aria-label={`${model.title}, mock-up`}
         className="block h-auto w-full select-none"
@@ -161,15 +160,7 @@ export function PendingRenderer({ model }: ChartRendererProps): ReactNode {
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
       >
         <defs>
-          <pattern
-            height={8}
-            id={hatchId}
-            patternTransform="rotate(45)"
-            patternUnits="userSpaceOnUse"
-            width={8}
-          >
-            <line className={chartPlot.mockup} strokeWidth={2} x1={0} x2={0} y1={0} y2={8} />
-          </pattern>
+          <Hatch id={hatchId} />
         </defs>
         <line className={chartPlot.axis} x1={left} x2={right} y1={bottom} y2={bottom} />
         <line className={chartPlot.axis} x1={left} x2={left} y1={top} y2={bottom} />
@@ -195,42 +186,15 @@ export function PendingRenderer({ model }: ChartRendererProps): ReactNode {
           {sketch.yTitle}
         </text>
         <Marks model={model} series={model.series} sketch={sketch} />
-        <g data-mockup>
-          <rect
-            fill={`url(#${hatchId})`}
-            height={bottom - top}
-            opacity={0.5}
-            width={right - left}
-            x={left}
-            y={top}
-          />
-          <text
-            className={chartPlot.text}
-            fontSize={14}
-            fontWeight={600}
-            opacity={0.6}
-            textAnchor="middle"
-            x={(left + right) / 2}
-            y={(top + bottom) / 2}
-          >
-            MOCK-UP
-          </text>
-        </g>
+        <MockupCover bottom={bottom} hatchId={hatchId} left={left} right={right} top={top} />
       </svg>
-      <ul
-        aria-label="Key"
-        className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-      >
+      <KeyList>
         {model.series.map((one) => (
-          <li className="flex items-center gap-1" data-key={one.name} key={one.name}>
-            <span
-              aria-hidden="true"
-              className={`inline-block h-2 w-2 rounded-full ${toneClasses(one.tone, false).swatch}`}
-            />
+          <KeyDot key={one.name} name={one.name} swatch={toneClasses(one.tone, false).swatch}>
             {one.label}
-          </li>
+          </KeyDot>
         ))}
-      </ul>
+      </KeyList>
     </div>
   );
 }

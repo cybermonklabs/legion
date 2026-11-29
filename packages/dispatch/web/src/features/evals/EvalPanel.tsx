@@ -34,7 +34,7 @@ export function EvalTitle({ slug, title }: { slug?: string; title: string }): Re
  * Where a page draws the number's panel: every card's and chart's title inside it opens the panel
  * of its eval (`EvalTitle`), which reads the evals of `kinds` over `scope`. Opening and closing
  * the panel renders none of the page under it. The panel's code loads as the first one opens
- * (`EvalPanelDialog`), so a page's first paint loads none of it (dispatch://INFRA-2918, T33).
+ * (`EvalPanelDialog`), so a page's first paint loads none of it (dispatch://INFRA-2918).
  */
 export function EvalPanelHost({
   children,

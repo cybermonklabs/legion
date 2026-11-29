@@ -2,7 +2,7 @@
 // (dispatch://INFRA-2918/artifact/plan-md, D10): a reading's number with its unit, its bound's sign
 // and, where asked, a leading plus; the words of its interval; and the change from the compare
 // range's value to the window's. Pure.
-import { type ChartValue, NO_DATA, writerOf } from "../chart-model";
+import { ABSENT, type ChartValue, writerOf } from "../chart-model";
 import type { Bound, DeclaredReading } from "./readings";
 
 /** The units a written number carries itself: `writerOf` writes minutes, hours and a ratio with
@@ -14,9 +14,6 @@ export function carriesUnit(unit: string): boolean {
   return OWN_UNITS.has(unit);
 }
 
-/** A value of nothing: no reading at all. */
-export const NOTHING: ChartValue = { label: NO_DATA, note: null, state: "absent", value: null };
-
 /** How a figure is written: its unit left out where a header names it (`bare`), a leading plus
  *  before a positive value (`signed`), and its bound's sign before it. */
 export interface FigureStyle {
@@ -27,7 +24,7 @@ export interface FigureStyle {
 
 /** `value` written with its unit, as a small number or a table cell prints it: "15.78 times",
  *  "+39.9 h", "$785", "≥ 12". */
-export function writeFigure(value: number, unit: string, style: FigureStyle = {}): string {
+function writeFigure(value: number, unit: string, style: FigureStyle = {}): string {
   const number = writerOf(unit, "value")(Math.abs(value))(0);
   const withUnit =
     style.bare === true || unit === "" || unit === "minutes" || unit === "hours" || unit === "ratio"
@@ -50,7 +47,7 @@ export function figureValue(
   note: string | null = null
 ): ChartValue {
   return value === null
-    ? NOTHING
+    ? ABSENT
     : { label: writeFigure(value, unit, style), note, state: "plain", value };
 }
 
@@ -62,6 +59,14 @@ export function notMeasured(reading: DeclaredReading): ChartValue {
     state: "absent",
     value: null,
   };
+}
+
+/** A range's figure of `id` where the other range has one and this one has none: an interval
+ *  reads "no interval", any other figure "no data". */
+export function missingFigure(id: string): ChartValue {
+  return id === "ci_low" || id === "ci_high"
+    ? { label: "no interval", note: null, state: "absent", value: null }
+    : ABSENT;
 }
 
 /** The words after an interval: its level's ("95% interval"), else the chart's `interval_label`
@@ -80,7 +85,7 @@ export function changeValue(
 ): ChartValue {
   const now = value?.value ?? null;
   const then = compare?.value ?? null;
-  if (now === null || then === null) return NOTHING;
+  if (now === null || then === null) return ABSENT;
   const change = now - then;
   return {
     label:

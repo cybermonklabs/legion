@@ -5,7 +5,7 @@ import type { EvalListItem } from "../../api/types";
 import { type ChartModel, dayChartModel, type EvalRange, everyEvalModel } from "./chart-model";
 
 // A chart's series read without its days (`chartSeries`'s `days` off), as a section's box draws
-// it before the section's code has loaded (dispatch://INFRA-2918, T33): everything a chart
+// it before the section's code has loaded (dispatch://INFRA-2918): everything a chart
 // holding its marks back draws reads as it does with them.
 
 const SPEC = {

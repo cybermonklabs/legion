@@ -10,32 +10,38 @@
 // values there are its compare values, which the renderer draws as a dashed ring of its size and
 // colour there and the table lists beside its own. `graph`, the eval platform's bucket of graph
 // files, is accepted and draws nothing: Dispatch reads the network from readings (plan D10). Pure.
-import type { ChartAxis, ChartModel, ChartSeries, ChartValue } from "../chart-model";
 import {
+  type ChartAxis,
+  type ChartModel,
+  type ChartSeries,
+  type ChartValue,
+  NO_WINDOW_FIGURES,
+} from "../chart-model";
+import {
+  drawnEdges,
   EDGE_ROW_KIND,
   edgesOf,
   type GraphEdge,
   graphPoint,
-  NO_WINDOW_FIGURES,
   newestByRow,
-  plural,
-  writeNumber,
 } from "./graph";
 import {
   type ChartRead,
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   PALETTE_SIZE,
   specList,
   specObject,
   specText,
   type Tone,
 } from "./kind";
+import { writeNumber } from "./plot";
 import type { DeclaredReading } from "./readings";
 
 /** The row kind of the readings that are a network's nodes. */
-export const NODE_ROW_KIND = "node";
+const NODE_ROW_KIND = "node";
 
 /** The statistic of a node's row that lists the nodes its edges reach; `@` begins no attribute's
  *  name, so it is no attribute's. */
@@ -267,8 +273,7 @@ function layout(
     const ready = waiting.findIndex((id) =>
       (into.get(id) ?? []).every((from) => columnOf.has(from))
     );
-    const [id] = waiting.splice(Math.max(ready, 0), 1);
-    if (id === undefined) break;
+    const id = waiting.splice(Math.max(ready, 0), 1)[0] as string;
     const after = (into.get(id) ?? []).flatMap((from) => {
       const column = columnOf.get(from);
       return column === undefined ? [] : [column + 1];
@@ -284,7 +289,7 @@ function layout(
     taken[column] = row + 1;
     places.set(id, { column, row });
   }
-  const linkedRows = Math.max(0, ...taken.map((rows) => rows ?? 0));
+  const linkedRows = Math.max(0, ...taken);
   const loose = ids.filter((id) => !columnOf.has(id));
   const width = Math.max(taken.length, Math.min(loose.length, LOOSE_PER_ROW), 1);
   loose.forEach((id, index) => {
@@ -335,10 +340,7 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
   const windowEdges = edgesOf(input.readings, "window", nodeSeries);
   const compareEdges = comparing ? edgesOf(input.readings, "compare", nodeSeries).edges : [];
   // An edge from a node to itself has no line to draw: the notes name it.
-  const withEnds = windowEdges.edges.filter((edge) => window.has(edge.from) && window.has(edge.to));
-  const drawn = withEnds.filter((edge) => edge.from !== edge.to);
-  const loops = withEnds.length - drawn.length;
-  const strays = windowEdges.edges.length - withEnds.length;
+  const { drawn, notes } = drawnEdges(windowEdges, (id) => window.has(id), "node");
   const { columns, places, rows } = layout(ids, drawn);
 
   const sizeOf = (reading: DeclaredReading | undefined): number | null => {
@@ -473,18 +475,6 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
     unit: "",
     window: NO_WINDOW_FIGURES,
   };
-  const notes = [
-    ...(strays === 0
-      ? []
-      : [`${plural(strays, "edge")} not drawn: an end names no node of the window.`]),
-    ...(loops === 0 ? [] : [`${plural(loops, "edge")} not drawn: it starts and ends at one node.`]),
-    ...(windowEdges.unnamed === 0
-      ? []
-      : [
-          `${plural(windowEdges.unnamed, "edge reading")} not drawn: no from and to in its attributes.`,
-        ]),
-  ];
-
   return {
     axis: NETWORK_AXIS,
     comparable: true,
@@ -505,6 +495,6 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
       size: { attribute: size, label: fieldLabel(words, size) },
     },
     series: [series],
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }

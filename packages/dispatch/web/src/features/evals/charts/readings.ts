@@ -4,6 +4,7 @@
 // model reads `rowGroup` and `bound` rather than the readings write's `attributes`. Pure.
 import type { EvalItemRow, EvalLink } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
+import { specNumber, specText } from "./kind";
 
 /** A reading's bound: its value is at least (`>=`) or at most (`<=`) the true value's. */
 export type Bound = ">=" | "<=";
@@ -57,14 +58,6 @@ export interface DeclaredReading {
   readonly attributes: Readonly<Record<string, unknown>>;
 }
 
-function text(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function finite(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 /** The earlier of two readings: by measured time, then by recorded time, then by id. Two times a
  *  whole millisecond apart are ordered by their parsed instants (`Date.parse` is monotone, so the
  *  sign is `compareTimestamps`'), without parsing them again. */
@@ -103,7 +96,7 @@ export function readingsOf(rows: readonly EvalItemRow[]): DeclaredReading[] {
     const id = cols.id;
     // A time the server did not write could not be ordered (`compareTimestamps`).
     if (typeof id !== "string" || !isTimestamp(row.measured_at)) return [];
-    const recordedAt = text(cols.recorded_at);
+    const recordedAt = specText(cols.recorded_at) ?? "";
     const attributes: Readonly<Record<string, unknown>> =
       typeof cols.attributes === "object" && cols.attributes !== null
         ? (cols.attributes as Record<string, unknown>)
@@ -111,32 +104,32 @@ export function readingsOf(rows: readonly EvalItemRow[]): DeclaredReading[] {
     const bound = attributes.bound;
     return [
       {
-        absentReason: text(cols.value_absent_reason),
+        absentReason: specText(cols.value_absent_reason) ?? "",
         attributes,
         beforeWindow: row.before_window === true,
         bound: bound === ">=" || bound === "<=" ? bound : null,
-        ciHigh: finite(cols.ci_high),
-        ciLevel: finite(cols.ci_level),
-        ciLow: finite(cols.ci_low),
-        col: text(cols.col),
+        ciHigh: specNumber(cols.ci_high),
+        ciLevel: specNumber(cols.ci_level),
+        ciLow: specNumber(cols.ci_low),
+        col: specText(cols.col) ?? "",
         id,
         kept: row.kept ?? [],
         links: row.links ?? [],
         measuredAt: row.measured_at,
         measuredMs: Date.parse(row.measured_at),
-        n: finite(cols.n),
-        nUnit: text(cols.n_unit),
-        note: text(cols.note),
+        n: specNumber(cols.n),
+        nUnit: specText(cols.n_unit) ?? "",
+        note: specText(cols.note) ?? "",
         range: row.range,
         recordedAt: isTimestamp(recordedAt) ? recordedAt : "",
-        replaces: text(cols.replaces),
+        replaces: specText(cols.replaces) ?? "",
         row: row.row_key,
-        rowGroup: text(attributes.row_group),
+        rowGroup: specText(attributes.row_group) ?? "",
         rowKind: row.row_kind,
-        series: text(cols.series),
+        series: specText(cols.series) ?? "",
         source: row.source,
-        unit: text(cols.unit),
-        value: finite(cols.value),
+        unit: specText(cols.unit) ?? "",
+        value: specNumber(cols.value),
       },
     ];
   });

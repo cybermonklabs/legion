@@ -2,6 +2,7 @@ import { test as bunTest, expect, spyOn } from "bun:test";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { type ReactNode, StrictMode, useRef } from "react";
 
+import { marked } from "../../__tests__/evals-fixture";
 import {
   SectionCharts,
   SectionDrawing,
@@ -11,7 +12,7 @@ import {
   useSectionDraw,
 } from "./sectionDraw";
 
-// The holds a part of an Evals tab section takes on it (dispatch://INFRA-2918, T33): one on its
+// The holds a part of an Evals tab section takes on it (dispatch://INFRA-2918): one on its
 // box, which keeps the section from showing its box while an answer that sets its size is out,
 // and one on its drawing, which lets the section show its box but keeps the plan from drawing
 // its charts, as while the section's code has not loaded; the section that leads the page, which
@@ -28,8 +29,6 @@ const test = (name: string, body: () => Promise<void> | void): void =>
       cleanup();
     }
   });
-
-const marked = (name: string) => performance.getEntriesByName(name, "mark").length;
 
 /** A part of a section that holds its box back while `box`, and its drawing while `draw`, and
  *  says whether its charts draw. */
@@ -198,7 +197,6 @@ test("the section that leads the page draws its charts in the commit that shows 
 });
 
 test("a section that does not lead the page draws only after its box shows, once the plan has read where it lies", () => {
-  performance.clearMarks("test:section-box");
   const places = layBelow();
   const drawnAtMark: (string | null)[] = [];
   const mark = performance.mark.bind(performance);

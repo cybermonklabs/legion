@@ -27,8 +27,8 @@ import { EvalsTabRoute } from "./EvalsTabRoute";
 import { bootFirstPaint } from "./firstPaintViews";
 
 // The Evals tab's layout route opens the views of the tab's first paint as its child route
-// matches, while the page's code loads (dispatch://INFRA-2918, T33: the tab's first subscribe came
-// 225 ms after the navigation, and its job lists' after the CI evals view's frame was drawn), and
+// matches, while the page's code loads (dispatch://INFRA-2918: the tab's own first subscribe came
+// well after the navigation, and its job lists' after the CI evals view's frame was drawn), and
 // the tab and its job lists take them over once they mount (holdFirstPaint, releaseFirstPaint,
 // releaseJobList). Before either, the page's head subscribes the same views as the document is
 // parsed (bootFirstPaint), and the route's queries take the head's subscriptions over. Each row

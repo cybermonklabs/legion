@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -12,12 +12,12 @@ import { isPlotModel, type PlotModel } from "./plot";
 import { readingsOf } from "./readings";
 import { xyKind } from "./xy";
 
-// The xy kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's values, states,
+// The xy kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's values, states,
 // notes and order from the readings of `__fixtures__/xy-readings.json`, the compare range's
 // readings on the window's axis, and its table holding every number its graph draws.
 
-const WINDOW = fixture.window as EvalRange;
-const COMPARE = fixture.compare as EvalRange;
+const WINDOW = fixture.window;
+const COMPARE = fixture.compare;
 
 function input(compare: EvalRange | null = COMPARE): DeclaredInput {
   return {
@@ -353,15 +353,6 @@ test("the xy reads each series its spec names, once", () => {
     { series: "faults" },
   ]);
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each([
   ["over time", OVER_TIME],

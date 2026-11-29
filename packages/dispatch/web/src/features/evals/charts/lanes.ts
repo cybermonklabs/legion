@@ -12,42 +12,42 @@
 // the lanes' newest values, each lane one point, and each row column a series after it, so the
 // table, one row per lane, holds every number the chart draws, and its compare value and change.
 // Pure.
+import { DAY_MS } from "../../delivery/lib/window";
 import {
+  ABSENT,
   type ChartAxis,
   type ChartModel,
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
   NO_DATA,
-  writerOf,
-} from "../chart-model";
-import {
-  ABSENT,
-  changeOf,
-  entryOf,
-  mockupLine,
+  NO_WINDOW_FIGURES,
+  plural,
   timeLabel,
-  type ValueStateEntry,
-  valueStatesOf,
-  valueText,
-} from "./grid";
+} from "../chart-model";
+import { changeOf, valueStatesOf, valueText } from "./grid";
 import {
   type ChartKind,
   type ChartRead,
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
+  entryOf,
   type MarkState,
+  orderFirst,
   specList,
   specNumber,
   specObject,
   specText,
+  type ValueStateEntry,
 } from "./kind";
 import { LanesRenderer } from "./LanesRenderer";
+import { MEASURED_TIME, mockupLine, writeNumber } from "./plot";
 import { type DeclaredReading, newestByCell } from "./readings";
 
 /** A lane chart draws at most this many lanes; the table holds the rest. */
-export const MAX_LANES = 35;
+const MAX_LANES = 35;
 /** A lane's height, in px: as many as fit the highest chart, 720 px, of which its margins take 88
  *  (the platform's lane chart), from 24 px while 26 lanes or fewer fit it, down to 18 px, at which
  *  MAX_LANES lanes fit it. */
@@ -60,8 +60,6 @@ const LANES_ROOM = 720 - 88;
 export function lanePitch(count: number): number {
   return Math.max(LANE_LOWEST, Math.min(LANE_HIGHEST, Math.floor(LANES_ROOM / Math.max(1, count))));
 }
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** One state of a lane: from the reading where it began to the reading where the next began (the
  *  newest, to the newest reading), in epoch milliseconds on the window's axis. */
@@ -144,10 +142,6 @@ export interface LanesPlot {
 
 export interface LanesModel extends ChartModel {
   readonly lanes: LanesPlot;
-}
-
-function plural(count: number, one: string): string {
-  return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
 /** A date (its first moment) or a time, in epoch milliseconds; null for neither. */
@@ -266,9 +260,8 @@ function columnNumber(
   decimals: number | null,
   unitInLabel: boolean
 ): string {
-  const plain = (number: number) => writerOf("", "value")(number)(0);
-  const number = decimals === null ? plain(value) : value.toFixed(decimals);
-  const base = reading.n === null ? number : `${number} of ${plain(reading.n)}`;
+  const number = decimals === null ? writeNumber(value) : value.toFixed(decimals);
+  const base = reading.n === null ? number : `${number} of ${writeNumber(reading.n)}`;
   const unit = reading.n !== null && reading.nUnit !== "" ? reading.nUnit : reading.unit;
   if (unitInLabel || unit === "") return base;
   return `${base} ${unit === "hours" ? "h" : unit === "minutes" ? "min" : unit}`;
@@ -304,7 +297,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
   const measured = drawable.filter((reading) => reading.series === ySeries);
   const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
   const mocked = mockup !== null && !measured.some((reading) => reading.value !== null);
-  const readings = mocked && mockup !== null ? mockReadings(mockup, ySeries) : measured;
+  const readings = mocked ? mockReadings(mockup, ySeries) : measured;
   const shift =
     input.compare === null ? 0 : Date.parse(input.window.from) - Date.parse(input.compare.from);
   const notes: string[] = [];
@@ -323,7 +316,6 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
       rows: specList(group.rows).filter((row): row is string => typeof row === "string"),
     };
   });
-  const order = specList(spec.order).filter((row): row is string => typeof row === "string");
   let rows: { row: string; group: string | null }[];
   if (groups.length > 0) {
     rows = groups.flatMap((group) =>
@@ -338,11 +330,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
     }
     if (left.length > 0) notes.push(`Not drawn, as no group lists them: ${left.join(", ")}.`);
   } else {
-    const named = new Set(order.filter((row) => isRead.has(row)));
-    rows = [...named, ...read.filter((row) => !named.has(row))].map((row) => ({
-      group: null,
-      row,
-    }));
+    rows = orderFirst(spec.order, read).map((row) => ({ group: null, row }));
   }
   const drawn = Math.min(rows.length, MAX_LANES);
   if (rows.length > drawn) {
@@ -428,14 +416,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
     statistics: laneStatistics,
     target: null,
     unit: readings.find((reading) => reading.unit !== "")?.unit ?? "",
-    window: {
-      change: null,
-      compare: null,
-      label: "Window",
-      partial: false,
-      values: {},
-      x: "window",
-    },
+    window: NO_WINDOW_FIGURES,
   };
 
   // Each row column: the newest reading of its series in each lane's row.
@@ -512,14 +493,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
         statistics: [{ id: field, label: field === "note" ? "Note" : "Value" }],
         target: null,
         unit: "",
-        window: {
-          change: null,
-          compare: null,
-          label: "Window",
-          partial: false,
-          values: {},
-          x: "window",
-        },
+        window: NO_WINDOW_FIGURES,
       },
     ];
   });
@@ -575,7 +549,7 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
       groupTitle: specText(spec.group_label),
       grouped: groups.length > 0,
       lanes,
-      mockup: mocked && mockup !== null ? mockupLine(mockup) : null,
+      mockup: mocked ? mockupLine(mockup) : null,
       namesTitle,
       notStartedGrey: spec.not_started_outline === "grey",
       notes,
@@ -583,11 +557,11 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
       rules,
       to: high,
       weekly: x.ticks === "week",
-      xTitle: xLabel === null ? "Measured time (UTC)" : xLabel === "" ? null : xLabel,
+      xTitle: xLabel === null ? MEASURED_TIME : xLabel === "" ? null : xLabel,
     },
     name: declaredChartName(input.slug, spec),
     series: [laneSeries, ...columnSeries],
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }
 

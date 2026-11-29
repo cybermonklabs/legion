@@ -1,28 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { legionReadViewQuery } from "../../api/queries";
-import type { EvalListResponse, LegionReadResponse } from "../../api/types";
+import type { LegionReadResponse } from "../../api/types";
 import {
   borderStrong,
-  connectionDotConnected,
-  connectionDotFailed,
-  dangerText,
   secondaryButtonCompact,
-  surfaceMutedBg,
   textMutedOnCanvas,
   textPrimaryOnCanvas,
 } from "../../theme/classes";
 import { type DeliveryFreshness, formatAge } from "../delivery/lib/freshness";
-import { type CompareChoice, customRange, lastUtcDate, utcDate } from "../delivery/lib/window";
-import { SourceFreshness } from "../delivery/SourceFreshness";
-import { WindowControl } from "../delivery/WindowControl";
+import { type CompareChoice, lastUtcDate, utcDate } from "../delivery/lib/window";
+import { FreshnessLine, SourceFreshness, useNowEachSecond } from "../delivery/SourceFreshness";
+import {
+  CustomRangeFields,
+  fieldClass,
+  useCustomRange,
+  WindowControl,
+} from "../delivery/WindowControl";
+import type { EvalRange } from "./chart-model";
 import type { EvalsUrlState } from "./evals-url";
-
-const fieldClass = `rounded border px-2 py-1 text-sm ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`;
-
-/** A range of whole UTC days as an eval read answers it (`window`, `compare`). */
-type EvalRange = EvalListResponse["window"];
 
 /** A range of whole UTC days in words: its first and last day, and how many it holds. */
 function rangeWords(range: EvalRange): string {
@@ -42,19 +39,9 @@ function CompareControl({
 }): ReactNode {
   const id = useId();
   const [custom, setCustom] = useState(value.kind === "custom");
-  const [fromDate, setFromDate] = useState(value.kind === "custom" ? utcDate(value.from) : "");
-  const [toDate, setToDate] = useState(value.kind === "custom" ? lastUtcDate(value.to) : "");
-  const [refused, setRefused] = useState<string | null>(null);
-
-  const apply = () => {
-    const range = customRange(fromDate, toDate);
-    if ("refused" in range) {
-      setRefused(range.refused);
-      return;
-    }
-    setRefused(null);
-    onChange({ kind: "custom", ...range });
-  };
+  const range = useCustomRange(value.kind === "custom" ? value : null, (dates) =>
+    onChange({ kind: "custom", ...dates })
+  );
 
   return (
     <div className={`flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
@@ -69,7 +56,7 @@ function CompareControl({
             return;
           }
           setCustom(false);
-          setRefused(null);
+          range.clearRefused();
           onChange(next === "off" ? { kind: "off" } : { kind: "previous" });
         }}
         value={custom ? "custom" : value.kind}
@@ -79,33 +66,7 @@ function CompareControl({
         <option value="custom">Custom range…</option>
       </select>
       {custom ? (
-        <>
-          <label htmlFor={`${id}-from`}>Compare from</label>
-          <input
-            className={fieldClass}
-            id={`${id}-from`}
-            onChange={(event) => setFromDate(event.target.value)}
-            type="date"
-            value={fromDate}
-          />
-          <label htmlFor={`${id}-to`}>Compare to</label>
-          <input
-            className={fieldClass}
-            id={`${id}-to`}
-            onChange={(event) => setToDate(event.target.value)}
-            type="date"
-            value={toDate}
-          />
-          <span className="text-xs">(UTC)</span>
-          <button className={secondaryButtonCompact} onClick={apply} type="button">
-            Apply
-          </button>
-          {refused === null ? null : (
-            <p className={`basis-full text-xs ${dangerText}`} role="alert">
-              {refused}
-            </p>
-          )}
-        </>
+        <CustomRangeFields entry={range} id={id} labels={["Compare from", "Compare to"]} />
       ) : null}
     </div>
   );
@@ -181,7 +142,7 @@ function RepositoryFilter({
  *  whole read does not clear (Dispatch answers that read's ok and error until a whole read
  *  succeeds); and red, "Daemon never read" where Dispatch has recorded no read of it. `detail` is
  *  the hover, which names the read's time in full. */
-export function daemonReadRow(
+function daemonReadRow(
   read: LegionReadResponse,
   nowMs: number
 ): { red: boolean; text: string; detail: string } {
@@ -213,27 +174,21 @@ export function daemonReadRow(
  *  `SourceFreshness` does, so the age moves without re-rendering the header. */
 function DaemonRead({ project }: { project: string }): ReactNode {
   const { data: read } = useQuery(legionReadViewQuery(project));
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
+  const now = useNowEachSecond();
   if (read === undefined) return null;
   const row = daemonReadRow(read, now);
   return (
-    <span
-      className={`flex max-w-[36rem] min-w-0 items-center gap-1 text-xs ${row.red ? dangerText : textMutedOnCanvas}`}
-      data-daemon-read=""
-      data-read-at={read.read_at ?? undefined}
-      data-red={row.red}
-      title={row.detail}
-    >
-      <span
-        aria-hidden="true"
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.red ? connectionDotFailed : connectionDotConnected}`}
-      />
-      <span className="truncate">{row.text}</span>
-    </span>
+    <FreshnessLine
+      detail={row.detail}
+      names={{
+        "data-daemon-read": "",
+        "data-read-at": read.read_at ?? undefined,
+        "data-red": row.red,
+      }}
+      red={row.red}
+      small
+      text={row.text}
+    />
   );
 }
 

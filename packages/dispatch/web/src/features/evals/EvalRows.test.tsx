@@ -15,7 +15,7 @@ import type { LiveSubscribe } from "../../api/types";
 import { EvalRows } from "./EvalRows";
 import type { EvalsScope } from "./useEvalsViews";
 
-// The rows behind an eval's number (dispatch://INFRA-2918/artifact/plan-md, D21, T39): a logged
+// The rows behind an eval's number (dispatch://INFRA-2918/artifact/plan-md, D21): a logged
 // eval's rows are its readings alone (`source=readings`) with no repository, one view at a time,
 // paged as a computed eval's rows are; a computed eval's rows keep the header's repositories.
 

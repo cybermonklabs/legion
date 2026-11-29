@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
-import { laidOut } from "../../__tests__/evals-fixture";
+import { laidOut, marked, openLiveSocket, queryOf, region } from "../../__tests__/evals-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import {
   errorFrame,
@@ -209,17 +209,7 @@ function renderTab(
 }
 
 /** The page's live socket, once it has opened one, as Dispatch accepts it. */
-async function openSocket(): Promise<FakeLiveSocket> {
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
-}
-
-/** The query of an evals view's subscribe frame. */
-function queryOf(frame: LiveSubscribe): URLSearchParams {
-  return new URLSearchParams(frame.view.kind === "evals" ? frame.view.query : "");
-}
+const openSocket = (): Promise<FakeLiveSocket> => openLiveSocket(sockets);
 
 /** The evals views `socket` holds now: subscribed and not unsubscribed since. */
 function heldViews(socket: FakeLiveSocket): LiveSubscribe[] {
@@ -261,10 +251,6 @@ async function answerView(
   const { sub } = await subscription(socket, kind);
   serve(socket, snapshotFrame(sub, body, { seq }));
   return sub;
-}
-
-function region(name: string): HTMLElement {
-  return screen.getByRole("region", { name });
 }
 
 /** The evals a section lists, by slug. */
@@ -442,9 +428,9 @@ function deliveryViews(socket: FakeLiveSocket, key: string) {
 }
 
 /** A tab opened from an address that sets the author facet, with its unnarrowed views painted,
- *  and the narrowed delivery view it subscribes once the unnarrowed one has landed (plan D25
- *  step 2), which has not answered: until then the tab holds no narrowed view, so no narrowed
- *  read runs beside the first paint. */
+ *  and the narrowed delivery view it subscribes once the unnarrowed one has landed (plan D25),
+ *  which has not answered: until then the tab holds no narrowed view, so no narrowed read runs
+ *  beside the first paint. */
 async function paintedWithAuthor(): Promise<{
   narrowed: LiveSubscribe;
   plain: LiveSubscribe;
@@ -1189,8 +1175,8 @@ bunTest.each(stateRows)("%s", async (_row, run) => {
 // Spec R5, R19: with no daemon, every source is missing whether the project has no settings row,
 // has delivery off, or has saved no deploy source (Dispatch saves delivery on only with one). The
 // tab names both settings on one line and keeps the Logged section's view of the experiments open,
-// and the section draws under that line once its view holds an eval (ledger 61). A logged eval of
-// kind `legion` is the Legion view's, which the tab does not open, so it shows nowhere (ledger 23).
+// and the section draws under that line once its view holds an eval. A logged eval of kind
+// `legion` is the Legion view's, which the tab does not open, so it shows nowhere.
 const everySourceMissingRows: [string, ProjectDeliverySettings | null][] = [
   ["no settings row", null],
   ["delivery off", deliverySettings("ACME", { delivery: false })],
@@ -1246,7 +1232,7 @@ bunTest.each(everySourceMissingRows)(
   }
 );
 
-// Ledger 55: a page of this tree that a server of the release before serves, whose live hub
+// A page of this tree that a server of the release before serves, whose live hub
 // knows no view kind of the tab's, is refused each of the tab's views as a frame the server
 // cannot read (the hub's INVALID_FRAME for an unknown `view.kind`). The page closes its socket at
 // the first refusal, so the refusals after it never reach it. Each section then says that the
@@ -1563,8 +1549,6 @@ function charts(section: Element): "drawn" | "frames" | "some" {
   if (all.every((chart) => chart.childElementCount > 0)) return "drawn";
   return all.every((chart) => chart.childElementCount === 0) ? "frames" : "some";
 }
-
-const marked = (name: string) => performance.getEntriesByName(name, "mark").length;
 
 test("a section below the first screen shows its box at its drawn size, then draws its charts in the page's idle time in page order; one in it draws at once, once its code is in", async () => {
   placeSections({ cards: 0, ci: 1000, deploys: 1400, legion: 400, logged: 2200, timeline: 1800 });

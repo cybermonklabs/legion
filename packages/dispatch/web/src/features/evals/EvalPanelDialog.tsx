@@ -1,5 +1,5 @@
 // The number's panel itself, loaded once a reader opens one (`EvalPanelHost`), so the Evals route's
-// first paint loads none of it (dispatch://INFRA-2918, T33).
+// first paint loads none of it (dispatch://INFRA-2918).
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useRef } from "react";
 

@@ -1,5 +1,5 @@
 // The box each of the Evals tab's sections below the target cards shows before its own code has
-// loaded (dispatch://INFRA-2918, T33), and the parts of that box the section draws in the same
+// loaded (dispatch://INFRA-2918), and the parts of that box the section draws in the same
 // place once it has: the tab's first chunk holds this module, and the tab loads the sections' code
 // (`laterSections.tsx`) only after its first commit. INFRA-979's ruling (A) ends the tab's first
 // paint once each section below the first screen shows its header and a box of the size it has
@@ -17,17 +17,15 @@ import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import {
   borderDefault,
-  borderStrong,
-  surfaceBg,
-  surfaceMutedBg,
   textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/classes";
+import { fieldClass } from "../delivery/WindowControl";
 import { evalName, everyEvalModel } from "./chart-model";
 import { PerDayLine, Timing } from "./chart-renderers";
-import { EvalChart } from "./EvalChart";
+import { EvalChart, TILE } from "./EvalChart";
 import { EvalTitle } from "./EvalPanel";
 import { IssuesLink } from "./issue-links";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
@@ -63,9 +61,6 @@ import type { EvalsScope, EvalsViewFacets, EvalsViewState } from "./useEvalsView
 
 // ---------------------------------------------------------------------------------------------
 // The parts a section and its box both draw
-
-/** The box of one chart of a section below the target cards. */
-export const TILE = `flex min-w-0 flex-col gap-1 rounded border px-2.5 py-2 ${surfaceBg} ${borderDefault}`;
 
 /** A section's charts, each in its box (`TILE`), side by side where the section is wide enough. */
 export function TileGrid({ children }: { children: ReactNode }): ReactNode {
@@ -118,7 +113,7 @@ export function CutPicker({
     <div className={`flex items-center gap-2 text-sm ${textMutedOnCanvas}`}>
       <label htmlFor={id}>Legion issues</label>
       <select
-        className={`rounded border px-2 py-1 text-sm ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
+        className={fieldClass}
         id={id}
         onChange={(event) => onChange(event.target.value as Cut)}
         value={cut}
@@ -212,7 +207,6 @@ export function JobListContent({
   windowTo: string;
 }): ReactNode {
   const title = JOB_LIST_TITLES[id];
-  const rows = items.data?.items ?? [];
   return (
     <section
       aria-label={title}
@@ -221,32 +215,49 @@ export function JobListContent({
     >
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>{title}</h3>
       <p className={`text-xs ${textMutedOnCanvas}`}>{jobListNote(id, items.data, windowTo)}</p>
-      {items.isError ? (
-        <QueryError
-          error={items.error}
-          message={`${title}: could not load.`}
-          onRetry={() => void items.refetch()}
-        />
-      ) : items.data === undefined ? (
-        <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-          {title}: loading…
-        </p>
-      ) : rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{jobListEmpty(id, items.data)}</p>
-      ) : (
-        // The table's box fills the height, rather than its rows setting it.
-        <div
-          className="grid grid-rows-[minmax(0,1fr)]"
-          style={{ height: jobTableHeight(rows.length) }}
-        >
-          {table === undefined ? (
-            <div className={`rounded-xl border ${borderDefault}`} />
-          ) : (
-            table(items.data, rows)
-          )}
-        </div>
-      )}
+      {jobListBody(id, title, items, table)}
     </section>
+  );
+}
+
+/** A job list's body under its words: its refused read with a retry, the line while it reads, the
+ *  line of a list that holds no job, or its table (`table`; none, an empty box) in a box of the
+ *  height its rows give. */
+function jobListBody(
+  id: JobListId,
+  title: string,
+  items: UseQueryResult<EvalItemsResponse>,
+  table: ((answer: EvalItemsResponse, rows: EvalItemRow[]) => ReactNode) | undefined
+): ReactNode {
+  if (items.isError) {
+    return (
+      <QueryError
+        error={items.error}
+        message={`${title}: could not load.`}
+        onRetry={() => void items.refetch()}
+      />
+    );
+  }
+  if (items.data === undefined) {
+    return (
+      <p className={`text-xs ${textMutedOnCanvas}`} role="status">
+        {title}: loading…
+      </p>
+    );
+  }
+  const rows = items.data.items ?? [];
+  if (rows.length === 0) {
+    return <p className={`text-xs ${textMutedOnCanvas}`}>{jobListEmpty(id, items.data)}</p>;
+  }
+  return (
+    // The table's box fills the height, rather than its rows setting it.
+    <div className="grid grid-rows-[minmax(0,1fr)]" style={{ height: jobTableHeight(rows.length) }}>
+      {table === undefined ? (
+        <div className={`rounded-xl border ${borderDefault}`} />
+      ) : (
+        table(items.data, rows)
+      )}
+    </div>
   );
 }
 
@@ -375,7 +386,7 @@ function JobListBox({
   scope: EvalsScope;
   windowTo: string;
 }): ReactNode {
-  const items = useQuery(itemsViewQuery(jobListView(id, scope.project, scope.window, scope.repos)));
+  const items = useQuery(itemsViewQuery(jobListView(id, scope)));
   useHoldBox(items.data === undefined && !items.isError);
   return <JobListContent id={id} items={items} windowTo={windowTo} />;
 }

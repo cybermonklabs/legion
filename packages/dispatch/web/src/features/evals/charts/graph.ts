@@ -3,27 +3,15 @@
 // holds, and the edges between them, each an `edge` row that names its two ends in
 // `attributes.from` and `attributes.to` (its row key is `<from>→<to>`); and the change of a value
 // from the compare range's to the window's, which both kinds' tables hold beside each value. Pure.
-import { type ChartPoint, type ChartValue, NO_DATA, writerOf } from "../chart-model";
+import { ABSENT, type ChartPoint, type ChartValue, NO_DATA, plural } from "../chart-model";
+import { writeNumber } from "./plot";
 import { type DeclaredReading, newestByCell } from "./readings";
-
-/** No reading of the node or part in the range. */
-const ABSENT: ChartValue = { label: NO_DATA, note: null, state: "absent", value: null };
 
 /** Which range of the header a reading is of. */
 type ReadingRange = DeclaredReading["range"];
 
 /** The row kind of the readings that are a graph's edges. */
 export const EDGE_ROW_KIND = "edge";
-
-/** A number as a graph writes it: whole, or to two decimals. */
-export function writeNumber(value: number): string {
-  return writerOf("", "value")(value)(0);
-}
-
-/** "1 edge", "2 edges". */
-export function plural(count: number, one: string): string {
-  return `${count} ${one}${count === 1 ? "" : "s"}`;
-}
 
 /** A spec field that is a whole number at least 0, as a number or as its digits; else null. */
 export function wholeOf(value: unknown): number | null {
@@ -53,7 +41,8 @@ export interface GraphEdge {
   readonly label: string;
 }
 
-function attributeText(attributes: Readonly<Record<string, unknown>>, name: string): string {
+/** A reading attribute `name` that is text, else "". */
+export function attributeText(attributes: Readonly<Record<string, unknown>>, name: string): string {
   const value = attributes[name];
   return typeof value === "string" ? value : "";
 }
@@ -95,6 +84,36 @@ export function edgesOf(
     to: attributeText(reading.attributes, "to"),
   }));
   return { edges, unnamed };
+}
+
+/** The window's edges (`edgesOf`) a graph draws, those between two of its own `noun`s (`has`) but
+ *  for one from a `noun` to itself, which has no line to draw; and the lines under the graph that
+ *  name the edges it cannot draw. */
+export function drawnEdges(
+  window: { readonly edges: readonly GraphEdge[]; readonly unnamed: number },
+  has: (id: string) => boolean,
+  noun: string
+): { readonly drawn: readonly GraphEdge[]; readonly notes: readonly string[] } {
+  const withEnds = window.edges.filter((edge) => has(edge.from) && has(edge.to));
+  const drawn = withEnds.filter((edge) => edge.from !== edge.to);
+  const loops = withEnds.length - drawn.length;
+  const strays = window.edges.length - withEnds.length;
+  return {
+    drawn,
+    notes: [
+      ...(strays === 0
+        ? []
+        : [`${plural(strays, "edge")} not drawn: an end names no ${noun} of the window.`]),
+      ...(loops === 0
+        ? []
+        : [`${plural(loops, "edge")} not drawn: it starts and ends at one ${noun}.`]),
+      ...(window.unnamed === 0
+        ? []
+        : [
+            `${plural(window.unnamed, "edge reading")} not drawn: no from and to in its attributes.`,
+          ]),
+    ],
+  };
 }
 
 /** The change from `then`, the compare range's value, to `now`, the window's: for two numbers
@@ -147,13 +166,3 @@ export function graphPoint(
     x,
   };
 }
-
-/** A series' figures over the whole window, which a graph draws none of. */
-export const NO_WINDOW_FIGURES: ChartPoint = {
-  change: null,
-  compare: null,
-  label: "Window",
-  partial: false,
-  values: {},
-  x: "window",
-};

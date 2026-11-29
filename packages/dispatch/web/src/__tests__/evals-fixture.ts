@@ -1,9 +1,21 @@
 // What the Evals tab's section tests read: evals as the list read and the evals view answer them,
-// and pages of an eval's rows as the items route answers them.
+// pages of an eval's rows as the items route answers them, and the page's live socket, its frames
+// and its parts as those tests find them.
+import { expect } from "bun:test";
+import { act, screen, waitFor } from "@testing-library/react";
+
 import type { EvalKind } from "../api/queries";
-import type { EvalItemRow, EvalItemsResponse, EvalListItem, EvalListResponse } from "../api/types";
+import type {
+  DeliveryLiveDelta,
+  EvalItemRow,
+  EvalItemsResponse,
+  EvalListItem,
+  EvalListResponse,
+  LiveSubscribe,
+} from "../api/types";
 import type { EvalRange, EvalSeriesValues } from "../features/evals/chart-model";
 import type { EvalsViewState } from "../features/evals/useEvalsViews";
+import { type FakeLiveSocket, type FakeLiveSockets, snapshotFrame } from "./live-socket-harness";
 
 /** Three whole UTC days, long past, so no day of them is partial. */
 export const WINDOW: EvalRange = {
@@ -181,6 +193,79 @@ export function drawnValues(root: Element): DrawnValue[] {
     const values = (element.getAttribute("data-values") ?? "").split(" ").filter(Boolean);
     return values.map((value, index) => named(places[index] ?? null, value));
   });
+}
+
+/** Every node of one value under `root` (`data-value`), as one line of its series, statistic,
+ *  place, range and value: how a declared chart's test reads what its graph draws. */
+export function drawnValueStrings(root: Element): string[] {
+  return [...root.querySelectorAll("[data-value]")].map((element) =>
+    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
+      .map((name) => element.getAttribute(name))
+      .join(" ")
+  );
+}
+
+/** The page's live socket, once it has opened one, as Dispatch accepts it. */
+export async function openLiveSocket(sockets: FakeLiveSockets): Promise<FakeLiveSocket> {
+  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
+  const socket = sockets.latest();
+  act(() => socket.open());
+  return socket;
+}
+
+/** Dispatch answers the tab's evals view of `kind` with `items`. */
+export async function answerView(
+  socket: FakeLiveSocket,
+  kind: EvalKind,
+  items: EvalListItem[]
+): Promise<void> {
+  const frame = await waitFor(() => {
+    const sent = socket
+      .subscribes()
+      .find(
+        (subscribe) =>
+          subscribe.view.kind === "evals" &&
+          new URLSearchParams(subscribe.view.query).get("kind") === kind
+      );
+    if (sent === undefined) throw new Error(`no ${kind} view was subscribed`);
+    return sent;
+  });
+  act(() => socket.receive(snapshotFrame(frame.sub, evalsAnswer(items))));
+}
+
+/** A delta of the evals view `sub` that changes `item`. */
+export function deltaOf(sub: string, item: EvalListItem): DeliveryLiveDelta {
+  return {
+    changed_at: null,
+    counts: {},
+    items: { items: { remove: [], upsert: [item] } },
+    maps: {},
+    revs: { items: { items: { [item.id]: "00000000000000bb" } } },
+    seq: "2",
+    set: {},
+    sub,
+    type: "delta",
+  };
+}
+
+/** The query of an evals view's subscribe frame. */
+export function queryOf(frame: LiveSubscribe): URLSearchParams {
+  return new URLSearchParams(frame.view.kind === "evals" ? frame.view.query : "");
+}
+
+/** The page's region (a section) named `name`. */
+export function region(name: string): HTMLElement {
+  return screen.getByRole("region", { name });
+}
+
+/** The page's chart box (an article) titled `title`. */
+export function chart(title: string): HTMLElement {
+  return screen.getByRole("article", { name: title });
+}
+
+/** How many performance marks named `name` the document holds. */
+export function marked(name: string): number {
+  return performance.getEntriesByName(name, "mark").length;
 }
 
 /**

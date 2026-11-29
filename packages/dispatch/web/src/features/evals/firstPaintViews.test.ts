@@ -10,7 +10,7 @@ import {
 } from "./firstPaintViews";
 
 // The page's head subscribes the Evals tab's first views as the document is parsed, on the tab's
-// address alone (dispatch://INFRA-2918, T33). EvalsTabRoute.test.tsx holds the views it subscribes
+// address alone (dispatch://INFRA-2918). EvalsTabRoute.test.tsx holds the views it subscribes
 // to the ones the tab's route opens; these rows hold which addresses it reads as the tab's.
 
 let sockets: FakeLiveSockets;

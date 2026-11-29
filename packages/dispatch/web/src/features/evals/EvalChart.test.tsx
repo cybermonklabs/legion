@@ -15,7 +15,7 @@ import {
 import { PerDayBars, PerDayLine, PerDaySpread, Timing } from "./chart-renderers";
 import { EvalChart } from "./EvalChart";
 
-// EvalChart's rows (dispatch://INFRA-2918/artifact/plan-md, T7): a section's chart, drawn from a
+// EvalChart's rows (dispatch://INFRA-2918/artifact/plan-md): a section's chart, drawn from a
 // series of an eval read as the evals view answers it.
 
 const WINDOW: EvalRange = { days: 3, from: "2026-11-01T00:00:00Z", to: "2026-11-04T00:00:00Z" };

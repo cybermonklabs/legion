@@ -1,10 +1,16 @@
 // The `prose` kind (dispatch://INFRA-2918/artifact/plan-md, D10): a text section, its title the
-// section's title and its paragraphs the team's words in body text, as the eval platform (at
-// commit 4f9223b9) draws one. It reads no readings and holds no number, so the compare range
-// changes nothing: its text draws once, and its table holds each paragraph as a row, with no
-// compare value or change, since none exists. Pure.
-import type { ChartModel, ChartSeries } from "../chart-model";
-import { type ChartKind, type DeclaredSpec, declaredChartName, specList, specText } from "./kind";
+// section's title and its paragraphs the team's words in body text, as the eval platform draws
+// one. It reads no readings and holds no number, so the compare range changes nothing: its text
+// draws once, and its table holds each paragraph as a row, with no compare value or change, since
+// none exists. Pure.
+import { type ChartModel, type ChartSeries, NO_WINDOW_FIGURES } from "../chart-model";
+import {
+  type ChartKind,
+  type DeclaredSpec,
+  declaredChartName,
+  declaredChartTitle,
+  specList,
+} from "./kind";
 import { ProseRenderer } from "./ProseRenderer";
 
 /** The name of the one series a prose model holds, its paragraphs: no eval series, and it holds
@@ -14,7 +20,7 @@ export const PARAGRAPHS = "paragraphs";
 /** The model of a `prose` spec: one series of its paragraphs in the order the spec lists them, a
  *  row of the table each, every paragraph's text its row's value. No compare value and no change:
  *  prose holds no number. */
-export function proseModel(
+function proseModel(
   spec: DeclaredSpec,
   slug: string,
   compare: ChartModel["compareRange"]
@@ -40,14 +46,7 @@ export function proseModel(
     statistics: [{ id: "text", label: "Text" }],
     target: null,
     unit: "",
-    window: {
-      change: null,
-      compare: null,
-      label: "Window",
-      partial: false,
-      values: {},
-      x: "window",
-    },
+    window: NO_WINDOW_FIGURES,
   };
   return {
     axis: { label: "Paragraph", many: "paragraphs", one: "paragraph" },
@@ -56,7 +55,7 @@ export function proseModel(
     kind: "prose",
     name: declaredChartName(slug, spec),
     series: [series],
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }
 

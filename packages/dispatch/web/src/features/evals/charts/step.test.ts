@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -626,15 +626,6 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each(
   [...CASES, ...READ_RANGE_CASES].flatMap(([name, build]) =>

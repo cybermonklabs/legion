@@ -111,7 +111,7 @@ function useEvalTableModel<Row>({
  * drawn once for each `rows` (a caller keeps one array for each answer), each way the reader
  * orders, filters and lays them out, and each row open (`select`'s `selectedId`): a render for
  * anything else, its box or a header measured, a frame of another view or a caller's new `select`
- * handler, draws none of them again (dispatch://INFRA-2918, T33).
+ * handler, draws none of them again (dispatch://INFRA-2918).
  *
  * A table whose rows open something (`select`) is one keyboard stop: arrow up and down move
  * between its rows, Home and End jump to the ends, and a click or Enter on a row opens it.

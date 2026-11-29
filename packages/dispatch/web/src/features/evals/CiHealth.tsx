@@ -7,12 +7,13 @@ import type { EvalItemRow, EvalListItem, EvalListResponse } from "../../api/type
 import { dangerText, linkText } from "../../theme/classes";
 import { formatDuration, formatRate } from "../delivery/lib/format";
 import { formatAge } from "../delivery/lib/freshness";
+import { numberOf, textOf } from "./chart-model";
 import { Timing } from "./chart-renderers";
-import { EvalChart } from "./EvalChart";
+import { EvalChart, TILE } from "./EvalChart";
 import { EvalTable } from "./EvalTable";
 import { releaseJobList } from "./firstPaint";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
-import { JobListContent, NoData, SectionNoData, TILE, TileGrid } from "./sectionBoxes";
+import { JobListContent, NoData, SectionNoData, TileGrid } from "./sectionBoxes";
 import {
   CI_CHARTS,
   ciChartBegun,
@@ -24,18 +25,6 @@ import {
 import { useHoldBox } from "./sectionDraw";
 import { useDrawnMark } from "./useDrawnMark";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
-
-/** A number a job row's column holds, null where it holds none. */
-function numberOf(row: EvalItemRow, column: string): number | null {
-  const value = row.cols?.[column];
-  return typeof value === "number" ? value : null;
-}
-
-/** A text a job row's column holds, "" where it holds none. */
-function textOf(row: EvalItemRow, column: string): string {
-  const value = row.cols?.[column];
-  return typeof value === "string" ? value : "";
-}
 
 /** The slowest jobs' columns: each job's figures over the window (measures.FoldTiming). */
 const SLOWEST_COLUMNS: ColumnDef<EvalItemRow>[] = [
@@ -77,7 +66,7 @@ const SLOWEST_COLUMNS: ColumnDef<EvalItemRow>[] = [
   },
 ];
 
-/** The failed jobs' columns, as the Pipeline page's list had them: each job's name and the
+/** The failed jobs' columns: each job's name and the
  *  repository whose workflow ran it (a row is keyed by both, `<repo>/<name>`, since two
  *  repositories' workflows can name a job alike), its failures, the results they are of, their
  *  share, and its latest failure, linking to its run. */
@@ -198,7 +187,7 @@ function JobList({
   windowTo: string;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const items = useQuery(itemsViewQuery(jobListView(id, scope.project, scope.window, scope.repos)));
+  const items = useQuery(itemsViewQuery(jobListView(id, scope)));
   useEffect(() => releaseJobList(queryClient, id), [queryClient, id]);
   const answered = items.data !== undefined || items.isError;
   useHoldBox(!answered);
@@ -230,7 +219,7 @@ function JobList({
  * succeeded), with the default-repository note beside a figure that counts such rows; then pr-ci's
  * slowest jobs (the items view, `sort=median`, ranked over the window by the floor of timed
  * results its answer names) and the jobs that failed in the 24 hours before the window ends
- * (`sort=failures`), each a table of the one table core, as the Pipeline page listed them.
+ * (`sort=failures`), each a table of the one table core.
  */
 export function CiHealth({
   scope,

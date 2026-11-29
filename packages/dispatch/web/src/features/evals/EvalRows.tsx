@@ -12,6 +12,7 @@ import {
   textMutedOnSurface,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import { numberOf, textOf, timeLabel } from "./chart-model";
 import type { EvalsScope } from "./useEvalsViews";
 
 /** The row kinds Dispatch computes behind a number (the items route's `evalRow*` kinds); a row of
@@ -24,18 +25,6 @@ const COMPUTED_ROW_KINDS: ReadonlySet<string> = new Set([
   "job",
   "day",
 ]);
-
-/** A row's own number column `name`, null where it holds none. */
-function numberOf(row: EvalItemRow, name: string): number | null {
-  const value = row.cols?.[name];
-  return typeof value === "number" ? value : null;
-}
-
-/** A row's own text column `name`, "" where it holds none. */
-function textOf(row: EvalItemRow, name: string): string {
-  const value = row.cols?.[name];
-  return typeof value === "string" ? value : "";
-}
 
 /** A reading's value as logged: its series and column, its value in its unit or the reason it has
  *  none, and what the value is out of. */
@@ -93,9 +82,7 @@ function EvalRow({ row }: { row: EvalItemRow }): ReactNode {
           </a>
         )}
         <span className={textMutedOnSurface}>{row.row_kind}</span>
-        <span className={textMutedOnSurface}>
-          {`${new Date(row.measured_at).toISOString().slice(0, 16).replace("T", " ")} UTC`}
-        </span>
+        <span className={textMutedOnSurface}>{timeLabel(Date.parse(row.measured_at))}</span>
         {links.length === 0 ? null : <LinkList label={`Links of ${name}`} links={links} />}
       </div>
       <p className={`text-xs ${textPrimaryOnSurface}`}>
@@ -116,9 +103,9 @@ function EvalRow({ row }: { row: EvalItemRow }): ReactNode {
  * it carried. A page past the first is its own view, so moving to it subscribes it and leaves the
  * one before. A logged eval's rows are its readings alone (`source=readings`, so its `total`
  * counts readings and no day row), read with no repository: its readings are no repository's
- * (plan D21, ledger item 27), and a `repo` keeps only the readings whose `attributes.repo` names
- * it. A step chart's reading before the window, which the items read answers on every page of an
- * eval that draws one, is the chart's and no row of the window's.
+ * (plan D21), and a `repo` keeps only the readings whose `attributes.repo` names it. A step
+ * chart's reading before the window, which the items read answers on every page of an eval that
+ * draws one, is the chart's and no row of the window's.
  */
 export function EvalRows({
   label,

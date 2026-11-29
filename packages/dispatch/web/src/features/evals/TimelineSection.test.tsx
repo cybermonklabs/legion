@@ -5,7 +5,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
-import { evalItem, evalsAnswer, WINDOW } from "../../__tests__/evals-fixture";
+import {
+  evalItem,
+  evalsAnswer,
+  openLiveSocket,
+  region,
+  WINDOW,
+} from "../../__tests__/evals-fixture";
 import {
   type IntersectionControl,
   installIntersectionObserver,
@@ -31,7 +37,7 @@ import type { LegionSetting, LiveSubscribe, ProjectTimelineRow } from "../../api
 import * as timeline from "../delivery/Timeline";
 import { EvalsTab } from "./EvalsTab";
 
-// The merge timeline on the Evals tab (dispatch://INFRA-2918/artifact/plan-md, T14; spec R13, R6,
+// The merge timeline on the Evals tab (dispatch://INFRA-2918/artifact/plan-md; spec R13, R6,
 // R7): closed until it is opened, one project-timeline view that grows by its limit on the one
 // subscription, the brush and the Repository facet setting the target cards' days and repository
 // (decision 3), the table mode, and no compare range. The chart draws on a canvas the unit DOM
@@ -129,19 +135,11 @@ function renderTab(query = "?window=28d"): void {
   );
 }
 
-async function openSocket(): Promise<FakeLiveSocket> {
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
-}
+/** The page's live socket, once it has opened one, as Dispatch accepts it. */
+const openSocket = (): Promise<FakeLiveSocket> => openLiveSocket(sockets);
 
 function serve(socket: FakeLiveSocket, frame: Parameters<FakeLiveSocket["receive"]>[0]): void {
   act(() => socket.receive(frame));
-}
-
-function region(name: string): HTMLElement {
-  return screen.getByRole("region", { name });
 }
 
 /** The evals views `socket` holds now: subscribed and not unsubscribed since. */

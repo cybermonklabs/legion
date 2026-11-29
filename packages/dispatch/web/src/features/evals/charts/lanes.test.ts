@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../../__tests__/act-warnings";
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -12,13 +13,13 @@ import { type DeclaredInput, type DeclaredSpec, type MarkState, STATE_TEXT } fro
 import { type LanesModel, lanePitch, lanesKind } from "./lanes";
 import { readingsOf } from "./readings";
 
-// The lanes kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's lanes, states,
+// The lanes kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's lanes, states,
 // marks, ends, row columns, notes and order from the readings of `__fixtures__/lanes-readings.json`,
 // the compare range's readings shifted onto the window's axis, and its table holding every number
 // its chart draws.
 
-const WINDOW = fixture.window as EvalRange;
-const COMPARE = fixture.compare as EvalRange;
+const WINDOW = fixture.window;
+const COMPARE = fixture.compare;
 
 function input(compare: EvalRange | null = COMPARE, items = fixture.items): DeclaredInput {
   return {
@@ -483,15 +484,6 @@ test("a mock-up draws its points as readings where the y series holds no reading
   expect([drawn.lanes.from, drawn.lanes.to]).toEqual([at("2026-11-01"), at("2026-11-03")]);
 });
 
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
-
 test("the table holds every number the chart draws", async () => {
   const user = userEvent.setup();
   render(createElement(EvalChart, { model: model(ENROLMENTS), renderer: lanesKind.renderer }));
@@ -551,7 +543,7 @@ test("the chart draws each lane's states, marks, end and cells, the dated rules,
     "Waits on us",
     "",
   ]);
-  // Each end text is written in its state's colour, with no swatch beside it (ledger 38).
+  // Each end text is written in its state's colour, with no swatch beside it.
   const ends = [...figure.querySelectorAll("[data-lane-end][data-state]")];
   expect(ends.length).toBe(4);
   for (const end of ends) {

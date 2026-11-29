@@ -134,6 +134,12 @@ export function readCompare(params: URLSearchParams): CompareChoice {
   return params.get("compare") === "off" ? { kind: "off" } : { kind: "previous" };
 }
 
+/** The repositories the Evals tab's URL names (`repo`, repeated), each once, in their order: the
+ *  repositories every number of the tab folds in place of the project's own. */
+export function readRepos(params: URLSearchParams): string[] {
+  return [...new Set(params.getAll("repo").filter((name) => name !== ""))];
+}
+
 /** The whole UTC days a window covers at `nowMs`, as Dispatch counts an eval read's window
  *  (`evalDaysOf`, api/evals.go): from the midnight of its first instant's day to the midnight
  *  after its last instant's day. A preset's instants are its days ending at `nowMs`, so a preset

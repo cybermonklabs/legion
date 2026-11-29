@@ -94,11 +94,9 @@ function ProjectEvals({
           {project}
         </Link>
       </h2>
-      <div className="flex flex-col gap-2">
-        {items.map((item) => (
-          <ProjectEval answer={answer} item={item} key={item.id} />
-        ))}
-      </div>
+      {items.map((item) => (
+        <ProjectEval answer={answer} item={item} key={item.id} />
+      ))}
     </section>
   );
 }

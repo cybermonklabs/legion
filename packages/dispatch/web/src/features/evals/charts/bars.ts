@@ -7,21 +7,25 @@
 // range's readings are each point's compare values: by category, each category's newest reading
 // of the compare range; over time, at the date the compare range's shift onto the window's axis
 // puts them; so a value's change is its value less the compare range's there. Pure.
+import { DAY_MS } from "../../delivery/lib/window";
 import {
+  ABSENT,
   type ChartAxis,
   type ChartModel,
   type ChartPoint,
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
-  NO_DATA,
-  writerOf,
+  NO_WINDOW_FIGURES,
+  plural,
 } from "../chart-model";
 import {
   type ChartRead,
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
+  entryOf,
   groupTones,
   type MarkState,
   markState,
@@ -30,8 +34,21 @@ import {
   specObject,
   specText,
   type Tone,
+  type ValueStateEntry,
+  valueStateEntries,
 } from "./kind";
-import { rangesLine } from "./plot";
+import {
+  BOUND_WORDS,
+  boundLines,
+  changeOf,
+  DEFAULT_HEIGHT,
+  dayMonth,
+  MEASURED_TIME,
+  mockupLine,
+  notMeasuredLabel,
+  rangesLine,
+  writeNumber,
+} from "./plot";
 import { type Bound, type DeclaredReading, newestByCell } from "./readings";
 
 export type BarsKind = "bar" | "interval" | "stacked-bar";
@@ -94,13 +111,6 @@ export interface BarsAnnotation {
   readonly state: MarkState | null;
 }
 
-/** One entry of `value_states`: the state of each value from `from` up to the next entry's. */
-export interface ValueState {
-  readonly state: MarkState;
-  readonly label: string;
-  readonly from: number | null;
-}
-
 /** One week of a stacked bar by row with `frames`: its places, by their index in `places`. */
 export interface BarsFrame {
   readonly week: string;
@@ -151,7 +161,7 @@ export interface Bars {
   /** The key over the plot: each group's colour, or each value state's (`valueStates`). */
   readonly legend: "key" | "direct" | "states" | "none";
   readonly key: readonly { readonly name: string; readonly tone: Tone }[];
-  readonly valueStates: readonly ValueState[];
+  readonly valueStates: readonly ValueStateEntry[];
   /** An interval prints each point's value beside it (`labels: "value"`). */
   readonly labels: boolean;
   /** A horizontal bar writes each row's note in its row (`row_notes`). */
@@ -180,7 +190,6 @@ export interface BarsPoint extends ChartPoint {
   readonly held: boolean;
   readonly compareHeld: boolean;
   readonly bound: Bound | null;
-  readonly compareBound: Bound | null;
   /** The colour of its own mark where its value, its category or its row names one; else its
    *  series'. */
   readonly tone: Tone | null;
@@ -206,35 +215,11 @@ export function isBarsModel(model: ChartModel): model is BarsModel {
   return "bars" in model;
 }
 
-/** A value of nothing: no reading of the series at the place. */
-const ABSENT: ChartValue = { label: NO_DATA, note: null, state: "absent", value: null };
-
-/** A chart's height where its spec names none, in pixels. */
-const DEFAULT_HEIGHT = 340;
-
 /** A facet table draws at most this many rows. */
 const FACET_ROWS = 5;
 
 /** What joins a facet row's name and its part's (`<row> · <part>`), and a week and a row. */
 const JOIN = " \u00b7 ";
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DAY = 24 * 60 * 60 * 1000;
-
-const BOUND_WORDS: Readonly<Record<Bound, string>> = {
-  "<=": "upper bound: the true value is at most this",
-  ">=": "lower bound: the true value is at least this",
-};
-
-function plural(count: number, one: string): string {
-  return `${count} ${one}${count === 1 ? "" : "s"}`;
-}
-
-/** `value` as a chart writes a number of `unit`, its bound's sign before it. */
-export function writeNumber(value: number, unit: string, bound: Bound | null = null): string {
-  const text = writerOf(unit, "value")(value)(0);
-  return bound === null ? text : `${bound === ">=" ? "\u2265" : "\u2264"} ${text}`;
-}
 
 /** The UTC date of an instant, YYYY-MM-DD. */
 function dayOf(ms: number): string {
@@ -243,14 +228,13 @@ function dayOf(ms: number): string {
 
 /** The Monday (YYYY-MM-DD) of the week, Monday 00:00 UTC to the next, that holds an instant. */
 function weekOf(ms: number): string {
-  const days = Math.floor(ms / DAY);
+  const days = Math.floor(ms / DAY_MS);
   // The epoch began on a Thursday: a day's place in its week from Monday is (days + 3) mod 7.
-  return dayOf((days - ((days + 3) % 7)) * DAY);
+  return dayOf((days - ((days + 3) % 7)) * DAY_MS);
 }
 
 function weekLabel(week: string): string {
-  const day = new Date(`${week}T00:00:00Z`);
-  return `Week of ${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`;
+  return `Week of ${dayMonth(Date.parse(`${week}T00:00:00Z`))}`;
 }
 
 /** A spec's time as its first moment (a UTC date) or its instant, else null. */
@@ -423,26 +407,6 @@ function mockReading(
   };
 }
 
-/** The state `value_states` gives a value: the last entry whose `from` is at or below it. */
-function stateOfValue(states: readonly ValueState[], value: number | null): MarkState | null {
-  if (value === null || states.length === 0) return null;
-  let state = (states[0] as ValueState).state;
-  for (const entry of states) {
-    if (entry.from !== null && value >= entry.from) state = entry.state;
-  }
-  return state;
-}
-
-function valueStatesOf(value: unknown): ValueState[] {
-  return specList(value).flatMap((item): ValueState[] => {
-    const entry = specObject(item);
-    const state = markState(entry.state);
-    return state === null
-      ? []
-      : [{ from: specNumber(entry.from), label: specText(entry.label) ?? "", state }];
-  });
-}
-
 function referenceOf(value: unknown): BarsReference | null {
   if (value === undefined) return null;
   const reference = specObject(value);
@@ -583,7 +547,7 @@ function cellValue(
       const reason = drawn.reason;
       return {
         // A reading's own words, which the chart draws as plain text: `eval-reading-reason`
-        label: reason === "" ? "not measured" : `not measured: ${reason}`,
+        label: notMeasuredLabel(reason),
         note: reason === "" ? measured : reason,
         state: "absent",
         value: null,
@@ -619,7 +583,7 @@ function cellValue(
     if (part === undefined) return ABSENT;
     return part.value === null
       ? {
-          label: part.absentReason === "" ? "not measured" : `not measured: ${part.absentReason}`,
+          label: notMeasuredLabel(part.absentReason),
           note: part.absentReason === "" ? null : part.absentReason,
           state: "absent",
           value: null,
@@ -635,27 +599,6 @@ function cellValue(
   return value === null
     ? { label: "no interval", note: null, state: "absent", value: null }
     : { label: writeNumber(value, drawn.unit), note: null, state: "plain", value };
-}
-
-/** The change from the compare range's value to the window's, by statistic. */
-function changeOf(
-  values: Readonly<Record<string, ChartValue>>,
-  compare: Readonly<Record<string, ChartValue>>,
-  unit: string
-): Record<string, ChartValue> {
-  return Object.fromEntries(
-    Object.keys(values).map((id) => {
-      const now = values[id]?.value ?? null;
-      const then = compare[id]?.value ?? null;
-      if (now === null || then === null) return [id, ABSENT];
-      const change = now - then;
-      const label =
-        change === 0
-          ? "no change"
-          : `${change > 0 ? "+" : "\u2212"}${writeNumber(Math.abs(change), unit)}`;
-      return [id, { label, note: null, state: "plain", value: change }];
-    })
-  );
 }
 
 /** A row column's cell (`row_columns`): its number as a table cell prints it, with "of" its `n`
@@ -699,6 +642,29 @@ export function barsReads(spec: DeclaredSpec): ChartRead[] {
     ...specList(spec.row_columns).map((column) => specObject(column).series),
   ].filter((name): name is string => typeof name === "string");
   return [...new Set(names)].map((series) => ({ series }));
+}
+
+/** How a chart names its groups or its value states: not at all on a facet table, which names its
+ *  cols in its header; its value states where it has them; beside its marks where its spec asks
+ *  (`direct`); else in a key where it has two groups or more. */
+function barsLegend(
+  facet: boolean,
+  states: boolean,
+  direct: boolean,
+  keyed: number
+): Bars["legend"] {
+  if (facet) return "none";
+  if (states) return "states";
+  if (direct) return "direct";
+  return keyed >= 2 ? "key" : "none";
+}
+
+/** What marks a value: an interval's point; on a horizontal bar, the dot or the dots against its
+ *  total (`of`) its spec's `mark` names; else a bar. */
+function barsMark(kind: BarsKind, horizontal: boolean, mark: unknown, of: boolean): BarsMark {
+  if (kind === "interval") return "point";
+  if (horizontal && mark === "dot") return "dot";
+  return horizontal && mark === "dots" && of ? "dots" : "bar";
 }
 
 /**
@@ -847,7 +813,7 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
       ? null
       : { unit: total.unit || drawn.unit, value: total.value };
   };
-  const valueStates = kind === "interval" ? [] : valueStatesOf(spec.value_states);
+  const valueStates = kind === "interval" ? [] : valueStateEntries(spec.value_states);
   const stateOfSeries = valueStates.length === 0 ? null : specText(spec.state_of);
   const stateValues: Map<string, DeclaredReading> =
     stateOfSeries === null ? new Map() : otherSeries(stateOfSeries, "window");
@@ -896,8 +862,8 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
     const base =
       form.single || order === "total"
         ? names
-            .map((name, index) => ({ index, name, total: totalAt(name) }))
-            .sort((a, b) => b.total - a.total || a.index - b.index)
+            .map((name) => ({ name, total: totalAt(name) }))
+            .sort((a, b) => b.total - a.total)
             .map(({ name }) => name)
         : names;
     const named =
@@ -1086,18 +1052,21 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
       };
       const values = empty ? nothing : valuesOf("window", own);
       const compareValues = !comparing ? null : empty ? nothing : valuesOf("compare", then);
-      const valueState = stateOfValue(
-        valueStates,
+      const stateValue =
         stateOfSeries === null
           ? (own?.value ?? null)
-          : (stateValues.get(`${place.x}\n${form.single ? "" : group}`)?.value ?? null)
-      );
+          : (stateValues.get(`${place.x}\n${form.single ? "" : group}`)?.value ?? null);
+      const valueState =
+        stateValue === null ? null : (entryOf(valueStates, stateValue)?.state ?? null);
       return {
         bound: own?.bound ?? null,
         change:
-          compareValues === null ? null : empty ? nothing : changeOf(values, compareValues, unit),
+          compareValues === null
+            ? null
+            : empty
+              ? nothing
+              : changeOf(values, compareValues, () => unit),
         compare: compareValues,
-        compareBound: then?.bound ?? null,
         compareHeld: then !== null,
         held: own !== null,
         label: place.label,
@@ -1122,14 +1091,7 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
       target: null,
       tone: groupTone.get(group) ?? "other",
       unit,
-      window: {
-        change: null,
-        compare: null,
-        label: "Window",
-        partial: false,
-        values: {},
-        x: "window",
-      },
+      window: NO_WINDOW_FIGURES,
     };
   });
 
@@ -1171,9 +1133,6 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
     )
   );
   const ranged = kind === "stacked-bar" ? null : rangesLine(spec, everyReading);
-  const bounds = (["<=", ">="] as const).filter((bound) =>
-    everyReading.some((reading) => reading.bound === bound)
-  );
   const values = windowDrawn.flatMap((drawn) => (drawn.value === null ? [] : [drawn.value]));
   const unitText = valueAxis.unit === "" ? "" : ` ${valueAxis.unit}`;
   if (!valueAxis.share && valueAxis.max !== null) {
@@ -1196,15 +1155,7 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
       );
     }
   }
-  const lines = [
-    ...(ranged === null ? [] : [ranged]),
-    ...bounds.map((bound) =>
-      bound === ">="
-        ? "Lower bound: the true value is at least this."
-        : "Upper bound: the true value is at most this."
-    ),
-    ...notes,
-  ];
+  const lines = [...(ranged === null ? [] : [ranged]), ...boundLines(everyReading), ...notes];
 
   // The key over the plot: each value state, else each group's colour where it names more than
   // one, unless the chart names its groups directly; a facet table names its cols in its header.
@@ -1213,15 +1164,12 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
     : form.single
       ? []
       : groups.map((group) => ({ name: group, tone: groupTone.get(group) ?? "other" }));
-  const legend: Bars["legend"] = form.facet
-    ? "none"
-    : valueStates.length > 0
-      ? "states"
-      : spec.legend === "direct" && !form.single
-        ? "direct"
-        : keyed.length >= 2
-          ? "key"
-          : "none";
+  const legend = barsLegend(
+    form.facet,
+    valueStates.length > 0,
+    spec.legend === "direct" && !form.single,
+    keyed.length
+  );
 
   const frames: BarsFrame[] | null = form.frames
     ? [...new Set(placeRecords.map((place) => place.week as string))].map((week) => ({
@@ -1231,13 +1179,11 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
       }))
     : null;
 
-  const mockupBy = mocked ? (specText(mockup?.submitted_by) ?? "its owner") : null;
-  const mockupAt = mocked ? (specText(mockup?.submitted_at) ?? "") : "";
   const x = specObject(spec.x);
   const xLabel = specText(x.label);
   const placeTitle = form.overTime
     ? xLabel === null || xLabel === ""
-      ? "Measured time (UTC)"
+      ? MEASURED_TIME
       : xLabel
     : shaped
       ? `${specText(specObject(mockup?.x).label) ?? "x"} (mock-up, no scale)`
@@ -1265,19 +1211,9 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
       labels: kind === "interval" && spec.labels === "value",
       layout: form.layout,
       legend,
-      mark:
-        kind === "interval"
-          ? "point"
-          : form.layout === "horizontal" && spec.mark === "dot"
-            ? "dot"
-            : form.layout === "horizontal" && spec.mark === "dots" && of
-              ? "dots"
-              : "bar",
+      mark: barsMark(kind, form.layout === "horizontal", spec.mark, of),
       mixedUnits: !unitsMayDiffer && units.size > 1 ? [...units].sort() : [],
-      mockup:
-        mockupBy === null
-          ? null
-          : `Mock-up: nothing is measured yet; ${mockupBy} drew it${mockupAt === "" ? "" : ` on ${mockupAt.slice(0, 10)}`}.`,
+      mockup: mocked ? mockupLine(mockup) : null,
       noScale: shaped,
       notStartedGrey: spec.not_started_outline === "grey",
       notes: lines,
@@ -1304,6 +1240,6 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
     kind,
     name: declaredChartName(input.slug, spec),
     series,
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }

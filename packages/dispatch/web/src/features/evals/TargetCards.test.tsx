@@ -4,17 +4,17 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
-import { drawnValues } from "../../__tests__/evals-fixture";
+import { drawnValues, queryOf } from "../../__tests__/evals-fixture";
 import { installFakeLiveSockets, snapshotFrame } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
-import type { EvalListItem, EvalListResponse, LiveSubscribe } from "../../api/types";
+import type { EvalListItem, EvalListResponse } from "../../api/types";
 import type { EvalSeriesValues } from "./chart-model";
 import * as chartModel from "./chart-model";
 import { EvalsSection } from "./EvalsSection";
 import { TargetCards } from "./TargetCards";
 import type { EvalsScope, EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
 
-// The target cards' rows (dispatch://INFRA-2918/artifact/plan-md, T8), and the P0 link's rows of
+// The target cards' rows (dispatch://INFRA-2918/artifact/plan-md), and the P0 link's rows of
 // "The state table of the drill-down's controls and the P0 link", each read answered by a fake
 // client in the order the row names.
 
@@ -388,7 +388,7 @@ test("a delivery card is not drawn when the tab passes it delivery off, though i
   expect(figure("legion-work-time", "median")).toBe("5.0 h");
 });
 
-// The narrowed cards' rows (dispatch://INFRA-2918/artifact/plan-md, T30, D3): the cards of a
+// The narrowed cards' rows (dispatch://INFRA-2918/artifact/plan-md, D3): the cards of a
 // section's views, subscribed on a fake live socket, and of views handed in.
 
 const SCOPE: EvalsScope = { compare: null, project: "ACME", repos: [], window: { preset: 28 } };
@@ -428,11 +428,6 @@ function renderSubscribedCards(scope: EvalsScope): (next: EvalsScope) => void {
   );
   const { rerender } = render(tree(scope));
   return (next) => rerender(tree(next));
-}
-
-/** The query of an evals view's subscribe frame. */
-function queryOf(frame: LiveSubscribe): URLSearchParams {
-  return new URLSearchParams(frame.view.kind === "evals" ? frame.view.query : "");
 }
 
 /** What a card says of the facets: its mark's kind and words; null for no mark. */

@@ -19,15 +19,16 @@ import {
   chartState,
   textMutedOnSurface,
   textPrimaryOnSurface,
-  textSecondaryOnCanvas,
 } from "../../../theme/classes";
-import type { ChartPoint, ChartRendererProps, ChartValue } from "../chart-model";
+import type { ChartPoint, ChartRendererProps } from "../chart-model";
 import {
   type ArchitectureBand,
   type ArchitectureModel,
   type ArchitecturePart,
   isArchitectureModel,
 } from "./architecture-model";
+import { ArrowMarker, cut, edgeTip, KeyList } from "./chart-parts";
+import { FigureTspan } from "./FigureText";
 
 const COLUMN = 176;
 const ROW = 64;
@@ -40,11 +41,6 @@ const TITLE = 18;
 const LABEL_CHARS = 27;
 /** The shade of the darkest bin: a box's text stays legible on it. */
 const DARKEST = 0.5;
-
-/** `text`, cut to `chars` characters with an ellipsis where it is longer. */
-function cut(text: string, chars: number): string {
-  return text.length > chars ? `${text.slice(0, chars - 1)}\u2026` : text;
-}
 
 /** A bin's shade: its share of the darkest, the lightest bin a fifth of it where there are
  *  five. */
@@ -63,30 +59,6 @@ function rowTops(model: ArchitectureModel): (row: number) => number {
     aboveTitle +
     row * ROW +
     (below !== null && below.title !== "" && row >= below.first ? TITLE : 0);
-}
-
-/** One value the graph draws, named as the chart's table names it. */
-function Value(props: {
-  model: ArchitectureModel;
-  point: ChartPoint;
-  range: "window" | "compare" | "change";
-  value: ChartValue | undefined;
-  prefix?: string;
-}): ReactNode {
-  const { value } = props;
-  if (value === undefined) return null;
-  return (
-    <tspan
-      data-chart={props.model.name}
-      data-range={props.range}
-      data-series={props.model.series[0]?.name}
-      data-statistic="value"
-      data-value={value.value === null ? undefined : String(value.value)}
-      data-x={props.point.x}
-    >
-      {`${props.prefix ?? ""}${value.label}`}
-    </tspan>
-  );
 }
 
 /** A band of rows: its shade across the diagram, and its title in the strip over it. */
@@ -131,6 +103,10 @@ function PartBox(props: {
   const y = props.rowTop(part.row) + INSET;
   const value = point?.values.value;
   const note = value?.note ?? null;
+  const place =
+    point === undefined
+      ? undefined
+      : { chart: model.name, point, series: model.series[0]?.name ?? "" };
   return (
     <g data-architecture-part={part.id} data-bin={part.bin ?? undefined}>
       <title>
@@ -173,32 +149,20 @@ function PartBox(props: {
           </text>
         </g>
       ) : null}
-      {point === undefined ? null : (
+      {place === undefined ? null : (
         <text
           className={`${chartPlot.text} text-[11px] font-semibold`}
           x={x + (part.fault ? 26 : 8)}
           y={y + 38}
         >
           {part.bin === null ? null : (
-            <Value model={model} point={point} range="window" value={value} />
+            <FigureTspan place={place} range="window" statistic="value" />
           )}
-          {compare && point.compare !== null ? (
-            <Value
-              model={model}
-              point={point}
-              prefix=" was "
-              range="compare"
-              value={point.compare.value}
-            />
+          {compare && place.point.compare !== null ? (
+            <FigureTspan place={place} prefix=" was " range="compare" statistic="value" />
           ) : null}
-          {compare && point.change !== null ? (
-            <Value
-              model={model}
-              point={point}
-              prefix={" \u00b7 "}
-              range="change"
-              value={point.change.value}
-            />
+          {compare && place.point.change !== null ? (
+            <FigureTspan place={place} prefix={" \u00b7 "} range="change" statistic="value" />
           ) : null}
         </text>
       )}
@@ -240,10 +204,7 @@ function Key({ model }: { model: ArchitectureModel }): ReactNode {
   const { bins, fault, kernel } = model.architecture;
   const unit = model.series[0]?.unit ?? "";
   return (
-    <ul
-      aria-label="Key"
-      className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-    >
+    <KeyList>
       {bins.map((label, bin) => (
         <li className="flex items-center gap-1" data-key-bin={bin} key={label}>
           <span
@@ -278,7 +239,7 @@ function Key({ model }: { model: ArchitectureModel }): ReactNode {
         </li>
       )}
       {unit === "" ? null : <li>{`Values in ${unit}`}</li>}
-    </ul>
+    </KeyList>
   );
 }
 
@@ -316,23 +277,8 @@ export function ArchitectureRenderer({ compare, model }: ChartRendererProps): Re
           viewBox={`0 0 ${width} ${height}`}
         >
           <defs>
-            {[
-              [flowId, chartPlot.text],
-              [carriedId, chartState.attention.fill],
-            ].map(([id, paint]) => (
-              <marker
-                id={id}
-                key={id}
-                markerHeight={7}
-                markerWidth={7}
-                orient="auto"
-                refX={8}
-                refY={4}
-                viewBox="0 0 8 8"
-              >
-                <path className={paint} d="M0,0 L8,4 L0,8 Z" />
-              </marker>
-            ))}
+            <ArrowMarker id={flowId} paint={chartPlot.text} />
+            <ArrowMarker id={carriedId} paint={chartState.attention.fill} />
           </defs>
           {architecture.above === null ? null : (
             <BandMark band={architecture.above} name="above" rowTop={rowTop} width={width} />
@@ -389,7 +335,7 @@ export function ArchitectureRenderer({ compare, model }: ChartRendererProps): Re
             const kind = edge.kind === "carried" || edge.kind === "kernel" ? edge.kind : "flow";
             return (
               <g data-architecture-edge={kind} key={`${edge.from}\u2192${edge.to}`}>
-                <title>{`${from.label} \u2192 ${to.label}${edge.label === "" ? "" : `: ${edge.label}`}`}</title>
+                <title>{edgeTip(from.label, to.label, edge.label)}</title>
                 <line
                   className={kind === "carried" ? chartState.attention.stroke : chartPlot.rule}
                   markerEnd={

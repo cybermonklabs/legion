@@ -20,6 +20,7 @@ import {
   textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
+import { DAY_MS } from "../../delivery/lib/window";
 import type { ChartRendererProps } from "../chart-model";
 import { EVAL_ROW, PlainEvalTable } from "../EvalTable";
 import {
@@ -30,35 +31,30 @@ import {
   type BarsSeries,
   isBarsModel,
 } from "./bars";
+import {
+  Hatch,
+  KeyDot,
+  KeyList,
+  MockupCover,
+  MockupLine,
+  niceStep,
+  PlotEmpty,
+  PlotNotes,
+} from "./chart-parts";
+import type { FigureRange } from "./FigureText";
 import { type Tone, toneClasses } from "./kind";
+import { dayMonth } from "./plot";
 
 const WIDTH = 640;
 const MARGIN = { bottom: 40, left: 60, right: 16, top: 14 };
 const DIRECT_LABELS = 112;
 const NOTE_TIER = 14;
 const POINT = 3.5;
-const DAY = 24 * 60 * 60 * 1000;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** Which of a point's values a mark draws: its own, the compare range's, or the change. */
-type Part = "window" | "compare" | "change";
 
 /** A scale from values to pixels, with its ticks. */
 interface Scale {
   readonly at: (value: number) => number;
   readonly ticks: readonly number[];
-  readonly low: number;
-  readonly log: boolean;
-}
-
-/** The step of about `count` ticks over `span`: 1, 2, 2.5 or 5 times a power of ten, a whole
- *  number where the axis ticks whole numbers only. */
-function niceStep(span: number, count: number, whole: boolean): number {
-  const raw = span / count;
-  if (!(raw > 0)) return 1;
-  const power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((times) => times * power).find((one) => one >= raw) ?? raw;
-  return whole ? Math.max(1, Math.ceil(step)) : step;
 }
 
 /** A linear scale over `values` onto [from, to]: an end the spec declares is the axis's end, and
@@ -84,8 +80,6 @@ function linearScale(
   }
   return {
     at: (value) => range[0] + ((value - from) / (to - from || 1)) * (range[1] - range[0]),
-    log: false,
-    low: from,
     ticks,
   };
 }
@@ -120,8 +114,6 @@ function logScale(
     at: (value) =>
       range[0] +
       ((Math.log10(Math.max(value, low / 1e6)) - Math.log10(low)) / span) * (range[1] - range[0]),
-    log: true,
-    low,
     ticks,
   };
 }
@@ -142,10 +134,10 @@ function isTiered(note: BarsAnnotation): boolean {
   return note.category !== null && note.y === null;
 }
 
-/** The value of `statistic` at a point, the window's or the compare range's. */
-function valueAt(point: BarsPoint, statistic: string, part: Part): number | null {
+/** The value of `statistic` at a point, the window's, the compare range's or the change. */
+function valueAt(point: BarsPoint, statistic: string, range: FigureRange): number | null {
   const values =
-    part === "window" ? point.values : part === "compare" ? point.compare : point.change;
+    range === "window" ? point.values : range === "compare" ? point.compare : point.change;
   return values?.[statistic]?.value ?? null;
 }
 
@@ -155,13 +147,13 @@ function valueNames(
   series: BarsSeries,
   point: BarsPoint,
   statistic: string,
-  part: Part
+  range: FigureRange
 ): Record<string, string> {
-  const value = valueAt(point, statistic, part);
+  const value = valueAt(point, statistic, range);
   if (value === null) return {};
   return {
     "data-chart": model.name,
-    "data-range": part,
+    "data-range": range,
     "data-series": series.name,
     "data-statistic": statistic,
     "data-value": String(value),
@@ -170,17 +162,22 @@ function valueNames(
 }
 
 /** What a mark's tip says: its series, its place and its value, with its interval and its note. */
-function tip(series: BarsSeries, point: BarsPoint, part: "window" | "compare"): string {
-  const values = (part === "window" ? point.values : point.compare) ?? {};
+function tip(series: BarsSeries, point: BarsPoint, range: "window" | "compare"): string {
+  const values = (range === "window" ? point.values : point.compare) ?? {};
   const low = values.ci_low;
   const high = values.ci_high;
   const interval =
     low?.value != null && high?.value != null ? `, interval ${low.label} to ${high.label}` : "";
   const total = values.total?.value != null ? ` of ${values.total.label}` : "";
   const note = values.value?.note ? ` (${values.value.note})` : "";
-  return `${series.label}, ${point.label}${part === "compare" ? ", compare" : ""}: ${
+  return `${series.label}, ${point.label}${range === "compare" ? ", compare" : ""}: ${
     values.value?.label ?? ""
   }${total}${interval}${note}`;
+}
+
+/** Why a point's reading has no value, in its reading's own words, else "not measured". */
+function reasonWords(point: BarsPoint): string {
+  return point.reason === "" ? "not measured" : point.reason;
 }
 
 /** A label's words where it carries a detail: the label bold, its detail after it. */
@@ -214,54 +211,6 @@ function boundMark(bound: "<=" | ">=", x: number, y: number, horizontal: boolean
     : `M${x},${y + way * 6} L${x - 3.5},${y + way * 1} L${x + 3.5},${y + way * 1} Z`;
 }
 
-/** The hatching over a mock-up's plot, and its word. */
-function MockupCover(props: {
-  hatchId: string;
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}): ReactNode {
-  const { bottom, left, right, top } = props;
-  return (
-    <g data-mockup>
-      <rect
-        fill={`url(#${props.hatchId})`}
-        height={bottom - top}
-        opacity={0.5}
-        width={right - left}
-        x={left}
-        y={top}
-      />
-      <text
-        className={chartPlot.text}
-        fontSize={14}
-        fontWeight={600}
-        opacity={0.6}
-        textAnchor="middle"
-        x={(left + right) / 2}
-        y={(top + bottom) / 2}
-      >
-        MOCK-UP
-      </text>
-    </g>
-  );
-}
-
-function Hatch({ id }: { id: string }): ReactNode {
-  return (
-    <pattern
-      height={8}
-      id={id}
-      patternTransform="rotate(45)"
-      patternUnits="userSpaceOnUse"
-      width={8}
-    >
-      <line className={chartPlot.mockup} strokeWidth={2} x1={0} x2={0} y1={0} y2={8} />
-    </pattern>
-  );
-}
-
 /** The plot of upright bars, points or stacks over the shown places (`shown`, indices into the
  *  model's places): its value axis, its places' names or dates, its reference and annotations,
  *  its marks, and with the compare range shown each category's tick or ghost and its change. */
@@ -289,12 +238,12 @@ function ColumnsPlot(props: {
     return place === undefined ? [] : [place];
   });
   const tones = (tone: Tone) => toneClasses(tone, bars.notStartedGrey);
-  const parts: ("window" | "compare")[] = compare ? ["window", "compare"] : ["window"];
+  const ranges: ("window" | "compare")[] = compare ? ["window", "compare"] : ["window"];
 
   // Where each place stands: a slot of a category axis, or its date on a time axis.
   const times = bars.overTime
     ? [
-        ...places.flatMap((place) => (place.at === null ? [] : [place.at, place.at + DAY])),
+        ...places.flatMap((place) => (place.at === null ? [] : [place.at, place.at + DAY_MS])),
         ...bars.annotations.flatMap((note) => (note.at === null ? [] : [note.at])),
       ]
     : [];
@@ -303,10 +252,12 @@ function ColumnsPlot(props: {
   const xOfTime = (at: number) =>
     left + ((at - timeLow) / (timeHigh - timeLow || 1)) * (plotRight - left);
   const slot = bars.overTime
-    ? ((plotRight - left) * DAY) / (timeHigh - timeLow || DAY)
+    ? ((plotRight - left) * DAY_MS) / (timeHigh - timeLow || DAY_MS)
     : (plotRight - left) / Math.max(1, places.length);
   const centre = (index: number) =>
-    bars.overTime ? xOfTime((places[index]?.at ?? timeLow) + DAY / 2) : left + (index + 0.5) * slot;
+    bars.overTime
+      ? xOfTime((places[index]?.at ?? timeLow) + DAY_MS / 2)
+      : left + (index + 0.5) * slot;
   const centreOf = (category: string) => {
     const index = places.findIndex((place) => place.category === category);
     return index < 0 ? null : centre(index);
@@ -316,16 +267,16 @@ function ColumnsPlot(props: {
   const values: number[] = [];
   // Each place's stack of each range, built once a render however many marks read it.
   const stacks = new Map<string, ({ from: number; to: number } | null)[]>();
-  const stackOf = (index: number, part: "window" | "compare") => {
-    const key = `${part}\n${index}`;
+  const stackOf = (index: number, range: "window" | "compare") => {
+    const key = `${range}\n${index}`;
     const held = stacks.get(key);
     if (held !== undefined) return held;
     let positive = 0;
     let negative = 0;
     const stack = groups.map((one) => {
       const point = one.points[index] as BarsPoint;
-      const value = (part === "window" ? point.held : point.compareHeld)
-        ? valueAt(point, "value", part)
+      const value = (range === "window" ? point.held : point.compareHeld)
+        ? valueAt(point, "value", range)
         : null;
       if (value === null) return null;
       const from = value >= 0 ? positive : negative;
@@ -339,8 +290,8 @@ function ColumnsPlot(props: {
   if (stacked) {
     values.push(0);
     for (const index of shown) {
-      for (const part of parts) {
-        for (const segment of stackOf(index, part)) {
+      for (const range of ranges) {
+        for (const segment of stackOf(index, range)) {
           if (segment !== null) values.push(segment.from, segment.to);
         }
       }
@@ -350,10 +301,10 @@ function ColumnsPlot(props: {
     for (const one of groups) {
       for (const index of shown) {
         const point = one.points[index] as BarsPoint;
-        for (const part of parts) {
-          if (part === "window" ? !point.held : !point.compareHeld) continue;
+        for (const range of ranges) {
+          if (range === "window" ? !point.held : !point.compareHeld) continue;
           for (const statistic of ["value", "ci_low", "ci_high"]) {
-            const value = valueAt(point, statistic, part);
+            const value = valueAt(point, statistic, range);
             if (value !== null) values.push(value);
           }
         }
@@ -384,7 +335,7 @@ function ColumnsPlot(props: {
     let labelY = bottom;
     if (point.held && value === null) {
       // A reading with no value draws no mark: its reason stands at the foot of its place.
-      const reason = point.reason === "" ? "not measured" : point.reason;
+      const reason = reasonWords(point);
       nodes.push(
         <text
           className={chartPlot.text}
@@ -618,19 +569,19 @@ function ColumnsPlot(props: {
   };
 
   // A stack's segments at one place, the window's or the compare range's (a muted ghost).
-  const stackMarks = (index: number, part: "window" | "compare", x: number, width: number) =>
-    stackOf(index, part).map((segment, order) => {
+  const stackMarks = (index: number, range: "window" | "compare", x: number, width: number) =>
+    stackOf(index, range).map((segment, order) => {
       const one = groups[order] as BarsSeries;
       const point = one.points[index] as BarsPoint;
       if (segment === null) return null;
       const y0 = clampY(Math.max(segment.from, segment.to));
       const y1 = clampY(Math.min(segment.from, segment.to));
       const tall = y1 - y0;
-      const muted = part === "compare";
+      const muted = range === "compare";
       const classes = tones(point.tone ?? one.tone);
       const change = valueAt(point, "value", "change");
       return (
-        <g data-segment={one.name} key={`${part}-${one.name}`}>
+        <g data-segment={one.name} key={`${range}-${one.name}`}>
           {/* A half-pixel gap parts each segment from the next. */}
           <rect
             className={muted ? `${chartBar.compare} ${chartLine.compareStroke}` : classes.fill}
@@ -639,9 +590,9 @@ function ColumnsPlot(props: {
             width={width}
             x={x - width / 2}
             y={y0 + 0.5}
-            {...valueNames(model, one, point, "value", part)}
+            {...valueNames(model, one, point, "value", range)}
           >
-            <title>{tip(one, point, part)}</title>
+            <title>{tip(one, point, range)}</title>
           </rect>
           {!muted && !noNumbers && tall >= 12 && width >= 18 ? (
             <text
@@ -677,8 +628,8 @@ function ColumnsPlot(props: {
     });
 
   // A stacked area: each group a band over the shown dates, with a mark at each value.
-  const areaMarks = (part: "window" | "compare"): ReactNode => {
-    const stacks = shown.map((index) => stackOf(index, part));
+  const areaMarks = (range: "window" | "compare"): ReactNode => {
+    const stacks = shown.map((index) => stackOf(index, range));
     return groups.map((one, order) => {
       const placed = shown.flatMap((index, at) => {
         const segment = stacks[at]?.[order] ?? null;
@@ -690,9 +641,9 @@ function ColumnsPlot(props: {
       const feet = placed
         .map(({ at, segment }) => `${centre(at)},${clampY(segment.from)}`)
         .reverse();
-      const muted = part === "compare";
+      const muted = range === "compare";
       return (
-        <g data-area={one.name} data-area-range={part} key={`${part}-${one.name}`}>
+        <g data-area={one.name} data-area-range={range} key={`${range}-${one.name}`}>
           {muted ? (
             <polyline
               className={`fill-none ${chartLine.compareStroke}`}
@@ -717,9 +668,9 @@ function ColumnsPlot(props: {
                 key={point.x}
                 r={2.5}
                 strokeWidth={1}
-                {...valueNames(model, one, point, "value", part)}
+                {...valueNames(model, one, point, "value", range)}
               >
-                <title>{tip(one, point, part)}</title>
+                <title>{tip(one, point, range)}</title>
               </circle>
             );
           })}
@@ -843,11 +794,11 @@ function ColumnsPlot(props: {
   const timeTicks: number[] = [];
   if (bars.overTime && places.length > 0) {
     const weekly = bars.weekTicks;
-    const unit = weekly ? 7 * DAY : DAY;
+    const unit = weekly ? 7 * DAY_MS : DAY_MS;
     const every = Math.max(1, Math.ceil((timeHigh - timeLow) / unit / 6));
     const start = weekly
-      ? Math.ceil((timeLow - 4 * DAY) / unit) * unit + 4 * DAY
-      : Math.ceil(timeLow / DAY) * DAY;
+      ? Math.ceil((timeLow - 4 * DAY_MS) / unit) * unit + 4 * DAY_MS
+      : Math.ceil(timeLow / DAY_MS) * DAY_MS;
     for (let tick = start; tick < timeHigh; tick += unit * every) timeTicks.push(tick);
   }
   const unitTitle = axis.unit === "" || noNumbers ? axis.title : `${axis.title} (${axis.unit})`;
@@ -889,21 +840,18 @@ function ColumnsPlot(props: {
       ))}
       <line className={chartPlot.axis} x1={left} x2={plotRight} y1={base} y2={base} />
       {bars.overTime
-        ? timeTicks.map((tick) => {
-            const day = new Date(tick);
-            return (
-              <text
-                className={chartPlot.text}
-                fontSize={10}
-                key={`x${tick}`}
-                textAnchor="start"
-                x={xOfTime(tick) + 2}
-                y={bottom + 13}
-              >
-                {`${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`}
-              </text>
-            );
-          })
+        ? timeTicks.map((tick) => (
+            <text
+              className={chartPlot.text}
+              fontSize={10}
+              key={`x${tick}`}
+              textAnchor="start"
+              x={xOfTime(tick) + 2}
+              y={bottom + 13}
+            >
+              {dayMonth(tick)}
+            </text>
+          ))
         : places.map((place, index) => (
             <text
               className={chartPlot.text}
@@ -1062,13 +1010,13 @@ function RowsPlot(props: {
   const rowsBottom = top + shown.length * rowHeight + headings * headingHeight;
   const height = rowsBottom + footer;
   const axis = bars.valueAxis;
-  const parts: ("window" | "compare")[] = compare ? ["window", "compare"] : ["window"];
+  const ranges: ("window" | "compare")[] = compare ? ["window", "compare"] : ["window"];
 
   // A row's length on the value axis: its value, or against its total its share of it.
-  const lengthOf = (point: BarsPoint, part: "window" | "compare"): number | null => {
-    const value = valueAt(point, "value", part);
+  const lengthOf = (point: BarsPoint, range: "window" | "compare"): number | null => {
+    const value = valueAt(point, "value", range);
     if (value === null || !axis.share) return value;
-    const total = valueAt(point, "total", part);
+    const total = valueAt(point, "total", range);
     return total === null || total === 0 ? null : value / total;
   };
   const values: number[] = [];
@@ -1077,9 +1025,9 @@ function RowsPlot(props: {
     if (bars.mark === "bar" && !axis.log) values.push(0);
     for (const index of shown) {
       const point = one.points[index] as BarsPoint;
-      for (const part of parts) {
+      for (const range of ranges) {
         for (const statistic of ["value", "ci_low", "ci_high"]) {
-          const value = valueAt(point, statistic, part);
+          const value = valueAt(point, statistic, range);
           if (value !== null) values.push(value);
         }
       }
@@ -1241,8 +1189,7 @@ function RowsPlot(props: {
       );
     }
     const change = compare ? valueAt(point, "value", "change") : null;
-    const reason =
-      point.held && value === null ? (point.reason === "" ? "not measured" : point.reason) : null;
+    const reason = point.held && value === null ? reasonWords(point) : null;
     const rowNotes = bars.rowNotes
       ? point.note === ""
         ? []
@@ -1508,7 +1455,7 @@ function FacetCell(props: {
       {!point.held ? null : point.values.value?.state === "absent" ? (
         <span className={textMutedOnSurface}>
           {/* A reading's own words, drawn as plain text: `eval-reading-reason` */}
-          {point.reason === "" ? "not measured" : point.reason}
+          {reasonWords(point)}
         </span>
       ) : (
         <span className="flex flex-col gap-0.5">
@@ -1670,6 +1617,17 @@ function FacetTable(props: {
   );
 }
 
+/** The plot of a chart's layout: its facet table, its horizontal rows, or its upright columns. */
+function plotOf(compare: boolean, model: BarsModel, shown: readonly number[]): ReactNode {
+  if (model.bars.layout === "facet") {
+    return <FacetTable compare={compare} model={model} shown={shown} />;
+  }
+  if (model.bars.layout === "horizontal") {
+    return <RowsPlot compare={compare} model={model} shown={shown} />;
+  }
+  return <ColumnsPlot compare={compare} model={model} shown={shown} />;
+}
+
 /**
  * Draws a `bar`, an `interval` or a `stacked-bar` model (`barsModel`): its mock-up line, its week
  * control (`frames`), its key (each group's colour, or each value state's), its plot by its
@@ -1701,11 +1659,7 @@ export function BarsRenderer({ compare, model }: ChartRendererProps): ReactNode 
       data-bars={bars.kind}
       data-bars-layout={bars.layout}
     >
-      {bars.mockup === null ? null : (
-        <p className={`text-xs font-medium ${textMutedOnSurface}`} data-mockup-line>
-          {bars.mockup}
-        </p>
-      )}
+      <MockupLine line={bars.mockup} />
       {bars.frames === null || bars.frames.length === 0 ? null : (
         <fieldset aria-label="Week" className="flex flex-wrap gap-1">
           {bars.frames.map((one, index) => (
@@ -1726,47 +1680,28 @@ export function BarsRenderer({ compare, model }: ChartRendererProps): ReactNode 
         </fieldset>
       )}
       {bars.legend === "key" || bars.legend === "states" ? (
-        <ul
-          aria-label="Key"
-          className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-        >
+        <KeyList>
           {(bars.legend === "states"
             ? bars.valueStates.map((entry) => ({ name: entry.label, tone: entry.state as Tone }))
             : bars.key
           ).map((entry) => (
-            <li className="flex items-center gap-1" data-key={entry.name} key={entry.name}>
-              <span
-                aria-hidden="true"
-                className={`inline-block h-2 w-2 rounded-full ${toneClasses(entry.tone, bars.notStartedGrey).swatch}`}
-              />
+            <KeyDot
+              key={entry.name}
+              name={entry.name}
+              swatch={toneClasses(entry.tone, bars.notStartedGrey).swatch}
+            >
               {entry.name}
-            </li>
+            </KeyDot>
           ))}
-        </ul>
+        </KeyList>
       ) : null}
       {drawn ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} data-mixed-units>
           {`These readings are in more than one unit (${bars.mixedUnits.join(", ")}), so the chart draws no number.`}
         </p>
       )}
-      {empty ? (
-        <p className={`text-xs ${textMutedOnSurface}`} data-plot-empty>
-          No reading of this chart's series in the window.
-        </p>
-      ) : !drawn ? null : bars.layout === "facet" ? (
-        <FacetTable compare={compare} model={model} shown={shown} />
-      ) : bars.layout === "horizontal" ? (
-        <RowsPlot compare={compare} model={model} shown={shown} />
-      ) : (
-        <ColumnsPlot compare={compare} model={model} shown={shown} />
-      )}
-      {bars.notes.length === 0 ? null : (
-        <div className={`flex flex-col text-[11px] ${textMutedOnSurface}`} data-plot-notes>
-          {bars.notes.map((note) => (
-            <p key={note}>{note}</p>
-          ))}
-        </div>
-      )}
+      {empty ? <PlotEmpty /> : drawn ? plotOf(compare, model, shown) : null}
+      <PlotNotes notes={bars.notes} />
     </div>
   );
 }

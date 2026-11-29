@@ -19,6 +19,7 @@ import {
 } from "../../../theme/classes";
 import type { ChartRendererProps, ChartValue } from "../chart-model";
 import { EvalTable } from "../EvalTable";
+import { KeyDot, KeyList, niceStep } from "./chart-parts";
 import { toneClasses } from "./kind";
 import {
   isRunsModel,
@@ -62,9 +63,7 @@ function RunValue(props: {
 /** About four round ticks from `low` to `high`: 1, 2, 2.5 or 5 times a power of ten apart. */
 function ticksOf(low: number, high: number): number[] {
   if (low === high) return [low];
-  const raw = (high - low) / 4;
-  const power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((times) => times * power).find((one) => one >= raw) ?? raw;
+  const step = niceStep(high - low, 4, false);
   const ticks: number[] = [];
   for (let tick = Math.ceil(low / step) * step; tick <= high + step * 1e-9; tick += step) {
     ticks.push(Number(tick.toPrecision(12)));
@@ -281,6 +280,14 @@ function SettingsSideBySide({
   );
 }
 
+/** `ids` with `id` in it where `on`, else without it, as a tick box's change leaves it. */
+function toggled(ids: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {
+  const next = new Set(ids);
+  if (on) next.add(id);
+  else next.delete(id);
+  return next;
+}
+
 function RunView({ compare, model }: { compare: boolean; model: RunsModel }): ReactNode {
   const { columns, list, name, names } = model.runs;
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
@@ -312,12 +319,7 @@ function RunView({ compare, model }: { compare: boolean; model: RunsModel }): Re
           <input
             aria-label={`Pick run ${row.original.id}`}
             checked={picked.has(row.original.id)}
-            onChange={(event) => {
-              const next = new Set(picked);
-              if (event.target.checked) next.add(row.original.id);
-              else next.delete(row.original.id);
-              setPicked(next);
-            }}
+            onChange={(event) => setPicked(toggled(picked, row.original.id, event.target.checked))}
             type="checkbox"
           />
         ),
@@ -403,12 +405,7 @@ function RunView({ compare, model }: { compare: boolean; model: RunsModel }): Re
               <label className="flex items-center gap-1" key={column.id}>
                 <input
                   checked={added.has(column.id)}
-                  onChange={(event) => {
-                    const next = new Set(added);
-                    if (event.target.checked) next.add(column.id);
-                    else next.delete(column.id);
-                    setAdded(next);
-                  }}
+                  onChange={(event) => setAdded(toggled(added, column.id, event.target.checked))}
                   type="checkbox"
                 />
                 {column.label}
@@ -457,20 +454,13 @@ function RunView({ compare, model }: { compare: boolean; model: RunsModel }): Re
               </select>
             </label>
             <StepsPlot model={model} runs={pickedRuns} series={current.name} unit={current.unit} />
-            <ul
-              aria-label="Key"
-              className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-            >
+            <KeyList>
               {pickedRuns.map((run) => (
-                <li className="flex items-center gap-1" data-key={run.id} key={run.id}>
-                  <span
-                    aria-hidden="true"
-                    className={`inline-block h-2 w-2 rounded-full ${toneClasses(run.tone, false).swatch}`}
-                  />
+                <KeyDot key={run.id} name={run.id} swatch={toneClasses(run.tone, false).swatch}>
                   {run.range === "compare" ? `${run.id} (compare range)` : run.id}
-                </li>
+                </KeyDot>
               ))}
-            </ul>
+            </KeyList>
           </>
         )}
         {pickedRuns.length === 0 ? null : <SettingsSideBySide model={model} runs={pickedRuns} />}

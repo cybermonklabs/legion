@@ -10,6 +10,7 @@ import {
 } from "../../api/queries";
 import type { EvalListResponse } from "../../api/types";
 import { linkText, textMutedOnCanvas } from "../../theme/classes";
+import { buildProjectPath } from "../refs/routes";
 import { EvalPanelHost } from "./EvalPanel";
 import { EvalsHeader } from "./EvalsHeader";
 import { EvalsSection } from "./EvalsSection";
@@ -31,7 +32,7 @@ import type { EvalsScope, EvalsViewSelect, EvalsViewState } from "./useEvalsView
  *  of each page of their views (all of it where absent), and whether no eval it draws is narrowed
  *  by the facets (plan D3). */
 interface Section {
-  readonly id: "cards" | "legion" | "ci" | "deploys" | "timeline" | "logged";
+  readonly id: "cards" | "timeline" | LaterSectionId;
   readonly title: string;
   readonly kinds: readonly EvalKind[];
   readonly select?: EvalsViewSelect;
@@ -72,10 +73,10 @@ function sectionsOf(legion: boolean, delivery: boolean): Section[] {
   });
 }
 
-/** The one section of a project with every source missing (spec R19; ledger item 61): the Logged
- *  section, its view of the experiment evals open, since an experiment is no source's. It draws
- *  under the line naming the settings once it holds an eval; a logged eval of another kind is in
- *  that kind's view, which the tab does not open, so it shows nowhere (ledger item 23). */
+/** The one section of a project with every source missing (spec R19): the Logged section, its
+ *  view of the experiment evals open, since an experiment is no source's. It draws under the line
+ *  naming the settings once it holds an eval; a logged eval of another kind is in that kind's
+ *  view, which the tab does not open, so it shows nowhere. */
 const LOGGED_ALONE: readonly Section[] = sectionsOf(false, false).filter(
   (section) => section.id === "logged"
 );
@@ -92,7 +93,7 @@ function MissingSources({
   everySource: boolean;
   project: string;
 }): ReactNode {
-  const settings = `/projects/${project}/settings`;
+  const settings = buildProjectPath({ kind: "settings", project });
   return (
     <p className={`text-sm ${textMutedOnCanvas}`} data-missing-sources>
       {everySource ? (
@@ -199,7 +200,7 @@ function loadLaterSections(): Promise<LaterSections> {
  * What a section but the target cards draws of its views: its box (`SectionBox`), from the tab's
  * own code, until both its code, which the tab loads only once it has committed its first render,
  * the target cards' among it, and the plan have drawn it; then what that code draws
- * (`LaterSectionContent`), into the box at its size (dispatch://INFRA-2918, T33). So each such
+ * (`LaterSectionContent`), into the box at its size (dispatch://INFRA-2918). So each such
  * section shows its header and its box as soon as its views answer, whether its code has loaded
  * or not, and draws its charts, and runs that code, only when the plan draws it: the plan draws
  * it only once its code is in (`useHoldDraw`). The code comes in through a state update, not
@@ -281,7 +282,7 @@ function drawSection(
  * narrow the delivery view the cards and the Deploys and lead time section read (D7a); the first
  * paint is never narrowed, so a tab opened with one set paints from the unnarrowed delivery view,
  * subscribes the narrowed one only once that view has landed, so no narrowed read runs beside the
- * first paint (D25 step 2), and draws it once it lands (`useTabScopes`). A card's or a chart's
+ * first paint (D25), and draws it once it lands (`useTabScopes`). A card's or a chart's
  * title opens the number's panel (plan D12). Where the server does not serve the tab's views, a
  * server of the release before (`useUnservedViews`), each section says so, and the rest of the
  * app works. Its sections draw by one plan (`SectionDrawing`): the target cards, which lead the
@@ -315,7 +316,7 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
   // Off for no settings row (null) and for delivery off, which is also how a row with no deploy
   // source reads, since Dispatch saves delivery on only with one; on until the read answers.
   const delivery = settings.data === undefined || settings.data?.delivery === true;
-  const everySourceMissing = daemon.data === null && !delivery;
+  const everySourceMissing = !legion && !delivery;
   const { cards: cardsScope, scope } = useTabScopes(
     project,
     state,

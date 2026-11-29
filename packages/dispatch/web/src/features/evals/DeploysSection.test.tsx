@@ -11,7 +11,7 @@ import { NARROWED_EVALS } from "./narrowing";
 import { DEPLOY_CHARTS } from "./sectionCharts";
 import type { EvalsViewState } from "./useEvalsViews";
 
-// The Deploys and lead time section's rows (dispatch://INFRA-2918/artifact/plan-md, T12), over a
+// The Deploys and lead time section's rows (dispatch://INFRA-2918/artifact/plan-md), over a
 // delivery view as the evals view answers it, and the method each eval's detail read answers.
 
 /** Each chart's eval, its listed series holding `first` on the window's first day and `second`

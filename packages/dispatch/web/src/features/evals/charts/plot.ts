@@ -9,13 +9,16 @@
 // with `curve: "step"` over measured time draws each group by the step rule (D21, `stepRuns`).
 // Pure.
 import {
+  ABSENT,
   type ChartAxis,
   type ChartModel,
   type ChartPoint,
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
-  NO_DATA,
+  NO_WINDOW_FIGURES,
+  plural,
+  timeLabel,
   writerOf,
 } from "../chart-model";
 import {
@@ -23,6 +26,7 @@ import {
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   groupTones,
   type MarkState,
   markState,
@@ -239,36 +243,57 @@ export function isPlotModel(model: ChartModel): model is PlotModel {
   return "plot" in model;
 }
 
-/** A value of nothing: no reading of the series at the place. */
-const ABSENT: ChartValue = { label: NO_DATA, note: null, state: "absent", value: null };
-
 /** A time axis's title where its spec names none. */
-const MEASURED_TIME = "Measured time (UTC)";
+export const MEASURED_TIME = "Measured time (UTC)";
 
 /** A chart's height where its spec names none, in pixels. */
-const DEFAULT_HEIGHT = 340;
+export const DEFAULT_HEIGHT = 340;
 
 /** Fewer readings than this at one x give a summary's median no 95% interval. */
 const SUMMARY_MIN_READINGS = 6;
 
-const BOUND_WORDS: Readonly<Record<Bound, string>> = {
+/** What a bounded reading's value is, as its note says it. */
+export const BOUND_WORDS: Readonly<Record<Bound, string>> = {
   "<=": "upper bound: the true value is at most this",
   ">=": "lower bound: the true value is at least this",
 };
 
-function plural(count: number, one: string): string {
-  return `${count} ${one}${count === 1 ? "" : "s"}`;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** The UTC day of an instant as a time axis names it: "3 Nov". */
+export function dayMonth(ms: number): string {
+  const day = new Date(ms);
+  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`;
 }
 
 /** `value` as a chart writes a number of `unit`, its bound's sign before it. */
-function writeNumber(value: number, unit: string, bound: Bound | null = null): string {
+export function writeNumber(value: number, unit = "", bound: Bound | null = null): string {
   const text = writerOf(unit, "value")(value)(0);
   return bound === null ? text : `${bound === ">=" ? "\u2265" : "\u2264"} ${text}`;
 }
 
-/** A time as a chart's table names it. */
-function timeLabel(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+/** The line that says a chart draws its owner's mock-up. */
+export function mockupLine(mockup: DeclaredSpec): string {
+  const by = specText(mockup.submitted_by) ?? "its owner";
+  const at = specText(mockup.submitted_at) ?? "";
+  return `Mock-up: nothing is measured yet; ${by} drew it${at === "" ? "" : ` on ${at.slice(0, 10)}`}.`;
+}
+
+/** What a reading with no value reads as, with its reason where it gives one. */
+export function notMeasuredLabel(reason: string): string {
+  return reason === "" ? "not measured" : `not measured: ${reason}`;
+}
+
+/** The lines under a chart that say what its bounds mean, an upper bound's first, each where one
+ *  of `readings` is one. */
+export function boundLines(readings: readonly DeclaredReading[]): string[] {
+  return (["<=", ">="] as const)
+    .filter((bound) => readings.some((reading) => reading.bound === bound))
+    .map((bound) =>
+      bound === ">="
+        ? "Lower bound: the true value is at least this."
+        : "Upper bound: the true value is at most this."
+    );
 }
 
 /** A spec's x value as its axis places it: a UTC date's first moment or a UTC time, a number, or
@@ -726,7 +751,7 @@ function cellValue(cell: Cell | undefined, id: string, compare: boolean): ChartV
       if (reading.value === null) {
         const reason = reading.absentReason;
         return {
-          label: reason === "" ? "not measured" : `not measured: ${reason}`,
+          label: notMeasuredLabel(reason),
           note: reason === "" ? measured : reason,
           state: "absent",
           value: null,
@@ -762,11 +787,12 @@ function cellValue(cell: Cell | undefined, id: string, compare: boolean): ChartV
   }
 }
 
-/** The change from the compare range's value to the window's, by statistic. */
-function changeOf(
+/** The change from the compare range's value to the window's, by statistic, each written in its
+ *  statistic's unit (`unitOf`). */
+export function changeOf(
   values: Readonly<Record<string, ChartValue>>,
   compare: Readonly<Record<string, ChartValue>>,
-  units: Readonly<Record<string, string>>
+  unitOf: (id: string) => string
 ): Record<string, ChartValue> {
   return Object.fromEntries(
     Object.keys(values).map((id) => {
@@ -777,7 +803,7 @@ function changeOf(
       const label =
         change === 0
           ? "no change"
-          : `${change > 0 ? "+" : "\u2212"}${writeNumber(Math.abs(change), units[id] ?? "")}`;
+          : `${change > 0 ? "+" : "\u2212"}${writeNumber(Math.abs(change), unitOf(id))}`;
       return [id, { label, note: null, state: "plain", value: change }];
     })
   );
@@ -1056,8 +1082,8 @@ function isStepChart(spec: DeclaredSpec): boolean {
 
 /** The series a step chart draws by the step rule, each read through one bounded items view
  *  grouped as the chart groups its lines (`col` where it names no group, the read's default),
- *  so its reading before the window and the readings the bound keeps are each group's (plan D21,
- *  departure 7); none for any other chart. */
+ *  so its reading before the window and the readings the bound keeps are each group's (plan
+ *  D21); none for any other chart. */
 export function stepReads(spec: DeclaredSpec): { series: string; group: StepGroup }[] {
   if (!isStepChart(spec)) return [];
   const group: StepGroup = spec.group === "row" || spec.group === "row_group" ? spec.group : "col";
@@ -1066,6 +1092,22 @@ export function stepReads(spec: DeclaredSpec): { series: string; group: StepGrou
     ...specList(spec.y_options).map((option) => specObject(option).series),
   ].filter((name): name is string => typeof name === "string");
   return [...new Set(names)].map((series) => ({ group, series }));
+}
+
+/** How a chart names its groups: as its spec's `legend: "direct"` asks, else in a key where it
+ *  keys 2 to 10 of them; a strip names none. */
+function legendOf(strip: boolean, legend: unknown, keyed: number): Plot["legend"] {
+  if (strip) return "none";
+  if (legend === "direct") return "direct";
+  return keyed >= 2 && keyed <= 10 ? "key" : "none";
+}
+
+/** How a chart's points join: not at all where it draws its points alone; against an x series,
+ *  by the `curve` an xy names; else in steps where it names `step`, and straight. */
+function lineOf(alone: boolean, againstX: boolean, curve: "step" | "linear" | null): Plot["line"] {
+  if (alone) return "none";
+  if (againstX) return curve ?? "none";
+  return curve === "step" ? "step" : "linear";
 }
 
 /**
@@ -1297,9 +1339,7 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
     for (const { compare, name, role, window } of groups) {
       const ownCells = [...window.values(), ...compare.values()];
       const statistics = statisticsOf(reader, view, ownCells, form);
-      const units = Object.fromEntries(
-        statistics.map(({ id }) => [id, id === "x" ? view.x.unit : id === "n" ? "" : view.y.unit])
-      );
+      const unitOf = (id: string) => (id === "x" ? view.x.unit : id === "n" ? "" : view.y.unit);
       // A place the series has no reading at, in either range, shares one record of nothing, so a
       // chart of many groups costs no object per value where it draws none.
       const nothing = Object.fromEntries(statistics.map(({ id }) => [id, ABSENT]));
@@ -1324,7 +1364,7 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
               ? null
               : empty
                 ? nothing
-                : changeOf(values, compareValues, units),
+                : changeOf(values, compareValues, unitOf),
           compare: compareValues,
           compareAt: then?.at ?? null,
           compareBefore: then?.before === true,
@@ -1394,14 +1434,7 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
         tone,
         unit,
         view: index,
-        window: {
-          change: null,
-          compare: null,
-          label: "Window",
-          partial: false,
-          values: {},
-          x: "window",
-        },
+        window: NO_WINDOW_FIGURES,
       });
     }
   });
@@ -1467,19 +1500,12 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
     )
   );
   const ranges = rangesLine(spec, everyReading);
-  const bounds = (["<=", ">="] as const).filter((bound) =>
-    everyReading.some((reading) => reading.bound === bound)
-  );
-  const boundLines = bounds.map((bound) =>
-    bound === ">="
-      ? "Lower bound: the true value is at least this."
-      : "Upper bound: the true value is at most this."
-  );
+  const bounds = boundLines(everyReading);
   const ringLabel = specText(rings.label);
   const medianLabel = specText(medians.label);
   const keyNotes = [
     ...(ranges === null ? [] : [ranges]),
-    ...boundLines,
+    ...bounds,
     ...(ringLabel === null || ringGroups.length === 0 ? [] : [`\u25cb ${ringLabel}`]),
     ...(medianLabel === null || medianRows.length === 0 ? [] : [`\u25ac ${medianLabel}`]),
     ...(summaryNames.length === 0
@@ -1493,25 +1519,10 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
   const key: KeyEntry[] = (byRowGroup ? tones : tones.filter(({ name }) => name !== ""))
     .filter(({ name }) => !strip && firstAt.has(name))
     .map(({ name, tone }) => ({ hollow: ringGroups.includes(name), name, tone }));
-  const legend = strip
-    ? "none"
-    : spec.legend === "direct"
-      ? "direct"
-      : key.length >= 2 && key.length <= 10
-        ? "key"
-        : "none";
-  const line: Plot["line"] =
-    pointsField === "only" || strip
-      ? "none"
-      : form === "number" && kind === "xy"
-        ? (curve ?? "none")
-        : curve === "step"
-          ? "step"
-          : "linear";
+  const legend = legendOf(strip, spec.legend, key.length);
+  const line = lineOf(pointsField === "only" || strip, form === "number" && kind === "xy", curve);
   const secondAxis = specObject(spec.y2);
   const scale = specNumber(secondAxis.scale);
-  const mockupBy = mocked ? (specText(mockup.submitted_by) ?? "its owner") : null;
-  const mockupAt = mocked ? (specText(mockup.submitted_at) ?? "") : "";
 
   const axis: ChartAxis =
     form === "time"
@@ -1543,10 +1554,7 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
       marks: strip ? "only" : (pointsField ?? "all"),
       medians: kind === "xy" && medianRows.length > 0,
       missingX: form === "number" && spec.missing_x === "band",
-      mockup:
-        mockupBy === null
-          ? null
-          : `Mock-up: nothing is measured yet; ${mockupBy} drew it${mockupAt === "" ? "" : ` on ${mockupAt.slice(0, 10)}`}.`,
+      mockup: mocked ? mockupLine(mockup) : null,
       noScale: shaped,
       notStartedGrey: spec.not_started_outline === "grey",
       notes: keyNotes,
@@ -1564,6 +1572,6 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
       zoom: spec.zoom === true && form !== "category",
     },
     series,
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }

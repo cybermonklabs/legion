@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -11,7 +11,7 @@ import type { DeclaredInput, DeclaredSpec } from "./kind";
 import { pendingKind, pendingModel } from "./pending";
 import { readingsOf } from "./readings";
 
-// The pending kind (dispatch://INFRA-2918/artifact/plan-md, D4, D10, T20): an approved graph whose
+// The pending kind (dispatch://INFRA-2918/artifact/plan-md, D4, D10): an approved graph whose
 // kind is not built yet draws its owner's mock-up, as a line or as bars on axes that name no
 // scale, or a placeholder naming the chart where it has none; it reads none of the eval's readings
 // (`__fixtures__/pending-readings.json`), draws no compare, keeps its builder in an attribute
@@ -196,15 +196,6 @@ test("with no mock-up: a placeholder naming the chart, and no series", () => {
   expect(figure.textContent).not.toContain(BUILDER);
   expect(within(figure).queryByRole("checkbox", { name: "Compare" })).toBeNull();
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each([
   ["a line", LINE, "Packages with a proof", 5],

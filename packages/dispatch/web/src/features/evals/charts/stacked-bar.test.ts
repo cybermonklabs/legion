@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -12,14 +12,14 @@ import type { DeclaredSpec } from "./kind";
 import { readingsOf } from "./readings";
 import { stackedBarKind } from "./stacked-bar";
 
-// The stacked-bar kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's segments,
+// The stacked-bar kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's segments,
 // states, notes and order from the readings of `__fixtures__/stacked-bar-readings.json`, over
 // time (bars and an area), by row and by week; over time the compare range's readings shifted
 // onto the window's dates as a muted second stack, by row each bar's compare cells as a muted
 // ghost with each segment's change; and its table holding every number its graph draws.
 
-const WINDOW = fixture.window as EvalRange;
-const COMPARE = fixture.compare as EvalRange;
+const WINDOW = fixture.window;
+const COMPARE = fixture.compare;
 
 const OVER_TIME: DeclaredSpec = {
   id: "jobs",
@@ -311,15 +311,6 @@ test("a mock-up over time draws its points at their dates, each series a segment
     ["nothing-yet \u00b7 b", [["2026-11-01", "2", "no data", "no data"]]],
   ]);
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each([
   ["over time", OVER_TIME],

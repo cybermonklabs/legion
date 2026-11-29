@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import {
+  deltaOf,
   evalItem,
   evalSeries,
   evalsAnswer,
@@ -20,7 +21,6 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import type {
-  DeliveryLiveDelta,
   EvalDetailResponse,
   EvalItemsResponse,
   EvalLink,
@@ -29,7 +29,7 @@ import type {
 import { EvalPanelHost, EvalTitle } from "./EvalPanel";
 import type { EvalsScope } from "./useEvalsViews";
 
-// The number's panel (dispatch://INFRA-2918/artifact/plan-md, D12, D11a, T16): the eval's method
+// The number's panel (dispatch://INFRA-2918/artifact/plan-md, D12, D11a): the eval's method
 // word for word, its links and its primary series' links under the method, and the rows behind
 // it, each read on a fake live socket, with the detail read answered by a spy.
 
@@ -134,21 +134,6 @@ async function serveEval(
   const items = await waitFor(() => socket.subscribed("items"));
   act(() => socket.receive(snapshotFrame(items.sub, rows)));
   return evals.sub;
-}
-
-/** A delta of the evals view `sub` that changes `item`. */
-function deltaOf(sub: string, item: EvalListItem): DeliveryLiveDelta {
-  return {
-    changed_at: null,
-    counts: {},
-    items: { items: { remove: [], upsert: [item] } },
-    maps: {},
-    revs: { items: { items: { [item.id]: "00000000000000bb" } } },
-    seq: "2",
-    set: {},
-    sub,
-    type: "delta",
-  };
 }
 
 function panel(): HTMLElement {

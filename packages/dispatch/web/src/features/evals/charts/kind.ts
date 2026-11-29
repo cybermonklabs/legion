@@ -106,10 +106,25 @@ export function specLines(value: unknown): string[] {
   );
 }
 
+/** `seen`, a chart's rows in the order they came, with those a spec's `order` names first, in its
+ *  order. */
+export function orderFirst(order: unknown, seen: readonly string[]): string[] {
+  const held = new Set(seen);
+  const named = new Set(
+    specList(order).filter((row): row is string => typeof row === "string" && held.has(row))
+  );
+  return [...named, ...seen.filter((row) => !named.has(row))];
+}
+
 /** The name of a declared chart in the page (`data-chart`): its eval's slug and its own id, which
  *  is unique in the eval. */
 export function declaredChartName(slug: string, spec: DeclaredSpec): string {
   return `${slug}/${specText(spec.id) ?? ""}`;
+}
+
+/** The title of a declared chart: its own, else its id. */
+export function declaredChartTitle(spec: DeclaredSpec): string {
+  return specText(spec.title) ?? specText(spec.id) ?? "";
 }
 
 /** The words every kind draws around its chart: a heading above its title, the lines under its
@@ -137,12 +152,44 @@ export function chartTexts(spec: DeclaredSpec): ChartTexts {
 }
 
 /** The five states a group, a rule or an annotation of a chart may name. */
-export const MARK_STATES = ["proved", "partial", "attention", "context", "not-started"] as const;
+const MARK_STATES = ["proved", "partial", "attention", "context", "not-started"] as const;
 export type MarkState = (typeof MARK_STATES)[number];
 
 /** A spec field that names one of the five states, else null. */
 export function markState(value: unknown): MarkState | null {
   return MARK_STATES.find((state) => state === value) ?? null;
+}
+
+/** One entry of a chart's `value_states`: the state a value takes from `from` up (the first entry
+ *  has none: it covers every value below the second's), and the words its key gives it. */
+export interface ValueStateEntry {
+  readonly state: MarkState;
+  readonly label: string;
+  readonly from: number | null;
+}
+
+/** A `value_states` field's entries that name a state, as they are listed, each with its label
+ *  ("" where it names none). */
+export function valueStateEntries(value: unknown): ValueStateEntry[] {
+  return specList(value).flatMap((item): ValueStateEntry[] => {
+    const entry = specObject(item);
+    const state = markState(entry.state);
+    return state === null
+      ? []
+      : [{ from: specNumber(entry.from), label: specText(entry.label) ?? "", state }];
+  });
+}
+
+/** The entry `value` takes: the last whose `from` is at or below it, else the first. */
+export function entryOf(
+  entries: readonly ValueStateEntry[],
+  value: number
+): ValueStateEntry | null {
+  let held = entries[0] ?? null;
+  for (const entry of entries.slice(1)) {
+    if (entry.from !== null && entry.from <= value) held = entry;
+  }
+  return held;
 }
 
 /** A group's colour: its place among the chart's groups (the palette's first ten, then "other"),

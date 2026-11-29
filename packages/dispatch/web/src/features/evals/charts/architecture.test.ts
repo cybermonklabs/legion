@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -12,7 +12,7 @@ import { type ArchitectureModel, isArchitectureModel } from "./architecture-mode
 import type { DeclaredSpec } from "./kind";
 import { readingsOf } from "./readings";
 
-// The architecture kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's parts,
+// The architecture kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's parts,
 // cells, bins, badges, values, notes and order from the part and edge readings of
 // `__fixtures__/architecture-readings.json`, the second reading as the table's second series, each
 // value's compare value and change printed beside it, and its table holding every number its
@@ -301,15 +301,6 @@ test("with no compare range no part holds a compare value", () => {
   ).toBe(true);
   expect(drawn.architecture.compareOnly).toEqual([]);
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test("the table holds every number the diagram draws, the compare range's and the changes too", async () => {
   const user = userEvent.setup();

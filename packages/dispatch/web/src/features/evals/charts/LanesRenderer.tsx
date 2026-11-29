@@ -26,13 +26,18 @@ import {
   textPrimaryOnSurface,
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
-import type { ChartModel, ChartPoint, ChartRendererProps } from "../chart-model";
-import { timeLabel } from "./grid";
+import { DAY_MS } from "../../delivery/lib/window";
+import {
+  type ChartModel,
+  type ChartPoint,
+  type ChartRendererProps,
+  timeLabel,
+} from "../chart-model";
+import { MockupLine, MockupStamp, PlotEmpty, PlotNotes } from "./chart-parts";
 import { STATE_TEXT, toneClasses } from "./kind";
 import type { Lane, LaneRange, LaneSpan, LanesModel } from "./lanes";
+import { dayMonth } from "./plot";
 
-const DAY = 24 * 60 * 60 * 1000;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** A tier of the rules' labels: a label and its detail. */
 const TIER = 24;
 /** About how much of the plot's width a character of a rule's label takes, in percent. */
@@ -79,27 +84,21 @@ function valueNames(
 /** The ticks of the time axis: each day, or each Monday, about eight at most; a range with no
  *  Monday ticks the start of its first day. */
 function ticksOf(from: number, to: number, weekly: boolean): number[] {
-  const unit = weekly ? 7 * DAY : DAY;
+  const unit = weekly ? 7 * DAY_MS : DAY_MS;
   // A day's first moment, or a Monday's (the epoch began on a Thursday).
   const start = weekly
-    ? Math.ceil((from - 4 * DAY) / unit) * unit + 4 * DAY
-    : Math.ceil(from / DAY) * DAY;
-  if (start > to) return [Math.floor(from / DAY) * DAY];
+    ? Math.ceil((from - 4 * DAY_MS) / unit) * unit + 4 * DAY_MS
+    : Math.ceil(from / DAY_MS) * DAY_MS;
+  if (start > to) return [Math.floor(from / DAY_MS) * DAY_MS];
   const every = Math.max(1, Math.ceil((Math.floor((to - start) / unit) + 1) / 8));
   const ticks: number[] = [];
   for (let tick = start; tick <= to; tick += unit * every) ticks.push(tick);
   return ticks;
 }
 
-function dayLabel(at: number): string {
-  const day = new Date(at);
-  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`;
-}
-
-/** Where a time stands across the plot: its share of the time axis (0 to 100), and that share as
- *  an SVG length; and the length from one time to another. */
+/** Where a time stands across the plot, as an SVG length; and the length from one time to
+ *  another. */
 interface Place {
-  readonly share: (ms: number) => number;
   readonly at: (ms: number) => string;
   readonly width: (from: number, to: number) => string;
 }
@@ -270,8 +269,9 @@ function LaneMarks({
   return (
     <g data-lane-range={range}>
       {earlier.map(spanOf)}
-      {lane.marks.map((mark) =>
-        muted ? (
+      {lane.marks.map((mark) => {
+        const title = `${mark.note === "" ? "mark" : mark.note}: ${timeLabel(mark.at)}`;
+        return muted ? (
           <circle
             className={chartLine.comparePoint}
             cx={at(mark.at)}
@@ -280,12 +280,12 @@ function LaneMarks({
             key={mark.id}
             r={3}
           >
-            <title>{`${mark.note === "" ? "mark" : mark.note}: ${timeLabel(mark.at)}`}</title>
+            <title>{title}</title>
           </circle>
         ) : (
           <g data-lane-mark={mark.id} key={mark.id}>
             <circle className={overall.fill} cx={at(mark.at)} cy={box.middle} r={4.5}>
-              <title>{`${mark.note === "" ? "mark" : mark.note}: ${timeLabel(mark.at)}`}</title>
+              <title>{title}</title>
             </circle>
             {mark.note === "" ? null : (
               <text
@@ -299,8 +299,8 @@ function LaneMarks({
               </text>
             )}
           </g>
-        )
-      )}
+        );
+      })}
       {newest.map(spanOf)}
     </g>
   );
@@ -391,7 +391,6 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
   const share = (ms: number) => Math.min(1, Math.max(0, (ms - plot.from) / span)) * 100;
   const place: Place = {
     at: (ms) => `${share(ms).toFixed(3)}%`,
-    share,
     width: (from, to) => `${(share(to) - share(from)).toFixed(3)}%`,
   };
   const { at } = place;
@@ -436,16 +435,10 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
       data-lanes
       ref={chart}
     >
-      {plot.mockup === null ? null : (
-        <p className={`text-xs font-medium ${textMutedOnSurface}`} data-mockup-line>
-          {plot.mockup}
-        </p>
-      )}
+      <MockupLine line={plot.mockup} />
       {drawn.length === 0 ? (
         plot.notes.length > 0 ? null : (
-          <p className={`text-xs ${textMutedOnSurface}`} data-plot-empty>
-            No reading of this chart's series in the window.
-          </p>
+          <PlotEmpty />
         )
       ) : (
         <div className="relative min-w-0">
@@ -647,7 +640,7 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
                     x={at(tick)}
                     y={13}
                   >
-                    {dayLabel(tick)}
+                    {dayMonth(tick)}
                   </text>
                 </g>
               ))}
@@ -663,24 +656,10 @@ export function LanesRenderer({ compare, model }: ChartRendererProps): ReactNode
               </p>
             )}
           </div>
-          {plot.mockup === null ? null : (
-            <span
-              aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-semibold opacity-60 ${textMutedOnSurface}`}
-              data-mockup
-            >
-              MOCK-UP
-            </span>
-          )}
+          {plot.mockup === null ? null : <MockupStamp />}
         </div>
       )}
-      {plot.notes.length === 0 ? null : (
-        <div className={`flex flex-col text-[11px] ${textMutedOnSurface}`} data-plot-notes>
-          {plot.notes.map((note) => (
-            <p key={note}>{note}</p>
-          ))}
-        </div>
-      )}
+      <PlotNotes notes={plot.notes} />
     </div>
   );
 }

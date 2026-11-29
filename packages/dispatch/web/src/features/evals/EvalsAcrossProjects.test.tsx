@@ -10,7 +10,7 @@ import type { EvalListItem, EvalListResponse } from "../../api/types";
 import { compareRange, liveWindow, readWindow, windowDays } from "../delivery/lib/window";
 import { EvalsAcrossProjects } from "./EvalsAcrossProjects";
 
-// The cross-project page (dispatch://INFRA-2918/artifact/plan-md, D11, T21; spec R11): one
+// The cross-project page (dispatch://INFRA-2918/artifact/plan-md, D11; spec R11): one
 // request to `GET /api/v1/evals` naming no project, its items grouped by project, each project
 // named and linked to its tab, each number drawn with `EvalChart` and its eval's answer beside it.
 

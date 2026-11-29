@@ -1,11 +1,11 @@
-// One figure that a declared `number` or `text` prints, named as the chart's table names it
-// (`data-chart`, `data-series`, `data-statistic`, `data-x`, `data-range`, `data-value`), and the
-// compare range's value beside it with the change from it (dispatch://INFRA-2918/artifact/plan-md,
-// D10: number and text print each value's compare value and change beside it).
+// One figure that a declared chart prints, named as the chart's table names it (`data-chart`,
+// `data-series`, `data-statistic`, `data-x`, `data-range`, `data-value`), and the compare range's
+// value beside it with the change from it (dispatch://INFRA-2918/artifact/plan-md, D10: number
+// and text print each value's compare value and change beside it).
 import type { ReactNode } from "react";
 
 import { textMutedOnSurface } from "../../../theme/classes";
-import type { ChartPoint } from "../chart-model";
+import type { ChartPoint, ChartValue } from "../chart-model";
 
 /** Which of a point's figures: its own, the compare range's, or the change between them. */
 export type FigureRange = "window" | "compare" | "change";
@@ -17,6 +17,17 @@ export interface FigurePlace {
   readonly point: ChartPoint;
 }
 
+/** The point's figure of `statistic` in `range`; undefined where the point has none. */
+function figureOf(
+  point: ChartPoint,
+  range: FigureRange,
+  statistic: string
+): ChartValue | undefined {
+  const figures =
+    range === "window" ? point.values : range === "compare" ? point.compare : point.change;
+  return figures?.[statistic];
+}
+
 /** The point's figure of `statistic` in `range`; nothing where the point has none. */
 export function FigureText(props: {
   className?: string;
@@ -26,9 +37,7 @@ export function FigureText(props: {
 }): ReactNode {
   const { point } = props.place;
   const { range } = props;
-  const figures =
-    range === "window" ? point.values : range === "compare" ? point.compare : point.change;
-  const value = figures?.[props.statistic];
+  const value = figureOf(point, range, props.statistic);
   if (value === undefined) return null;
   return (
     <span
@@ -42,6 +51,31 @@ export function FigureText(props: {
     >
       {value.label}
     </span>
+  );
+}
+
+/** The point's figure of `statistic` in `range` as a span of an SVG text, after `prefix`; nothing
+ *  where the point has none. */
+export function FigureTspan(props: {
+  place: FigurePlace;
+  prefix?: string;
+  range: FigureRange;
+  statistic: string;
+}): ReactNode {
+  const { point } = props.place;
+  const value = figureOf(point, props.range, props.statistic);
+  if (value === undefined) return null;
+  return (
+    <tspan
+      data-chart={props.place.chart}
+      data-range={props.range}
+      data-series={props.place.series}
+      data-statistic={props.statistic}
+      data-value={value.value === null ? undefined : String(value.value)}
+      data-x={point.x}
+    >
+      {`${props.prefix ?? ""}${value.label}`}
+    </tspan>
   );
 }
 

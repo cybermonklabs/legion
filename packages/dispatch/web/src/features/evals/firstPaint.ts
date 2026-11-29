@@ -36,7 +36,7 @@ function letGo(stops: (() => void)[]): void {
 /**
  * Opens the views the Evals tab's first paint reads (`firstPaintViews`) as its route matches,
  * before the page's code has loaded and before the tab draws, so their reads on Dispatch run while
- * the page loads (dispatch://INFRA-2918, T33: the tab's first subscribe came 225 ms after the
+ * the page loads (dispatch://INFRA-2918: the tab's own first subscribe came well after the
  * navigation, and the job lists' after the CI evals view's frame was drawn). Each is held by an
  * observer of its own: the views of the tab's first render until the tab has mounted
  * (`releaseFirstPaint`), whose own observers then hold the views it opened, so a view the tab
@@ -120,7 +120,7 @@ const BOOT_WORK_HOLDER = "evals-tab";
  * shell's later work with it until the tab's first screen has painted (`firstScreenDrawn`): the
  * headless Markdown renderer's chunks, and the parts and the reads of the shell that nothing on
  * the tab's first screen shows (`features/shell/boot-work.ts`), so that their work on the main
- * thread does not delay the tab's first paint (dispatch://INFRA-2918, T33). The page calls it
+ * thread does not delay the tab's first paint (dispatch://INFRA-2918). The page calls it
  * before its first render, on an address of the tab (main.tsx), since the shell asks for both as
  * it first commits, long before the tab's route renders.
  */

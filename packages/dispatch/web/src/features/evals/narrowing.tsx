@@ -9,7 +9,7 @@ import type { EvalSeriesValues } from "./chart-model";
 import type { EvalsViewFacets } from "./useEvalsViews";
 
 /** The evals a facet but the repository, or the search, narrows: those that count pull requests,
- *  which the base's measures narrowed (D7a). A chart of one of them shows the loading mark while
+ *  which the measures narrow (D7a). A chart of one of them shows the loading mark while
  *  the narrowed view has not answered, which no other chart does. */
 export const NARROWED_EVALS: Readonly<Record<string, true>> = {
   "first-commit-to-production": true,

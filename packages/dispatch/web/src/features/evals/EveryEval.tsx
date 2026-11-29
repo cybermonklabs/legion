@@ -7,17 +7,17 @@ import { QueryError } from "../../components/QueryError";
 import { evalName, everyEvalModel } from "./chart-model";
 import { PerDayLine } from "./chart-renderers";
 import { declaredCharts } from "./charts/kind";
-import { EvalChart } from "./EvalChart";
+import { EvalChart, TILE } from "./EvalChart";
 import { EvalTitle } from "./EvalPanel";
 import { isLogged } from "./logged";
-import { EvalFacts, NoData, RowsToggle, SectionNoData, TILE, TileGrid } from "./sectionBoxes";
+import { EvalFacts, NoData, RowsToggle, SectionNoData, TileGrid } from "./sectionBoxes";
 import { type HeldEval, loggedEvals, unnamedEvals } from "./sectionCharts";
 import { useChartsDrawn } from "./sectionDraw";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
 // What a box draws only once its eval declares charts and its section draws them, or once the
 // reader opens its rows, each loaded then, so the Evals route's first paint loads neither: the
-// declared charts' kinds and the rows (dispatch://INFRA-2918, T33).
+// declared charts' kinds and the rows (dispatch://INFRA-2918).
 const DeclaredEval = lazy(() =>
   import("./DeclaredEval").then((module) => ({ default: module.DeclaredEval }))
 );
@@ -40,10 +40,10 @@ interface EvalBoxProps {
  * listed series a line of its leading statistic, under EvalChart's Graph | Table and Compare; its
  * unit and its target; and, where `rows`, the rows behind it (the items view) under a toggle,
  * closed until the reader opens them, as a computed eval's rows open in its panel, so the first
- * paint opens no items view (plan D25 step 4). An eval whose list item counts declared charts
+ * paint opens no items view (plan D25). An eval whose list item counts declared charts
  * (`declared_charts`) reads its detail, which holds them, once the views it is drawn from have
  * landed (`landed`) and its section draws its charts (`useChartsDrawn`), and draws them in place
- * of the line (`DeclaredEval`, plan D10, D25 step 3); one that declares none reads no detail. The
+ * of the line (`DeclaredEval`, plan D10, D25); one that declares none reads no detail. The
  * detail is read at the version the evals view answers, so a register write that declares charts
  * reads it again (D11a), the box drawing what the version before declared until the new detail
  * lands. Of its view's answer it reads the window and the compare range alone (`EvalBox`).

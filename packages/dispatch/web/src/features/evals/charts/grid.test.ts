@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -11,13 +11,13 @@ import { type GridModel, type GridSeries, gridKind } from "./grid";
 import { type DeclaredInput, type DeclaredSpec, type MarkState, STATE_TEXT } from "./kind";
 import { readingsOf } from "./readings";
 
-// The grid kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's values, states,
+// The grid kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's values, states,
 // notes and order from the readings of `__fixtures__/grid-readings.json`, each cell's compare
 // value and change, its forms by its count of cells, and its table holding every number its graph
 // draws.
 
-const WINDOW = fixture.window as EvalRange;
-const COMPARE = fixture.compare as EvalRange;
+const WINDOW = fixture.window;
+const COMPARE = fixture.compare;
 
 function input(compare: EvalRange | null = COMPARE, items = fixture.items): DeclaredInput {
   return {
@@ -306,7 +306,7 @@ test("value_states: each cell takes the state of the last entry its value reache
   ).toBe(true);
 });
 
-// Ledger 38: the platform colours a cell's text by its state, with no swatch beside it.
+// The platform colours a cell's text by its state, with no swatch beside it.
 test("value_states: a cell's text is written in its state's colour, with no swatch beside it", () => {
   const drawn = model({
     ...AUDIT,
@@ -427,15 +427,6 @@ test("more than 1,000 cells draw as squares, and more than 10,000 are not drawn"
     "This grid has 10,100 cells: a grid of more than 10,000 is not drawn. Its table holds every reading."
   );
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each([
   ["by value", AUDIT, input()],

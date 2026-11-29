@@ -2,10 +2,12 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import {
+  borderDefault,
   borderStrong,
   dangerText,
   dragHandleBg,
   successText,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textPrimaryOnSurface,
@@ -34,11 +36,49 @@ const TONE: Readonly<Record<ValueState, string>> = {
   plain: "",
 };
 
+/** The box of one chart of a section or a card: a tile of the tab's grid. */
+export const TILE = `flex min-w-0 flex-col gap-1 rounded border px-2.5 py-2 ${surfaceBg} ${borderDefault}`;
+
 /** What a chart shows: its graph, or its table. */
 export type ChartMode = "graph" | "table";
 
-/** The Graph | Table segmented toggle every chart of the tab draws, the merge timeline's too, as
- *  the Delivery page's Timeline | List toggle draws. */
+/** A segmented toggle of two `options` (each its value and its words), as the Delivery page's
+ *  Timeline | List toggle draws one: `size` its buttons' size classes, and `className` the classes
+ *  its box takes before its own (with a space after them). */
+export function SegmentedToggle<T extends string>(props: {
+  className?: string;
+  label: string;
+  onChange: (value: T) => void;
+  options: readonly [readonly [T, string], readonly [T, string]];
+  size: string;
+  value: T;
+}): ReactNode {
+  const { onChange, value } = props;
+  const item = ([option, label]: readonly [T, string]) => (
+    <button
+      aria-pressed={value === option}
+      className={`${props.size} font-medium first:rounded-l-md last:rounded-r-md ${
+        value === option ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}` : textSecondaryOnCanvas
+      }`}
+      onClick={() => onChange(option)}
+      type="button"
+    >
+      {label}
+    </button>
+  );
+  return (
+    <fieldset
+      aria-label={props.label}
+      className={`${props.className ?? ""}flex rounded-md border ${borderStrong}`}
+    >
+      {item(props.options[0])}
+      <span aria-hidden="true" className={`w-px ${dragHandleBg}`} />
+      {item(props.options[1])}
+    </fieldset>
+  );
+}
+
+/** The Graph | Table segmented toggle every chart of the tab draws, the merge timeline's too. */
 export function ChartModeToggle({
   mode,
   onChange,
@@ -46,24 +86,17 @@ export function ChartModeToggle({
   mode: ChartMode;
   onChange: (mode: ChartMode) => void;
 }): ReactNode {
-  const item = (value: ChartMode, label: string) => (
-    <button
-      aria-pressed={mode === value}
-      className={`h-6 px-2 text-xs font-medium first:rounded-l-md last:rounded-r-md ${
-        mode === value ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}` : textSecondaryOnCanvas
-      }`}
-      onClick={() => onChange(value)}
-      type="button"
-    >
-      {label}
-    </button>
-  );
   return (
-    <fieldset aria-label="Graph or table" className={`flex rounded-md border ${borderStrong}`}>
-      {item("graph", "Graph")}
-      <span aria-hidden="true" className={`w-px ${dragHandleBg}`} />
-      {item("table", "Table")}
-    </fieldset>
+    <SegmentedToggle
+      label="Graph or table"
+      onChange={onChange}
+      options={[
+        ["graph", "Graph"],
+        ["table", "Table"],
+      ]}
+      size="h-6 px-2 text-xs"
+      value={mode}
+    />
   );
 }
 

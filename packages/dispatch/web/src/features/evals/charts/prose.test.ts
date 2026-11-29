@@ -11,7 +11,7 @@ import type { DeclaredInput, DeclaredSpec } from "./kind";
 import { PARAGRAPHS, proseKind } from "./prose";
 import { readingsOf } from "./readings";
 
-// The prose kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): a text section whose
+// The prose kind (dispatch://INFRA-2918/artifact/plan-md, D10): a text section whose
 // paragraphs are its model's rows in the spec's order, drawn once in body text whether or not the
 // compare range is shown, reading none of the eval's readings (`__fixtures__/prose-readings.json`),
 // and its table holding each paragraph and no number.

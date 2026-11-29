@@ -6,13 +6,15 @@ import { MemoryRouter } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import {
+  answerView,
   drawnValues,
   evalItem,
   evalSeries,
-  evalsAnswer,
   evalsView,
   itemRow,
   itemsPage,
+  openLiveSocket,
+  region,
   WINDOW,
 } from "../../__tests__/evals-fixture";
 import {
@@ -30,7 +32,7 @@ import { EvalsTab } from "./EvalsTab";
 import { LoggedEvals } from "./EveryEval";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
-// Every registered eval on the tab (dispatch://INFRA-2918/artifact/plan-md, D7, T17; spec R19,
+// Every registered eval on the tab (dispatch://INFRA-2918/artifact/plan-md, D7; spec R19,
 // R2): each logged eval, whatever its kind, in the Logged section after the merge timeline, with
 // its chart, its table and its rows; a computed eval no section draws by name at the end of its
 // kind's section; and every eval of the list read drawn somewhere on the tab.
@@ -117,12 +119,7 @@ const test = (name: string, body: () => Promise<void>): void =>
   });
 
 /** The page's live socket, once it has opened one. */
-async function openSocket(): Promise<FakeLiveSocket> {
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
-}
+const openSocket = (): Promise<FakeLiveSocket> => openLiveSocket(sockets);
 
 /** The tab of a project with a Legion daemon and delivery on, and its live socket, open. */
 async function renderTab(): Promise<FakeLiveSocket> {
@@ -141,26 +138,6 @@ async function renderTab(): Promise<FakeLiveSocket> {
     </MemoryRouter>
   );
   return openSocket();
-}
-
-/** Dispatch answers the tab's evals view of `kind` with `items`. */
-async function answerView(socket: FakeLiveSocket, kind: EvalKind, items: EvalListItem[]) {
-  const frame = await waitFor(() => {
-    const sent = socket
-      .subscribes()
-      .find(
-        (subscribe) =>
-          subscribe.view.kind === "evals" &&
-          new URLSearchParams(subscribe.view.query).get("kind") === kind
-      );
-    if (sent === undefined) throw new Error(`no ${kind} view was subscribed`);
-    return sent;
-  });
-  act(() => socket.receive(snapshotFrame(frame.sub, evalsAnswer(items))));
-}
-
-function region(name: string): HTMLElement {
-  return screen.getByRole("region", { name });
 }
 
 /** The evals a section draws, by slug, in order. */

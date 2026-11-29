@@ -33,6 +33,7 @@ import {
   type DeclaredInput,
   type DeclaredSpec,
   declaredCharts,
+  declaredChartTitle,
   type Instants,
   specText,
 } from "./charts/kind";
@@ -64,7 +65,7 @@ const BUCKETS_STEP = 80;
 /** The `buckets` a step chart drawn `width` CSS pixels wide reads its series at (plan D21): the
  *  width rounded up to the next multiple of 80, at least 160 and at most 2,000, so each span is at
  *  most one CSS pixel of its plot, which the chart's width holds. */
-export function bucketsOf(width: number): number {
+function bucketsOf(width: number): number {
   return Math.min(
     BUCKETS_MAX,
     Math.max(BUCKETS_MIN, Math.ceil(width / BUCKETS_STEP) * BUCKETS_STEP)
@@ -261,7 +262,7 @@ function DeclaredChart({
   spec: DeclaredSpec;
 }): ReactNode {
   const kind = kindOf(spec);
-  const title = specText(spec.title) ?? specText(spec.id) ?? "";
+  const title = declaredChartTitle(spec);
   const texts = chartTexts(spec);
   const id = specText(spec.id) ?? "";
   const kindName = specText(spec.kind) ?? "";
@@ -443,6 +444,8 @@ export function DeclaredEval({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const specs = useMemo(() => declaredCharts(detail.data), [detail.data]);
+  // Each chart's reads, by its place among the specs, read once for the memos below.
+  const specReads = useMemo(() => specs.map(readsOf), [specs]);
   // The buckets each step chart reads at, by its key, once it has laid out.
   const [measured, setMeasured] = useState<ReadonlyMap<string, number>>(() => new Map());
   const measure = useCallback(
@@ -454,22 +457,22 @@ export function DeclaredEval({
   );
   const reads = useMemo(() => {
     const byKey = new Map<string, EvalRead>();
-    for (const spec of specs) for (const read of readsOf(spec)) byKey.set(readKey(read), read);
+    for (const read of specReads.flat()) byKey.set(readKey(read), read);
     return [...byKey.values()];
-  }, [specs]);
+  }, [specReads]);
   // Each bounded read's buckets: of the step charts that draw its series, the widest's.
   const buckets = useMemo(() => {
     const widest = new Map<string, number>();
     specs.forEach((spec, index) => {
       const count = measured.get(chartKey(spec, index));
       if (count === undefined) return;
-      for (const read of readsOf(spec)) {
+      for (const read of specReads[index] ?? []) {
         const key = readKey(read);
         if (read.group !== null) widest.set(key, Math.max(widest.get(key) ?? 0, count));
       }
     });
     return widest;
-  }, [measured, specs]);
+  }, [measured, specReads, specs]);
   const readings = useReadings(scope, slug, reads, buckets);
   const answerText = detail.data?.items?.[0]?.definition.answer ?? item.definition.answer;
   const inputs = useMemo(() => {
@@ -477,8 +480,8 @@ export function DeclaredEval({
     // The instants the items views read, where the answer's window and compare range are the
     // whole UTC days those touch: a step line starts and ends each range at these (plan D21).
     const itemsRanges = { compare: scope.compare, window: readWindowOf(scope.window, now) };
-    return specs.map((spec): DeclaredInput | null => {
-      const states = readsOf(spec).map((read) => readings.states.get(readKey(read)));
+    return specReads.map((specRead): DeclaredInput | null => {
+      const states = specRead.map((read) => readings.states.get(readKey(read)));
       if (states.some((state) => state === undefined || !state.landed)) return null;
       return {
         compare: answer.compare,
@@ -489,7 +492,15 @@ export function DeclaredEval({
         window: answer.window,
       };
     });
-  }, [answer.compare, answer.window, readings.states, scope.compare, scope.window, slug, specs]);
+  }, [
+    answer.compare,
+    answer.window,
+    readings.states,
+    scope.compare,
+    scope.window,
+    slug,
+    specReads,
+  ]);
   const blocks = useMemo(
     () =>
       blocksOf(

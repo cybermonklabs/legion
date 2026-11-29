@@ -1,5 +1,5 @@
 // What the Evals tab says where the server it reached does not serve its views
-// (dispatch://INFRA-2918/artifact/plan-md, T41, ledger item 55): a server of the release before
+// (dispatch://INFRA-2918/artifact/plan-md): a server of the release before
 // this page's knows no view kind of the tab's (`evals`, `items`, `legion-read`,
 // `project-timeline`) and refuses each subscription of one as a frame it cannot read
 // (INVALID_FRAME). The page then closes its socket and reconnects (`createLiveSocket`), which drops

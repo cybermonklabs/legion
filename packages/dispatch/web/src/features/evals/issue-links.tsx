@@ -53,6 +53,12 @@ export type LinkState =
   | { readonly kind: "resolving" }
   | { readonly kind: "failed"; readonly error: unknown };
 
+/** A group link as `useIssuesLink` holds it: where it stands, and what pressing it does. */
+export interface IssuesLinkHandle {
+  readonly state: LinkState;
+  readonly open: () => void;
+}
+
 /** A group link (the state table of the drill-down's controls and the P0 link): pressed, it reads
  *  the issues `read` names and opens the project's issue table on exactly those, `only=<keys>`,
  *  under `label`; while it reads it is resolving, and a refused read is kept for a retry. */
@@ -60,7 +66,7 @@ export function useIssuesLink(
   project: string,
   read: () => Promise<string[]>,
   label: string
-): { state: LinkState; open: () => void } {
+): IssuesLinkHandle {
   const navigate = useNavigate();
   const [state, setState] = useState<LinkState>({ kind: "idle" });
   const open = () => {
@@ -82,6 +88,36 @@ export function openWords(count: number): string {
   return `Open the ${count === 1 ? "issue" : `${count} issues`}`;
 }
 
+/** A group link's control (`link`): a refused read with a retry under `message`, else a button
+ *  naming its count (`data-group-count`) that says so while it reads; `busy` where the button
+ *  itself is marked busy while it reads, and `size` the class of its text's size where its box sets
+ *  none (with its space after it). */
+export function IssuesLinkControl(props: {
+  busy?: boolean;
+  count: number;
+  link: IssuesLinkHandle;
+  message: string;
+  size?: string;
+}): ReactNode {
+  const { link } = props;
+  if (link.state.kind === "failed") {
+    return <QueryError error={link.state.error} message={props.message} onRetry={link.open} />;
+  }
+  const resolving = link.state.kind === "resolving";
+  return (
+    <button
+      aria-busy={props.busy === true && resolving ? true : undefined}
+      className={`${props.size ?? ""}hover:underline disabled:opacity-50 ${linkText}`}
+      data-group-count={props.count}
+      disabled={resolving}
+      onClick={link.open}
+      type="button"
+    >
+      {resolving ? "Reading the issues\u2026" : openWords(props.count)}
+    </button>
+  );
+}
+
 /** One group link as a button naming its count (`data-group-count`), which reads its issues when
  *  pressed (`useIssuesLink`), says so while it reads, and shows a refused read with a retry. A
  *  count of 0 opens nothing and draws nothing. */
@@ -99,24 +135,13 @@ export function IssuesLink({
 }): ReactNode {
   const link = useIssuesLink(project, read, label);
   if (count === 0) return null;
-  if (link.state.kind === "failed")
-    return (
-      <QueryError
-        error={link.state.error}
-        message={`Could not read the issues: ${label}.`}
-        onRetry={link.open}
-      />
-    );
   return (
-    <button
-      aria-busy={link.state.kind === "resolving" ? true : undefined}
-      className={`text-xs hover:underline disabled:opacity-50 ${linkText}`}
-      data-group-count={count}
-      disabled={link.state.kind === "resolving"}
-      onClick={link.open}
-      type="button"
-    >
-      {link.state.kind === "resolving" ? "Reading the issues\u2026" : openWords(count)}
-    </button>
+    <IssuesLinkControl
+      busy
+      count={count}
+      link={link}
+      message={`Could not read the issues: ${label}.`}
+      size="text-xs "
+    />
   );
 }

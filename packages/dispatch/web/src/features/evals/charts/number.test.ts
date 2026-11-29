@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import { chartStateAttentionText } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
@@ -13,7 +13,7 @@ import { numberKind } from "./number";
 import { isNumberModel, type NumberModel } from "./number-model";
 import { readingsOf } from "./readings";
 
-// The number kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's small numbers,
+// The number kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's small numbers,
 // totals, intervals, counts, states, dates, notes and order from the readings of
 // `__fixtures__/number-readings.json`, each value's compare value and change, and its table
 // holding every number its drawing prints.
@@ -419,15 +419,6 @@ test("with no compare range no small number holds a compare value", () => {
     drawn.series[0]?.points.every((point) => point.compare === null && point.change === null)
   ).toBe(true);
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each([
   ["tiles and sections", TILES, "Where the proofs stand", 2],

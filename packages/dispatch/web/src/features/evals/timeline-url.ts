@@ -5,10 +5,16 @@
 // Repository facet's key, `repo`, is the header's repository filter too (`evals-url.ts`), so a
 // pick of it sets the repository every number reads (decision 3).
 import { useCallback, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
 
 import { useSettled } from "../../hooks/useSettled";
-import { useRepeatableSearchParams, useSearchParamsUpdate } from "../../lib/url-array-params";
+import {
+  choiceParam,
+  flagParam,
+  repeatedParam,
+  useAddressParams,
+  useAddressUpdate,
+  useRepeatableAddressParams,
+} from "../../lib/page-address";
 import { COLOR_FACET_OPTIONS, type ColorFacet } from "../delivery/lib/colorScale";
 import {
   type DeployedFacet,
@@ -18,10 +24,17 @@ import {
   type ReworkFacet,
 } from "../delivery/lib/facets";
 
-const COLOR_FACETS = COLOR_FACET_OPTIONS.map((option) => option.value);
-
-/** The colour-by facet the timeline uses when its URL names none, as the prototype does. */
-export const DEFAULT_COLOR_BY: ColorFacet = "repo";
+/** The colour-by facet, `repo` where the URL names none, as the prototype does. */
+const COLOR_BY = choiceParam<ColorFacet>(
+  COLOR_FACET_OPTIONS.map((option) => option.value),
+  "repo"
+);
+/** The Swimlanes switch, `lanes=1`. */
+const LANES = flagParam();
+/** The chart or the list, `mode=list`. */
+const MODE = choiceParam<TimelineMode>(["timeline", "list"], "timeline");
+/** A repeatable parameter: each facet's, and the Parent agent values'. */
+const VALUES = repeatedParam();
 
 /** The repeatable URL parameter that names the Parent agent values given their own colour and
  *  lane, kept apart from the facet filters, which narrow the rows. */
@@ -78,19 +91,18 @@ export function useSettledSearch(filters: Filters): string {
  *  rather than pushing one. Each part is memoized on its own parameters' values, so a render after
  *  a write of any other parameter hands the view the same query. */
 export function useTimelineUrlState(): [TimelineUrlState, (next: TimelineUrlState) => void] {
-  const [searchParams] = useSearchParams();
-  const update = useSearchParamsUpdate();
-  const search = searchParams.get("q") ?? "";
-  const colorByParam = searchParams.get("colorBy");
-  const colorBy = COLOR_FACETS.find((facet) => facet === colorByParam) ?? DEFAULT_COLOR_BY;
-  const lanes = searchParams.get("lanes") === "1";
-  const mode: TimelineMode = searchParams.get("mode") === "list" ? "list" : "timeline";
-  const { agents: agentParams } = useRepeatableSearchParams(AGENTS_PARAM);
+  const params = useAddressParams();
+  const update = useAddressUpdate();
+  const search = params.get("q") ?? "";
+  const colorBy = COLOR_BY.read(params, "colorBy");
+  const lanes = LANES.read(params, "lanes");
+  const mode = MODE.read(params, "mode");
+  const { agents: agentParams } = useRepeatableAddressParams(AGENTS_PARAM);
   const agentsKey = JSON.stringify(agentParams);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `agentsKey` is the trigger: the list's values, which a new array of the same values keeps
   const agents = useMemo(() => [...new Set(agentParams)], [agentsKey]);
   const view = useMemo(() => ({ agents, colorBy, lanes, mode }), [agents, colorBy, lanes, mode]);
-  const arrayParams = useRepeatableSearchParams(FACET_KEYS);
+  const arrayParams = useRepeatableAddressParams(FACET_KEYS);
   const facetsKey = JSON.stringify(arrayParams);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `facetsKey` is the trigger: the facets' values, which new arrays of the same values keep
   const filters: Filters = useMemo(
@@ -106,21 +118,15 @@ export function useTimelineUrlState(): [TimelineUrlState, (next: TimelineUrlStat
 
   const setState = useCallback(
     (next: TimelineUrlState) => {
-      update((params) => {
-        for (const key of FACET_KEYS) {
-          params.delete(key);
-          for (const value of next.filters[key]) params.append(key, value);
-        }
-        if (next.filters.search.trim() === "") params.delete("q");
-        else params.set("q", next.filters.search);
-        if (next.view.colorBy === DEFAULT_COLOR_BY) params.delete("colorBy");
-        else params.set("colorBy", next.view.colorBy);
-        if (next.view.lanes) params.set("lanes", "1");
-        else params.delete("lanes");
-        if (next.view.mode === "list") params.set("mode", "list");
-        else params.delete("mode");
-        params.delete("agents");
-        for (const agent of next.view.agents) params.append("agents", agent);
+      update((query) => {
+        for (const key of FACET_KEYS) VALUES.write(query, key, next.filters[key]);
+        if (next.filters.search.trim() === "") query.delete("q");
+        else query.set("q", next.filters.search);
+        COLOR_BY.write(query, "colorBy", next.view.colorBy);
+        LANES.write(query, "lanes", next.view.lanes);
+        MODE.write(query, "mode", next.view.mode);
+        VALUES.write(query, "agents", next.view.agents);
+        return query;
       });
     },
     [update]

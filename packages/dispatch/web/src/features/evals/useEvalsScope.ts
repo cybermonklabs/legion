@@ -45,9 +45,11 @@ export function useUtcDayClock(): number {
 export function useEvalsScope(
   project: string,
   state: EvalsUrlState,
-  narrowing = "",
-  held = narrowing,
-  wanted = narrowing
+  {
+    narrowing = "",
+    held = narrowing,
+    wanted = narrowing,
+  }: Partial<Pick<EvalsScope, "narrowing" | "held" | "wanted">> = {}
 ): EvalsScope {
   const now = useUtcDayClock();
   // The brush is the target cards' alone (`useCardsScope`), so it moves no other view's scope.
@@ -81,7 +83,7 @@ export function brushDays(brush: EvalsUrlState["brush"]): { from: string; to: st
  *  timeline's brush is set, the same over the brushed days (`brushDays`), compared as the header
  *  compares a window of those days. The cards alone follow the brush; every other section keeps
  *  the header's window. */
-export function useCardsScope(scope: EvalsScope, state: EvalsUrlState): EvalsScope {
+function useCardsScope(scope: EvalsScope, state: EvalsUrlState): EvalsScope {
   const { brush, compare } = state;
   return useMemo(() => {
     const days = brushDays(brush);
@@ -104,7 +106,7 @@ const allAnswered = (views: readonly UseQueryResult<true>[]): boolean =>
   views.every((view) => view.data === true);
 
 /**
- * The scopes of the tab's views (plan D3, D7a, D25 step 2; "The tab's first paint
+ * The scopes of the tab's views (plan D3, D7a, D25; "The tab's first paint
  * is not narrowed"): the header's (`useEvalsScope`) and the target cards' (`useCardsScope`). Both
  * subscribe the narrowing the tab drew last (`held`, none on the first paint) until every delivery
  * view of it has landed or been refused, the facets set (`narrowing`) wanted meanwhile, so a tab
@@ -123,7 +125,7 @@ export function useTabScopes(
 ): { scope: EvalsScope; cards: EvalsScope } {
   const [held, setHeld] = useState("");
   const [subscribed, setSubscribed] = useState("");
-  const scope = useEvalsScope(project, state, subscribed, held, narrowing);
+  const scope = useEvalsScope(project, state, { held, narrowing: subscribed, wanted: narrowing });
   const cards = useCardsScope(scope, state);
   const scopes = [...new Set([scope, cards])];
   const heldLanded = useQueries({

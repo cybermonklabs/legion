@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { COMPARE, evalItem, evalsAnswer, WINDOW } from "../../__tests__/evals-fixture";
+import { COMPARE, deltaOf, evalItem, evalsAnswer, WINDOW } from "../../__tests__/evals-fixture";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -28,7 +28,7 @@ import { LoggedEvals } from "./EveryEval";
 import { keepLogged } from "./logged";
 import { type EvalsScope, useEvalsViews } from "./useEvalsViews";
 
-// A declared eval on the Evals tab (dispatch://INFRA-2918/artifact/plan-md, D10, D11a, T20): its
+// A declared eval on the Evals tab (dispatch://INFRA-2918/artifact/plan-md, D10, D11a): its
 // detail read for its charts and its answer, and its items views, opened only once its evals view
 // has painted; its answer above its charts, each drawn by its kind; and a register write that moves
 // its version read again, its new charts and answer drawn with no reload.
@@ -203,21 +203,6 @@ async function serveItems(socket: FakeLiveSocket, series: string, body: EvalItem
   });
   act(() => socket.receive(snapshotFrame(frame.sub, body)));
   return frame;
-}
-
-/** A delta of the evals view `sub` that changes `item`. */
-function deltaOf(sub: string, item: EvalListItem): DeliveryLiveDelta {
-  return {
-    changed_at: null,
-    counts: {},
-    items: { items: { remove: [], upsert: [item] } },
-    maps: {},
-    revs: { items: { items: { [item.id]: "00000000000000bb" } } },
-    seq: "2",
-    set: {},
-    sub,
-    type: "delta",
-  };
 }
 
 function declared(): HTMLElement {
@@ -410,7 +395,7 @@ test("prose charts draw after all the other charts, in the order they are declar
   ]);
 });
 
-// A step chart's bounded read (plan D21, T39): one items view per step series whatever the count
+// A step chart's bounded read (plan D21): one items view per step series whatever the count
 // of its readings, at `buckets` from the chart's drawn width (rounded up to a multiple of 80, 160
 // to 2,000) and `group` from its grouping, replaced when a resize changes that number.
 

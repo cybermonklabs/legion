@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 
 import {
+  chart,
   drawnValues,
   evalItem,
   evalSeries,
@@ -20,7 +21,7 @@ import type { EvalItemsResponse, EvalListItem, LiveSubscribe } from "../../api/t
 import { CiHealth } from "./CiHealth";
 import type { EvalsScope } from "./useEvalsViews";
 
-// CI health's rows (dispatch://INFRA-2918/artifact/plan-md, T11): the four timing charts from the
+// CI health's rows (dispatch://INFRA-2918/artifact/plan-md): the four timing charts from the
 // CI view, and pr-ci's two job lists, each read through its items view on a fake live socket.
 
 const SCOPE: EvalsScope = {
@@ -103,10 +104,6 @@ function jobsView(socket: FakeLiveSocket, sort: string): Promise<LiveSubscribe> 
 /** Dispatch answers `frame`'s view with `body`. */
 function serve(socket: FakeLiveSocket, frame: LiveSubscribe, body: EvalItemsResponse): void {
   act(() => socket.receive(snapshotFrame(frame.sub, body)));
-}
-
-function chart(title: string): HTMLElement {
-  return screen.getByRole("article", { name: title });
 }
 
 /** The chart's window figure of `statistic`. */

@@ -1,13 +1,13 @@
 // The model of a `runs` chart (dispatch://INFRA-2918/artifact/plan-md, D10; spec R20): the
-// eval's runs, as the eval platform (at commit 4f9223b9) draws its run view. In Dispatch each run
-// is a row of the readings, its `row_key` the run's id: a reading of a value series with no `col`
-// is the run's final number of that series, a reading whose `col` is a whole number is its number
-// of that series at that step, and each reading's `attributes.settings` and `attributes.tags` are
-// the run's settings and tags (the newest reading's value of each key). The chart reads the
-// series `name` and each `{final}` column's name: the run table's columns are the spec's `columns`
-// first, then every other setting, tag and final number the runs hold, and the start; the picked
-// runs draw over their steps (`step_label`), starting at `name`. A run started in the compare
-// range when its first reading is of the compare range: it is marked, and its numbers are compare
+// eval's runs, as the eval platform draws its run view. In Dispatch each run is a row of the
+// readings, its `row_key` the run's id: a reading of a value series with no `col` is the run's
+// final number of that series, a reading whose `col` is a whole number is its number of that
+// series at that step, and each reading's `attributes.settings` and `attributes.tags` are the
+// run's settings and tags (the newest reading's value of each key). The chart reads the series
+// `name` and each `{final}` column's name: the run table's columns are the spec's `columns` first,
+// then every other setting, tag and final number the runs hold, and the start; the picked runs
+// draw over their steps (`step_label`), starting at `name`. A run started in the compare range
+// when its first reading is of the compare range: it is marked, and its numbers are compare
 // values. A run is in one range, so no run has a change. Pure.
 import type { EvalLink } from "../../../api/types";
 import {
@@ -16,6 +16,8 @@ import {
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
+  NO_WINDOW_FIGURES,
+  timeLabel,
   writerOf,
 } from "../chart-model";
 import {
@@ -23,12 +25,14 @@ import {
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   groupTones,
   specList,
   specObject,
   specText,
   type Tone,
 } from "./kind";
+import { notMeasuredLabel } from "./plot";
 import type { DeclaredReading } from "./readings";
 
 /** The series of the run table, one point at each run's row: no eval series, whose names hold no
@@ -42,8 +46,8 @@ export const STEP_VALUE = "value";
 export const STARTED = "started";
 
 /** Where a run column reads its value: the run's settings, its tags, or its final numbers. */
-export type RunField = "setting" | "tag" | "final";
-const RUN_FIELDS: readonly RunField[] = ["setting", "tag", "final"];
+const RUN_FIELDS = ["setting", "tag", "final"] as const;
+export type RunField = (typeof RUN_FIELDS)[number];
 
 /** One column of the run table. */
 export interface RunColumn {
@@ -120,13 +124,18 @@ function columnsOf(spec: DeclaredSpec): { field: RunField; key: string }[] {
   });
 }
 
-/** The series a runs spec reads: `name`, then each final column's name. */
-export function runsReads(spec: DeclaredSpec): ChartRead[] {
+/** The series a runs spec reads: `name`, then each final column's name, each once. */
+function runSeries(spec: DeclaredSpec): string[] {
   const names = [
     specText(spec.name),
     ...columnsOf(spec).flatMap(({ field, key }) => (field === "final" ? [key] : [])),
   ].filter((name): name is string => name !== null && name !== "");
-  return [...new Set(names)].map((series) => ({ series }));
+  return [...new Set(names)];
+}
+
+/** A runs spec reads each of its series (`runSeries`). */
+export function runsReads(spec: DeclaredSpec): ChartRead[] {
+  return runSeries(spec).map((series) => ({ series }));
 }
 
 /** A setting's text as a run holds it: text, or a number written as JSON writes it. */
@@ -147,7 +156,7 @@ function readingValue(reading: DeclaredReading): ChartValue {
   if (reading.value === null) {
     const reason = reading.absentReason;
     return {
-      label: reason === "" ? "not measured" : `not measured: ${reason}`,
+      label: notMeasuredLabel(reason),
       note: reason === "" ? null : reason,
       state: "absent",
       value: null,
@@ -227,7 +236,7 @@ function gather(readings: readonly DeclaredReading[], series: ReadonlySet<string
 export function runsModel(spec: DeclaredSpec, input: DeclaredInput): RunsModel {
   const name = specText(spec.name) ?? "";
   const stepLabel = specText(spec.step_label) || "Step";
-  const read = runsReads(spec).flatMap((one) => (one.series === undefined ? [] : [one.series]));
+  const read = runSeries(spec);
   const comparing = input.compare !== null;
   const gathered = gather(input.readings, new Set(read)).sort(
     (a, b) => b.first.measuredMs - a.first.measuredMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
@@ -253,7 +262,7 @@ export function runsModel(spec: DeclaredSpec, input: DeclaredInput): RunsModel {
       field,
       id: `${field}:${key}`,
       key,
-      label: field === "setting" ? key : `${key} (${field === "tag" ? "tag" : "final"})`,
+      label: field === "setting" ? key : `${key} (${field})`,
       numeric:
         field === "final" ||
         (field === "setting" &&
@@ -306,8 +315,7 @@ export function runsModel(spec: DeclaredSpec, input: DeclaredInput): RunsModel {
       links: run.links,
       range: comparing ? run.first.range : "window",
       started: {
-        // A time as the run table writes it, to the minute.
-        label: `${new Date(run.first.measuredMs).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+        label: timeLabel(run.first.measuredMs),
         note: null,
         state: "plain",
         value: null,
@@ -369,14 +377,7 @@ export function runsModel(spec: DeclaredSpec, input: DeclaredInput): RunsModel {
       statistics,
       target: null,
       unit,
-      window: {
-        change: null,
-        compare: null,
-        label: "Window",
-        partial: false,
-        values: {},
-        x: "window",
-      },
+      window: NO_WINDOW_FIGURES,
     };
   };
 
@@ -417,6 +418,6 @@ export function runsModel(spec: DeclaredSpec, input: DeclaredInput): RunsModel {
     name: declaredChartName(input.slug, spec),
     runs: { columns, list, name, names, stepLabel },
     series,
-    title: specText(spec.title) ?? specText(spec.id) ?? "",
+    title: declaredChartTitle(spec),
   };
 }

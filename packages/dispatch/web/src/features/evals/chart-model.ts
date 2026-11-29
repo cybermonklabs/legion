@@ -6,7 +6,7 @@
 // (spec R18) and the default-repository note (spec R15) read the same wherever a number is. Pure.
 import type { ComponentType } from "react";
 
-import type { EvalListItem, EvalListResponse } from "../../api/types";
+import type { EvalItemRow, EvalListItem, EvalListResponse } from "../../api/types";
 import { formatMinutes, pct } from "../delivery/lib/format";
 import {
   type Judge,
@@ -68,6 +68,16 @@ export interface ChartPoint {
   readonly compare: Readonly<Record<string, ChartValue>> | null;
   readonly change: Readonly<Record<string, ChartValue>> | null;
 }
+
+/** A series' figures over the whole window, for a chart that draws none of them. */
+export const NO_WINDOW_FIGURES: ChartPoint = {
+  change: null,
+  compare: null,
+  label: "Window",
+  partial: false,
+  values: {},
+  x: "window",
+};
 
 /** One series of a chart. */
 export interface ChartSeries {
@@ -193,11 +203,21 @@ function changeLabel(write: (value: number) => WriteFigure, change: number): str
 }
 
 /** Every value with nothing to measure: one object, read by every chart. */
-const ABSENT: ChartValue = { value: null, label: NO_DATA, state: "absent", note: null };
+export const ABSENT: ChartValue = { value: null, label: NO_DATA, state: "absent", note: null };
+
+/** "1 edge", "2 edges". */
+export function plural(count: number, one: string): string {
+  return `${count} ${one}${count === 1 ? "" : "s"}`;
+}
+
+/** A time as a chart's table names it, to the minute. */
+export function timeLabel(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
 
 /** A value whose label is written the first time it is read (by a chart's table, its figures or a
  *  title), not as its chart is built: a chart of 84 days builds three values a day of each of its
- *  statistics, and its graph reads none of their labels (dispatch://INFRA-2918, T33). */
+ *  statistics, and its graph reads none of their labels (dispatch://INFRA-2918). */
 function writtenWhenRead(
   value: number,
   state: ValueState,
@@ -245,12 +265,12 @@ export function primarySeries(item: EvalListItem): EvalSeriesValues | undefined 
 
 /** The days of the ranges read last (`daysOf`), by range, at most DAYS_KEPT of them: every series
  *  of a view is drawn over the view's one window and one compare range, so a page draws its few
- *  ranges' days once rather than once a series (dispatch://INFRA-2918, T33). */
+ *  ranges' days once rather than once a series (dispatch://INFRA-2918). */
 const DAYS_KEPT = 8;
 const keptDays = new Map<string, readonly string[]>();
 
 /** Every UTC day of a range, oldest first, as YYYY-MM-DD. */
-export function daysOf(range: EvalRange): readonly string[] {
+function daysOf(range: EvalRange): readonly string[] {
   const key = `${range.from} ${range.to}`;
   const kept = keptDays.get(key);
   if (kept !== undefined) return kept;
@@ -488,6 +508,19 @@ export function evalName(item: EvalListItem): string {
   return item.definition.name === "" ? item.definition.slug : item.definition.name;
 }
 
+/** A row's own number column `name` (an eval's rows behind a number, a job list's rows), null
+ *  where it holds none. */
+export function numberOf(row: EvalItemRow, name: string): number | null {
+  const value = row.cols?.[name];
+  return typeof value === "number" ? value : null;
+}
+
+/** A row's own text column `name`, "" where it holds none. */
+export function textOf(row: EvalItemRow, name: string): string {
+  const value = row.cols?.[name];
+  return typeof value === "string" ? value : "";
+}
+
 /** What a statistic an eval's own fold states is called in a chart of an eval no section draws by
  *  name; one not listed here reads as the fold names it. */
 const STATISTIC_LABELS: Readonly<Record<string, string>> = {
@@ -619,14 +652,7 @@ export function categoryChartModel(
         statistics: first.statistics,
         target: first.target,
         unit: first.unit,
-        window: {
-          change: null,
-          compare: null,
-          label: "Window",
-          partial: false,
-          values: {},
-          x: "window",
-        },
+        window: NO_WINDOW_FIGURES,
       },
     ],
     title: head.title,

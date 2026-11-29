@@ -9,18 +9,21 @@
 // a value of the same series, and row for a count) and its change, which the drawing prints beside
 // each value (D10). The platform's `adapter` is stored and nothing is drawn from it (the plan's
 // decision 5d): Dispatch holds no adapter. Pure.
-import type {
-  ChartModel,
-  ChartPoint,
-  ChartSeries,
-  ChartStatistic,
-  ChartValue,
+import {
+  ABSENT,
+  type ChartModel,
+  type ChartPoint,
+  type ChartSeries,
+  type ChartStatistic,
+  type ChartValue,
+  NO_WINDOW_FIGURES,
 } from "../chart-model";
 import {
   type ChartRead,
   type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
+  declaredChartTitle,
   groupTones,
   type MarkState,
   markState,
@@ -35,7 +38,7 @@ import {
   figureValue,
   intervalWords,
   measuredDay,
-  NOTHING,
+  missingFigure,
   notMeasured,
 } from "./small-number";
 
@@ -234,9 +237,9 @@ function figuresOf(place: Place, newest: Newest): Figures {
   const units: Record<string, string> = {};
   if (reading === undefined) {
     const blank = place.part === "count" ? undefined : newest.blank.get(place.series);
-    values.value = blank === undefined ? NOTHING : notMeasured(blank);
-    if (place.of !== null) values.of = NOTHING;
-    if (place.count) values.n = NOTHING;
+    values.value = blank === undefined ? ABSENT : notMeasured(blank);
+    if (place.of !== null) values.of = ABSENT;
+    if (place.count) values.n = ABSENT;
     return { reading: null, units, values };
   }
   // A tile with a total prints its value bare, and its total with the unit: "9 of 28 statements";
@@ -259,7 +262,7 @@ function figuresOf(place: Place, newest: Newest): Figures {
     const total = newest.bySeries.get(place.of);
     units.of = total?.unit ?? "";
     values.of =
-      total === undefined ? NOTHING : figureValue(total.value, total.unit, { bound: total.bound });
+      total === undefined ? ABSENT : figureValue(total.value, total.unit, { bound: total.bound });
   }
   if (reading.ciLow !== null && reading.ciHigh !== null) {
     units.ci_low = reading.unit;
@@ -272,13 +275,6 @@ function figuresOf(place: Place, newest: Newest): Figures {
     values.n = figureValue(reading.n, reading.nUnit);
   }
   return { reading, units, values };
-}
-
-/** A range's figure of `id` where the other range has one and this one has none. */
-function missing(id: string): ChartValue {
-  return id === "ci_low" || id === "ci_high"
-    ? { label: "no interval", note: null, state: "absent", value: null }
-    : NOTHING;
 }
 
 /** The statistics of the number's table, in their columns' order. */
@@ -388,11 +384,11 @@ export function numberModel(spec: DeclaredSpec, input: DeclaredInput): NumberMod
     const ids = STATISTICS.map(({ id }) => id).filter(
       (id) => id in now.values || (then !== null && id in then.values)
     );
-    const values = Object.fromEntries(ids.map((id) => [id, now.values[id] ?? missing(id)]));
+    const values = Object.fromEntries(ids.map((id) => [id, now.values[id] ?? missingFigure(id)]));
     const compareValues =
       then === null
         ? null
-        : Object.fromEntries(ids.map((id) => [id, then.values[id] ?? missing(id)]));
+        : Object.fromEntries(ids.map((id) => [id, then.values[id] ?? missingFigure(id)]));
     const reading = now.reading;
     const day = reading === null ? null : measuredDay(reading);
     const dated = place.part === "headline" || place.part === "beside" || day !== newestDay;
@@ -425,7 +421,7 @@ export function numberModel(spec: DeclaredSpec, input: DeclaredInput): NumberMod
     };
   });
 
-  const title = specText(spec.title) ?? specText(spec.id) ?? "";
+  const title = declaredChartTitle(spec);
   return {
     axis: { label: "Number", many: "numbers", one: "number" },
     comparable: true,
@@ -445,14 +441,7 @@ export function numberModel(spec: DeclaredSpec, input: DeclaredInput): NumberMod
         statistics: STATISTICS.filter(({ id }) => points.some((point) => id in point.values)),
         target: null,
         unit: "",
-        window: {
-          change: null,
-          compare: null,
-          label: "Window",
-          partial: false,
-          values: {},
-          x: "window",
-        },
+        window: NO_WINDOW_FIGURES,
       },
     ],
     title,

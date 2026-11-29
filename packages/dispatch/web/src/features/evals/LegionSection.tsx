@@ -2,10 +2,10 @@ import { type ReactNode, useMemo, useState } from "react";
 
 import type { EvalListItem, EvalListResponse } from "../../api/types";
 import { DAY_MS, lastUtcDate, utcDate } from "../delivery/lib/window";
-import type { ChartModel } from "./chart-model";
-import { EvalChart, type RowLink } from "./EvalChart";
+import type { ChartModel, ChartSeries } from "./chart-model";
+import { EvalChart, type RowLink, TILE } from "./EvalChart";
 import { IssuesLink, readIssueKeys } from "./issue-links";
-import { CutPicker, NoData, SectionNoData, TILE, TileGrid } from "./sectionBoxes";
+import { CutPicker, NoData, SectionNoData, TileGrid } from "./sectionBoxes";
 import {
   type Cut,
   chartRoles,
@@ -39,6 +39,12 @@ function groupWords(title: string, days: string, cut: Cut): string {
   return `${title}, ${days}${cut === "all" ? "" : `, ${cut}`}`;
 }
 
+/** Each place's value of `statistic` in `series`, 0 where it holds none, by its place: the
+ *  issues a row's or the headline's link counts. */
+function countsOf(series: ChartSeries, statistic: string): Map<string, number> {
+  return new Map(series.points.map((point) => [point.x, point.values[statistic]?.value ?? 0]));
+}
+
 /** A chart's model in the scope's cut, and its links: the headline's and each table row's. */
 function useLegionChart(
   chart: DayChart | RoleChart,
@@ -62,9 +68,7 @@ function useLegionChart(
       const series = model.series[0];
       if (roleLinks === undefined || series === undefined) return none;
       const roles = chartRoles(chart, item, cut);
-      const counts = new Map(
-        series.points.map((point) => [point.x, point.values[roleLinks.statistic]?.value ?? 0])
-      );
+      const counts = countsOf(series, roleLinks.statistic);
       return {
         headline: null,
         model,
@@ -95,9 +99,7 @@ function useLegionChart(
     const linked = legionHeadline(chart, model, cut);
     if (linked === null) return none;
     const { count, links, series } = linked;
-    const counts = new Map(
-      series.points.map((point) => [point.x, point.values[links.statistic]?.value ?? 0])
-    );
+    const counts = countsOf(series, links.statistic);
     const read = (from: string, to: string) => () =>
       readIssueKeys(
         project,

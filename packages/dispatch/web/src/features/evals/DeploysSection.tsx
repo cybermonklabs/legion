@@ -5,9 +5,9 @@ import { evalDetailQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
-import { EvalChart } from "./EvalChart";
+import { EvalChart, TILE } from "./EvalChart";
 import { NarrowedChart, narrowingOf } from "./narrowing";
-import { MethodToggle, NoData, SectionNoData, TILE, TileGrid } from "./sectionBoxes";
+import { MethodToggle, NoData, SectionNoData, TileGrid } from "./sectionBoxes";
 import { DEPLOY_CHARTS, type DeployChart, deployChartModel, heldCharts } from "./sectionCharts";
 import type { EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
 

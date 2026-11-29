@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
@@ -15,7 +15,7 @@ import { networkKind } from "./network";
 import { isNetworkModel, LINKS, type NetworkModel } from "./network-model";
 import { readingsOf } from "./readings";
 
-// The network kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's nodes, values,
+// The network kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's nodes, values,
 // words, states, notes, layout and order from the node and edge readings of
 // `__fixtures__/network-readings.json`, each node's size and colour in the compare range, and its
 // table holding every number its graph draws.
@@ -272,15 +272,6 @@ test("with no compare range no node holds a compare value", () => {
   expect(drawn.network.compareOnly).toEqual([]);
 });
 
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
-
 test("the table holds every number the graph draws, the compare range's and the changes too", async () => {
   const user = userEvent.setup();
   render(createElement(EvalChart, { model: model(), renderer: networkKind.renderer }));
@@ -362,7 +353,7 @@ test("a network with no node reading in the window says so, and its table holds 
   expect(within(figure).getByText("No nodes.")).toBeTruthy();
 });
 
-// Ledger 31: an eval that declares a network and an architecture reads one `edge` view, so each
+// An eval that declares a network and an architecture reads one `edge` view, so each
 // graph keeps only the edges of the series its nodes or parts are readings of.
 test("a network and an architecture of one eval neither draw nor count each other's edges", () => {
   const network = (items: readonly unknown[]) => model(fixture.compare, items).network;

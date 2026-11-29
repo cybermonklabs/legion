@@ -11,7 +11,7 @@ export interface EvalsScope extends Omit<EvalsViewParams, "kind" | "offset"> {
    *  `narrowing` and drawn in its place until that one answers. Absent: the same as `narrowing`. */
   readonly held?: string;
   /** The narrowing the timeline's facets and search set, while the tab has not subscribed its
-   *  delivery view yet (plan D25 step 2, `useTabScopes`): `narrowing` is then the held one, whose
+   *  delivery view yet (plan D25, `useTabScopes`): `narrowing` is then the held one, whose
    *  delivery view is drawn under the loading mark, so no view of `wanted` reads beside the first
    *  paint. Absent: the same as `narrowing`. */
   readonly wanted?: string;

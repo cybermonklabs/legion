@@ -20,11 +20,24 @@ import {
   textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
+import { DAY_MS } from "../../delivery/lib/window";
 import type { ChartRendererProps, ChartValue } from "../chart-model";
+import {
+  Hatch,
+  KeyDot,
+  KeyList,
+  MockupCover,
+  MockupLine,
+  niceStep,
+  PlotEmpty,
+  PlotNotes,
+} from "./chart-parts";
 import { type Tone, toneClasses } from "./kind";
 import {
   type Annotation,
+  dayMonth,
   isPlotModel,
+  type PlotAxis,
   type PlotModel,
   type PlotPoint,
   type PlotSeries,
@@ -38,8 +51,6 @@ const DIRECT_LABELS = 112;
 const SECOND_AXIS = 60;
 const MISSING_STRIP = 56;
 const POINT = 3;
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DAY = 24 * 60 * 60 * 1000;
 
 /** A scale from values to pixels, with its ticks. */
 interface Scale {
@@ -48,16 +59,6 @@ interface Scale {
   readonly low: number;
   readonly high: number;
   readonly log: boolean;
-}
-
-/** The step of about `count` ticks over `span`: 1, 2, 2.5 or 5 times a power of ten, a whole
- *  number where the axis ticks whole numbers only. */
-function niceStep(span: number, count: number, whole: boolean): number {
-  const raw = span / count;
-  if (!(raw > 0)) return 1;
-  const power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((times) => times * power).find((one) => one >= raw) ?? raw;
-  return whole ? Math.max(1, Math.ceil(step)) : step;
 }
 
 /** A linear scale over `values` onto [from, to]: an end the spec declares is the axis's end, and
@@ -134,16 +135,16 @@ function timeScale(
 ): Scale {
   let low = ends.min ?? Math.min(...values);
   let high = ends.max ?? Math.max(...values);
-  if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, DAY];
-  if (low === high) [low, high] = [low - DAY / 2, high + DAY / 2];
+  if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, DAY_MS];
+  if (low === high) [low, high] = [low - DAY_MS / 2, high + DAY_MS / 2];
   const from = ends.min ?? low - (high - low) * 0.03;
   const to = ends.max ?? high + (high - low) * 0.03;
-  const unit = weekly ? 7 * DAY : DAY;
+  const unit = weekly ? 7 * DAY_MS : DAY_MS;
   const every = Math.max(1, Math.ceil((to - from) / unit / 6));
   // A day's first moment, or a Monday's (the epoch began on a Thursday).
   const start = weekly
-    ? Math.ceil((from - 4 * DAY) / unit) * unit + 4 * DAY
-    : Math.ceil(from / DAY) * DAY;
+    ? Math.ceil((from - 4 * DAY_MS) / unit) * unit + 4 * DAY_MS
+    : Math.ceil(from / DAY_MS) * DAY_MS;
   const ticks: number[] = [];
   for (let tick = start; tick <= to; tick += unit * every) ticks.push(tick);
   return {
@@ -155,11 +156,33 @@ function timeScale(
   };
 }
 
-function tickLabel(value: number, time: boolean): string {
-  if (time) {
-    const day = new Date(value);
-    return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`;
+/** A view's x scale over `xs` onto `range`: a slot of `stepWidth` for each step of a category
+ *  axis, else a time, a log or a linear scale. */
+function xScaleOf(
+  plot: PlotModel["plot"],
+  axis: PlotAxis,
+  xs: readonly number[],
+  ends: { min: number | null; max: number | null },
+  range: [number, number],
+  stepWidth: number
+): Scale {
+  if (plot.form === "category") {
+    return {
+      at: (value) => range[0] + (value + 0.5) * stepWidth,
+      high: plot.steps.length - 0.5,
+      log: false,
+      low: -0.5,
+      ticks: plot.steps.map((_, index) => index),
+    };
   }
+  if (plot.form === "time") return timeScale(xs, ends, range, axis.ticks === "week");
+  return axis.log
+    ? logScale(xs, ends, range)
+    : linearScale(xs, ends, range, axis.ticks === "whole");
+}
+
+function tickLabel(value: number, time: boolean): string {
+  if (time) return dayMonth(value);
   return value.toLocaleString("en-US", { maximumFractionDigits: 3 });
 }
 
@@ -477,20 +500,7 @@ function ViewPlot(props: {
   const xEnds =
     props.zoom === null ? view.x : { ...view.x, max: props.zoom[1], min: props.zoom[0] };
   const stepWidth = plot.steps.length === 0 ? 0 : (plotRight - left) / plot.steps.length;
-  const xScale: Scale =
-    plot.form === "category"
-      ? {
-          at: (value) => left + (value + 0.5) * stepWidth,
-          high: plot.steps.length - 0.5,
-          log: false,
-          low: -0.5,
-          ticks: plot.steps.map((_, index) => index),
-        }
-      : plot.form === "time"
-        ? timeScale(xs, xEnds, [left, plotRight], view.x.ticks === "week")
-        : view.x.log
-          ? logScale(xs, xEnds, [left, plotRight])
-          : linearScale(xs, xEnds, [left, plotRight], view.x.ticks === "whole");
+  const xScale = xScaleOf(plot, view.x, xs, xEnds, [left, plotRight], stepWidth);
   const yScale: Scale = view.y.log
     ? logScale(ys, view.y, [bottom, top])
     : linearScale(ys, view.y, [bottom, top], view.y.ticks === "whole");
@@ -599,10 +609,11 @@ function ViewPlot(props: {
     return pieces;
   };
 
-  const bandOf = (one: PlotSeries, range: "window" | "compare", outline: boolean): ReactNode => {
+  const bandOf = (one: PlotSeries, range: "window" | "compare"): ReactNode => {
+    const outline = range === "compare";
     const className = outline
       ? `fill-none ${chartLine.compareStroke}`
-      : `${range === "compare" ? "fill-transparent" : tones(one.tone).band} stroke-none`;
+      : `${tones(one.tone).band} stroke-none`;
     if (one.steps !== null) {
       return stepBand(one, range).map((part) => (
         <path
@@ -836,7 +847,7 @@ function ViewPlot(props: {
         )}
         {note.dot ? (
           <circle
-            className={classes === null ? `${chartPlot.text}` : classes.fill}
+            className={classes === null ? chartPlot.text : classes.fill}
             cx={x}
             cy={stand}
             r={POINT}
@@ -1007,7 +1018,7 @@ function ViewPlot(props: {
   // A median row's range shaded across x (`medians.band`).
   const medianBands = series
     .filter((one) => one.banded)
-    .map((one) => <g key={`band-${one.name}`}>{bandOf(one, "window", false)}</g>);
+    .map((one) => <g key={`band-${one.name}`}>{bandOf(one, "window")}</g>);
 
   const directLabels =
     plot.legend !== "direct"
@@ -1015,7 +1026,7 @@ function ViewPlot(props: {
       : series
           .filter((one) => one.role !== "summary")
           .map((one) => {
-            const last = [...one.points]
+            const last = one.points
               .filter(
                 (point) => point.held && point.at !== null && valueAt(point, "y", "window") !== null
               )
@@ -1075,15 +1086,7 @@ function ViewPlot(props: {
           <clipPath id={clipId}>
             <rect height={bottom - top} width={plotRight - left} x={left} y={top} />
           </clipPath>
-          <pattern
-            height={8}
-            id={hatchId}
-            patternTransform="rotate(45)"
-            patternUnits="userSpaceOnUse"
-            width={8}
-          >
-            <line className={chartPlot.mockup} strokeWidth={2} x1={0} x2={0} y1={0} y2={8} />
-          </pattern>
+          <Hatch id={hatchId} />
         </defs>
         {/* Gridlines and ticks. */}
         {yScale.ticks.map((tick) => (
@@ -1128,7 +1131,7 @@ function ViewPlot(props: {
                 className={chartPlot.text}
                 fontSize={10}
                 fontWeight={
-                  selectedAt !== null && Math.abs(selectedAt - tick) < DAY / 2 ? 600 : undefined
+                  selectedAt !== null && Math.abs(selectedAt - tick) < DAY_MS / 2 ? 600 : undefined
                 }
                 textAnchor="middle"
                 x={xOf(tick)}
@@ -1202,10 +1205,8 @@ function ViewPlot(props: {
           {drawn
             ? series.map((one) => (
                 <g data-series-group={one.name} key={one.name}>
-                  {plot.kind === "band" && one.role !== "summary"
-                    ? bandOf(one, "window", false)
-                    : null}
-                  {compare && plot.kind === "band" ? bandOf(one, "compare", true) : null}
+                  {plot.kind === "band" && one.role !== "summary" ? bandOf(one, "window") : null}
+                  {compare && plot.kind === "band" ? bandOf(one, "compare") : null}
                   {compare && (plot.form === "time" || plot.kind === "band")
                     ? groupLines(one, "compare")
                     : null}
@@ -1225,27 +1226,7 @@ function ViewPlot(props: {
           : null}
         {directLabels}
         {plot.mockup === null ? null : (
-          <g data-mockup>
-            <rect
-              fill={`url(#${hatchId})`}
-              height={bottom - top}
-              opacity={0.5}
-              width={plotRight - left}
-              x={left}
-              y={top}
-            />
-            <text
-              className={chartPlot.text}
-              fontSize={14}
-              fontWeight={600}
-              opacity={0.6}
-              textAnchor="middle"
-              x={(left + plotRight) / 2}
-              y={(top + bottom) / 2}
-            >
-              MOCK-UP
-            </text>
-          </g>
+          <MockupCover bottom={bottom} hatchId={hatchId} left={left} right={plotRight} top={top} />
         )}
         {plot.zoom ? (
           <ZoomBrush
@@ -1287,11 +1268,7 @@ export function PlotRenderer({ compare, model }: ChartRendererProps): ReactNode 
   );
   return (
     <div className="flex min-w-0 flex-col gap-1" data-plot={plot.kind}>
-      {plot.mockup === null ? null : (
-        <p className={`text-xs font-medium ${textMutedOnSurface}`} data-mockup-line>
-          {plot.mockup}
-        </p>
-      )}
+      <MockupLine line={plot.mockup} />
       {plot.layout === "options" ? (
         <fieldset aria-label="Value on y" className="flex flex-wrap gap-1">
           {plot.views.map((view, index) => (
@@ -1312,28 +1289,24 @@ export function PlotRenderer({ compare, model }: ChartRendererProps): ReactNode 
         </fieldset>
       ) : null}
       {plot.legend === "key" ? (
-        <ul
-          aria-label="Key"
-          className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-        >
-          {plot.key.map((entry) => {
-            const classes = toneClasses(entry.tone, plot.notStartedGrey);
-            return (
-              <li className="flex items-center gap-1" data-key={entry.name} key={entry.name}>
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-2 w-2 rounded-full ${entry.hollow ? "border border-current" : classes.swatch}`}
-                />
-                {entry.name}
-              </li>
-            );
-          })}
-        </ul>
+        <KeyList>
+          {plot.key.map((entry) => (
+            <KeyDot
+              key={entry.name}
+              name={entry.name}
+              swatch={
+                entry.hollow
+                  ? "border border-current"
+                  : toneClasses(entry.tone, plot.notStartedGrey).swatch
+              }
+            >
+              {entry.name}
+            </KeyDot>
+          ))}
+        </KeyList>
       ) : null}
       {empty ? (
-        <p className={`text-xs ${textMutedOnSurface}`} data-plot-empty>
-          No reading of this chart's series in the window.
-        </p>
+        <PlotEmpty />
       ) : (
         <div
           className={
@@ -1412,13 +1385,7 @@ export function PlotRenderer({ compare, model }: ChartRendererProps): ReactNode 
           )}
         </div>
       )}
-      {plot.notes.length === 0 ? null : (
-        <div className={`flex flex-col text-[11px] ${textMutedOnSurface}`} data-plot-notes>
-          {plot.notes.map((note) => (
-            <p key={note}>{note}</p>
-          ))}
-        </div>
-      )}
+      <PlotNotes notes={plot.notes} />
     </div>
   );
 }

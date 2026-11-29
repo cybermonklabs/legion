@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-
+import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
 import { chartPlot } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
@@ -13,14 +13,14 @@ import { type BarsModel, isBarsModel } from "./bars";
 import type { DeclaredSpec } from "./kind";
 import { readingsOf } from "./readings";
 
-// The bar kind (dispatch://INFRA-2918/artifact/plan-md, D10, T20): its model's values, states,
+// The bar kind (dispatch://INFRA-2918/artifact/plan-md, D10): its model's values, states,
 // notes and order from the readings of `__fixtures__/bar-readings.json` (by row, grouped,
 // horizontal against totals, a dot chart with columns, a facet table, a mock-up), each category's
 // newest compare value as a tick with its change, and its table holding every number its graph
 // draws.
 
-const WINDOW = fixture.window as EvalRange;
-const COMPARE = fixture.compare as EvalRange;
+const WINDOW = fixture.window;
+const COMPARE = fixture.compare;
 
 const BY_ROW: DeclaredSpec = {
   id: "done",
@@ -439,15 +439,6 @@ test("with no compare range no point holds a compare value", () => {
     ).toBe(true);
   }
 });
-
-/** Each value drawn under `root`, by what it names: series, statistic, place, range and value. */
-function drawnValues(root: Element): string[] {
-  return [...root.querySelectorAll("[data-value]")].map((element) =>
-    ["data-series", "data-statistic", "data-x", "data-range", "data-value"]
-      .map((name) => element.getAttribute(name))
-      .join(" ")
-  );
-}
 
 test.each([
   ["by row", BY_ROW],

@@ -18,7 +18,9 @@ import {
   textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
-import type { ChartPoint, ChartRendererProps, ChartValue } from "../chart-model";
+import type { ChartPoint, ChartRendererProps } from "../chart-model";
+import { ArrowMarker, cut, edgeTip, KeyDot, KeyList } from "./chart-parts";
+import { FigureTspan } from "./FigureText";
 import { toneClasses } from "./kind";
 import {
   type Colouring,
@@ -34,42 +36,12 @@ const PAD = 16;
 /** The most characters of a node's name drawn under it; its tip holds the whole. */
 const NAME_CHARS = 24;
 
-/** `text`, cut to `chars` characters with an ellipsis where it is longer. */
-function cut(text: string, chars: number): string {
-  return text.length > chars ? `${text.slice(0, chars - 1)}\u2026` : text;
-}
-
 /** A node's centre. */
 function centreOf(node: NetworkNode): { readonly x: number; readonly y: number } {
   return {
     x: PAD + node.column * COLUMN + COLUMN / 2,
     y: PAD + node.row * ROW + NODE_RADIUS.most,
   };
-}
-
-/** One value the graph draws, named as the chart's table names it. */
-function Value(props: {
-  model: NetworkModel;
-  point: ChartPoint;
-  statistic: string;
-  range: "window" | "compare" | "change";
-  value: ChartValue | undefined;
-  prefix?: string;
-}): ReactNode {
-  const { value } = props;
-  if (value === undefined) return null;
-  return (
-    <tspan
-      data-chart={props.model.name}
-      data-range={props.range}
-      data-series={props.model.series[0]?.name}
-      data-statistic={props.statistic}
-      data-value={value.value === null ? undefined : String(value.value)}
-      data-x={props.point.x}
-    >
-      {`${props.prefix ?? ""}${value.label}`}
-    </tspan>
-  );
 }
 
 /** What a node's tip says: its name and each of its values, and the compare range's. */
@@ -101,6 +73,7 @@ function NodeMark(props: {
       ?.tone ?? "other";
   const ring = compare ? node.compareRadius : null;
   const then = point.compare?.[size];
+  const place = { chart: model.name, point, series: model.series[0]?.name ?? "" };
   return (
     <g data-network-node={node.id}>
       <title>{tipOf(model, point, compare)}</title>
@@ -145,22 +118,9 @@ function NodeMark(props: {
         x={x}
         y={y + NODE_RADIUS.most + 27}
       >
-        <Value
-          model={model}
-          point={point}
-          range="window"
-          statistic={size}
-          value={point.values[size]}
-        />
+        <FigureTspan place={place} range="window" statistic={size} />
         {colour === undefined || colour === size ? null : (
-          <Value
-            model={model}
-            point={point}
-            prefix={" \u00b7 "}
-            range="window"
-            statistic={colour}
-            value={point.values[colour]}
-          />
+          <FigureTspan place={place} prefix={" \u00b7 "} range="window" statistic={colour} />
         )}
       </text>
       {compare && point.change !== null ? (
@@ -171,22 +131,9 @@ function NodeMark(props: {
           x={x}
           y={y + NODE_RADIUS.most + 40}
         >
-          <Value
-            model={model}
-            point={point}
-            range="change"
-            statistic={size}
-            value={point.change[size]}
-          />
+          <FigureTspan place={place} range="change" statistic={size} />
           {colour === undefined || colour === size ? null : (
-            <Value
-              model={model}
-              point={point}
-              prefix={" \u00b7 "}
-              range="change"
-              statistic={colour}
-              value={point.change[colour]}
-            />
+            <FigureTspan place={place} prefix={" \u00b7 "} range="change" statistic={colour} />
           )}
         </text>
       ) : null}
@@ -204,25 +151,22 @@ function Key(props: {
   const { colouring, compare, model } = props;
   const { outline, size } = model.network;
   return (
-    <ul
-      aria-label="Key"
-      className={`flex flex-wrap gap-x-3 gap-y-0.5 text-xs ${textSecondaryOnCanvas}`}
-    >
+    <KeyList>
       {(colouring?.categories ?? []).map((category) => (
-        <li className="flex items-center gap-1" data-key={category.label} key={category.key}>
-          <span
-            aria-hidden="true"
-            className={`inline-block h-2 w-2 rounded-full ${toneClasses(category.tone, false).swatch}`}
-          />
+        <KeyDot
+          key={category.key}
+          name={category.label}
+          swatch={toneClasses(category.tone, false).swatch}
+        >
           {category.label}
-        </li>
+        </KeyDot>
       ))}
       <li data-key-size>{`Size: ${size.label}`}</li>
       {outline === null ? null : <li data-key-outline>{`Ringed: ${outline.label}`}</li>}
       {compare ? (
         <li data-key-compare>Dashed ring: the size and colour in the compare range</li>
       ) : null}
-    </ul>
+    </KeyList>
   );
 }
 
@@ -271,17 +215,7 @@ export function NetworkRenderer({ compare, model }: ChartRendererProps): ReactNo
           viewBox={`0 0 ${width} ${height}`}
         >
           <defs>
-            <marker
-              id={arrowId}
-              markerHeight={7}
-              markerWidth={7}
-              orient="auto"
-              refX={8}
-              refY={4}
-              viewBox="0 0 8 8"
-            >
-              <path className={chartPlot.text} d="M0,0 L8,4 L0,8 Z" />
-            </marker>
+            <ArrowMarker id={arrowId} paint={chartPlot.text} />
           </defs>
           {network.edges.map((edge) => {
             const from = byId.get(edge.from);
@@ -304,7 +238,7 @@ export function NetworkRenderer({ compare, model }: ChartRendererProps): ReactNo
                 y1={start.y + uy * from.radius}
                 y2={end.y - uy * (to.radius + 2)}
               >
-                <title>{`${from.label} \u2192 ${to.label}${edge.label === "" ? "" : `: ${edge.label}`}`}</title>
+                <title>{edgeTip(from.label, to.label, edge.label)}</title>
               </line>
             );
           })}

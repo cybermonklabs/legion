@@ -26,7 +26,7 @@ import type { LaterSectionId } from "./sectionCharts";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
 // The box each section below the target cards shows from the tab's first chunk, before its code
-// has loaded (dispatch://INFRA-2918, T33), against what that code draws: each row lays both out
+// has loaded (dispatch://INFRA-2918), against what that code draws: each row lays both out
 // from one set of views and reads them alike (`laidOut`), so the section draws into its box at
 // the box's size (INFRA-979's ruling (A), items 2 and 4).
 

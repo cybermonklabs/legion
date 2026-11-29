@@ -5,14 +5,18 @@
 // `compare_to`, and names nothing for the default, the days before the window; each repository is
 // a `repo`; the merge timeline's brush is the Delivery page's `ws` and `we`.
 import { useCallback, useEffect, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
 
-import { useRepeatableSearchParams, useSearchParamsUpdate } from "../../lib/url-array-params";
+import {
+  useAddressParams,
+  useAddressUpdate,
+  useRepeatableAddressParams,
+} from "../../lib/page-address";
 import {
   type CompareChoice,
   DEFAULT_WINDOW_PRESET,
   hasMalformedWindowParams,
   readCompare,
+  readRepos,
   readWindow,
   type WindowChoice,
 } from "../delivery/lib/window";
@@ -45,8 +49,8 @@ const WINDOW_PARAMS = ["from", "to", "window"] as const;
  *  subscribes nothing again. A window or a compare range the URL names malformed is dropped from
  *  it, as the Delivery page dropped a malformed window. */
 export function useEvalsUrlState(): [EvalsUrlState, (next: EvalsUrlState) => void] {
-  const [searchParams] = useSearchParams();
-  const update = useSearchParamsUpdate();
+  const searchParams = useAddressParams();
+  const update = useAddressUpdate();
   const malformedWindow = hasMalformedWindowParams(searchParams);
   const compareKey = JSON.stringify(COMPARE_PARAMS.map((name) => searchParams.get(name)));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `compareKey` is the trigger: `readCompare` reads only those parameters
@@ -66,15 +70,16 @@ export function useEvalsUrlState(): [EvalsUrlState, (next: EvalsUrlState) => voi
         params.delete("compare_from");
         params.delete("compare_to");
       }
+      return params;
     });
   }, [malformedWindow, malformedCompare, update]);
   const windowKey = JSON.stringify(WINDOW_PARAMS.map((name) => searchParams.get(name)));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `windowKey` is the trigger: `readWindow` reads only those parameters
   const windowChoice = useMemo(() => readWindow(searchParams), [windowKey]);
-  const { repo } = useRepeatableSearchParams(REPO_PARAM);
+  const { repo } = useRepeatableAddressParams(REPO_PARAM);
   const repoKey = JSON.stringify(repo);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `repoKey` is the trigger: the list's values, which a new array of the same values keeps
-  const repos = useMemo(() => [...new Set(repo.filter((name) => name !== ""))], [repoKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `repoKey` is the trigger: `readRepos` reads only those values, which a new array of the same values keeps
+  const repos = useMemo(() => readRepos(searchParams), [repoKey]);
   const ws = searchParams.get("ws");
   const we = searchParams.get("we");
   const brush = useMemo(
@@ -119,6 +124,7 @@ export function useEvalsUrlState(): [EvalsUrlState, (next: EvalsUrlState) => voi
           params.set("ws", next.brush.start);
           params.set("we", next.brush.end);
         }
+        return params;
       });
     },
     [update]
