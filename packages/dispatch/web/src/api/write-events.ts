@@ -1,4 +1,3 @@
-import { isViewer } from "./event-refresh";
 import type { ReadHold } from "./query-client";
 import type { DispatchEvent } from "./types";
 
@@ -13,6 +12,20 @@ import type { DispatchEvent } from "./types";
  * one hold alone (`hearLiveEvent`).
  */
 type WriteEvent = NonNullable<ReadHold["endsOn"]>;
+
+/**
+ * Whether `login` is the signed-in viewer's, compared as the server compares logins. The event
+ * map (`event-refresh.ts`) reads it too, and takes it from here rather than this module from
+ * there, so that a module that imports this one - the agent pins the shell draws
+ * (`features/agents/pins.ts`) and the Inbox's writes - does not import the whole map with it.
+ */
+export function isViewer(login: string | undefined, viewer: string | undefined): boolean {
+  return (
+    login !== undefined &&
+    viewer !== undefined &&
+    login.trim().toLowerCase() === viewer.trim().toLowerCase()
+  );
+}
 
 /** An agent's pin (`PUT /api/v1/me/agents/{session}/state`): that session's state, the viewer's.
  *  The event names the session, so a pin of another session leaves the hold; a read mark of the
