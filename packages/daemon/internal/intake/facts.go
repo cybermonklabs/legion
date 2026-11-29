@@ -1925,6 +1925,17 @@ type CutoverMergerRepair struct{}
 
 func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
 
+// OwnersAcceptanceRepair is the repair, at the first wake tick after each boot, of the owners'
+// acceptances that a release before this one left with no owner at work (dispatch://INFRA-4382,
+// part P1): an acceptance whose open run that release started under the architect above the
+// issue, and an owner whose claim failed at its acceptance with no start of it queued, since that
+// release told the architect above and started nothing (workflow's ownersAcceptanceRepair). It is
+// never decoded from an event. The daemon applies it under an id of that tick's own moment
+// (`owners-acceptance-repair:<project>:<moment>`); a second apply finds nothing more to repair.
+type OwnersAcceptanceRepair struct{}
+
+func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
+
 // CheckReport is the checking role's report on one look of its closed issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is

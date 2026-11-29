@@ -209,6 +209,7 @@ const (
 	toldByCatchUp     = "the owner's catch-up at its launch"
 	toldByPass        = "the periodic pass over a silent owner"
 	toldByBackstop    = "the backstop of the owner's released pod"
+	toldByRepair      = "the boot's repair of an owner a release before left failed"
 	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 )
 
@@ -428,6 +429,115 @@ func (e *Engine) restartFailedRootOwner(ctx context.Context, tx pgx.Tx, issue re
 func stoppedAtAcceptance(issue record.Issue) bool {
 	hold := issue.Hold
 	return hold != nil && hold.Reason == record.HoldTaskStopped && hold.From == phase.Accepting
+}
+
+// Each path of the repair at the boot names itself in its log line (ownersAcceptanceRepair).
+const (
+	repairedAgentLine  = "workflow: the boot ends an acceptance run a release before started under the architect above, and starts it again under its owner"
+	repairedFailedLine = "workflow: the boot starts again the owner a release before left failed at its acceptance"
+)
+
+// ownersAcceptanceRepair is the repair, at the first wake tick after the boot, of each acceptance
+// of an owner that a release before this one left with no owner at work
+// (intake.OwnersAcceptanceRepair). It reads each issue of the project in the workflow that stands
+// at its owner's acceptance (ownersAcceptance), outside a lingering tree, with that acceptance's
+// run open:
+//
+//   - A run whose stored agent is not the owner (record.OwnerClaim): the release before started it
+//     under the architect above the issue (its acceptingAgent). That run ends stopped, and run 2
+//     of the acceptance starts under the owner (startStandingStep, whose start ends the run its
+//     place held), so Dispatch keeps run 1 with the agent it named and its end, and run 2 names the
+//     owner. The owner is told run 2 as one owner-step, with the task of the acceptance
+//     (resumeTaskOn). The record is never rewritten in place.
+//   - An owner whose claim failed with no start of it queued (architectStartQueued): the release
+//     before told the architect above of the failure and started nothing at the acceptance. One
+//     start of the claim is queued (childArchitectStart), as the failure of this release queues
+//     (restartFailedOwner, restartFailedRootOwner), and the owner is told its acceptance once
+//     (tellOwedStep), unless an owner-step of the run is still queued (owedOwnersStep).
+//
+// A second apply finds nothing more to repair: run 2 names the owner, and the start is queued.
+func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if !record.InWorkflow(issue) {
+			continue
+		}
+		w, err := e.walk(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		step, ok := ownersAcceptance(w, issue)
+		if !ok {
+			continue
+		}
+		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		owner, err := record.OwnerClaim(issue)
+		if err != nil {
+			continue
+		}
+		start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+		if err != nil {
+			return err
+		}
+		if start.Run != record.RunOpen {
+			continue
+		}
+		if start.Agent != string(owner) {
+			if err := e.restartOwnersRun(ctx, tx, issue, w, step, start.Agent); err != nil {
+				return err
+			}
+			continue
+		}
+		run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if run.Claim == nil || run.Claim.State != supervise.StateFailed || architectStartQueued(run, issue.Phase) {
+			continue
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue)); err != nil {
+			return err
+		}
+		if owed, ok, err := e.owedOwnersStep(ctx, tx, issue); err != nil {
+			return err
+		} else if ok {
+			if err := e.tellOwedStep(ctx, tx, issue, owed, toldByRepair); err != nil {
+				return err
+			}
+		}
+		e.logOnCommit(ctx, repairedFailedLine, "issue", issue.Key, "tree", issue.Tree)
+	}
+	return nil
+}
+
+// restartOwnersRun ends the open run of issue's acceptance, step, which a release before started
+// under agent, an architect above the owner, and starts run 2 of it under the owner, telling the
+// owner run 2 with the task of the acceptance (ownersAcceptanceRepair).
+func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, step standing, agent string) error {
+	if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
+		return err
+	}
+	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+	if err != nil {
+		return err
+	}
+	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	if err != nil {
+		return err
+	}
+	if err := e.tellOwner(ctx, tx, issue, step, start.Starts, task); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, repairedAgentLine, "issue", issue.Key, "tree", issue.Tree, "agent", agent, "starts", start.Starts)
+	return nil
 }
 
 // forgetOwnerTold clears whom the owner-step of issue's open acceptance reached

@@ -117,14 +117,27 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 }
 
 // wakeTick is one tick of tickWakes at now: on the first tick after the boot, the repair of the
-// owners' backstops (armMissedOwnerBackstops), then the backstops that came due and the resumes
-// that are stuck.
+// owners' acceptances (repairOwnersAcceptances) and of their backstops (armMissedOwnerBackstops),
+// then the backstops that came due and the resumes that are stuck.
 func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first bool) {
 	if first {
+		w.repairOwnersAcceptances(ctx, now)
 		w.armMissedOwnerBackstops(ctx, now)
 	}
 	w.fireDueBackstops(ctx, now)
 	w.warnStuckResumes(ctx, now)
+}
+
+// repairOwnersAcceptances applies the repair of the acceptances a release before this one left
+// with no owner at work (intake.OwnersAcceptanceRepair, workflow's ownersAcceptanceRepair): a run
+// that release started under the architect above the issue, and an owner it left failed with no
+// start queued. It is applied under an id of now, so each boot's first tick applies it once; a
+// failed apply is logged, and the next boot applies it again.
+func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context, now time.Time) {
+	id := "owners-acceptance-repair:" + w.projectID + ":" + now.UTC().Format(time.RFC3339Nano)
+	if _, err := intake.ApplyFact(ctx, w.pool, "wake", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
+		w.log.Warn("wake: could not repair the owners' acceptances a release before left", "error", err)
+	}
 }
 
 // armMissedOwnerBackstops arms, due at now, the backstop of each owner of an acceptance whose

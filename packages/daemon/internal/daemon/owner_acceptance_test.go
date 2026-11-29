@@ -126,11 +126,15 @@ func (r *acceptanceRig) engine(at time.Time) *workflow.Engine {
 		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger())
 }
 
-// release arms the backstops the release of LEGION-208's pod arms (outbox.armBackstops).
-func (r *acceptanceRig) release() {
+// release arms the backstops the release of LEGION-208's pod arms (outbox.armBackstops), with a
+// backstop_minutes of an hour.
+func (r *acceptanceRig) release() { r.releaseWith(time.Hour) }
+
+// releaseWith is release with backstop as backstop_minutes.
+func (r *acceptanceRig) releaseWith(backstop time.Duration) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", trees: r.st,
-		log: quietLogger(), backstop: time.Hour, now: time.Now}
+		log: quietLogger(), backstop: backstop, now: time.Now}
 	if err := runner.armBackstops(r.ctx, r.issue); err != nil {
 		r.t.Fatalf("arm the release's backstops: %v", err)
 	}
