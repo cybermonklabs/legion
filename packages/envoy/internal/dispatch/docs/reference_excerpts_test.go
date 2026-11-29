@@ -551,7 +551,8 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	document := owedDocuments(t, database, 1)[0]
-	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener}
+	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
+	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener, Clock: clocktest.Held()}
 	wake := hub.Wake(ExcerptsOwedChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))

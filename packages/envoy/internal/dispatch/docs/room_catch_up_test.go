@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,12 +59,18 @@ func watchCatchUps(t *testing.T, service *Service) catchUpNotes {
 	return notes
 }
 
-// runCatchUps watches service's catch-up and runs its room sync on a listener hub of its own
-// (runRoomSync), returning once the first LISTEN stands and the sweep after it has run.
+// runCatchUps is runCatchUpsOnClock on the real clock.
 func runCatchUps(t *testing.T, service *Service) catchUpNotes {
 	t.Helper()
+	return runCatchUpsOnClock(t, service, nil)
+}
+
+// runCatchUpsOnClock watches service's catch-up and runs its room sync on a listener hub whose
+// waits run on hubClock. It returns once the first LISTEN stands and the sweep after it has run.
+func runCatchUpsOnClock(t *testing.T, service *Service, hubClock clock.Clock) catchUpNotes {
+	t.Helper()
 	notes := watchCatchUps(t, service)
-	runRoomSync(t, newRoomSync(service))
+	runRoomSyncOnClock(t, newRoomSync(service), hubClock)
 	drain(notes.reads)
 	return notes
 }
@@ -172,7 +179,8 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	pair := newProcessPairOnClock(t, nil, clocktest.Held())
-	runCatchUps(t, pair.taskA)
+	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
+	runCatchUpsOnClock(t, pair.taskA, clocktest.Held())
 	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
 	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatal(err)
@@ -218,7 +226,8 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types once.\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
-	notes := runCatchUps(t, pair.taskA)
+	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
+	notes := runCatchUpsOnClock(t, pair.taskA, clocktest.Held())
 	drain(notes.decided)
 
 	for keystroke := range 3 {
@@ -406,7 +415,8 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	pair := newProcessPairOnClock(t, nil, clocktest.Held())
-	runCatchUps(t, pair.taskA)
+	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
+	runCatchUpsOnClock(t, pair.taskA, clocktest.Held())
 	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
 	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatal(err)
@@ -661,7 +671,8 @@ func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
 func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	hub := newListenerHub(pair.taskA)
+	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
+	hub := newListenerHubOnClock(pair.taskA, clocktest.Held())
 	up := make(chan struct{})
 	dial := hub.Dial
 	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
@@ -724,7 +735,8 @@ func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 		t.Fatalf("load task A's room: %v", err)
 	}
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
-	notes := runCatchUps(t, pair.taskA)
+	// Nothing moves the hub clock, so no idle wait or ping can cut off notifications.
+	notes := runCatchUpsOnClock(t, pair.taskA, clocktest.Held())
 	catchUps := pair.taskA.catchUps
 	catchUps.mu.Lock()
 	lane := catchUps.lane
@@ -797,6 +809,8 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 			case <-ctx.Done():
 			}
 		},
+		// Nothing moves the listener clock, so no idle wait or ping can cut off notifications.
+		Clock: clocktest.Held(),
 	}
 	go func() {
 		defer close(done)
