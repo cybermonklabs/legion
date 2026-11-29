@@ -239,8 +239,15 @@ func TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback(t *testing.
 	if size := r.CacheSize(); size != 1 {
 		t.Fatalf("cache size = %d, want 1", size)
 	}
+	// Clear the per-process last-seen record so LastSeen can answer only from the live cache entry:
+	// seenLocal holds the same time (storedLocked wrote it on the rewrite), so without this the
+	// check passes from the fallback even if the rewrite were not kept live. With it gone, a
+	// LastSeen that does not read the live entry answers 0 and this check catches it.
+	r.mu.Lock()
+	delete(r.seenLocal, id)
+	r.mu.Unlock()
 	if seen := r.LastSeen(context.Background(), id); seen != fresh.UpdatedAt {
-		t.Fatalf("LastSeen(%s) = %d, want the rewritten registration's %d: the session is live", id, seen, fresh.UpdatedAt)
+		t.Fatalf("LastSeen(%s) = %d, want the rewritten registration's %d from the live entry", id, seen, fresh.UpdatedAt)
 	}
 }
 

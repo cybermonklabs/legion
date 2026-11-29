@@ -480,8 +480,8 @@ func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T)
 	}
 	// The hold ends on the mark, or sooner because every message the stopping pod can still
 	// have outstanding is already in this pod's hands; what it must not do is run to its 7 s
-	// cap, which is the outcome the line leaves empty.
-	if line := lineWith(b.Output.String(), "settle hold ended", `"hand_back_marked":true`); line == "" || strings.Contains(line, `"outcome":""`) {
+	// cap, which the "settle hold ended" line reports as "outcome":"cap".
+	if line := lineWith(b.Output.String(), "settle hold ended", `"hand_back_marked":true`); line == "" || strings.Contains(line, `"outcome":"cap"`) {
 		t.Fatalf("%s did not end its settle hold inside the hand-back cap on %s's mark: %s\n%s", b.instance, a.instance, line, mpTail(mpLinesWithout(b.Output.String()), 40))
 	}
 }

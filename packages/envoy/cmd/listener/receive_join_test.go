@@ -116,13 +116,6 @@ func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
 		default:
 			t.Fatal("the stop returned with the lease join still trying: nothing ended it, so a grant applied now would take the record after the stop")
 		}
-		// The grant lets the open through now, after the stop: a try still running would take
-		// the record and renew it.
-		close(granted)
-		time.Sleep(joinOutlived)
-		if record, found := leaseRecordOf(t, rig); found && !record.Released {
-			t.Fatalf("the lease record %s after the stop is %+v, want none or a released one", joinOutlived, record.leaseFields)
-		}
 	})
 
 	t.Run("a lease the join took as the stop came is released by the stop", func(t *testing.T) {

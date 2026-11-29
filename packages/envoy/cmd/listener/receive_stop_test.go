@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,6 +195,7 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 		return standby.lease.Status().ActiveInstance == "pod-a"
 	})
 	observer := testnats.Connect(t, uri)
+	t.Cleanup(func() { observer.Close() })
 	js, err := observer.JetStream()
 	if err != nil {
 		t.Fatalf("observer JetStream: %v", err)
@@ -201,6 +203,10 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 
 	var samples, unbound atomic.Int32
 	sampling, sampled := make(chan struct{}), make(chan struct{})
+	// Stop the sampler whether the row passes or fails, so a failure before the close below leaves
+	// no goroutine reading the consumer's info for ever.
+	stopSampling := sync.OnceFunc(func() { close(sampling) })
+	t.Cleanup(stopSampling)
 	go func() {
 		defer close(sampled)
 		tick := time.NewTicker(50 * time.Millisecond)
@@ -229,8 +235,11 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 	})
 	standby.awaitState(t, receiveActive, time.Second)
 	time.Sleep(200 * time.Millisecond) // a few samples past the standby's subscription
-	close(sampling)
+	stopSampling()
 	<-sampled
+	if samples.Load() == 0 {
+		t.Fatal("the sampler read the durable's consumer info zero times during the hand-over, so the push-bound check proved nothing")
+	}
 	if got := unbound.Load(); got != 0 {
 		t.Fatalf("the durable read not push-bound in %d of %d samples during the hand-over, want push-bound throughout", got, samples.Load())
 	}

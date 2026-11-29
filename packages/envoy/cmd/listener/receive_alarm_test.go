@@ -585,8 +585,8 @@ func TestATermThatNeverSubscribedOwesTheNextHolderAnAckWait(t *testing.T) {
 			publishToTheDeadHolder(t, client, row.machineID, "older")
 			next.receiver.Start()
 			must := next.logRecord(t, "listener lease term must settle; receiving at once and holding what arrives until the durable's outstanding messages are in hand", 10*time.Second)
-			if must["cap"] != (consumerAckWait + settleMargin).String() {
-				t.Fatalf("pod-b's settle hold = %v, want the %s cap of a term owed an ack wait", must, consumerAckWait+settleMargin)
+			if must["cap"] != (consumerAckWait+settleMargin).String() || must["hand_back"] != false {
+				t.Fatalf("pod-b's settle hold = %v, want the %s cap of a term owed an ack wait, not a hand-back", must, consumerAckWait+settleMargin)
 			}
 			next.awaitState(t, receiveActive, 10*time.Second)
 			publishDurable(t, client, "newer")

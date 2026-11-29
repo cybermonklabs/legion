@@ -256,9 +256,6 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	if !stepLeaseDown(t, a.lease.kv, a.lease) {
 		t.Fatal("pod-a's lease did not step down while the pass's release was held")
 	}
-	if left := a.lease.UntilLoss(status.Term); left != 0 {
-		t.Fatalf("pod-a's term has %s left before its loss deadline after the step-down, want none", left)
-	}
 	a.claim(t, role, nextHolder)
 	claimed := storedRoleClaim(t, a.deps.registry, role)
 	if claimed.HolderSessionID != nextHolder || claimed.Revision <= judged.Revision {

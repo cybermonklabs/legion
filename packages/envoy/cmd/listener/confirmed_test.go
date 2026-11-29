@@ -472,7 +472,7 @@ func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") {
-		t.Fatalf("the durable delivered the stored copy to the topic's subscriber, which is sent nothing for it")
+	if ledgerAttempted(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") || ledgerDelivered(t, harness.config, forwardCopy.DedupeKey, "ses_subscriber") {
+		t.Fatalf("the durable recorded an attempt or delivery of the stored copy to the topic's subscriber, which is sent nothing for it")
 	}
 }

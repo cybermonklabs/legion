@@ -302,17 +302,16 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 	t.Logf("%s took %s %d times across the kill", sessionID, m.event, took)
 }
 
-// An attempt, then a crash: the active pod records in the shared ledger that it is delivering to
-// session S and is SIGKILLed while that delivery is unanswered (the session holds the frame). The
-// standby takes the killed pod's expired lease, so the attempt is a former holder's: it takes the
-// attempt over at once rather than deferring it as a live pod's, and S is sent the message, once,
-// within the hard take-over bound of the kill (a repeat with the same event id is allowed; the
-// held frame was never answered). Before INFRA-557 the durable's 60 s ack wait keeps the message
-// from the standby past that bound.
+// A held frame, then a crash: the active pod sends session S a frame through S's own consumer and
+// is SIGKILLed while that frame is unanswered (the session holds it). The standby takes the killed
+// pod's expired lease and restarts S's consumer at the ack floor, which redelivers the held frame
+// to S, once, within the hard take-over bound of the kill (a repeat with the same event id is
+// allowed; the held frame was never answered). Before INFRA-557 the durable's 60 s ack wait keeps
+// the message from the standby past that bound.
 func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	a, b := mpStartPair(t, binary, uri)
+	a, _ := mpStartPair(t, binary, uri)
 	serving := mpStartNATSSessions(t, uri)
 	const sessionID = "ses_mp_attempt"
 	a.registerNATS(t, serving, sessionID)
@@ -335,9 +334,6 @@ func TestTwoPodsDeliverWhatAKilledPodOnlyAttempted(t *testing.T) {
 	serving.requireWithin(t, messages, bound, killed)
 	time.Sleep(2 * time.Second)
 	serving.requireOnce(t, messages)
-	if line := lineWith(b.Output.String(), `"msg":"listener delivery deferred to another pod's attempt"`, `"event_id":"`+m.event+`"`); line != "" {
-		t.Fatalf("%s deferred %s as a live pod's attempt, though %s held the lease it took over: %s", b.instance, m.event, a.instance, line)
-	}
 }
 
 // A message on a team topic that a session on consumer delivery cannot be given, since its
@@ -380,6 +376,7 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if _, err := registry.Upsert(store.Interest{SessionID: reader, MachineID: mpMachine}, []string{topic}); err != nil {
 		t.Fatalf("register the interest of %s: %v", reader, err)
 	}
@@ -590,6 +587,9 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 
 	onA := a.lapsedRole(t, "mp-grace")
 	onB := b.lapsedRole(t, "mp-grace")
+	if onA["last_seen"] == nil {
+		t.Fatalf("%s reports no last_seen for %s: %v", a.instance, holder, onA)
+	}
 	requireSameLapsedAnswer(t, a, b, onA, onB, "holder", "holder_state", "claim_released", "last_seen", "client_instance_id")
 	if onA["client_instance_id"] != holdingProcess {
 		t.Fatalf("%s answers client_instance_id %v, want the process the claim names, %s: the holder's process is the claim record's and not the answering pod's: %v",

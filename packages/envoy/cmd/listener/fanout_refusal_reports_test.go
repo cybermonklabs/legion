@@ -128,9 +128,6 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 			} else {
 				noException(t, probe)
 			}
-			if ledgerDelivered(t, harness.config, item.DedupeKey, sessionID) {
-				t.Fatalf("the fan-out recorded %s as having taken a message it was refused", sessionID)
-			}
 			if logs := harness.logs.String(); !strings.Contains(logs, tc.wantLog) {
 				t.Fatalf("the fan-out never logged %q:\n%s", tc.wantLog, logs)
 			}

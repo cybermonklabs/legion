@@ -112,7 +112,9 @@ func TestKV_ADeliveredRecordIsSkippedByEveryBootUntilDeliveredAge(t *testing.T) 
 	mustAttempt(t, b, "publish.abc", "ses_target", Delivered)
 	mustAttempt(t, b, "publish.abc", "ses_other", Proceed)
 
-	clock.Advance(DeliveredAge + time.Second)
+	// The record's age is its real KV timestamp against the frozen clock, so advance 5 s past the
+	// age, not 1 s: a write slower than the margin would leave the record short of DeliveredAge.
+	clock.Advance(DeliveredAge + 5*time.Second)
 	mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 	if record := readRecord(t, kv, a.Key("publish.abc", "ses_target")); record.State != stateAttempted || record.Boot != "boot-b" {
 		t.Fatalf("record after the take-over = %+v, want attempted by boot-b", record)
@@ -460,7 +462,9 @@ func TestKV_AnotherBootsOldAttemptIsTakenOverAndItsClearLeavesTheNewOne(t *testi
 	b := newTestKV(kv, "boot-b", clock)
 
 	stale := mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
-	clock.Advance(testTakeoverAfter + time.Second)
+	// 5 s past the age, not 1 s: the record's KV timestamp is real time while the clock is frozen,
+	// so a slow write would otherwise leave it short of testTakeoverAfter.
+	clock.Advance(testTakeoverAfter + 5*time.Second)
 	taken := mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 	key := a.Key("publish.abc", "ses_target")
 	if record := readRecord(t, kv, key); record.State != stateAttempted || record.Boot != "boot-b" {
@@ -522,7 +526,8 @@ func TestKV_ARecordCarryingAnUnknownFieldStillDecodes(t *testing.T) {
 		t.Fatalf("record = %+v, want boot-a's attempted record", record)
 	}
 	mustAttempt(t, b, "publish.abc", "ses_target", Deferred)
-	clock.Advance(testTakeoverAfter + time.Second)
+	// 5 s of slack for a slow write against the frozen clock, as the deferred row's margin uses.
+	clock.Advance(testTakeoverAfter + 5*time.Second)
 	mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 }
 
@@ -549,7 +554,8 @@ func TestKV_ARecordThisBuildCannotReadIsTreatedAsAnotherBootsAttempt(t *testing.
 		t.Fatalf("write an unreadable record: %v", err)
 	}
 	mustAttempt(t, a, "publish.abc", "ses_target", Deferred)
-	clock.Advance(testTakeoverAfter + time.Second)
+	// 5 s of slack for a slow write against the frozen clock, as the deferred row's margin uses.
+	clock.Advance(testTakeoverAfter + 5*time.Second)
 	mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
 }
 

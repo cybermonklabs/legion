@@ -902,9 +902,10 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("the active pod forwarded %d and the standby %d of %d: the standby's role lane is not a member of the machine's queue group", byOld, byReplacement, messages)
 	}
 
-	// A re-publish under one dedupe key: whichever task takes it finds the first copy's forward
-	// recorded in the delivery ledger both tasks share and skips it; a copy that does reach the
-	// holder is dropped by its pump by its dedupe key.
+	// A re-publish under one dedupe key: whichever task takes the second copy finds the first
+	// copy's forward recorded in the delivery ledger both tasks share and skips it, so exactly one
+	// forward is published. This stand-in records every frame it is sent and does not dedupe, so a
+	// second forward would show here as a second frame (the real pump drops it by its dedupe key).
 	const repeatKey = "two-tasks-repeat"
 	events := map[string]bool{}
 	for range 2 {
@@ -932,8 +933,8 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 			collecting = false
 		}
 	}
-	if repeats != 1 && repeats != 2 {
-		t.Fatalf("the holder received %d frames for the repeated key, want 1 or 2", repeats)
+	if repeats != 1 {
+		t.Fatalf("the holder received %d frames for the repeated key, want exactly 1: with the shared ledger the second copy's forward finds the first recorded and is skipped", repeats)
 	}
 
 	old.Terminate(t)

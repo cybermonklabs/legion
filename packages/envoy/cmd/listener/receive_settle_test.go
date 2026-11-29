@@ -459,8 +459,8 @@ func TestAGracefulStopDuringAnAckWaitHoldOwesTheNextHolderAnAckWait(t *testing.T
 
 	handle, received := recordingHandler()
 	next := startReceiverRig(t, uri, machineID, "pod-c", handle, testReceiveTiming(), testLeaseTiming())
-	if must := next.logRecord(t, "listener lease term must settle; receiving at once and holding what arrives until the durable's outstanding messages are in hand", 5*time.Second); must["cap"] != (consumerAckWait + settleMargin).String() {
-		t.Fatalf("pod-c's settle hold = %v, want the %s cap of a hard take-over", must, consumerAckWait+settleMargin)
+	if must := next.logRecord(t, "listener lease term must settle; receiving at once and holding what arrives until the durable's outstanding messages are in hand", 5*time.Second); must["cap"] != (consumerAckWait+settleMargin).String() || must["hand_back"] != false {
+		t.Fatalf("pod-c's settle hold = %v, want the %s cap of a hard take-over, not a hand-back", must, consumerAckWait+settleMargin)
 	}
 	for _, want := range []string{"older", "newer"} {
 		if message := awaitReceived(t, received, consumerAckWait+5*time.Second, "pod-c's "+want); message.data != want {

@@ -225,14 +225,14 @@ func TestCache_BackgroundCleanup(t *testing.T) {
 	}
 }
 
-// Stop ends the sweep and nothing else: a pair recorded after it is still seen and stored. The
-// clock is the test's, so the 10ms TTL does not lapse between the write and the reads.
-func TestCache_StopHaltsCleanup(t *testing.T) {
+// Stop does not disturb the cache's records: a pair recorded after Stop is still seen and stored.
+// The clock is the test's and never advances, so the 10 ms TTL does not lapse between the write and
+// the reads. That Stop ends the sweep is not observable with a frozen clock, so this row does not
+// assert it; the sweep itself is covered by TestCache_BackgroundCleanup.
+func TestCache_RecordsWorkAfterStop(t *testing.T) {
 	c := newCache(10*time.Millisecond, newTestClock().Now)
 	c.Stop()
 
-	// Should not panic on stop — goroutine exits cleanly.
-	// RecordStored after stop should still work (no cleanup, but functionally correct).
 	c.RecordStored("key-1", "ses-A", 5)
 	if !c.Seen("key-1", "ses-A") {
 		t.Fatal("RecordStored/Seen should still work after Stop")

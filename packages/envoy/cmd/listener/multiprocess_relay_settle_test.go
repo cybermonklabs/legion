@@ -350,13 +350,14 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 	})
 	released := mpLineTime(t, releasedLine)
 	answerBy := released.Add(600 * time.Millisecond)
-	for lineWith(b.Output.String(), `"msg":"listener lease acquired"`) == "" && time.Now().Before(answerBy) {
+	// Wait out the 600 ms the session holds its done before it answers. Under mpHoldReceived the
+	// frame's handler is blocked until the done goes out, so the frame's count never rises before
+	// the release and cannot end this wait early; the wait is the fixed 600 ms. Whether the standby
+	// took the lease and whether the frame reached the session again are read after it, for the log.
+	for time.Now().Before(answerBy) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	took := lineWith(b.Output.String(), `"msg":"listener lease acquired"`) != ""
-	for serving.counts()[m.event] == 0 && time.Now().Before(answerBy) {
-		time.Sleep(5 * time.Millisecond)
-	}
 	answered := time.Now()
 	release()
 	t.Logf("the session answered done %s after %s's release (%s had taken the lease by then: %t; the frame had reached it again: %t)",

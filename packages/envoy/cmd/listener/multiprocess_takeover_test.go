@@ -426,7 +426,7 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	serving.requireWithin(t, messages, mpHardBound, cut)
 	serving.requireOrder(t, messages)
 	serving.requireOnce(t, messages)
-	first, _ := serving.first(sessions[0], messages[0].event)
+	first, _ := serving.first(messages[0].session, messages[0].event)
 	t.Logf("%s took the lease %s after the cut of %s's receive connection; the first message published after it reached its session %s after the cut, %d messages in all",
 		b.instance, taken.Round(time.Millisecond), a.instance, first.Sub(cut).Round(time.Millisecond), len(messages))
 

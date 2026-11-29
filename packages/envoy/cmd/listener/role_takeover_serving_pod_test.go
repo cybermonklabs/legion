@@ -82,18 +82,21 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 	t.Parallel()
 	rig := newCopiesRig(t)
 	met := make(chan struct{})
-	var arrivals sync.WaitGroup
-	arrivals.Add(2)
-	go func() {
-		arrivals.Wait()
-		close(met)
-	}()
+	// arrivals counts the passes that have reached their first copy; arrive marks one and, as the
+	// second arrives, closes met to release the first. A counter, not a WaitGroup a goroutine blocks
+	// on, so a row that fails before both arrive leaves nothing waiting past copiesSignalBound.
+	var arrivals atomic.Int32
+	arrive := func() {
+		if arrivals.Add(1) == 2 {
+			close(met)
+		}
+	}
 	// meet holds a pass at its first copy until the other pass has reached its own, or
 	// copiesSignalBound has passed.
 	meet := func(first *sync.Once) func(string, string, uint64) error {
 		return func(string, string, uint64) error {
 			first.Do(func() {
-				arrivals.Done()
+				arrive()
 				copiesAwait(met)
 			})
 			return nil
@@ -149,7 +152,7 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 		release, held := sweep.roleKeepDrains.tryHold(servingRole)
 		if !held {
 			t.Errorf("the holder's sweep could not take role %s's guard", servingRole)
-			arrivals.Done()
+			arrive()
 			return
 		}
 		defer release()

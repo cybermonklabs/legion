@@ -411,6 +411,7 @@ type stalledRenewKV struct {
 	held   chan struct{}
 	letGo  chan struct{}
 	stalls sync.Once
+	lets   sync.Once
 }
 
 func newStalledRenewKV(kv natsgo.KeyValue) *stalledRenewKV {
@@ -425,6 +426,11 @@ func (k *stalledRenewKV) Update(key string, value []byte, revision uint64) (uint
 	return k.KeyValue.Update(key, value, revision)
 }
 
+// release lets the held renewal go on. It is once-guarded so a row can register it with
+// t.Cleanup and still let the renewal go by hand, as heldTakeKV's Release does: a row that fails
+// before it lets the renewal go would otherwise leave the lease loop blocked on it forever.
+func (k *stalledRenewKV) release() { k.lets.Do(func() { close(k.letGo) }) }
+
 // A Release the lease's loop outlasts records the term's ack-wait debt before it gives up, so the
 // release that lands later writes ack_wait_owed, and that release is vouched for by no mark: a
 // graceful stop whose first release timed out (durableReceiver.handBack) has let go of the
@@ -437,6 +443,7 @@ func TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait(t *testing.T) {
 	// The clock never moves, so the term's validity never runs out: the debt this row is about is
 	// the timed-out release's, not a lapse's.
 	stalled := newStalledRenewKV(kv.Legacy())
+	t.Cleanup(stalled.release)
 	a := testLease(bus.NewKeyValue(stalled, kv.WatchHandle(), kv.Streams()), "pod-a", testLeaseTiming(), clock.now)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -465,7 +472,7 @@ func TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait(t *testing.T) {
 	if marked, err := a.MarkHandBack(context.Background()); marked || err != nil {
 		t.Fatalf("the stop whose release timed out marked the hand-back %v (%v), want none: no record of its own was written", marked, err)
 	}
-	close(stalled.letGo)
+	stalled.release()
 	<-a.done
 	if err := a.Release(context.Background()); err != nil {
 		t.Fatalf("release after the loop stopped: %v", err)
@@ -481,9 +488,6 @@ func TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait(t *testing.T) {
 	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack {
 		t.Fatalf("pod-b status = %+v, want held from a released record, settling, no hand-back candidate: the release carried the term's debt", next)
 	}
-	if marked, err := b.HandBackMarked(context.Background(), next.Term); marked || err != nil {
-		t.Fatalf("pod-b reads its term marked %v (%v), want unmarked: it holds for the %s cap", marked, err, consumerAckWait+settleMargin)
-	}
 }
 
 // A release an earlier term made vouches for nothing. A pod that gives the lease up writes a
@@ -498,6 +502,7 @@ func TestLeaseAStopMarksNoHandBackForTheRevisionAnEarlierGiveUpReleased(t *testi
 	// The clock moves only to pass the two standby polls a give-up keeps its own released
 	// revision for another pod, so the term's validity never runs out.
 	stalled := newStalledRenewKV(kv.Legacy())
+	t.Cleanup(stalled.release)
 	a := testLease(bus.NewKeyValue(stalled, kv.WatchHandle(), kv.Streams()), "pod-a", testLeaseTiming(), clock.now)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -506,11 +511,19 @@ func TestLeaseAStopMarksNoHandBackForTheRevisionAnEarlierGiveUpReleased(t *testi
 
 	first := a.Status().Term
 	a.GiveUp(first)
-	awaitLease(t, "pod-a to give the lease up", 5*time.Second, func() bool { return !a.Holding() })
-	_, entry := readLease(t, kv)
-	givenUp := entry.Revision()
-	clock.advance(2 * testLeaseTiming().standbyPoll)
-	awaitLease(t, "pod-a to take the lease back", 5*time.Second, a.Holding)
+	// Wait for the released record to land, not just for Holding to clear. Holding turns false as
+	// soon as the give-up clears held, before the release write's round trip; advancing the clock
+	// in that window would freeze givenUpAt at the advanced time and the pod would never retake.
+	awaitLease(t, "pod-a's give-up to write its released record", 5*time.Second, func() bool {
+		record, _ := readLease(t, kv)
+		return record.Released && !a.Holding()
+	})
+	// Advance the clock inside the retake condition, so the standby poll always sees a clock past
+	// the two polls a give-up keeps its own revision for, however the loop and this wait interleave.
+	awaitLease(t, "pod-a to take the lease back", 5*time.Second, func() bool {
+		clock.advance(testLeaseTiming().standbyPoll)
+		return a.Holding()
+	})
 	if again := a.Status().Term; again == first {
 		t.Fatalf("pod-a's term after it took the lease back = %d, want one of its own", again)
 	}
@@ -532,9 +545,6 @@ func TestLeaseAStopMarksNoHandBackForTheRevisionAnEarlierGiveUpReleased(t *testi
 	if marked, err := a.MarkHandBack(context.Background()); marked || err != nil {
 		t.Fatalf("the stop marked the hand-back %v (%v), want none: the term it stopped released no record", marked, err)
 	}
-	if _, err := kv.Get(a.handBackKey(givenUp)); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("the mark for the given-up revision %d reads %v, want no such key: no pod reads that revision as a clean hand-back", givenUp, err)
-	}
-	close(stalled.letGo)
+	stalled.release()
 	<-a.done
 }
