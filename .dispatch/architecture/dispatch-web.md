@@ -58,6 +58,7 @@ A read-only token's row shows its scopes as text, and a writing token's row does
 Dispatch does not change a token to or from `read`.
 
 The Projects picker offers every project the person sees.
+The mint form calls the picker “Projects for the token to make” so its accessible name is distinct from the “New token” submit button.
 Listing a project lets the token still reach it when the project is private.
 Every token row shows its listed projects, including read-only and revoked rows.
 Every live token row, including a read-only row, lets the person replace its project list without changing its scopes.
