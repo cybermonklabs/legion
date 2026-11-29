@@ -5,17 +5,17 @@
 # the issue runs the project's default steps, and its arm `c` the plan `owner-alone`, where the
 # issue runs one task `default` of the one step `implementer:owner`, which its owner does itself.
 # Legion takes from the owner of an issue of `b` or `c` only a version that changes nothing but the
-# text of its running task `default`. The
-# driver (packages/daemon/internal/daemon/plan_experiment_live_test.go, which this script builds
-# with `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy
-# on a database of its own, with its events on the run's own broker, and boots the whole daemon
-# with dispatch_url at it, its project declaring `planning` at mode on. Each issue is created and
-# handed to Legion as a person's todo through Dispatch's API; its owner writes `plan.md` with the
-# real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under bun) and gives it with
-# register_plan through the daemon's API; the operator reads the groups with the `legion` this
-# checkout builds. The GitHub API is the stand-in of internal/githubtest, and every wait is
-# internal/testwait's. Each check prints `== <name>`, what it observed and `ok <name>`; the first
-# that fails ends the run non-zero, naming it:
+# text of its running task `default`.
+# The driver (packages/daemon/internal/daemon/plan_experiment_live_test.go, which this script
+# builds with `-tags e2e`) builds and starts the real Dispatch server from this checkout's
+# packages/envoy on a database of its own, with its events on the run's own broker, and boots the
+# whole daemon with dispatch_url at it, its project declaring `planning` at mode on. Each issue is
+# created and handed to Legion as a person's todo through Dispatch's API; its owner writes
+# `plan.md` with the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under bun) and
+# gives it with register_plan through the daemon's API; the operator reads the groups with the
+# `legion` this checkout builds. The GitHub API is the stand-in of internal/githubtest, and every
+# wait is internal/testwait's. Each check prints `== <name>`, what it observed and `ok <name>`; the
+# first that fails ends the run non-zero, naming it:
 #   - group-recorded: two issues handed to Legion with the arm `a` in force; `legion state` prints
 #     `planning: 2 issues — 2 a (on)`, and `legion state --json` shows on each issue its
 #     assignment of `planning`, arm `a`, mode `on`, with the instant of its draw; control: before
@@ -39,9 +39,10 @@
 #     opens, its run starts at implementing on the one step `implementer:owner` of its one task
 #     `default`, and Legion gives that step to the owner, not to an implementer: the implementer's
 #     phases row of the step holds the claim of the issue's architect, an owner-step notice of the
-#     step is queued for it, and no claim of an implementer is launched; `legion state` prints
-#     `planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)`, and `legion state --json` shows on the
-#     fourth issue its assignment of `planning`, arm `c`, mode `on`, group `owner-alone`.
+#     step is queued for it, and no start of an implementer's claim is launched or queued; `legion
+#     state` prints `planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)`, and `legion state --json`
+#     shows on the fourth issue its assignment of `planning`, arm `c`, mode `on`, group
+#     `owner-alone`.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
@@ -57,9 +58,9 @@
 # installed with `go install`. EXPERIMENT_EVIDENCE_DIR (default a fresh directory under TMPDIR, or
 # /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
-# deployed Dispatch. A measured run took 40 seconds with a warm Go build cache: 15 to build the
-# driver and 23 for the proof, which builds Dispatch and `legion` first. The run around the driver
-# is lib/live-daemon-proof.sh's.
+# deployed Dispatch. A measured run in a build Job on 2026-11-29 took 46 seconds: 6 for the
+# prerequisites, 24 to build the driver and 14 for the proof, with its three boots. The run around
+# the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

@@ -61,11 +61,11 @@ import (
 //     task, default, on the one step implementer:owner from implementing. Legion gives that step to
 //     the owner, the issue's architect, and not to an implementer (givenToTheOwner): the
 //     implementer's phases row of step 1 holds the owner's claim, an owner-step notice of step 1 is
-//     queued for the owner, and the runtime launched no claim of the issue's implementer. Once the
-//     owner reports the step (ownerReports, as complete_step applies the report), Legion gives the
-//     retro to the owner the same way. A group that ran the owner's plan or the default steps fails
-//     ranAsTheirGroups, and one that gave the step or the retro to an implementer fails
-//     givenToTheOwner;
+//     queued for the owner, and the runtime launched or the outbox queued no start of the issue's
+//     implementer's claim. Once the owner reports the step (ownerReports, as complete_step applies
+//     the report), Legion gives the retro to the owner the same way. A group that ran the owner's
+//     plan or the default steps fails ranAsTheirGroups, and one that gave the step or the retro to
+//     an implementer fails givenToTheOwner;
 //   - shares: mode random, the arm a of weight 2 and the arms b and c of weight 1 each, so the ten
 //     recorded arms, in the order of creation, are the ten arms experiment.Draw gives over a fresh
 //     seeded(experimentSeed), all three arms are drawn, and each issue runs as its own arm says;
@@ -80,11 +80,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	t.Run("owner", func(t *testing.T) {
 		_, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
-		for _, issue := range issues {
-			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
-				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
-			}
-		}
+		allDrawnInto(t, issues, "a", config.PlanGroupOwner)
 		if err := ranAsTheirGroups(issues); err != nil {
 			t.Fatal(err)
 		}
@@ -92,11 +88,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("default", func(t *testing.T) {
 		_, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
-		for _, issue := range issues {
-			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
-				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
-			}
-		}
+		allDrawnInto(t, issues, "b", config.PlanGroupDefault)
 		if err := ranAsTheirGroups(issues); err != nil {
 			t.Fatal(err)
 		}
@@ -104,17 +96,13 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("owner-alone", func(t *testing.T) {
 		r, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "c")})
-		for _, issue := range issues {
-			if !issue.drawn || issue.variant != "c" || issue.plan != string(config.PlanGroupOwnerAlone) {
-				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm c, whose plan is owner-alone", issue.key, issue)
-			}
-		}
+		allDrawnInto(t, issues, "c", config.PlanGroupOwnerAlone)
 		if err := ranAsTheirGroups(issues); err != nil {
 			t.Fatal(err)
 		}
 		for i, issue := range issues {
 			owner := r.architectToken(issue.key)
-			step := r.readOwnersWork(issue.key, ownersStep)
+			step := r.readOwnersWork(issue.key, ownerAloneStep)
 			if err := givenToTheOwner(issue.key, step, owner, phase.Implementing); err != nil {
 				t.Fatal(err)
 			}
@@ -122,11 +110,11 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 			if at := r.record(issue.key).Phase; at != phase.Retro {
 				t.Fatalf("%s stands in %s after its owner reported step 1; want retro, since its task runs no other step", issue.key, at)
 			}
-			if err := givenToTheOwner(issue.key, r.readOwnersWork(issue.key, ownersRetro), owner, phase.Retro); err != nil {
+			if err := givenToTheOwner(issue.key, r.readOwnersWork(issue.key, ownerAloneRetro), owner, phase.Retro); err != nil {
 				t.Fatal(err)
 			}
 		}
-		t.Log("each of the ten issues ran its one step and then its retro under its owner's claim, and no claim of an implementer was launched")
+		t.Log("each of the ten issues ran its one step and then its retro under its owner's claim, and no start of an implementer's claim was launched or queued")
 	})
 
 	t.Run("shares", func(t *testing.T) {
@@ -445,6 +433,17 @@ func (r *personHandoverRig) readRecords(issue *drawnIssue) {
 	}
 }
 
+// allDrawnInto fails t unless each of issues holds a row of the experiment planning at the arm
+// variant, whose plan is group: the arm mode on gives every issue of a subtest.
+func allDrawnInto(t *testing.T, issues []drawnIssue, variant string, group config.PlanGroup) {
+	t.Helper()
+	for _, issue := range issues {
+		if !issue.drawn || issue.variant != variant || issue.plan != string(group) {
+			t.Fatalf("%s holds the row %+v of the experiment planning; want the arm %s, whose plan is %s", issue.key, issue, variant, group)
+		}
+	}
+}
+
 // drawnAsTheSeed is nil where the arm each issue recorded for declared, in the order of creation,
 // is the arm experiment.Draw gives over a fresh seeded(seed), and otherwise names the first issue
 // whose arm differs or which holds no row of declared.
@@ -545,68 +544,62 @@ func otherArm(issue drawnIssue) (variant, group string) {
 // default, on the one step implementer:owner (stepplan.OwnerAloneSteps).
 var ownerAloneTasks = []string{stepplan.DefaultTask + ": implementer:owner"}
 
-// ownersStep and ownersRetro are the two places of the task default of an issue of the group
-// owner-alone, and its owner works both: its one step, and the retro after it.
+// ownerAloneStep and ownerAloneRetro are the two places of the task default of an issue of the
+// group owner-alone, and its owner works both: its one step, and the retro after it.
 var (
-	ownersStep  = record.StepPlace{Task: stepplan.DefaultTask, Kind: "step", Place: 1}
-	ownersRetro = record.StepPlace{Task: stepplan.DefaultTask, Kind: "retro"}
+	ownerAloneStep  = record.StepPlace{Task: stepplan.DefaultTask, Kind: record.PlaceStep, Place: 1}
+	ownerAloneRetro = record.StepPlace{Task: stepplan.DefaultTask, Kind: record.PlaceRetro}
 )
 
-// placeWords is place as a failure names it: `step <n> of task <task>`, or `the retro of task
-// <task>`.
+// placeWords is place as a failure names it, in the words record.OwnerStepNotRunning names a place
+// with (record.PlaceWords): `step <n> of task <task>`, or `the retro of task <task>`.
 func placeWords(place record.StepPlace) string {
-	if place.Kind == "retro" {
-		return "the retro of task " + place.Task
-	}
-	return fmt.Sprintf("%s %d of task %s", place.Kind, place.Place, place.Task)
+	return record.PlaceWords(record.TaskPlace{Kind: place.Kind, Position: place.Place}) + " of task " + place.Task
+}
+
+// toldWords is what an owner-step notice that tells place in the phase at says, as ownersWork
+// holds it and givenToTheOwner looks for it: `<placeWords> in <phase>`.
+func toldWords(place record.StepPlace, at phase.Phase) string {
+	return placeWords(place) + " in " + string(at)
 }
 
 // ownersWork is who works one place of an issue's task: the place, the claim and the entry of the
 // implementer's phases row of that place, the place and the phase each owner-step notice queued on
-// the issue tells, as `<placeWords> in <phase>`, and the launches of the issue's implementer's own
-// claim.
+// the issue tells (toldWords), and the starts of the issue's implementer's own claim that the
+// runtime launched or the outbox still queues.
 type ownersWork struct {
-	place    record.StepPlace
-	claim    claim.Token
-	entry    int64
-	told     []string
-	launched int
+	place            record.StepPlace
+	claim            claim.Token
+	entry            int64
+	told             []string
+	launchedOrQueued int
 }
 
 // readOwnersWork reads who works place of key's task (ownersWork): from the daemon's database the
 // claim and the entry of the implementer's phases row of that place, none and 0 where the place
-// holds no row, and each owner-step notice its outbox holds on key; and from the runtime the
-// launches of key's implementer's claim.
+// holds no row, each owner-step notice its outbox holds on key (noticesOfKind) and the starts of
+// key's implementer it still queues (roleStartRows); and from the runtime the launches of key's
+// implementer's claim. The queued starts count beside the launches because a start the outbox has
+// not run yet has launched nothing: the owner's report goes through an engine that wakes no outbox
+// lane (applyAsTheDaemon), and the rig's outbox sweeps its lanes only every 30 s (outboxLease), so
+// a start of the implementer's claim that a faulty engine queued at the retro would still wait in
+// the outbox at the read.
 func (r *personHandoverRig) readOwnersWork(key string, place record.StepPlace) ownersWork {
 	r.t.Helper()
-	ctx := r.t.Context()
-	work := ownersWork{place: place, launched: r.launches(string(r.roleToken(key, claim.RoleImplementer)))}
+	work := ownersWork{place: place, launchedOrQueued: r.launches(string(r.roleToken(key, claim.RoleImplementer))) +
+		len(roleStartRows(r.t, r.pool, key, claim.RoleImplementer))}
 	var held string
-	err := r.pool.QueryRow(ctx, `select claim, entry from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+	err := r.pool.QueryRow(r.t.Context(), `select claim, entry from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
 		key, string(claim.RoleImplementer), place.Task, place.Place).Scan(&held, &work.entry)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		r.t.Fatalf("read the implementer's phases row of %s of %s: %v", placeWords(place), key, err)
 	}
 	work.claim = claim.Token(held)
-	rows, err := r.pool.Query(ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindNotice), key, string(record.OwnerStepNotice))
-	if err != nil {
-		r.t.Fatalf("read the owner-step notices of %s: %v", key, err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		r.t.Fatalf("read the owner-step notices of %s: %v", key, err)
-	}
-	for _, payload := range payloads {
-		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindNotice, Issue: key, Payload: payload})
-		if err != nil {
-			r.t.Fatalf("decode the owner-step notice %s of %s: %v", payload, key, err)
+	for _, notice := range noticesOfKind(r.t, r.pool, key, record.OwnerStepNotice) {
+		if notice.OwnerStep == nil {
+			r.t.Fatalf("the owner-step notice %+v of %s names no run of a step", notice, key)
 		}
-		notice, ok := decoded.(record.Notice)
-		if !ok || notice.OwnerStep == nil {
-			r.t.Fatalf("the owner-step notice %s of %s names no run of a step", payload, key)
-		}
-		work.told = append(work.told, placeWords(notice.OwnerStep.StepPlace())+" in "+string(notice.Phase))
+		work.told = append(work.told, toldWords(notice.OwnerStep.StepPlace(), notice.Phase))
 	}
 	return work
 }
@@ -614,20 +607,22 @@ func (r *personHandoverRig) readOwnersWork(key string, place record.StepPlace) o
 // givenToTheOwner is nil where Legion gave the place work was read at (readOwnersWork) of key's
 // task to key's owner, whose claim is owner, the claim of key's architect: the implementer's phases
 // row of that place holds owner at an entry, an owner-step notice queued on key tells that place in
-// at, and the runtime launched no claim of key's implementer. Otherwise it names the first that
-// does not hold. A place given to an implementer fails it on each: its row holds the implementer's
-// claim, no owner-step tells it, and its start launches the implementer's claim.
+// at, and the runtime launched or the outbox queued no start of key's implementer's claim.
+// Otherwise it names the first that does not hold. A place given to an implementer fails it on
+// each: its row holds the implementer's claim, no owner-step tells it, and its start of the
+// implementer's claim is queued in the outbox, or launched once the outbox has run it.
 func givenToTheOwner(key string, work ownersWork, owner claim.Token, at phase.Phase) error {
 	what := placeWords(work.place)
 	if work.claim != owner || work.entry == 0 {
 		return fmt.Errorf("the implementer's phases row of %s of %s holds the claim %q at entry %d; want the owner's claim %s at an entry",
 			what, key, work.claim, work.entry, owner)
 	}
-	if told := what + " in " + string(at); !slices.Contains(work.told, told) {
+	if told := toldWords(work.place, at); !slices.Contains(work.told, told) {
 		return fmt.Errorf("the owner-step notices queued on %s tell %q; want one telling its owner %s", key, work.told, told)
 	}
-	if work.launched != 0 {
-		return fmt.Errorf("the runtime launched the implementer's claim of %s %d times; want none, since its owner does %s", key, work.launched, what)
+	if work.launchedOrQueued != 0 {
+		return fmt.Errorf("the runtime launched or the outbox queued %d starts of the implementer's claim of %s; want none, since its owner does %s",
+			work.launchedOrQueued, key, what)
 	}
 	return nil
 }

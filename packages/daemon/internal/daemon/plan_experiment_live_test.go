@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -112,6 +111,17 @@ func (l *experimentLive) declare(onVariant string) {
 	l.r.cfg.Projects[l.r.cfg.Project] = config.Project{Experiments: []config.Experiment{planningExperiment(config.ExperimentOn, onVariant)}}
 }
 
+// reboot stops the daemon, rebinds the ports it held and boots it again with its project declaring
+// the experiment planning at the arm onVariant (declare), as an operator restarts it on new
+// settings.
+func (l *experimentLive) reboot(onVariant string) {
+	l.t.Helper()
+	l.r.d.stop()
+	rebindHeldPorts(l.t, &l.r.cfg)
+	l.declare(onVariant)
+	l.r.boot()
+}
+
 // groupRecorded hands two issues to Legion with the arm a in force. `legion state` prints the
 // line `planning: 2 issues — 2 a (on)`, and `legion state --json` shows on each issue its
 // assignment of planning, the arm a at mode on with the instant of its draw and the group the arm
@@ -132,10 +142,7 @@ func (l *experimentLive) groupRecorded() {
 		l.t.Fatalf("`legion state` after two issues at the arm a printed no line %q:\n%s", want, after)
 	}
 	l.note("%s and %s handed to Legion; `legion state` prints %q", l.drawnA[0].Key, l.drawnA[1].Key, want)
-	var state api.State
-	if err := json.Unmarshal([]byte(l.legionState("--json")), &state); err != nil {
-		l.t.Fatalf("decode `legion state --json`: %v", err)
-	}
+	state := l.stateJSON()
 	for _, issue := range l.drawnA {
 		shown := l.planningShown(state, issue.Key, "a", config.PlanGroupOwner)
 		l.note("`legion state --json` shows %s in planning, arm %s, mode %s, group %s, drawn at %s", issue.Key, shown.Variant, shown.Mode, shown.Plan, shown.DrawnAt)
@@ -165,23 +172,13 @@ func (l *experimentLive) ownerPlanTaken() {
 // starts at planning, the project's default steps, on the plan of the source default. `legion
 // state` then counts the two issues of a beside the one of b: each keeps the arm of its draw.
 func (l *experimentLive) defaultNotTaken() {
-	l.r.d.stop()
-	rebindHeldPorts(l.t, &l.r.cfg)
-	l.declare("b")
-	l.r.boot()
+	l.reboot("b")
 	l.note("the daemon was stopped and booted again with the experiment planning at the arm b")
 	created := l.r.create(asSession, "Search ranks fresher pages", map[string]any{"labels": []string{"legion"}})
 	issue := experimentIssue{scratchIssue: created, grant: l.r.admit(created.Key)}
 	l.drawnB = issue
 	document := l.writePlan(issue.Key)
-	refusal := intake.PlanNotTaken(issue.Key, record.Assignment{Experiment: "planning", Variant: "b", Plan: string(config.PlanGroupDefault)})
-	want := planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
-	for send := 1; send <= 2; send++ {
-		if answer := l.r.givePlan(issue.Key, document, issue.grant); answer != want {
-			l.t.Fatalf("send %d of register_plan on %s, of the arm b, answered %+v; want %+v", send, issue.Key, answer, want)
-		}
-		l.note("send %d of register_plan on %s answered %d %s: %s", send, issue.Key, want.status, want.failure.Code, want.failure.Error)
-	}
+	l.refusedTwice(issue, document, "b", notTakenAnswer(issue.Key, "b", config.PlanGroupDefault))
 	ran := l.firstStep(issue)
 	if ran.firstStep != phase.Planning || ran.source != record.PlanSourceDefault || ran.variant != "b" || ran.plan != string(config.PlanGroupDefault) {
 		l.t.Fatalf("%s came to %+v; want the arm b, whose plan is default, and its run at planning on the default steps", issue.Key, ran)
@@ -235,28 +232,19 @@ func (l *experimentLive) variantOnSteps() {
 // gate opens, its run starts at implementing on the plan of the source default whose one task,
 // default, runs on the one step implementer:owner, and Legion gives that step to the owner, not to
 // an implementer (givenToTheOwner): the implementer's phases row of step 1 holds the claim of the
-// issue's architect, an owner-step notice of step 1 is queued for it, and the runtime launched no
-// claim of the issue's implementer. `legion state` then counts the issues of a and of b beside the
-// one of c, each keeping the arm of its draw, and `legion state --json` shows on the fourth issue
-// its assignment of planning, the arm c at mode on with the instant of its draw and the group the
-// arm set, `owner-alone`. A daemon that runs the group as default, or gives its step to an
-// implementer's claim, fails this step.
+// issue's architect, an owner-step notice of step 1 is queued for it, and the runtime launched or
+// the outbox queued no start of the issue's implementer's claim. `legion state` then counts the
+// issues of a and of b beside the one of c, each keeping the arm of its draw, and `legion state
+// --json` shows on the fourth issue its assignment of planning, the arm c at mode on with the
+// instant of its draw and the group the arm set, `owner-alone`. A daemon that runs the group as
+// default, or gives its step to an implementer's claim, fails this step.
 func (l *experimentLive) ownerAlone() {
-	l.r.d.stop()
-	rebindHeldPorts(l.t, &l.r.cfg)
-	l.declare("c")
-	l.r.boot()
+	l.reboot("c")
 	l.note("the daemon was stopped and booted a third time with the experiment planning at the arm c")
 	created := l.r.create(asSession, "Onboarding emails welcome newcomers", map[string]any{"labels": []string{"legion"}})
 	issue := experimentIssue{scratchIssue: created, grant: l.r.admit(created.Key)}
 	document := l.writePlan(issue.Key)
-	want := notTakenAnswer(issue.Key, "c", config.PlanGroupOwnerAlone)
-	for send := 1; send <= 2; send++ {
-		if answer := l.r.givePlan(issue.Key, document, issue.grant); answer != want {
-			l.t.Fatalf("send %d of register_plan on %s, of the arm c, answered %+v; want %+v", send, issue.Key, answer, want)
-		}
-		l.note("send %d of register_plan on %s answered %d %s: %s", send, issue.Key, want.status, want.failure.Code, want.failure.Error)
-	}
+	l.refusedTwice(issue, document, "c", notTakenAnswer(issue.Key, "c", config.PlanGroupOwnerAlone))
 	ran := l.firstStep(issue)
 	if ran.firstStep != phase.Implementing || ran.source != record.PlanSourceDefault || ran.variant != "c" ||
 		ran.plan != string(config.PlanGroupOwnerAlone) || !slices.Equal(ran.tasks, ownerAloneTasks) {
@@ -264,22 +252,18 @@ func (l *experimentLive) ownerAlone() {
 			issue.Key, ran, ownerAloneTasks)
 	}
 	l.note("its gate opened: %s runs at %s on the plan of the source %s, whose tasks are %q", issue.Key, ran.firstStep, ran.source, ran.tasks)
-	work := l.r.readOwnersWork(issue.Key, ownersStep)
+	work := l.r.readOwnersWork(issue.Key, ownerAloneStep)
 	if err := givenToTheOwner(issue.Key, work, l.r.architectToken(issue.Key), phase.Implementing); err != nil {
 		l.t.Fatal(err)
 	}
-	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and the runtime launched no claim of an implementer",
-		placeWords(ownersStep), issue.Key, work.claim, work.entry, work.told)
+	l.note("Legion gave %s of %s to its owner: the implementer's phases row holds %s at entry %d, the owner-step notices queued tell %q, and no start of an implementer's claim was launched or queued",
+		placeWords(ownerAloneStep), issue.Key, work.claim, work.entry, work.told)
 	const counted = "planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)"
 	if state := l.legionState(); !slices.Contains(strings.Split(state, "\n"), counted) {
 		l.t.Fatalf("`legion state` after the third boot printed no line %q:\n%s", counted, state)
 	}
 	l.note("`legion state` prints %q: the issues drawn before the third boot keep the arms a and b", counted)
-	var state api.State
-	if err := json.Unmarshal([]byte(l.legionState("--json")), &state); err != nil {
-		l.t.Fatalf("decode `legion state --json`: %v", err)
-	}
-	shown := l.planningShown(state, issue.Key, "c", config.PlanGroupOwnerAlone)
+	shown := l.planningShown(l.stateJSON(), issue.Key, "c", config.PlanGroupOwnerAlone)
 	l.note("`legion state --json` shows %s in planning, arm %s, mode %s, group %s, drawn at %s", issue.Key, shown.Variant, shown.Mode, shown.Plan, shown.DrawnAt)
 }
 
@@ -307,6 +291,19 @@ func (l *experimentLive) writePlan(key string) string {
 	}
 	l.t.Fatalf("Dispatch lists no plan.md among the documents of %s: %+v", key, documents)
 	return ""
+}
+
+// refusedTwice has issue's owner give document with register_plan twice, as its plugin sends it
+// again, and fails the proof unless each send is answered want, the refusal of the arm variant
+// (notTakenAnswer).
+func (l *experimentLive) refusedTwice(issue experimentIssue, document, variant string, want planAnswer) {
+	l.t.Helper()
+	for send := 1; send <= 2; send++ {
+		if answer := l.r.givePlan(issue.Key, document, issue.grant); answer != want {
+			l.t.Fatalf("send %d of register_plan on %s, of the arm %s, answered %+v; want %+v", send, issue.Key, variant, answer, want)
+		}
+		l.note("send %d of register_plan on %s answered %d %s: %s", send, issue.Key, want.status, want.failure.Code, want.failure.Error)
+	}
 }
 
 // firstStep opens issue's gate as the person does, waits for its run to start, and reads from the
@@ -355,4 +352,15 @@ func (l *experimentLive) legionState(args ...string) string {
 		l.t.Fatalf("run `legion state %s`: %v", strings.Join(args, " "), err)
 	}
 	return stdout.String()
+}
+
+// stateJSON is the daemon's state as the operator reads it with `legion state --json`; output that
+// does not decode fails the proof.
+func (l *experimentLive) stateJSON() api.State {
+	l.t.Helper()
+	var state api.State
+	if err := json.Unmarshal([]byte(l.legionState("--json")), &state); err != nil {
+		l.t.Fatalf("decode `legion state --json`: %v", err)
+	}
+	return state
 }
