@@ -87,22 +87,30 @@ func (p plannedIssue) title() string {
 	return fmt.Sprintf("Infrastructure work item %d: %s", p.number, text(p.key, 40))
 }
 
-// infraHistory is INFRA's issues, in opening order (so in number order), which the delivery
-// history names.
-type infraHistory struct {
+// History is INFRA's issues as WriteINFRA wrote them, in opening order (so in number order), which
+// the delivery history (WriteDelivery) names and a caller's own rows may draw from (Len, Issue).
+type History struct {
 	issues []plannedIssue
 }
 
-// newRand is the random source of one part of the load: one PCG stream per part, so a change to
-// one part's draws leaves every other part's history as it was.
-func newRand(seed uint64, part string) *rand.Rand {
+// Len is how many issues the history holds.
+func (h History) Len() int { return len(h.issues) }
+
+// Issue is the key of the history's issue i, in opening order, and its repository ("" for none).
+func (h History) Issue(i int) (key, repo string) { return h.issues[i].key, h.issues[i].repo }
+
+// NewRand is the random source of one part of a load: one PCG stream per part, so a change to one
+// part's draws leaves every other part's history as it was. A load that writes on top of this
+// history (evals/evalbench's) takes the sources of its own parts from it, each under a part name
+// of its own.
+func NewRand(seed uint64, part string) *rand.Rand {
 	hash := fnv.New64a()
 	hash.Write([]byte(part))
 	return rand.New(rand.NewPCG(seed, hash.Sum64()))
 }
 
-// lasting is a log-normal duration around median: most near it, a few far longer.
-func lasting(rng *rand.Rand, median time.Duration, sigma float64) time.Duration {
+// Lasting is a log-normal duration around median: most near it, a few far longer.
+func Lasting(rng *rand.Rand, median time.Duration, sigma float64) time.Duration {
 	return time.Duration(float64(median) * math.Exp(sigma*rng.NormFloat64()))
 }
 
@@ -159,21 +167,21 @@ func text(key string, length int) string {
 
 // planInfra draws INFRA's issues: when each opens and closes, its status, priority, owner, tree,
 // repository and how many events it carries.
-func planInfra(spec Spec) infraHistory {
-	rng := newRand(spec.Seed, "infra issues")
+func planInfra(spec Spec) History {
+	rng := NewRand(spec.Seed, "infra issues")
 	count := spec.scaled(issues, 12)
 	start := spec.Now.Add(-issueDays * 24 * time.Hour)
 	span := spec.Now.Sub(start)
 	planned := make([]plannedIssue, count)
 	opened := make([]time.Time, count)
 	for i := range opened {
-		opened[i] = start.Add(within(rng, span))
+		opened[i] = start.Add(Within(rng, span))
 	}
 	slices.SortFunc(opened, func(a, b time.Time) int { return a.Compare(b) })
 	life := make([]time.Duration, count)
 	for i := range planned {
 		planned[i] = plannedIssue{number: i + 1, key: fmt.Sprintf("%s-%d", Project, i+1), parent: -1, opened: opened[i]}
-		life[i] = min(max(lasting(rng, 40*time.Hour, 1.0), time.Hour), 60*24*time.Hour)
+		life[i] = min(max(Lasting(rng, 40*time.Hour, 1.0), time.Hour), 60*24*time.Hour)
 	}
 
 	// The open issues: an issue that could not have closed by the end is open, and the rest of
@@ -217,11 +225,11 @@ func planInfra(spec Spec) infraHistory {
 		}
 		switch u := rng.Float64(); {
 		case u < 0.35:
-			issue.repo = repos[0]
+			issue.repo = Repos[0]
 		case u < 0.55:
-			issue.repo = repos[1]
+			issue.repo = Repos[1]
 		case u < 0.70:
-			issue.repo = repos[2]
+			issue.repo = Repos[2]
 		}
 		// About a third of the issues are children of a recent root, one level down.
 		if len(roots) > 0 && rng.Float64() < 0.35 {
@@ -297,7 +305,7 @@ func planInfra(spec Spec) infraHistory {
 			assigned--
 		}
 	}
-	return infraHistory{issues: planned}
+	return History{issues: planned}
 }
 
 // plannedEvent is one event of the history, compact, so the whole log can be put in time order
@@ -325,8 +333,8 @@ var kindNames = []string{"issue.created", "comment.created", "issue.updated", "i
 
 // planEvents draws every event of every issue and puts the log in time order, as the event log of
 // a live project holds it.
-func planEvents(spec Spec, history infraHistory) []plannedEvent {
-	rng := newRand(spec.Seed, "infra events")
+func planEvents(spec Spec, history History) []plannedEvent {
+	rng := NewRand(spec.Seed, "infra events")
 	total := 0
 	for _, issue := range history.issues {
 		total += issue.events
@@ -374,32 +382,35 @@ func planEvents(spec Spec, history infraHistory) []plannedEvent {
 	return planned
 }
 
-// writeInfra writes INFRA's project, whose default repository is the first of repos, its issues,
-// events, handoffs and observations, and its legion_settings row, which names the daemon
-// spec.StateURL names, and answers the history. The project names alice as its default assignee,
-// the column every project fills (store migration 20261111210103); no count the load prints
-// reads it.
-func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory, error) {
+// WriteINFRA writes INFRA's project, whose default repository is the first of Repos, its issues,
+// events, handoffs and observations, and, where spec.StateURL names a daemon, its legion_settings
+// row naming it, and answers the history. Load always names one; evals/evalbench names none and
+// writes the row itself (evalfixture.PutLegionSettings, which writes it at a base older than
+// main's Legion state intake too). The project names alice as its default assignee, the column
+// every project fills (store migration 20261111210103); no count a load prints reads it.
+func WriteINFRA(ctx context.Context, pool *store.Pool, spec Spec) (History, error) {
 	history := planInfra(spec)
 	if _, err := pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee, next_number, default_repo) values ($1, 'Infrastructure', 'alice', 1, $2)
-	`, Project, repos[0]); err != nil {
-		return infraHistory{}, fmt.Errorf("write the project %s: %w", Project, err)
+	`, Project, Repos[0]); err != nil {
+		return History{}, fmt.Errorf("write the project %s: %w", Project, err)
 	}
 	if err := copyIssues(ctx, pool, history); err != nil {
-		return infraHistory{}, err
+		return History{}, err
 	}
 	if err := copyEvents(ctx, pool, spec, history); err != nil {
-		return infraHistory{}, err
+		return History{}, err
 	}
 	if err := copyHandoffs(ctx, pool, history); err != nil {
-		return infraHistory{}, err
+		return History{}, err
 	}
 	if err := copyObservations(ctx, pool, history); err != nil {
-		return infraHistory{}, err
+		return History{}, err
 	}
-	if _, err := legion.PutSettings(ctx, pool, Project, spec.StateURL, actor); err != nil {
-		return infraHistory{}, fmt.Errorf("write INFRA's legion_settings: %w", err)
+	if spec.StateURL != "" {
+		if _, err := legion.PutSettings(ctx, pool, Project, spec.StateURL, actor); err != nil {
+			return History{}, fmt.Errorf("write INFRA's legion_settings: %w", err)
+		}
 	}
 	return history, nil
 }
@@ -412,7 +423,7 @@ func copyRows(ctx context.Context, pool *store.Pool, table string, columns []str
 	return nil
 }
 
-func copyIssues(ctx context.Context, pool *store.Pool, history infraHistory) error {
+func copyIssues(ctx context.Context, pool *store.Pool, history History) error {
 	rows := make([][]any, len(history.issues))
 	creator := helperActor(0)
 	for i, issue := range history.issues {
@@ -448,7 +459,7 @@ func copyIssues(ctx context.Context, pool *store.Pool, history infraHistory) err
 // eventSource streams the planned events into COPY, building each row's JSON as it goes, so the
 // log is never held as text whole.
 type eventSource struct {
-	history infraHistory
+	history History
 	events  []plannedEvent
 	at      int
 	values  []any
@@ -516,13 +527,13 @@ func (s *eventSource) Err() error { return nil }
 
 // copyEvents writes the event log in time order. An event is written as published, since every
 // one of them is history a live server published long ago, and none asks to be notified again.
-func copyEvents(ctx context.Context, pool *store.Pool, spec Spec, history infraHistory) error {
+func copyEvents(ctx context.Context, pool *store.Pool, spec Spec, history History) error {
 	return copyRows(ctx, pool, "events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at", "created_at"},
 		&eventSource{history: history, events: planEvents(spec, history)})
 }
 
 // copyHandoffs writes the handoff of each stretch a worked issue finished that writes one.
-func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) error {
+func copyHandoffs(ctx context.Context, pool *store.Pool, history History) error {
 	var rows [][]any
 	for _, issue := range history.issues {
 		for r, phase := range handoffPhases {
@@ -542,7 +553,7 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 // (legion_observations): the phase as each stretch begins (and done at its close), the slot the
 // issue holds from its implementer's stretch to its close, so it waits for one while admitted, and
 // each role's claim, working through its stretch and idle once it ends.
-func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
+func copyObservations(ctx context.Context, pool *store.Pool, history History) error {
 	var rows [][]any
 	observe := func(issue, field, value string, at time.Time) {
 		rows = append(rows, []any{Project, issue, field, value, at})

@@ -9,10 +9,11 @@
 //     of them closed and 5 percent P0; 812,386 events, 62 an issue on average, each by a session
 //     actor that carries its title, the Legion worker sessions titled `Legion <role> · <KEY>`; the
 //     handoffs of each worked issue; and the daemon's phase, slot and claim observations of the
-//     issues of the last 120 days (infra.go);
+//     issues of the last 120 days (legionbench.WriteINFRA);
 //   - INFRA's delivery history: 5,402 pull requests over three repositories, a fifth of them
 //     rework, and over the last 200 days 20 deploy runs a day of 8 jobs and 60 pull-request runs
-//     a day of 40 jobs, ten times as many runs under TenTimes (delivery.go);
+//     a day of 40 jobs, ten times as many runs under TenTimes (legionbench.WriteDelivery);
+//   - INFRA's legion_settings row (evalfixture.PutLegionSettings);
 //   - nine smaller projects, each the Legion history evalfixture writes (legionseed's);
 //   - 2,800,000 readings of INFRA's 20 logged evals, in measured_at order, through the registry's
 //     own register write and readings write (readings.go), over the whole UTC days from the later
@@ -50,6 +51,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/evals/evalfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -58,26 +60,11 @@ import (
 // Project is the project of INFRA's size; its key is the one the measurement reads.
 const Project = "INFRA"
 
-// The stated rate: dispatch://INFRA-2916's plan, after INFRA's measured volumes.
+// The readings and the smaller projects at the stated rate, dispatch://INFRA-2916's plan; INFRA's
+// history is legionbench's, at INFRA's measured volumes.
 const (
-	issues         = 13103
-	issueDays      = 365
-	closedShare    = 0.674
-	p0Share        = 0.05
-	eventsPerIssue = 62
-	pullRequests   = 5402
-	reworkShare    = 0.2
-	runDays        = 200
-	deployRuns     = 20
-	checkRuns      = 60
-	checkJobs      = 40
-	readings       = 2_800_000
-	readingDays    = 730
-	// observedDays is how far back Dispatch's Legion state intake observed INFRA's issues: the
-	// issues opened in the last 120 days carry observations and the older ones the event log
-	// alone, so the project's first observation falls inside the history, as it does for a
-	// project whose daemon Dispatch began to read partway through.
-	observedDays = 120
+	readings    = 2_800_000
+	readingDays = 730
 	// smallIssues is how many finished issues each smaller project's Legion history holds at
 	// least (evalfixture.DefaultIssues), and smallIssuesFloor the fewest it holds at any scale:
 	// evalfixture writes the older half of the history unobserved and needs whole days on both
@@ -86,14 +73,11 @@ const (
 	smallIssuesFloor = 80
 )
 
-// Repos are INFRA's three repositories, the deploy repository first: the one whose runs Dispatch
-// reads and whose pull requests a deploy ships.
-var Repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
-
 // SmallProjects are the nine smaller projects.
 var SmallProjects = []string{"ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "JULIETT"}
 
-// actor is the actor every row this package writes that records one names.
+// actor is the actor every row this package writes that records one names; INFRA's history, which
+// legionbench writes, names legionbench's.
 var actor = model.Actor{Kind: "system", ID: "evalbench"}
 
 // Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate,
@@ -122,6 +106,13 @@ func (s Spec) scaled(count float64, floor int) int {
 	return max(floor, int(math.Round(count*s.Scale)))
 }
 
+// bench is the spec of INFRA's history that legionbench writes (legionbench.WriteINFRA and
+// legionbench.WriteDelivery): this load's moment, seed, scale and run rate, and no StateURL, so
+// the writers leave INFRA's legion_settings row to Load.
+func (s Spec) bench() legionbench.Spec {
+	return legionbench.Spec{Now: s.Now, Seed: s.Seed, Scale: s.Scale, TenTimes: s.TenTimes}
+}
+
 // Counts is what one load wrote, by table, read back from the database once it is done.
 type Counts map[string]int64
 
@@ -143,6 +134,17 @@ var countedTables = []string{
 // whole, as on a store a seeder wrote before any pass ran, rather than paging through the history
 // as a stream of new changes. resetConsumers then writes the keyword fill's cursor as caught up
 // with the loaded log (keywordFillCaughtUpQuery), at the base too, which runs the same fill.
+//
+// INFRA's history is legionbench's, the same in both modes (bench), and INFRA's legion_settings row
+// is written after it with evalfixture.PutLegionSettings, which writes it at a base older than
+// main's Legion state intake too. legionbench writes INFRA's default repository where both heads
+// read it, the project's default_repo (store migration 20261119000230): main at the commit this
+// head merges reads a project's default repository from that column, not from the repository
+// mapping (repo_projects), wherever it resolves an issue's repository (refs.IssueRepoTerms: the
+// issue's own, else its nearest ancestor's, else its project's default), and its Delivery page
+// counts a pull request for the project of the issue its row names
+// (delivery_pull_requests.issue_key). So both modes write this one project row, the same rows of
+// every table after it, and no repository mapping.
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
 	switch {
 	case spec.Scale <= 0 || spec.Scale > 1:
@@ -173,15 +175,19 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	step := func(what string) {
 		logf("%s done after %s", what, time.Since(started).Round(time.Second))
 	}
-	history, err := writeInfra(ctx, pool, spec)
+	bench := spec.bench()
+	history, err := legionbench.WriteINFRA(ctx, pool, bench)
 	if err != nil {
 		return nil, err
 	}
 	step("INFRA's issues, events, handoffs and observations")
-	if err := writeDelivery(ctx, pool, spec, history); err != nil {
+	if err := legionbench.WriteDelivery(ctx, pool, bench, history); err != nil {
 		return nil, err
 	}
 	step("INFRA's delivery history")
+	if err := evalfixture.PutLegionSettings(ctx, pool, Project, actor); err != nil {
+		return nil, fmt.Errorf("write INFRA's legion_settings: %w", err)
+	}
 	for _, project := range SmallProjects {
 		write := evalfixture.WriteLegion
 		if spec.Base {

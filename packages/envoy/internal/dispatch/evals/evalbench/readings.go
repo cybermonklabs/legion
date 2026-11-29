@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -93,8 +94,9 @@ type readingBody struct {
 	Replaces   string         `json:"replaces,omitempty"`
 }
 
-// writeReadings registers INFRA's logged evals and writes their readings.
-func writeReadings(ctx context.Context, database *store.Store, spec Spec, history infraHistory, logf func(string, ...any)) error {
+// writeReadings registers INFRA's logged evals and writes their readings, whose row keys draw from
+// history, INFRA's history legionbench wrote.
+func writeReadings(ctx context.Context, database *store.Store, spec Spec, history legionbench.History, logf func(string, ...any)) error {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
 	defer func() {
@@ -108,13 +110,12 @@ func writeReadings(ctx context.Context, database *store.Store, spec Spec, histor
 			return err
 		}
 	}
-	rng := newRand(spec.Seed, "readings")
+	rng := legionbench.NewRand(spec.Seed, "readings")
 	days, start := readingSpan(spec.Now)
 	total := spec.scaled(readings, len(loggedEvals)*days)
 	batches := len(loggedEvals) * days
 	// The runs the history holds at this scale and rate, whose ids a deploy or job reading names.
-	deploys, checks := spec.dailyRuns()
-	runs := int64(runDays * (deploys + checks))
+	runs := spec.bench().Runs()
 	previous := make([][]evals.Reading, len(loggedEvals))
 	written := 0
 	for day := range days {
@@ -225,34 +226,35 @@ func register(ctx context.Context, registry *evals.Store, eval loggedEval) error
 
 // drawReading is reading index of count of one eval's batch on the day from: its row kind turns
 // with the index, its row key names a row of that kind (an INFRA issue, a pull request, one of the
-// history's runs, whose ids are firstRunID up to firstRunID+runs, a job of one of them, or the
-// day), its time falls in the day in index order, and one in a hundred has no value and says why.
-func drawReading(rng *rand.Rand, eval loggedEval, history infraHistory, runs int64, from time.Time, index, count int) readingBody {
+// history's runs, whose ids are legionbench.FirstRunID up to legionbench.FirstRunID+runs, a job of
+// one of them, or the day), its time falls in the day in index order, and one in a hundred has no
+// value and says why.
+func drawReading(rng *rand.Rand, eval loggedEval, history legionbench.History, runs int64, from time.Time, index, count int) readingBody {
 	kind := RowKinds[(index+from.YearDay())%len(RowKinds)]
 	body := readingBody{Series: "value", RowKind: kind, Unit: eval.unit, Source: "evalbench",
 		MeasuredAt: from.Add(time.Duration((float64(index) + rng.Float64()) / float64(count) * float64(24*time.Hour)))}
 	if rng.Float64() < 0.1 {
 		body.Series = "baseline"
 	}
-	repo := Repos[rng.IntN(len(Repos))]
+	repo := legionbench.Repos[rng.IntN(len(legionbench.Repos))]
 	switch kind {
 	case "day":
 		body.RowKey = from.Format(time.DateOnly)
 	case "issue":
-		issue := history.issues[rng.IntN(len(history.issues))]
-		body.RowKey = issue.key
-		if issue.repo != "" {
-			body.Attributes = map[string]any{"repo": issue.repo}
+		key, issueRepo := history.Issue(rng.IntN(history.Len()))
+		body.RowKey = key
+		if issueRepo != "" {
+			body.Attributes = map[string]any{"repo": issueRepo}
 		}
 	case "pull_request":
 		body.RowKey = repo + "#" + strconv.Itoa(1+rng.IntN(4000))
 		body.Attributes = map[string]any{"repo": repo}
 	case "deploy":
-		body.RowKey = strconv.FormatInt(firstRunID+rng.Int64N(runs), 10)
-		body.Attributes = map[string]any{"repo": Repos[0]}
+		body.RowKey = strconv.FormatInt(legionbench.FirstRunID+rng.Int64N(runs), 10)
+		body.Attributes = map[string]any{"repo": legionbench.Repos[0]}
 	default:
-		body.RowKey = strconv.FormatInt(firstRunID+rng.Int64N(runs), 10) + "/" + checkStages[rng.IntN(len(checkStages))].name
-		body.Attributes = map[string]any{"repo": Repos[0]}
+		body.RowKey = strconv.FormatInt(legionbench.FirstRunID+rng.Int64N(runs), 10) + "/" + legionbench.CheckStages[rng.IntN(len(legionbench.CheckStages))].Name
+		body.Attributes = map[string]any{"repo": legionbench.Repos[0]}
 	}
 	if rng.Float64() < 0.01 {
 		body.Reason = "not_measured"

@@ -442,11 +442,11 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 	var names []string
 	if deploy {
 		run.Kind, run.HeadBranch, run.Event = delivery.DeliveryRunKindDeploy, new("main"), new("push")
-		// A deploy run's eight jobs are the loaded history's (deployStages), its production job the
+		// A deploy run's eight jobs are the loaded history's (DeployStages), its production job the
 		// settings' first.
-		names = make([]string, len(deployStages))
-		for i, stage := range deployStages {
-			names[i] = stage.name
+		names = make([]string, len(DeployStages))
+		for i, stage := range DeployStages {
+			names[i] = stage.Name
 		}
 		names[productionStage] = p.settings.ProductionJobNames[0]
 	} else {

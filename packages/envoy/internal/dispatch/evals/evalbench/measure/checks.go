@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/evals/evalbench"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -219,7 +220,7 @@ func (c *headChecks) k16() {
 		// to judge.
 		var project *float64
 		projectRead, valued := false, 0
-		for _, repo := range append([]string{""}, evalbench.Repos...) {
+		for _, repo := range append([]string{""}, legionbench.Repos...) {
 			route, err := c.routeValue(ctx, fold.window, repo, fold.slug, fold.series, fold.stat)
 			if err != nil {
 				c.r.fail("k16 %s.%s.%s repo=%q: %v", fold.slug, fold.series, fold.stat, repo, err)
@@ -695,7 +696,7 @@ func (c *headChecks) fallback(measured []measuredCase, catalog map[int64]bool) {
 // own refresher would fold it. A project that publishes another default, or a move that names no
 // eval of the cut, fails beside the first mark, which then states no read.
 func (c *headChecks) staleReads(ctx context.Context, measured []measuredCase, catalog map[int64]bool) {
-	repo := evalbench.Repos[0]
+	repo := legionbench.Repos[0]
 	build, err := serverBuild(ctx, c.o.url)
 	if err != nil {
 		c.r.fail("k16 fallback: read the server's build, which the first paint is folded as: %v", err)
@@ -955,7 +956,7 @@ const (
 
 // move measures, for k16, on the bench node, the time from a person's move of the project's
 // default repository to the end of its refold: it moves the default from the deploy repository
-// (evalbench.Repos[0]) to evalbench.Repos[1] as a person does (PUT
+// (legionbench.Repos[0]) to legionbench.Repos[1] as a person does (PUT
 // /api/v1/projects/{key}/default-repository), reads until the refresher has published it
 // (evals.PublishedDefaultIn), in the commit that marks the cuts it moves and folds the first paint
 // of each whose mark names no logged eval (evals.publishDefaults), and then until no cut stands
@@ -967,7 +968,7 @@ const (
 // waits on are the move's own. A wait that ends past moveWait fails, and the move goes no further.
 func (c *headChecks) move() {
 	ctx := context.Background()
-	from, to := evalbench.Repos[0], evalbench.Repos[1]
+	from, to := legionbench.Repos[0], legionbench.Repos[1]
 	published, err := evals.PublishedDefaultIn(ctx, c.pool, c.o.project)
 	if err != nil {
 		c.r.fail("k16 move: read %s's published default repository: %v", c.o.project, err)

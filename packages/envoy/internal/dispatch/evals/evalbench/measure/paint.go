@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/evals/evalbench"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -150,7 +151,7 @@ func headCases(project string, today time.Time, run int) []paintCase {
 		return "/api/v1/projects/" + project + "/evals?" + query.Encode()
 	}
 	compare := url.Values{"compare_from": {c84.from.Format(time.RFC3339)}, "compare_to": {c84.to.Format(time.RFC3339)}, "limit": {"200"}}
-	repo := evalbench.Repos[0]
+	repo := legionbench.Repos[0]
 	lists := []paintCase{
 		{name: "list-84d-compare", path: list(w84, &c84, ""), budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
 		{name: "list-84d-compare-repo", path: list(w84, &c84, repo), budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
@@ -1016,7 +1017,7 @@ func failureDayLine(ctx context.Context, r *report, pool *store.Pool, today time
 		from delivery_runs r
 		left join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id and j.conclusion = 'failure'
 		where r.repo = $1 and r.run_id >= $2
-	`, evalbench.Repos[0], evalbench.FailureDayFirstRunID).Scan(&first, &runs, &failedJobs); err != nil {
+	`, legionbench.Repos[0], evalbench.FailureDayFirstRunID).Scan(&first, &runs, &failedJobs); err != nil {
 		return fmt.Errorf("read the failure day: %w", err)
 	}
 	if first == nil {
@@ -1031,7 +1032,7 @@ func failureDayLine(ctx context.Context, r *report, pool *store.Pool, today time
 		left join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id and j.conclusion = 'failure'
 		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
 		  and coalesce(r.created_at, r.started_at) >= $2 and coalesce(r.created_at, r.started_at) < $3
-	`, evalbench.Repos[0], day, day.AddDate(0, 0, 1)).Scan(&dayRuns, &dayFailedRuns, &dayFailedJobs); err != nil {
+	`, legionbench.Repos[0], day, day.AddDate(0, 0, 1)).Scan(&dayRuns, &dayFailedRuns, &dayFailedJobs); err != nil {
 		return fmt.Errorf("read the failure day's deploy runs: %w", err)
 	}
 	in84, in28 := holds(before(today, 84), day), holds(before(today, 28), day)

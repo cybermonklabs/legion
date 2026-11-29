@@ -26,6 +26,13 @@
 // of days and the shape of each row, so a small load in a pod exercises every table and every
 // read the full one does.
 //
+// The history has one writer, this package's: WriteINFRA writes INFRA's issue history and
+// WriteDelivery its delivery history. Load calls them, and so does the eval registry's
+// measurement fixture (evals/evalbench, dispatch://INFRA-2916), with no StateURL: that loader
+// writes INFRA's legion_settings row itself and its own projects, readings and failure day on top
+// of the history, drawn with this package's draws (NewRand, Within, Between, Lasting, SHA) over
+// the history's Repos, FirstRunID, Runs, DeployStages and CheckStages.
+//
 // A file of this package that is not a test imports no seeder of the test rigs, so the loader
 // writes the history with code of its own (internal/textcheck's
 // TestOnlyTestFilesImportTheDeliveryAndLegionSeeders).
@@ -69,9 +76,9 @@ const (
 	observedDays = 120
 )
 
-// repos are INFRA's three repositories, the deploy repository first: the one whose runs Dispatch
+// Repos are INFRA's three repositories, the deploy repository first: the one whose runs Dispatch
 // reads and whose pull requests a deploy ships.
-var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
+var Repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 
 // actor is the actor every row this package writes that records one names.
 var actor = model.Actor{Kind: "system", ID: "legionbench"}
@@ -91,7 +98,7 @@ type Spec struct {
 	TenTimes bool
 	// StateURL is the daemon address INFRA's legion_settings row names: the stand-in's
 	// (StandIn), which the server's Legion state intake reads whole as it starts, where the
-	// server has NATS. Required.
+	// server has NATS. Load requires it; WriteINFRA writes no legion_settings row without it.
 	StateURL string
 	// FirstRead holds the load to what R7's Job measures: a database whose issue_facts holds no
 	// row and whose issue_facts_computed records no build, so the server that boots on it makes
@@ -158,12 +165,12 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	step := func(what string) {
 		logf("%s done after %s", what, time.Since(started).Round(time.Second))
 	}
-	history, err := writeInfra(ctx, pool, spec)
+	history, err := WriteINFRA(ctx, pool, spec)
 	if err != nil {
 		return nil, err
 	}
 	step("INFRA's issues, events, handoffs and observations")
-	if err := writeDelivery(ctx, pool, spec, history); err != nil {
+	if err := WriteDelivery(ctx, pool, spec, history); err != nil {
 		return nil, err
 	}
 	step("INFRA's delivery history")
