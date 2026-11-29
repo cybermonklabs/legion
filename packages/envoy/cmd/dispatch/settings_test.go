@@ -2594,19 +2594,19 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedPlanElementOnlyWhenTold checks that Dispatch rejects a plan with a
-// staged parent unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
+// staged owner unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
 // TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
 // so that it runs beside the other tests: it reads no process environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the element that manifest
-// stages now, and moves to the next staged element at each version that makes parent creatable.
+// stages now, and moves to the next staged element at each version that makes owner creatable.
 // The hook on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold.
 func TestAProcessCreatesAStagedPlanElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	plan, err := json.Marshal(map[string]string{
 		"name":    "plan.md",
-		"content": ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_task{#t1 parent=\"dispatch://ACME-1/artifact/plan-md#b-default\"}\nWrite it.\n:::\n",
+		"content": ":::plan_task{#default owner=\"architect\"}\nShip it.\n:::\n",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2622,7 +2622,7 @@ func TestAProcessCreatesAStagedPlanElementOnlyWhenTold(t *testing.T) {
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 		process.waitHealthy(t)
 		process.createProject(t, "ACME", "Acme")
-		key, _ := process.createIssueIn(t, "ACME", "A plan under its task", "Ship it.")
+		key, _ := process.createIssueIn(t, "ACME", "A plan with a sub-owner", "Ship it.")
 		process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), run.status)
 	}
 }
