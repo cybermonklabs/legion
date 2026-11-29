@@ -8,8 +8,8 @@
 // otherwise do, so a package's wall time would scale with its test count times the speed of the
 // Postgres it runs against. A clone creates the database and disables JIT on one admin
 // connection. Open's template is one of the templates made once per key, as OpenFrom's are
-// (makeTemplate): Open's key is openKey, and this tree's runner migrates it with the test
-// binary's give-up in place of pgmigrate's own deadlines (templateClock). A filled template
+// (makeTemplate): Open's key is openKey, and this tree's runner migrates it on a clock whose bounds
+// end at the test binary's give-up (templateClock). A filled template
 // (Filled) is a copy of Open's into which a Fill writes rows once, for tests that each need the
 // same rows; OpenFilled clones it.
 //
@@ -98,8 +98,9 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen)
 }
 
-// migrateWithThisTree builds Open's template with pgmigrate's bounds set to the test binary's
-// give-up (testwait.MainGiveUpAt). It closes its pool before returning, leaving no connection.
+// migrateWithThisTree builds Open's template on a clock whose bounds end at the test binary's
+// give-up (testwait.MainGiveUpAt, templateClock). It closes its pool before returning, leaving no
+// connection.
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -947,11 +948,10 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // pool with that end, as ready would with a test's (openAdmin), so the pool's new connections take
 // it for the rest of the run; each of its admin statements' wait ends by it (adminExecUntil); and
 // each template's migrate and Fill are given a connection string bounded by it
-// (testdb.WithConnectEnd). It also replaces the pgmigrate context deadlines in the build of
-// Open's template (templateClock). go test's alarm starts only in m.Run, so a statement without
-// a context deadline that hangs once it has its connection is bounded here only by cmd/go's
-// kill; the time RunEager takes is the binary's before Run, which testdb.TeardownGrace's margin
-// under that kill counts.
+// (testdb.WithConnectEnd), and the bounds the migration runner arms in the build of Open's
+// template end by it (templateClock). go test's alarm starts only in m.Run, so a statement that
+// hangs once it has its connection is bounded here only by cmd/go's kill; the time RunEager takes
+// is the binary's before Run, which testdb.TeardownGrace's margin under that kill counts.
 func RunEager(run func() int, filled ...Filled) int {
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)
