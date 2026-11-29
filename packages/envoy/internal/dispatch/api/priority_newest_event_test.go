@@ -213,7 +213,7 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 // priorityCorpusSeed reads the relations of a corpus's live priorities as the read's own seed
 // term reads them (members_seed of priorityMemberTerms), in one order: the pair of arrays that
 // main's text and the texts with the walk keyed take as their seed.
-func priorityCorpusSeed(t *testing.T, database *store.Store, priorities []string) (keys, ids []string) {
+func priorityCorpusSeed(t testing.TB, database *store.Store, priorities []string) (keys, ids []string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
 		`with recursive `+priorityMemberTerms+` select key, priority from members_seed order by key, priority`, priorities)
@@ -249,7 +249,7 @@ var newestEventScopes = []struct {
 // the seed of a read as two arrays, with that seed and the projects of the read, and answers the
 // time of each priority by its id. No text orders its rows, and the read keeps them by id, so
 // the texts are compared as sets of rows.
-func newestEventTimes(t *testing.T, database *store.Store, statement string, seedKeys, seedIDs, projects []string) map[string]time.Time {
+func newestEventTimes(t testing.TB, database *store.Store, statement string, seedKeys, seedIDs, projects []string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, seedKeys, seedIDs, projects)
 	if err != nil {
@@ -280,7 +280,7 @@ func newestEventTimes(t *testing.T, database *store.Store, statement string, see
 // priorityReadNewestEvents runs the priorities read's statement (priorityReadQuery) over the
 // live priorities and the projects of a read, and answers the time of each priority by its id, as
 // the statement's column of the newest events answers it.
-func priorityReadNewestEvents(t *testing.T, database *store.Store, priorities, projects []string) map[string]time.Time {
+func priorityReadNewestEvents(t testing.TB, database *store.Store, priorities, projects []string) map[string]time.Time {
 	t.Helper()
 	var answer priorityReadAnswer
 	if err := database.Pool.QueryRow(context.Background(), priorityReadQuery, priorities, projects).Scan(answer.targets()...); err != nil {

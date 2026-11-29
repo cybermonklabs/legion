@@ -16,9 +16,10 @@ name: CI job envoy-go
 # measure time, on a runner nothing else loads; envoy-go-race-impossible the rest of the plain run
 # the race build cannot make; envoy-go-skips the skip counter's test, the store-form count, the
 # run of the built agent-secrets against moto, the compile of cmd/dispatch's basebuild files and
-# the route adopter; and envoy-go-natslive the container-backed NATS matrix, the integration suite
-# and the callout check. The job envoy-go waits for all of them and passes only when every one
-# passed: it carries the check-run name `envoy-go / envoy-go` that the one job had before the legs.
+# the route adopter; envoy-go-natslive the container-backed NATS matrix, the integration suite
+# and the callout check; and envoy-go-differential the pmdoc differential. The job envoy-go waits
+# for all of them and passes only when every one passed: it carries the check-run name
+# `envoy-go / envoy-go` that the one job had before the legs.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -156,7 +157,7 @@ jobs:
         timeout-minutes: 30
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture)$' --count-table
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestDifferentialCompare|TestDifferentialDump|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture)$' --count-table
         working-directory: packages/envoy
         # The refs package's xid window test runs here, so this step judges gaps too.
         env:
@@ -525,19 +526,8 @@ jobs:
       - name: Count the store-form rows on each backend
         run: packages/envoy/scripts/backend-count.sh ./cmd/cipher/ ./internal/cipher/api/ -- TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource TestSettingsNameTheGoogleExchangeAudienceOnEitherStore
       # The unit legs run their packages through the one skip counter of the module's
-      # database-backed packages, which envoy-go-race-api runs the Dispatch API through too, so the
-      # counter's own test runs here: packages/envoy/scripts/database-skips.test.sh plants a skipped
-      # test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
-      # ./internal/dispatch/api/ through a Go overlay and
-      # holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset
-      # and on a report that shows no run (no test of its packages ran, or one package's did not);
-      # holds it to failing on a failed test; holds its --timeout to ending a test binary; holds a
-      # copy of it with one line of its expected-skip table deleted, in a temporary checkout of
-      # this commit, to counting that test's skip; and holds its --count-table to counting the
-      # table's packages among those it runs, to counting no skip of the others and failing on
-      # their failures, and to database_skips=NONE for a run that holds no package of the table.
-      # Each control stands beside a run the counter passes, and each run is narrowed with -run to
-      # the tests it is about.
+      # database-backed packages, and the counter's own test runs here.
+      # why: .github/ci-notes/ci.md#what-the-database-skip-counters-own-test-holds-it-to
       - name: Test the database skip counter
         timeout-minutes: 15
         run: packages/envoy/scripts/database-skips.test.sh
@@ -677,38 +667,8 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
-      # internal/testnats runs its server in the test process, so its untagged tests, which a unit
-      # leg of envoy-go-legs runs, start no container. The real-server tests, a rendered authorization on the image the hub runs
-      # among them, are the one thing an in-process server cannot reproduce: they sit behind the
-      # natslive tag, and this step is where they run (INFRA-250). internal/bus has tests of its own
-      # there. One is the consumer cap: the module links nats-server v2.15.1 in process, which caps
-      # a stream that sets no cap at a default of its own and takes a change of MaxConsumers on a
-      # stream that already exists, so the raise of an uncapped ENVOY_NOTIFICATIONS to the consumer
-      # cap this binary compiles and the keeper's restore of a cap an operator lowered or unset are
-      # proved in process. What is left for a real image is the pair of 2.10 cases - the stream with
-      # no cap the binary must leave alone, and the refusal of the raise of a lower cap, naming the
-      # field, the cap and the first server taking the change - and the hub's own reconcile on the
-      # nats:2.15.1-alpine image the deployment runs (INFRA-1384). The others are a session
-      # consumer's own messages behind other sessions' traffic on the hub's image, the listener's
-      # refusal of nats:2.10 (natsversion), and that refusal's control: on 2.10, stepped past, the
-      # consumer loses its old-form message. internal/cipher/natscallout has one too: that the
-      # image the hub runs lets a user with an empty publish allow list publish anywhere, the
-      # fail-open its guard refuses, so the guard is shown able to fail on the server production
-      # runs. natsgrant and cmd/listener have the edge listener's: the server refuses the edge's
-      # user a Dispatch event, and the edge listener starts, relays a send and is reached by a
-      # role message through a shared listener under its rendered grant, with no violation, and
-      # ends its start, naming its inbox prefix, under a grant without it; a role message of the
-      # edge reaches no holder of another project's role; and the relay socket's rows, most of the
-      # step's time, run two edge listeners and the real broker with 30 s tokens, and carry frames
-      # and receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
-      # a revoke, a Reset, a person's removal, a changed answer and an unreachable broker. Each
-      # package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
-      # the package's untagged tests, which already run elsewhere - internal/testnats and natsgrant
-      # in a unit leg, internal/bus and cmd/listener in envoy-go-race, and
-      # internal/cipher/natscallout in both - so the -run comes from .github/scripts/go-tagged-tests.sh,
-      # which reads the names off the source at run time, and no test name is spelled here. Each
-      # assignment is a line of its own: under bash -e it carries the script's exit status, so an
-      # empty or refused list fails the step instead of running -run "", which matches every test.
+      # What the natslive tag adds, one package at a time, each -run from go-tagged-tests.sh.
+      # why: .github/ci-notes/ci.md#what-envoy-gos-natslive-step-runs
       - name: Test the container-backed NATS matrix (natslive)
         run: |
           rig=$(../../.github/scripts/go-tagged-tests.sh natslive ./internal/testnats)
@@ -749,13 +709,82 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
+  # The pmdoc differential, beside the legs and with no database of its own: pmdoc's reading of
+  # the repository's markdown at this commit against the base commit's, through
+  # packages/envoy/internal/dispatch/pmdoc/gen/differential.sh, whose header says what it holds.
+  # why: .github/ci-notes/ci.md#the-pmdoc-differential-job-of-envoy-go
+  envoy-go-differential:
+    name: envoy-go (pmdoc differential)
+    # The script's test binaries run with -timeout 0, so the step running it carries the bound.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The script reads each rendering back through the browser editor's engine (gen/differential.ts).
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
+      # them, each its share, and no other job builds, so they keep a family of their own.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The base commit the differential compares with, which the shallow checkout lacks. It is a
+      # step of its own, so the step below holds no command substitution the step reader cannot read.
+      - name: Fetch the base the differential compares with
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          if [ -z "$BASE" ]; then
+            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+            BASE=$(git rev-parse HEAD^)
+          else
+            git fetch --no-tags --depth=1 origin "$BASE"
+          fi
+          echo "BASELINE_SHA=$BASE" >> "$GITHUB_ENV"
+      - name: Build the corpus of this commit's markdown
+        run: |
+          mkdir -p "$RUNNER_TEMP/differential-corpus"
+          git ls-files -z -- '*.md' | while IFS= read -r -d '' document; do
+            jq -Rsc --arg id "$document" '{id: $id, md: .}' "$document"
+          done > "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl"
+      - name: Compare pmdoc's reading of the corpus at the head with the base commit's
+        timeout-minutes: 12
+        run: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh --base "$BASELINE_SHA" --corpus "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl" --out "$RUNNER_TEMP/differential"
+      # A failed gate names each flagged document in report.jsonl alone, so a failure keeps it.
+      - if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: {name: envoy-go-differential-report, path: '${{ runner.temp }}/differential/report.jsonl', if-no-files-found: ignore, overwrite: true}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
   # The check run `envoy-go / envoy-go`, which the one job carried before its unit step ran in legs:
   # it waits for every leg and every job beside them and passes only when all passed, so ci-ok, the
   # merge queue and every reader of that name read what they read before. A leg's own failure has
   # already posted its early ci-ok from the leg.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go:
-    needs: [envoy-go-legs, envoy-go-alone, envoy-go-race-impossible, envoy-go-skips, envoy-go-natslive]
+    needs: [envoy-go-legs, envoy-go-alone, envoy-go-race-impossible, envoy-go-skips, envoy-go-natslive, envoy-go-differential]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

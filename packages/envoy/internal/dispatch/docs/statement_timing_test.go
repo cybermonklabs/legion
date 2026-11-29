@@ -1,5 +1,7 @@
 package docs
 
+// legion: tool - times each of this package's changed anchor reads against the text it replaced (EXPLAIN ANALYZE on one connection, the median of runs 2 to 12, both plans printed) on a cmd/dispatch-seed database, for the author of a change to those reads; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/docs
+
 import (
 	"context"
 	"os"
@@ -17,10 +19,10 @@ import (
 // mark the document carries. Twenty is the size of a large edit's set.
 const anchoredMarkTimingLimit = 20
 
-// TestStatementTimings measures this package's changed anchor reads on the seeded measurement
-// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that variable, so
-// CI never runs a measurement; api/search_bench_test.go and api/related_recall_test.go are gated
-// the same way.
+// BenchmarkStatementTimings measures this package's changed anchor reads on the seeded
+// measurement database (benchtime), which DISPATCH_BENCH_DATABASE_URL names, and skips without
+// it: a tool, whose command is the file's tool line. No CI step passes -bench;
+// api/search_bench_test.go and api/related_recall_test.go are gated the same way.
 //
 // All six reads are protocol 1 pairs: openAnchoredMarks over asks and over comments, the two
 // reads of edits.go (rejectUnindexedTableMarks, rejectLiveTableAnchors) and the two of
@@ -37,8 +39,13 @@ const anchoredMarkTimingLimit = 20
 // Each pair's before text is the oracle anchor_reads_test.go already holds - the text the
 // release before this change ran - read from there rather than copied a second time: two copies
 // of one statement drift apart, and that oracle is what the package's equality test is held to.
-func TestStatementTimings(t *testing.T) {
-	t.Parallel()
+func BenchmarkStatementTimings(b *testing.B) {
+	statementTimings(b)
+}
+
+// statementTimings is BenchmarkStatementTimings' body: each pair is a sub-benchmark of its own,
+// named as it is reported.
+func statementTimings(t testing.TB) {
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	document := runner.Subjects().AnchoredDocument
 	markIDs := anchoredMarkIDs(t, runner, document)
@@ -66,7 +73,7 @@ func anchorReadTimingArguments(statement, document string, markIDs []string) []a
 // index rather than by the text comparison this change is about: the subject read of a
 // measurement must not itself read two tables whole, and it would warm pages unevenly between
 // the sides of the first pair.
-func anchoredMarkIDs(t *testing.T, runner *benchtime.Runner, document string) []string {
+func anchoredMarkIDs(t testing.TB, runner *benchtime.Runner, document string) []string {
 	t.Helper()
 	ctx := context.Background()
 	var markIDs []string

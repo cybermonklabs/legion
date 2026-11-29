@@ -239,7 +239,7 @@ const (
 // member issue rather than once for each (issue, priority) pair. That reading was of #5316's text,
 // whose member_event probed the event of last_seq in a lateral: without the fence, on the database
 // cmd/dispatch-seed fills at --scale 1, the planner probed each member row, 14,712 probes for 6,362
-// member issues (TestStatementTimings, PostgreSQL 18.6, 2026-11-24); the `case` over member_issue
+// member issues (BenchmarkStatementTimings, PostgreSQL 18.6, 2026-11-24); the `case` over member_issue
 // here was not measured without it.
 //
 // The time can be earlier than the newest created_at over all the events of the members, but only

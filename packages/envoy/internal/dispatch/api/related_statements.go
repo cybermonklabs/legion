@@ -71,7 +71,7 @@ type relatedStatement struct {
 // lexeme the item holds, so an item holding three of the text's rare words outranks one
 // repeating one of them, which cover density favours. On a project's closed duplicates it listed
 // more of the issues they were closed into than ts_rank_cd over the same terms or the old
-// 40-word OR query (TestRelatedRecallOnDuplicates). ts_rank_cd, normalised into [0, 1) and scaled
+// 40-word OR query (BenchmarkRelatedRecallOnDuplicates). ts_rank_cd, normalised into [0, 1) and scaled
 // by a thousandth, only orders items holding the same lexemes. Each lexeme is tested with @@
 // against a tsquery of its own (relatedTermWeights), a binary search of the item's sorted vector,
 // not by unnesting the vector, which costs a document's whole length.

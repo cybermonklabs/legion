@@ -1815,8 +1815,9 @@ hold_database_skips_packages()
 # own: envoy-go-alone runs the rows whose bound is on time and the xid window rows, which need a
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
 # cannot make; envoy-go-skips the skip counter's test, the store-form count, the moto run, the
-# compile of cmd/dispatch's basebuild files and the route adopter; and envoy-go-natslive the
-# container-backed matrix, the integration suite and the callout check. The race step's legs are
+# compile of cmd/dispatch's basebuild files and the route adopter; envoy-go-natslive the
+# container-backed matrix, the integration suite and the callout check; and envoy-go-differential
+# the pmdoc differential. The race step's legs are
 # envoy-go-race-legs, of ci-job-envoy-go-race.yaml. The jobs envoy-go and envoy-go-race keep the
 # check-run names the one jobs had before, and pass only when every job they wait for passed.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -1829,6 +1830,7 @@ ENVOY_ALONE_JOB = "envoy-go-alone"
 ENVOY_RACE_IMPOSSIBLE_JOB = "envoy-go-race-impossible"
 ENVOY_SKIPS_JOB = "envoy-go-skips"
 ENVOY_NATSLIVE_JOB = "envoy-go-natslive"
+ENVOY_DIFFERENTIAL_JOB = "envoy-go-differential"
 ENVOY_RACE_LEGS_JOB = "envoy-go-race-legs"
 # The package envoy-go-natslive's integration step tests, which no leg runs.
 ENVOY_INTEGRATION_PACKAGE = "internal/integration"
@@ -2009,6 +2011,25 @@ for backend_package in BACKEND_COUNT_TESTS:
         raise ValueError(f"the backend count's tests of {backend_package} are skipped by the unit step, and no "
                          f"{ENVOY_PLAIN_JOB} leg of {GO_LEGS} runs that package, so the -skip below skips nothing; "
                          f"name the step that runs that package now and move the skip to it")
+# The pmdoc differential, which envoy-go-differential runs beside the legs through
+# packages/envoy/internal/dispatch/pmdoc/gen/differential.sh: the script builds a test binary per
+# revision with `go test -c` and runs each by name with -test.run, setting PMDOC_DIFF_BASE and
+# PMDOC_DIFF_OUT inline, so the unit legs leave both tests out by name - run there each would
+# only skip, which c-no-skip refuses - and the differential job is their one run.
+# why: .github/ci-notes/ci.md#the-pmdoc-differential-job-of-envoy-go
+DIFFERENTIAL_TESTS = ["TestDifferentialCompare", "TestDifferentialDump"]
+DIFFERENTIAL_PACKAGE = "internal/dispatch/pmdoc"
+DIFFERENTIAL_SCRIPT_PATH = f"{ENVOY}/{DIFFERENTIAL_PACKAGE}/gen/differential.sh"
+DIFFERENTIAL_STEP = "Compare pmdoc's reading of the corpus at the head with the base commit's"
+DIFFERENTIAL_BASE_STEP = "Fetch the base the differential compares with"
+DIFFERENTIAL_CORPUS_STEP = "Build the corpus of this commit's markdown"
+DIFFERENTIAL_RUN = (f'{DIFFERENTIAL_SCRIPT_PATH} --base "$BASELINE_SHA" '
+                    '--corpus "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl" '
+                    '--out "$RUNNER_TEMP/differential"')
+if DIFFERENTIAL_PACKAGE not in ENVOY_UNIT_PACKAGES:
+    raise ValueError(f"the pmdoc differential's tests are in {DIFFERENTIAL_PACKAGE}, which no {ENVOY_PLAIN_JOB} leg "
+                     f"of {GO_LEGS} runs, so the unit step does not run them and the -skip below skips nothing; "
+                     f"name the step that runs that package now and move the -skip to it")
 # The tests whose assertion is a bound on how long something takes, measured from the test's own
 # clock, under twice its slowest reading (the rule of dispatch://INFRA-1075, which #2733 applied to
 # every package of the unit step over its paired runs): beside a leg's other packages they measure
@@ -2127,7 +2148,7 @@ hold_unit_alone_tests()
 UNIT_ALONE_SCRIPT = "\n".join(
     under_runner(ENVOY, f"go test -count=1 -parallel 1 -timeout 10m -run {names_pattern(names)} ./{package}/")
     for package, names in sorted(UNIT_ALONE_TESTS.items()))
-UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
+UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + DIFFERENTIAL_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
                    + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
 # Each leg's packages in one go test through the skip counter, which counts the skips of the
 # table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).

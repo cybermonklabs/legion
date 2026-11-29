@@ -44,7 +44,7 @@ type coverageReadSide struct {
 
 // TestTheCoverageReadsOfMainAndTheHead measures the shared buffers the coverage route's read reads
 // against those main's route statement read, on the seeded measurement database
-// (cmd/dispatch-seed) that DISPATCH_BENCH_DATABASE_URL names, gated as TestStatementTimings is
+// (cmd/dispatch-seed) that DISPATCH_BENCH_DATABASE_URL names, gated as BenchmarkStatementTimings is
 // (benchtime.Open): CI leaves it unset, so CI runs no measurement. It fills the counts first
 // (FillCoverage), since the route's read answers nothing until a fill has ended; a database a
 // fill has filled already is recounted, which the fill is. Then, on benchtime's one connection,

@@ -578,38 +578,6 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	assertMostTextEditsSplice(t, tally)
 }
 
-// TestIncrementalRenderCorpus runs the splice differential over every .md file of the directory
-// DISPATCH_RENDER_CORPUS names (real documents, never committed), skipped where it is unset.
-func TestIncrementalRenderCorpus(t *testing.T) {
-	t.Parallel()
-	dir := os.Getenv("DISPATCH_RENDER_CORPUS")
-	if dir == "" {
-		t.Skip("DISPATCH_RENDER_CORPUS is unset")
-	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.md"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("DISPATCH_RENDER_CORPUS %s: %d .md files, %v", dir, len(paths), err)
-	}
-	tally := newSpliceTally()
-	unparsed := 0
-	for index, path := range paths {
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, err := Parse(string(source))
-		if err != nil {
-			unparsed++
-			t.Logf("%s: Parse: %v", filepath.Base(path), err)
-			continue
-		}
-		spliceDifferential(t, filepath.Base(path), doc, 1, 10, uint64(index), tally)
-	}
-	t.Logf("%d files, %d not parsed", len(paths), unparsed)
-	tally.log(t, "DISPATCH_RENDER_CORPUS")
-	assertMostTextEditsSplice(t, tally)
-}
-
 // TestIncrementalRenderReadsBlocksAsTheWholeRead reads each fixture's Yjs document whole
 // (ReadForRendering) and block by block (ReadBlockForRendering), and splices every block of it read
 // so into the whole rendering, unchanged.

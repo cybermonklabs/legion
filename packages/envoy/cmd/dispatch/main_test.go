@@ -1761,7 +1761,7 @@ func TestMain(m *testing.M) {
 // dispatchCopy is the path of this test binary, which a memory test runs as its Dispatch server
 // with memoryTestServeEnv=1 in the copy's environment. It fails t where dispatchCopyRefusal
 // refuses.
-func dispatchCopy(t *testing.T) string {
+func dispatchCopy(t testing.TB) string {
 	t.Helper()
 	if err := dispatchCopyRefusal(); err != nil {
 		t.Fatal(err)

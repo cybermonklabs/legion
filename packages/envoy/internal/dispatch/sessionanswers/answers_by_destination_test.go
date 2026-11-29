@@ -232,7 +232,7 @@ func (r answerRows) String() string {
 }
 
 // readAnswerRows runs statement for session since since, bound as List binds the read.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
+func readAnswerRows(t testing.TB, database *store.Store, statement, session string, since time.Time) answerRows {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, session, since, agentTopic(session))
 	if err != nil {

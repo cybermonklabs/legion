@@ -56,9 +56,10 @@
 //
 // It is an ordinary package rather than a _test.go file because all four statement-owning
 // packages (api, refs, docs and sessionanswers) run it and Go cannot share test-only code across
-// packages, which is why store/storetest is one too. CI never runs a measurement: every entry
-// point skips while DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
-// api/related_recall_test.go already use.
+// packages, which is why store/storetest is one too. Every entry point skips while
+// DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
+// api/related_recall_test.go already use, so it runs only where that variable names a seeded
+// database: each package's BenchmarkStatementTimings, a tool its author runs.
 package benchtime
 
 import (
@@ -78,8 +79,10 @@ import (
 )
 
 // DatabaseURLEnv names the seeded measurement database (cmd/dispatch-seed). It is deliberately
-// not DISPATCH_TEST_DATABASE_URL: a measurement must never run against the cluster the Go suites
-// template their databases from, whose durability is off and whose cache is 128 MB.
+// not DISPATCH_TEST_DATABASE_URL: the database the Go suites template theirs from holds none of
+// the seed's rows, and a dev box's test cluster runs with its durability off and a 128 MB cache,
+// so a measurement names its own database: envoy-go's statement-timing step creates one on the
+// job's Postgres and seeds it.
 const DatabaseURLEnv = "DISPATCH_BENCH_DATABASE_URL"
 
 const (
@@ -127,12 +130,12 @@ type Runner struct {
 // a non-test file of internal/dispatch may not read the process environment, which
 // internal/textcheck's TestNoReaderBypassesTheSettingsTable holds, so each _test.go caller passes
 // os.Getenv(benchtime.DatabaseURLEnv) in. The gate itself stays here: an empty URL skips t,
-// which is how CI never runs a measurement, and the four callers share that one sentence rather
-// than each keeping a copy of it.
+// which is how every run but one that names a seeded database leaves the measurements out, and
+// the four callers share that one sentence rather than each keeping a copy of it.
 func Open(t testing.TB, databaseURL string) *Runner {
 	t.Helper()
 	if databaseURL == "" {
-		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
+		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); no CI step sets it")
 	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -157,7 +160,7 @@ func Open(t testing.TB, databaseURL string) *Runner {
 	runner := &Runner{conn: conn}
 	runner.logSettings(t)
 	runner.subjects = bindSubjects(t, conn)
-	t.Logf("measurement subjects: %s", runner.subjects)
+	Logf(t, "measurement subjects: %s", runner.subjects)
 	return runner
 }
 
@@ -165,7 +168,7 @@ func Open(t testing.TB, databaseURL string) *Runner {
 // shares does not serve: a reader that reads through a store, and work that runs transactions of
 // its own. databaseURL is what DatabaseURLEnv names, read by the caller as for Open, and a caller
 // opens the pool after Open, which skips t where the URL is empty. The pool is closed when t ends.
-func OpenStore(t *testing.T, databaseURL string) *store.Store {
+func OpenStore(t testing.TB, databaseURL string) *store.Store {
 	t.Helper()
 	database, err := store.Open(context.Background(), databaseURL)
 	if err != nil {
@@ -173,6 +176,19 @@ func OpenStore(t *testing.T, databaseURL string) *store.Store {
 	}
 	t.Cleanup(database.Pool.Close)
 	return database
+}
+
+// Logf writes one line of a measurement: through t.Logf under a test, and to standard output
+// under a benchmark, whose log go test cuts to ten lines when it passes (testing's trimOutput),
+// which would drop a pair's after side and every plan past its tenth line, the readings the
+// benchmark exists to print.
+func Logf(t testing.TB, format string, args ...any) {
+	t.Helper()
+	if _, benchmark := t.(*testing.B); benchmark {
+		fmt.Printf(format+"\n", args...)
+		return
+	}
+	t.Logf(format, args...)
 }
 
 // Subjects are the rows the statements read.
@@ -196,7 +212,7 @@ const (
 // the after text's median is not below the before text's. Each pair is a subtest of its own, so a
 // pair that does not improve names itself and leaves the rest of the run to report their own
 // numbers.
-func (r *Runner) Pair(t *testing.T, name string, before, after Statement) {
+func (r *Runner) Pair(t testing.TB, name string, before, after Statement) {
 	t.Helper()
 	r.pair(t, name, []Statement{before}, []Statement{after}, requireBelow)
 }
@@ -205,7 +221,7 @@ func (r *Runner) Pair(t *testing.T, name string, before, after Statement) {
 // where the before text was one: each run of the after side explains each of them in turn in one
 // transaction, and its time is the sum of theirs. It keeps every rule of Pair, and the after
 // side's line holds every plan of its median run.
-func (r *Runner) PairSeries(t *testing.T, name string, before Statement, after []Statement) {
+func (r *Runner) PairSeries(t testing.TB, name string, before Statement, after []Statement) {
 	t.Helper()
 	r.pair(t, name, []Statement{before}, after, requireBelow)
 }
@@ -214,26 +230,26 @@ func (r *Runner) PairSeries(t *testing.T, name string, before Statement, after [
 // median is above the before median times 1.10 plus 0.505 ms (withinBound) rather than when it is
 // not below it. It is the pair of a statement whose change keys its reads rather than making it
 // faster, where a slower after text is a regression and a faster one is not required.
-func (r *Runner) PairWithin(t *testing.T, name string, before, after []Statement) {
+func (r *Runner) PairWithin(t testing.TB, name string, before, after []Statement) {
 	t.Helper()
 	r.pair(t, name, before, after, requireWithin)
 }
 
 // rule is what a pair holds its after median to, against its before median, failing t naming
 // the pair when the after median breaks it.
-type rule func(t *testing.T, name string, before, after time.Duration)
+type rule func(t testing.TB, name string, before, after time.Duration)
 
 // pair measures the two sides as one subtest named name and holds their medians to holds.
-func (r *Runner) pair(t *testing.T, name string, before, after []Statement, holds rule) {
+func (r *Runner) pair(t testing.TB, name string, before, after []Statement, holds rule) {
 	t.Helper()
-	t.Run(name, func(t *testing.T) {
+	Run(t, name, func(t testing.TB) {
 		beforeMedian, afterMedian := r.bothSides(t, name, before, after)
 		holds(t, name, beforeMedian.took, afterMedian.took)
 	})
 }
 
 // requireBelow is the rule of Pair and PairSeries: the after median below the before median.
-func requireBelow(t *testing.T, name string, before, after time.Duration) {
+func requireBelow(t testing.TB, name string, before, after time.Duration) {
 	t.Helper()
 	if after >= before {
 		t.Errorf("%s: the after text's median is %v, not below the before text's %v; %s",
@@ -243,7 +259,7 @@ func requireBelow(t *testing.T, name string, before, after time.Duration) {
 
 // requireWithin is the rule of PairWithin: the after median at most withinBound of the before
 // median.
-func requireWithin(t *testing.T, name string, before, after time.Duration) {
+func requireWithin(t testing.TB, name string, before, after time.Duration) {
 	t.Helper()
 	if bound := withinBound(before); after > bound {
 		t.Errorf("%s: the after text's median is %v, above %v, the before text's %v times 1.10 plus %v; %s",
@@ -268,16 +284,33 @@ func plansLogged(name string) string {
 // real but smaller than the run-to-run spread of the parts it shares a statement with: the gate
 // belongs on the piece that differs, and the two end-to-end numbers are still what a reader of
 // that gate asks for next.
-func (r *Runner) Report(t *testing.T, name string, before, after Statement) {
+func (r *Runner) Report(t testing.TB, name string, before, after Statement) {
 	t.Helper()
-	t.Run(name, func(t *testing.T) {
+	Run(t, name, func(t testing.TB) {
 		r.bothSides(t, name, []Statement{before}, []Statement{after})
 	})
 }
 
+// Run runs f under name as a subtest of t, with go test's own Run for either kind of caller: a
+// test or a benchmark. Each pair and each side is measured by a BenchmarkStatementTimings, of
+// internal/dispatch/api, docs, refs or sessionanswers, a tool, and a caller that groups several
+// measurements under one name of its own runs them through this too. Either way -v prints each
+// measurement by name.
+func Run(t testing.TB, name string, f func(testing.TB)) {
+	t.Helper()
+	switch caller := t.(type) {
+	case *testing.T:
+		caller.Run(name, func(t *testing.T) { f(t) })
+	case *testing.B:
+		caller.Run(name, func(b *testing.B) { f(b) })
+	default:
+		t.Fatalf("benchtime measures under a *testing.T or a *testing.B, not a %T", t)
+	}
+}
+
 // bothSides runs the two sides alternately and answers their medians, each logged beside the name
 // of the side it was read from.
-func (r *Runner) bothSides(t *testing.T, name string, before, after []Statement) (reading, reading) {
+func (r *Runner) bothSides(t testing.TB, name string, before, after []Statement) (reading, reading) {
 	t.Helper()
 	requireStatements(t, name, beforeSide, before)
 	requireStatements(t, name, afterSide, after)
@@ -301,12 +334,12 @@ func (r *Runner) bothSides(t *testing.T, name string, before, after []Statement)
 // back the one the release before read through (Statement.Setup). Neither sets a bound, since the
 // two readings come from two runs and putting them together is the caller's; each names the side
 // it measured, so neither can be read as the other's.
-func (r *Runner) Before(t *testing.T, name string, before Statement) {
+func (r *Runner) Before(t testing.TB, name string, before Statement) {
 	t.Helper()
 	r.oneSide(t, name, beforeSide, []Statement{before})
 }
 
-func (r *Runner) After(t *testing.T, name string, after Statement) {
+func (r *Runner) After(t testing.TB, name string, after Statement) {
 	t.Helper()
 	r.oneSide(t, name, afterSide, []Statement{after})
 }
@@ -314,14 +347,14 @@ func (r *Runner) After(t *testing.T, name string, after Statement) {
 // AfterSeries measures a series alone as After measures one statement, and bounds nothing: it is
 // for a read's new work that no before text did, so nothing is there to measure it against. Its
 // line holds every plan of its median run.
-func (r *Runner) AfterSeries(t *testing.T, name string, after []Statement) {
+func (r *Runner) AfterSeries(t testing.TB, name string, after []Statement) {
 	t.Helper()
 	r.oneSide(t, name, afterSide, after)
 }
 
-func (r *Runner) oneSide(t *testing.T, name, side string, series []Statement) {
+func (r *Runner) oneSide(t testing.TB, name, side string, series []Statement) {
 	t.Helper()
-	t.Run(name, func(t *testing.T) {
+	Run(t, name, func(t testing.TB) {
 		requireStatements(t, name, side, series)
 		readings := make([]reading, 0, runs)
 		for range runs {
@@ -333,7 +366,7 @@ func (r *Runner) oneSide(t *testing.T, name, side string, series []Statement) {
 
 // requireStatements fails the measurement name when its side is a series of no statement: a
 // run of it would explain nothing and take no time, the fastest reading there is.
-func requireStatements(t *testing.T, name, side string, series []Statement) {
+func requireStatements(t testing.TB, name, side string, series []Statement) {
 	t.Helper()
 	if len(series) == 0 {
 		t.Fatalf("%s: %s is a series of no statement, so there is nothing to measure", name, side)
@@ -342,9 +375,9 @@ func requireStatements(t *testing.T, name, side string, series []Statement) {
 
 // logSide is the one line every measurement is reported in, so that a reading can never reach a
 // log without the side it was read from.
-func logSide(t *testing.T, name, side string, taken reading) {
+func logSide(t testing.TB, name, side string, taken reading) {
 	t.Helper()
-	t.Logf("%s: %s, planning plus execution %v (median of runs %d to %d), its median run's plan:\n%s",
+	Logf(t, "%s: %s, planning plus execution %v (median of runs %d to %d), its median run's plan:\n%s",
 		name, side, taken.took, discarded+1, runs, taken.plan)
 }
 
@@ -361,7 +394,7 @@ type reading struct {
 // several statements sends them in one transaction. The rollback is what lets the anchor reads
 // be measured at all: two of them end in `for share`, and the row locks an analysed run takes
 // are held until the transaction ends.
-func (r *Runner) explain(t *testing.T, side string, series []Statement) reading {
+func (r *Runner) explain(t testing.TB, side string, series []Statement) reading {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := r.conn.Begin(ctx)
@@ -496,5 +529,5 @@ func (r *Runner) logSettings(t testing.TB) {
 	if err != nil {
 		t.Fatalf("read the server settings: %v", err)
 	}
-	t.Logf("measurement cluster: %s", strings.Join(settings, " "))
+	Logf(t, "measurement cluster: %s", strings.Join(settings, " "))
 }

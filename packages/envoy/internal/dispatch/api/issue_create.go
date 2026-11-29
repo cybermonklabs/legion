@@ -741,7 +741,7 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 // create goes in and is told that no near-copy check was made, which is what a slow read must cost
 // rather than a project nobody can write to.
 //
-// 500 ms came from the replay on an idle machine (TestNearCopyRefusalReplay: p50 135 ms, p95
+// 500 ms came from the replay on an idle machine (BenchmarkNearCopyRefusalReplay: p50 135 ms, p95
 // 228 ms, max 566 ms), which predicted it would cut 0.17% of creates. In production it cut 9 of
 // INFRA's first 29 creates in near_copy_checks (2026-11-17, build 4055c4a5, reason bound). 2 s is an
 // estimate, not a measurement: the rows written before read_ms and read_stage held no read time

@@ -1,5 +1,8 @@
 package api
 
+// legion: tool - BenchmarkStatementTimings times each of this package's changed statements against the text it replaced (EXPLAIN ANALYZE on one connection, the median of runs 2 to 12, both plans printed) on a cmd/dispatch-seed database, for the author of a change to those statements, who compares the new statement with the old one at a seed scale of their choosing, 0.03 or more; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/api
+// legion: tool - BenchmarkRelatedTermsRefreshTiming times one whole related-terms refresh of this build against the released full rebuild, and eleven rounds after a hundred item writes each, on a cmd/dispatch-seed database, for the author of a change to the refresh, who compares it with the old one on a seed of 0.03 or more (it writes 1,100 items, so run it after BenchmarkStatementTimings); run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -run '^$' -bench '^BenchmarkRelatedTermsRefreshTiming$' -benchtime 1x -timeout 90m ./internal/dispatch/api
+
 import (
 	"context"
 	"crypto/sha256"
@@ -32,10 +35,13 @@ const (
 	relatedTermsRefreshWrites = 20
 )
 
-// TestStatementTimings measures this package's changed statements on the seeded measurement
-// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that variable, so
-// CI never runs a measurement; search_bench_test.go and related_recall_test.go are gated the
-// same way.
+// BenchmarkStatementTimings measures this package's changed statements on the seeded measurement
+// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names, and skips without it: a tool,
+// whose command is the file's tool line. It is a benchmark and not a test because its pairs hold
+// only on a seed of 0.03 or more, which takes minutes to write, and no CI job's time holds that;
+// internal/dispatch/docs' and refs' pairs are each package's own BenchmarkStatementTimings, a
+// tool, since a runner's load turned refs' over and brought docs' within 2% of it.
+// search_bench_test.go and related_recall_test.go are gated the same way.
 //
 // Which protocol each statement is under, and why:
 //
@@ -83,8 +89,13 @@ const (
 // there rather than copied a second time: two copies of one statement drift apart, and those
 // oracles are what the package's equality tests are held to. The newest event's before text is
 // main's, which priority_newest_event_test.go holds as its oracle in the same way.
-func TestStatementTimings(t *testing.T) {
-	t.Parallel()
+func BenchmarkStatementTimings(b *testing.B) {
+	statementTimings(b)
+}
+
+// statementTimings is BenchmarkStatementTimings' body: each measurement is a sub-benchmark of its
+// own, named as it is reported.
+func statementTimings(t testing.TB) {
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 
@@ -347,7 +358,7 @@ const keyedMemberTerms = `members_seed as (
 	)`
 
 // priorityNewestEventKeyedWalkQuery is the newest event alone, as #5316 read it in a statement of
-// its own, with every read of issues keyed: a candidate that TestStatementTimings measures beside
+// its own, with every read of issues keyed: a candidate that BenchmarkStatementTimings measures beside
 // the priorities read's statement, on the seed and on production, and that the plan test
 // (TestPriorityNewestEventReadsOneEventOfEachMember) holds to one event of each member issue and
 // an index condition on every scan (requireOneEventOfEachMember, requireEveryScanKeyed). The walk
@@ -427,7 +438,7 @@ const keyedWalkOverMainsNewestEventQuery = `with recursive ` + keyedMemberTerms 
 // (benchtime.Runner.ReportCachedPlans). That bounds nothing: it shows whether the probe of each
 // member's event holds once Postgres may run its cached generic plan, which pgx's prepared
 // statements reach from their sixth run.
-func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database *store.Store, ids, keys, priorities []string) {
+func measurePriorityNewestEvent(t testing.TB, runner *benchtime.Runner, database *store.Store, ids, keys, priorities []string) {
 	t.Helper()
 	arguments := []any{keys, priorities, []string{}}
 	texts := []struct{ name, sql, memberIssueSubplan string }{
@@ -449,16 +460,16 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 	runner.Report(t, mainKeyedWalkTiming, mains, mainsKeyed)
 	for _, keyedWalk := range []struct {
 		name, text, wantName string
-		want                 func(t *testing.T) map[string]time.Time
+		want                 func(t testing.TB) map[string]time.Time
 	}{
-		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's statement", func(t *testing.T) map[string]time.Time {
+		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's statement", func(t testing.TB) map[string]time.Time {
 			return priorityReadNewestEvents(t, database, ids, []string{})
 		}},
-		{mainKeyedWalkTiming, keyedWalkOverMainsNewestEventQuery, "main's text", func(t *testing.T) map[string]time.Time {
+		{mainKeyedWalkTiming, keyedWalkOverMainsNewestEventQuery, "main's text", func(t testing.TB) map[string]time.Time {
 			return newestEventTimes(t, database, mainPriorityNewestEventQuery, keys, priorities, []string{})
 		}},
 	} {
-		t.Run(keyedWalk.name+", its rows", func(t *testing.T) {
+		benchtime.Run(t, keyedWalk.name+", its rows", func(t testing.TB) {
 			want := keyedWalk.want(t)
 			got := newestEventTimes(t, database, keyedWalk.text, keys, priorities, []string{})
 			t.Logf("%s answers %d priorities, and the text with the walk keyed %d", keyedWalk.wantName, len(want), len(got))
@@ -470,7 +481,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 			}
 		})
 	}
-	t.Run(priorityNewestEventTiming+", its top node's buffers", func(t *testing.T) {
+	benchtime.Run(t, priorityNewestEventTiming+", its top node's buffers", func(t testing.TB) {
 		mainBuffers, readBuffers := runner.PairBuffers(t, priorityNewestEventTiming, mains, reads)
 		keyedBuffers := runner.ReportBuffers(t, priorityKeyedWalkTiming, mainBuffers, keyed)
 		mainsKeyedBuffers := runner.ReportBuffers(t, mainKeyedWalkTiming, mainBuffers, mainsKeyed)
@@ -480,7 +491,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 			}
 		}
 	})
-	t.Run(priorityNewestEventTiming+", its cached plans", func(t *testing.T) {
+	benchtime.Run(t, priorityNewestEventTiming+", its cached plans", func(t testing.TB) {
 		runner.ReportCachedPlans(t, priorityNewestEventTiming, mains, reads)
 	})
 }
@@ -490,7 +501,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 // term reads them (priorityCorpusSeed), the pair of arrays main's text and the texts with the
 // walk keyed take. It logs how many of each it read. A database that holds no relation fails the
 // measurement, since every statement over the relations would then read nothing.
-func priorityReadSeed(t *testing.T, database *store.Store) (ids, keys, priorities []string) {
+func priorityReadSeed(t testing.TB, database *store.Store) (ids, keys, priorities []string) {
 	t.Helper()
 	ids = livePriorityIDs(t, database)
 	keys, priorities = priorityCorpusSeed(t, database, ids)
@@ -504,7 +515,7 @@ func priorityReadSeed(t *testing.T, database *store.Store) (ids, keys, prioritie
 
 // livePriorityIDs is the id of each live priority of database, in the order the priorities read
 // lists them (prioritystore.List).
-func livePriorityIDs(t *testing.T, database *store.Store) []string {
+func livePriorityIDs(t testing.TB, database *store.Store) []string {
 	t.Helper()
 	nodes, err := prioritystore.List(context.Background(), database.Pool)
 	if err != nil {
@@ -578,9 +589,9 @@ const keyedMemberWalkQuery = `with recursive ` + keyedMemberTerms + `
 // reads for each call. The two walks are read under the same two plans and by the same timing, so
 // each reading compares with the other directly; nothing here bounds either. Each text is logged
 // with its sha256.
-func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids, keys, priorities []string) {
+func measureBacklogMoveAndMemberWalk(t testing.TB, runner *benchtime.Runner, ids, keys, priorities []string) {
 	t.Helper()
-	t.Run(backlogMoveTiming, func(t *testing.T) {
+	benchtime.Run(t, backlogMoveTiming, func(t testing.TB) {
 		project := runner.Subjects().Project
 		t.Logf("%s: the listing of project %s, with no other filter, and moved true", backlogListingTiming, project)
 		for _, text := range []struct{ name, sql string }{
@@ -593,7 +604,7 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		}
 		withoutIndex := []string{dropBacklogMoveIndex}
 		pairBuffers := func(name string, before, after benchtime.Statement) {
-			t.Run(name+", its top node's buffers", func(t *testing.T) {
+			benchtime.Run(t, name+", its top node's buffers", func(t testing.TB) {
 				runner.PairBuffers(t, name, before, after)
 			})
 		}
@@ -616,7 +627,7 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		} {
 			statement := benchtime.Statement{SQL: walk.sql, Args: walk.arguments}
 			runner.After(t, walk.name, statement)
-			t.Run(walk.name+", its top node's buffers", func(t *testing.T) {
+			benchtime.Run(t, walk.name+", its top node's buffers", func(t testing.TB) {
 				runner.AfterBuffers(t, walk.name, statement)
 			})
 		}
@@ -640,7 +651,7 @@ const newestEventWalkCTE = "CTE members_spread"
 // so a CTE's are its own top node's. A plan with no one plan of the walk, or with no one plan of
 // memberIssueSubplan where one is named, fails the test, since its share would then be read off
 // nothing.
-func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benchtime.PlanBuffers) {
+func logNewestEventWalk(t testing.TB, text, memberIssueSubplan string, plan benchtime.PlanBuffers) {
 	t.Helper()
 	var top analyzedNode
 	if err := json.Unmarshal(plan.Plan, &top); err != nil {
@@ -705,7 +716,9 @@ func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benc
 // The parameters are numbered for this statement rather than for the check's, whose $3 and $5
 // to $8 only the parts left out here read: Postgres cannot parse a statement whose parameters
 // have a gap, having no type for the one nothing reads. q.term is a literal for the same
-// reason, no arm reading it.
+// reason, no arm reading it, and so are search's three filters, which the after text's arm reads
+// (searchRowFilters) and which the related-item check never narrows by: relatedQOpener writes the
+// same three empty values.
 //
 // q's other columns are relatedQOpener's: no issue named by key, and search's three filters,
 // each as no filter at all. This release's arm reads the three (searchRowFilters) and main's
@@ -735,7 +748,7 @@ var relatedDocumentKeywordLeg = searchDocumentKeywordLeg(relatedCoordinationRank
 // that release's text of them, and a database at this release's schema runs both texts. The
 // table is read from the catalogue rather than from a caught error, so a statement that fails
 // for its own reason still fails the run.
-func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
+func databaseHoldsDocumentSearch(t testing.TB, runner *benchtime.Runner) bool {
 	t.Helper()
 	var present bool
 	if err := runner.Conn().QueryRow(context.Background(), `
@@ -749,9 +762,11 @@ func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
 	return present
 }
 
-// TestRelatedTermsRefreshTiming is protocol 3, the refresh's own, and it is a Go test rather
-// than a measurement script because the pass it times is Go: refreshSearchTermStats is
-// unexported in this package, and nothing outside it can run one pass of this build.
+// BenchmarkRelatedTermsRefreshTiming is protocol 3, the refresh's own, and it is a Go benchmark
+// rather than a measurement script because the pass it times is Go: refreshSearchTermStats is
+// unexported in this package, and nothing outside it can run one pass of this build. It is a
+// tool, whose command is the file's tool line: its eleven rounds need more issues than a seed
+// below 0.03 holds, which no CI job's time can write.
 //
 // The refresh has no statement pair. The released refresh is a per-project ts_stat rebuild and
 // this build's is a drain whose time follows the queue depth, so an empty queue would make it
@@ -763,24 +778,24 @@ func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
 // pass before.
 //
 // It writes 1,100 items to the database it measures and leaves them there, which is what the
-// protocol asks for: run it after the statement timings, and re-seed before measuring a row
+// protocol asks for: run it after BenchmarkStatementTimings, and re-seed before measuring a row
 // count or a checksum. The settling pass between the released rebuild and the first timed pass
 // is untimed on purpose: that rebuild moves refreshed_at and writes no snapshot, so the pass
 // after it counts every project in full by this build's own rule, and timing that would measure
 // a first-use full build rather than the steady state.
 //
-// Its verdict is the passes' wall time, and no count of the work that the test can read stands
-// for it: each side sends the same few statements per project, and the items a pass reports it
-// applied are what its statement answers, not the rows Postgres read to apply them, so a step
-// that read every item of the project would still report the queue's depth. A reading of the
-// clock is the machine's load as much as the pass's work, so the protocol runs only where
-// DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL: a person runs it on a quiet
-// machine, and CI never does.
-func TestRelatedTermsRefreshTiming(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("DISPATCH_BENCH_TIMING") == "" {
-		t.Skip("DISPATCH_BENCH_TIMING is unset: protocol 3's times are read on a quiet machine, never in CI")
-	}
+// Its verdict is the passes' wall time, and no count of the work that the benchmark can read
+// stands for it: each side sends the same few statements per project, and the items a pass
+// reports it applied are what its statement answers, not the rows Postgres read to apply them,
+// so a step that read every item of the project would still report the queue's depth. A reading
+// of the clock is the machine's load as much as the pass's work, so a person runs it on a quiet
+// machine, and no CI step passes -bench.
+func BenchmarkRelatedTermsRefreshTiming(b *testing.B) {
+	relatedTermsRefreshTiming(b)
+}
+
+// relatedTermsRefreshTiming is BenchmarkRelatedTermsRefreshTiming's body.
+func relatedTermsRefreshTiming(t testing.TB) {
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	project := runner.Subjects().Project
 	// The refresh runs each project of a pass in a transaction of its own, so it takes a pool
@@ -789,26 +804,26 @@ func TestRelatedTermsRefreshTiming(t *testing.T) {
 	projects := refreshTimingProjects(t, database)
 
 	before := mainRefreshPass(t, database, projects)
-	t.Logf("one whole pass, the released full rebuild, %d projects: %v", len(projects), before)
+	benchtime.Logf(t, "one whole pass, the released full rebuild, %d projects: %v", len(projects), before)
 
 	settling, settlingNote := refreshTimingPass(t, database, projects)
-	t.Logf("the settling pass after the released rebuild, untimed by the protocol: %v (%s)", settling, settlingNote)
+	benchtime.Logf(t, "the settling pass after the released rebuild, untimed by the protocol: %v (%s)", settling, settlingNote)
 
 	noChange, noChangeNote := refreshTimingPass(t, database, projects)
-	t.Logf("one whole pass, this build with no change: %v (%s)", noChange, noChangeNote)
+	benchtime.Logf(t, "one whole pass, this build with no change: %v (%s)", noChange, noChangeNote)
 
 	rounds := make([]time.Duration, 0, relatedTermsRefreshRounds)
 	for round := range relatedTermsRefreshRounds {
 		writeRefreshTimingRound(t, database, project, round)
 		took, note := refreshTimingPass(t, database, projects)
-		t.Logf("round %d, after %d writes to %s: %v (%s)",
+		benchtime.Logf(t, "round %d, after %d writes to %s: %v (%s)",
 			round+1, 5*relatedTermsRefreshWrites, project, took, note)
 		rounds = append(rounds, took)
 	}
 	sorted := slices.Clone(rounds)
 	slices.Sort(sorted)
 	median := sorted[len(sorted)/2]
-	t.Logf("the median of %d rounds of a hundred writes: %v; every round: %v",
+	benchtime.Logf(t, "the median of %d rounds of a hundred writes: %v; every round: %v",
 		len(rounds), median, rounds)
 
 	if noChange >= before {
@@ -823,7 +838,7 @@ func TestRelatedTermsRefreshTiming(t *testing.T) {
 
 // refreshTimingProjects is every project a whole pass refreshes, in the order
 // RefreshEverySearchTermStats takes them.
-func refreshTimingProjects(t *testing.T, database *store.Store) []string {
+func refreshTimingProjects(t testing.TB, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select key from projects order by key`)
 	if err != nil {
@@ -849,7 +864,7 @@ func refreshTimingProjects(t *testing.T, database *store.Store) []string {
 // refreshTimingPass is one whole pass of this build: its refresh of every project, timed
 // together, with how many items it applied and how many projects it had to count in full. The
 // note is what says a pass measured the drain and not a rebuild.
-func refreshTimingPass(t *testing.T, database *store.Store, projects []string) (time.Duration, string) {
+func refreshTimingPass(t testing.TB, database *store.Store, projects []string) (time.Duration, string) {
 	t.Helper()
 	ctx := context.Background()
 	started := time.Now()
@@ -871,7 +886,7 @@ func refreshTimingPass(t *testing.T, database *store.Store, projects []string) (
 // mainRefreshPass is one whole pass as the release before this one runs it: its four-statement
 // rebuild of every project (runMainSearchTermStatsRebuild, the oracle this package already
 // holds), timed together.
-func mainRefreshPass(t *testing.T, database *store.Store, projects []string) time.Duration {
+func mainRefreshPass(t testing.TB, database *store.Store, projects []string) time.Duration {
 	t.Helper()
 	started := time.Now()
 	for _, project := range projects {
@@ -888,7 +903,7 @@ func mainRefreshPass(t *testing.T, database *store.Store, projects []string) tim
 //
 // A write that touched fewer rows than it asked for would make a round's queue shorter than the
 // protocol's hundred, so each statement is held to its row count.
-func writeRefreshTimingRound(t *testing.T, database *store.Store, project string, round int) {
+func writeRefreshTimingRound(t testing.TB, database *store.Store, project string, round int) {
 	t.Helper()
 	ctx := context.Background()
 	offset := round * relatedTermsRefreshWrites

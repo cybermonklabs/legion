@@ -397,7 +397,6 @@
   - TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce  # 0.9 s
   - TestSnapshotReusesTheTransactionsRenderedDocument  # 0.4 s
   - TestStampingBlockIDsChangesNoDocumentToken  # 0.0 s
-  - TestStatementTimings  # 0.0 s
   - TestStoredOrderAcceptWithABrowserEditBetweenItsOperations  # 0.5 s
   - TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice  # 0.7 s
   - TestStoredOrderChecker  # 8.0 s
@@ -436,7 +435,6 @@
   - TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess  # 0.0 s
   - TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens  # 1.4 s
   - TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk  # 1.6 s
-  - TestTokenCorpus  # 0.0 s
   - TestTransactionalApplySchedulesSettlementAfterCommit  # 0.9 s
   - TestTreeOfRefusesAnUnloadedDocument  # 0.0 s
   - TestTwoProcessesListEveryEditorOnExactlyOneVersionForSeedsThatFailed  # 4.7 s
@@ -449,8 +447,6 @@
   - TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation  # 0.0 s
   - TestVersionCaptureDoesNotClearAuthorsFromLaterEdits  # 0.8 s
   - TestVersionWriteRefreshesAnchorsByMark  # 0.7 s
-  - TestWriteCorpus  # 0.0 s
-  - TestWriteCorpusReadsOnce  # 0.0 s
   - TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold  # 1.1 s
   - TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone  # 2.7 s
   - TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace  # 0.8 s

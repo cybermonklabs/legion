@@ -387,27 +387,3 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 		}
 	})
 }
-
-func TestYTextRangesMatchesFrozenOnAnchorCorpus(t *testing.T) {
-	t.Parallel()
-	for _, document := range anchorCorpusMarkdown(t) {
-		t.Run(document.name, func(t *testing.T) {
-			checked := 0
-			for _, count := range []int{12, 47, 80} {
-				tree, err := Parse(document.markdown)
-				if err != nil {
-					t.Skipf("%s: Parse refused it (%T)", document.name, err)
-				}
-				placeAnchorMarks(tree, count, int64(count))
-				doc := crdt.New()
-				frag := doc.GetXmlFragment("prosemirror")
-				if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, frag, tree) }); err != nil {
-					t.Skipf("%s at %d marks: Update refused it (%T)", document.name, count, err)
-				}
-				ranges, _ := assertYTextRangesMatchFrozen(t, fmt.Sprintf("%s at %d marks", document.name, count), frag)
-				checked += len(ranges)
-			}
-			t.Logf("%s: %d Yjs texts checked", document.name, checked)
-		})
-	}
-}

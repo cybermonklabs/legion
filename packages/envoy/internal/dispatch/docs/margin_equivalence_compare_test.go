@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,9 +48,9 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	inParallel(t, "run", sides, func(t *testing.T, index int, side *equivalenceSide) {
 		observed[index] = side.run(t, document, flow, ids, history)
 	})
-	compareObservations(t, document, observed[0], observed[1])
+	compareObservations(t, observed[0], observed[1])
 	for index, side := range sides {
-		observed[index].checkFlow(t, document, side.name, flow)
+		observed[index].checkFlow(t, side.name, flow)
 	}
 }
 
@@ -273,7 +272,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		waitForLandedAppends(t, side.service, ids.artifact)
 	}
 
-	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, history)
+	observed.Rows = side.rowEffects(t, ids.artifact, versions, client, history)
 	observed.Anchors = side.anchors(t, ids)
 	if markdown, token, err := side.service.TextWithToken(ctx, ids.artifact); err != nil {
 		observed.Text = "error: " + err.Error()
@@ -307,7 +306,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	if resident {
 		kept, fresh := keptAndFreshRendering(t, side.service, ids.artifact)
 		if kept != fresh {
-			t.Errorf("the room's replica keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
+			t.Errorf("the room's replica keeps a rendering of %s, not the room's own %s", kept, fresh)
 		}
 		observed.Replica = kept
 	}
@@ -317,7 +316,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 // rowEffects applies the rows at versions, in order, to the stored document history leaves, and
 // records what each leaves. client is the flow's transaction's own client id, named "txn" so the
 // two sides' compare.
-func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
+func (side *equivalenceSide) rowEffects(t *testing.T, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
 	t.Helper()
 	if len(versions) == 0 {
 		return nil
@@ -360,7 +359,7 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 		}
 		marks, err := doc.GetMap(marksMapName).ToJSON()
 		if err != nil {
-			t.Fatalf("encode the marks map: %s", document.shown(err.Error()))
+			t.Fatalf("encode the marks map: %v", err)
 		}
 		effect.Marks = string(marks)
 		if err := func() error {
@@ -428,17 +427,12 @@ func encodeObserved(value any) string {
 
 // compareObservations reports every difference between what the margin write and the
 // whole-document write left.
-func compareObservations(t *testing.T, document *equivalenceDocument, margin, whole flowObservation) {
+func compareObservations(t *testing.T, margin, whole flowObservation) {
 	t.Helper()
 	differ := func(what string, left, right any) {
 		t.Helper()
 		got, want := encodeObserved(left), encodeObserved(right)
 		if got == want {
-			return
-		}
-		if document.private {
-			t.Errorf("%s differs: the margin write left %d bytes (sha256 %x), the whole-document write %d bytes (sha256 %x)",
-				what, len(got), sha256.Sum256([]byte(got)), len(want), sha256.Sum256([]byte(want)))
 			return
 		}
 		at := 0
@@ -515,15 +509,15 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 // checkFlow fails a flow that did not test what it is for: a refusal that did not refuse, a write
 // that did not commit, or an anchor refresh that wrote nothing where the browser edit had moved
 // anchors for it.
-func (observed flowObservation) checkFlow(t *testing.T, document *equivalenceDocument, side string, flow equivalenceFlow) {
+func (observed flowObservation) checkFlow(t *testing.T, side string, flow equivalenceFlow) {
 	t.Helper()
 	switch {
 	case flow.wantErr == nil && observed.Err != nil:
-		t.Errorf("the %s's flow failed (%s), so it compares no write", side, document.shown(observed.Err.Error()))
+		t.Errorf("the %s's flow failed (%v), so it compares no write", side, observed.Err)
 	case flow.wantErr != nil && observed.Err == nil:
 		t.Errorf("the %s's flow committed, want the refusal %v", side, flow.wantErr)
 	case flow.wantErr != nil && !errors.Is(observed.Err, flow.wantErr):
-		t.Errorf("the %s's flow ended in %s, want the refusal %v", side, document.shown(observed.Err.Error()), flow.wantErr)
+		t.Errorf("the %s's flow ended in %v, want the refusal %v", side, observed.Err, flow.wantErr)
 	}
 	for _, name := range flow.refreshing {
 		refreshed := 0

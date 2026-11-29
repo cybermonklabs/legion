@@ -79,7 +79,7 @@ func (b Buffers) Plans() []PlanBuffers { return []PlanBuffers{b.ForValues, b.Gen
 // as a literal (PreparedArguments) and the statement is prepared with the literals' types. A
 // prepared statement belongs to the session rather than to the transaction, so it is deallocated
 // after the rollback.
-func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buffers {
+func (r *Runner) topBuffers(t testing.TB, name string, statement Statement) Buffers {
 	t.Helper()
 	forValues := r.explainBuffers(t, name, planForValues, "", statement)
 	generic := statement
@@ -94,7 +94,7 @@ func (r *Runner) topBuffers(t *testing.T, name string, statement Statement) Buff
 // arguments it binds the same statement with elsewhere, rather than keeping a second list by hand.
 // An argument of a type sqlLiteral writes no literal for fails t, naming name, the statement, and
 // the argument's place.
-func PreparedArguments(t *testing.T, name string, arguments ...any) (parameters, literals []string) {
+func PreparedArguments(t testing.TB, name string, arguments ...any) (parameters, literals []string) {
 	t.Helper()
 	parameters = make([]string, 0, len(arguments))
 	literals = make([]string, 0, len(arguments))
@@ -112,7 +112,7 @@ func PreparedArguments(t *testing.T, name string, arguments ...any) (parameters,
 // preparedForm is statement as a PREPARE under the name prepared, with each argument's type, and
 // as the EXECUTE of it that writes each argument in as a literal (PreparedArguments). name says
 // which statement it is, in a failure.
-func preparedForm(t *testing.T, name, prepared string, statement Statement) (string, string) {
+func preparedForm(t testing.TB, name, prepared string, statement Statement) (string, string) {
 	t.Helper()
 	types, literals := PreparedArguments(t, name, statement.Args...)
 	prepare, execute := "prepare "+prepared, "execute "+prepared
@@ -131,7 +131,7 @@ func preparedForm(t *testing.T, name, prepared string, statement Statement) (str
 // made for the values, which pg_prepared_statements' counts of each tell after the execution, and
 // from the sixth execution on the whole plan. It shows which plan each side keeps once Postgres may
 // run its cached generic plan, which topBuffers, forcing one plan or the other, does not.
-func (r *Runner) ReportCachedPlans(t *testing.T, name string, before, after Statement) {
+func (r *Runner) ReportCachedPlans(t testing.TB, name string, before, after Statement) {
 	t.Helper()
 	ctx := context.Background()
 	var cacheMode string
@@ -144,7 +144,7 @@ func (r *Runner) ReportCachedPlans(t *testing.T, name string, before, after Stat
 
 // cachedPlans is one side of ReportCachedPlans. The statement is prepared once, executed
 // cachedPlanExecutions times, and deallocated, a failed run's too.
-func (r *Runner) cachedPlans(t *testing.T, name, side, cacheMode string, statement Statement) {
+func (r *Runner) cachedPlans(t testing.TB, name, side, cacheMode string, statement Statement) {
 	t.Helper()
 	ctx := context.Background()
 	measured := name + ": " + side
@@ -177,7 +177,7 @@ func (r *Runner) cachedPlans(t *testing.T, name, side, cacheMode string, stateme
 			t.Log(line)
 			continue
 		}
-		t.Logf("%s, its plan:\n%s", line, reading.Explained)
+		Logf(t, "%s, its plan:\n%s", line, reading.Explained)
 	}
 }
 
@@ -186,7 +186,7 @@ func (r *Runner) cachedPlans(t *testing.T, name, side, cacheMode string, stateme
 // a statement, it prepares statement under that name after the Setup (preparedForm) and explains
 // the EXECUTE of it instead, and deallocates that name after the rollback, a failed run's too, so
 // the next reading can prepare its own under the same name.
-func (r *Runner) explainBuffers(t *testing.T, name, mode, prepared string, statement Statement) PlanBuffers {
+func (r *Runner) explainBuffers(t testing.TB, name, mode, prepared string, statement Statement) PlanBuffers {
 	t.Helper()
 	ctx := context.Background()
 	prepare, explained, arguments := "", statement.SQL, statement.Args
@@ -279,7 +279,7 @@ func sqlLiteral(argument any) (string, string, error) {
 // than the before text under each plan. It is the gate of a pair whose claim is fewer buffer
 // reads, beside the times its Pair gates. It runs where t runs it, in no subtest of its own, and
 // it answers both readings, for a caller that reads more of the plans.
-func (r *Runner) PairBuffers(t *testing.T, name string, before, after Statement) (Buffers, Buffers) {
+func (r *Runner) PairBuffers(t testing.TB, name string, before, after Statement) (Buffers, Buffers) {
 	t.Helper()
 	beforeBuffers := r.topBuffers(t, name+": "+beforeSide, before)
 	afterBuffers := r.topBuffers(t, name+": "+afterSide, after)
@@ -299,7 +299,7 @@ func (r *Runner) PairBuffers(t *testing.T, name string, before, after Statement)
 // and bounds neither: for a candidate text, measured beside the text it may replace, that no rule
 // yet holds. before is the before side's reading, which the caller has already read (PairBuffers
 // answers it), so the text it may replace is not run again; it answers the after side's.
-func (r *Runner) ReportBuffers(t *testing.T, name string, before Buffers, after Statement) Buffers {
+func (r *Runner) ReportBuffers(t testing.TB, name string, before Buffers, after Statement) Buffers {
 	t.Helper()
 	afterBuffers := r.topBuffers(t, name+": "+afterSide, after)
 	logBuffers(t, name, beforeSide, before)
@@ -310,17 +310,17 @@ func (r *Runner) ReportBuffers(t *testing.T, name string, before Buffers, after 
 // AfterBuffers reads one statement's buffers as topBuffers does, logs them as PairBuffers logs
 // the after side's, and bounds nothing: for a read's new work that no before text did, as
 // AfterSeries times it.
-func (r *Runner) AfterBuffers(t *testing.T, name string, after Statement) {
+func (r *Runner) AfterBuffers(t testing.TB, name string, after Statement) {
 	t.Helper()
 	logBuffers(t, name, afterSide, r.topBuffers(t, name+": "+afterSide, after))
 }
 
 // logBuffers is the one line each plan's buffers are reported in, with the plan, so that a count
 // can never reach a log without the side and the plan it was read from.
-func logBuffers(t *testing.T, name, side string, buffers Buffers) {
+func logBuffers(t testing.TB, name, side string, buffers Buffers) {
 	t.Helper()
 	for _, plan := range buffers.Plans() {
-		t.Logf("%s: %s under %s reads %d shared buffers at its top node (%d hit, %d read), its plan:\n%s",
+		Logf(t, "%s: %s under %s reads %d shared buffers at its top node (%d hit, %d read), its plan:\n%s",
 			name, side, plan.Mode, plan.Shared(), plan.Hit, plan.Read, plan.Explained)
 	}
 }

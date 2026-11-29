@@ -30,7 +30,7 @@ import (
 
 // dismissedScaleExplained is one statement the test names, with what its plan is held to: the
 // index it must read, the table it may not scan, and the column no Sort key may name. Each is
-// matched by its text to a statement the operation's request sent (countDismissedScaleOperation),
+// matched by its text to a statement the operation's request sent (dismissedScaleTrace),
 // and a named statement the request did not send fails the row, so this list cannot fall behind
 // the routes. An empty noSortOn holds the plan to no Sort node at all, which is the rule
 // replies_plan_test.go holds every Reply-half read to; an Agent-half read carries sorts of the
@@ -233,7 +233,7 @@ func dismissedScaleKind(sql string) (string, bool) {
 // sort rule; on the baselines those are printed and held to nothing, since a scan of an empty table
 // is the right plan for an empty table.
 func explainDismissedScale(
-	t *testing.T, shape *dismissedScaleShape, operation string, sent []dismissedScaleSent, hold bool,
+	t testing.TB, shape *dismissedScaleShape, operation string, sent []dismissedScaleSent, hold bool,
 ) dismissedScaleWork {
 	t.Helper()
 	ctx := context.Background()
@@ -317,7 +317,7 @@ func explainDismissedScale(
 
 // dismissedScalePlanNodes names every node of a plan, top down, with the relation or index it
 // reads: how a reader sees which plan a count was of without its whole text.
-func dismissedScalePlanNodes(t *testing.T, planJSON json.RawMessage) string {
+func dismissedScalePlanNodes(t testing.TB, planJSON json.RawMessage) string {
 	t.Helper()
 	var top analyzedNode
 	if err := json.Unmarshal(planJSON, &top); err != nil {
@@ -341,7 +341,7 @@ func dismissedScaleFirstLine(sql string) string {
 
 // planLoopsOver is the greatest number of times any one node of an analysed plan read relation:
 // one for a table the read visits once, and a row count for one it visits per row.
-func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) float64 {
+func planLoopsOver(t testing.TB, planJSON json.RawMessage, relation string) float64 {
 	t.Helper()
 	var node struct {
 		Relation string            `json:"Relation Name"`
@@ -379,10 +379,10 @@ func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) floa
 // node, is one this read could not see into, so the test stops on either rather than hold an
 // operation to its bound. A statement over an empty table can access no buffer at all - the
 // Dismissed view's Agent page with no dismissal reads none - so a count of nothing is held where
-// it is compared, against a baseline or at the pile (TestDismissedScaleHoldsTheInboxsReads). It
-// answers the counted plan too, which the plan checks read.
+// it is compared, against a baseline or at the pile (BenchmarkDismissedScaleHoldsTheInboxsReads).
+// It answers the counted plan too, which the plan checks read.
 func countDismissedScale(
-	t *testing.T, connection *pgx.Conn, name, statement string, args []any, generic bool,
+	t testing.TB, connection *pgx.Conn, name, statement string, args []any, generic bool,
 ) (speedWork, json.RawMessage) {
 	t.Helper()
 	ctx := context.Background()
@@ -463,7 +463,7 @@ const dismissedScaleCounts = 3
 // dismissedScaleLiterals writes a statement's arguments as the literals an EXECUTE names: each
 // value encoded as text by the connection's own types for the parameter type Postgres described,
 // quoted, and cast to that type, so any value a route binds is written as it was sent.
-func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oids []uint32, args []any) string {
+func dismissedScaleLiterals(t testing.TB, connection *pgx.Conn, name string, oids []uint32, args []any) string {
 	t.Helper()
 	if len(oids) != len(args) {
 		t.Fatalf("%s takes %d parameters and was sent %d arguments", name, len(oids), len(args))
@@ -497,7 +497,7 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 
 // explainDismissedScaleText is one statement's plan made for its arguments, run under EXPLAIN
 // (ANALYZE, BUFFERS) as text, which the report prints, inside a transaction it rolls back.
-func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, name, statement string, args []any) string {
+func explainDismissedScaleText(t testing.TB, connection *pgx.Conn, name, statement string, args []any) string {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := connection.Begin(ctx)
@@ -604,7 +604,7 @@ const dismissedScaleControlAgentCount = `
 // the bound would mean these counts cannot tell the shape this change replaced from the one it
 // holds, and so prove nothing about the one they passed.
 func dismissedScaleNegativeControl(
-	t *testing.T, shape *dismissedScaleShape, page, baseline dismissedScaleCount, held dismissedScaleHeld,
+	t testing.TB, shape *dismissedScaleShape, page, baseline dismissedScaleCount, held dismissedScaleHeld,
 ) {
 	t.Helper()
 	ctx := context.Background()

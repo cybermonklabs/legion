@@ -462,7 +462,7 @@ func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list 
 // format json) execute` of the prepared statement with its literals, in a read-only transaction
 // that is rolled back, under `plan_cache_mode = force_custom_plan`, as production's first runs of a
 // statement plan it, and searchMeaningScan's settings, not the bound beginSearchScan sets ahead of
-// them (TestStatementTimings says why a measurement leaves it out). Each run carries no statement
+// them (BenchmarkStatementTimings says why a measurement leaves it out). Each run carries no statement
 // bound of its own. The seeded database bounds nothing. On production the read-only login holds
 // every statement to 30 s and refuses a `SET` of `statement_timeout`. psql writes each plan under
 // plans/ by the name split.json gives it.
@@ -572,7 +572,7 @@ func BenchmarkSearchReadSplitScript(b *testing.B) {
 	writeSearchSplitRead(b, connection, out, list, types)
 	b.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t", subjects.Project, subjects.Issue,
 		subjects.Model, subjects.Rare, subjects.Medium, subjects.Common, subjects.Filled)
-	b.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as TestStatementTimings binds it",
+	b.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as BenchmarkStatementTimings binds it",
 		searchSeenParam, searchMeaningSeenParam,
 		searchSplitLiteral(b, searchQueryArguments(searchParameters{})[searchSeenParam-1], subjects.QueryVector))
 	b.Logf("wrote %s (%d plans); run it against the database measured:\n  psql \"$URL\" -X -q -v ON_ERROR_STOP=1 -f %s",

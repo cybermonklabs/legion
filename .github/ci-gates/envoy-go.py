@@ -1,8 +1,8 @@
 # The envoy_go filter's gate: what job envoy-go reads. Its steps are in the jobs of the file it
 # calls (ENVOY_GO_FILE): the unit step in the legs of envoy-go-legs, each over the packages
 # .github/go-legs.yaml lists for it, and the job's other steps beside them in envoy-go-alone,
-# envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive; the job envoy-go itself only
-# restates their result. So each citation names one of those jobs.
+# envoy-go-race-impossible, envoy-go-skips, envoy-go-natslive and envoy-go-differential; the job
+# envoy-go itself only restates their result. So each citation names one of those jobs.
 GATE = gate("envoy_go", "envoy-go", runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
@@ -10,6 +10,12 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # ADOPTER_PACKAGES' tests, under go-test.sh, after install-jj, in envoy-go-skips, built from the
     # one list that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
+    # The pmdoc differential's own build: differential.sh builds a test binary per revision with
+    # `go test -c` in the pmdoc package - the head's from the working tree, the base's from a
+    # `git archive` of the base revision, which is not this tree - and runs each by name.
+    script_run(DIFFERENTIAL_SCRIPT_PATH, '(cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)',
+               f"its build of the head, run by {at(ENVOY_DIFFERENTIAL_JOB, DIFFERENTIAL_STEP, ENVOY_GO_FILE)}",
+               f"{ENVOY}/{DIFFERENTIAL_PACKAGE}", ["."], mode="test"),
     # Each job of the file with a Postgres service checks its ceiling in a step of its own.
     *[ceiling_run(job, ENVOY_GO_FILE)
       for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
@@ -115,9 +121,15 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
+    (DIFFERENTIAL_SCRIPT_PATH, at(ENVOY_DIFFERENTIAL_JOB, DIFFERENTIAL_STEP, ENVOY_GO_FILE) + " runs it"),
+    (f"{ENVOY}/{DIFFERENTIAL_PACKAGE}/gen/**",
+     f"{DIFFERENTIAL_SCRIPT_PATH}'s engineRead runs `bun $gen/differential.ts` on every rendering"),
+    ("packages/proof-editor/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts imports @legion/proof-editor"),
+    ("packages/contracts/src/**", f"{DIFFERENTIAL_SCRIPT_PATH}: gen/differential.ts reads the contracts @legion/proof-editor imports"),
 ) + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+  + setup_go(ENVOY_DIFFERENTIAL_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_DIFFERENTIAL_JOB, ENVOY_GO_FILE)
   + go_test_runner(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + go_test_runner(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + go_test_runner(ENVOY_ALONE_JOB, ENVOY_GO_FILE) + go_test_runner(ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_GO_FILE)
   + go_test_runner(ENVOY_NATSLIVE_JOB, ENVOY_GO_FILE))

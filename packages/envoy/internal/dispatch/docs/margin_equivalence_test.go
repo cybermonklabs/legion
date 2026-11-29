@@ -27,17 +27,13 @@ import (
 //
 // The two writes run on two services with a database each, every flow on a document of its own,
 // seeded on both sides from the same bytes under the same ids, so the stored histories match byte
-// for byte before each flow and every difference after it is the write's. When
-// DISPATCH_TEST_SPEC_CORPUS names a directory, every *.md in it is one more document. Those may be
-// private specs: the test logs only their size, sha256 and anchor count, and a difference on one
-// names only lengths and sha256s.
+// for byte before each flow and every difference after it is the write's.
 func TestAMarginWriteMatchesTheWholeDocumentWrite(t *testing.T) {
 	t.Parallel()
 	sources := []equivalenceSource{
 		{name: "generated-390KiB", markdown: generatedSpec(390 << 10)},
 		{name: "generated-600KiB", markdown: generatedSpec(600 << 10)},
 	}
-	sources = append(sources, corpusSpecs(t)...)
 	sides := [2]*equivalenceSide{
 		newEquivalenceSide(t, "margin write", true, projectMarginRecord),
 		newEquivalenceSide(t, "whole-document write", false, wholeDocumentWrite),

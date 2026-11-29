@@ -1,13 +1,15 @@
 package docs
 
+// legion: tool - dumps what each document write answers and leaves on each spec of a corpus, for a person who changes how the writes read and render a document and compares the dumps of two revisions with cmp; run with DISPATCH_TOKEN_CORPUS=<dir of specs> DISPATCH_WRITE_CORPUS_OUT=<dump> go test -count=1 -run '^$' -bench '^BenchmarkWriteCorpus$' -benchtime 1x ./internal/dispatch/docs
+
 // The write corpus differential runs the document writes the API makes - an anchored comment, a
 // suggestion, and an edit with its version, each one committed transaction in the API's order -
 // on every spec of a directory of markdown specs, at two revisions, and dumps what each write
 // answered and left, so a change to how the writes read and render the document can be judged by
-// comparing the two dumps byte for byte (cmp). The test skips unless DISPATCH_TOKEN_CORPUS names
-// the directory. The file is copied unchanged into the older revision, so it uses only what both
-// revisions have: the service's exported writes and reads, and the package's own test helpers.
-// runWriteCorpus is shared with the reads test, which observes every operation it runs.
+// comparing the two dumps byte for byte (cmp). The benchmark skips unless DISPATCH_TOKEN_CORPUS
+// names the directory, its input, and no CI step passes -bench. The file is copied unchanged into
+// the older revision, so it uses only what both revisions have: the service's exported writes and
+// reads, and the package's own test helpers, which take a testing.TB.
 
 import (
 	"bufio"
@@ -92,7 +94,7 @@ const writeCorpusCreatedAt = "2026-10-28T00:00:00Z"
 
 // newWriteCorpusService is a service with a store of its own whose settlement waits an hour, so
 // no settlement runs while the writes do.
-func newWriteCorpusService(t *testing.T) *Service {
+func newWriteCorpusService(t testing.TB) *Service {
 	t.Helper()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
@@ -111,7 +113,7 @@ func writeCorpusBlockIDs(prefix string) {
 // seedWriteCorpusDocument creates a document holding markdown as an upload creates one: the
 // artifact row, the service's seed of its live document, and its first version recording the
 // seed's canonical markdown, credited to the uploader, all in one committed transaction.
-func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown string) string {
+func seedWriteCorpusDocument(t testing.TB, service *Service, slug, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -159,7 +161,7 @@ type writeCorpusQuotes struct {
 // the third top-level paragraph where the spec has none. A phrase is the opening of an unmarked
 // text node - its first sentence, at most twelve words and at least five - written in letters,
 // digits, spaces and plain punctuation only, so the edit's replacement reads as the same text.
-func chooseWriteCorpusQuotes(t *testing.T, tree *pmdoc.Node) writeCorpusQuotes {
+func chooseWriteCorpusQuotes(t testing.TB, tree *pmdoc.Node) writeCorpusQuotes {
 	t.Helper()
 	var topLevel []string
 	var nested string
@@ -247,15 +249,10 @@ func writeCorpusSha256(text string) string {
 
 // runWriteCorpus runs, on a fresh document of service holding markdown for each pass
 // (writeCorpusModes), the three transactions the API runs for an anchored comment, a suggestion
-// and a doc-edit, and returns what they answered and left. observe, when set, is called inside
-// each transaction before its first operation with "<mode>/<transaction>/begin" and after each
-// operation with "<mode>/<transaction>/<operation>".
-func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, observe func(step string)) writeCorpusLine {
+// and a doc-edit, and returns what they answered and left.
+func runWriteCorpus(t testing.TB, service *Service, specName, markdown string) writeCorpusLine {
 	t.Helper()
 	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
-	if observe == nil {
-		observe = func(string) {}
-	}
 	ctx := context.Background()
 	line := writeCorpusLine{File: specName}
 	for _, mode := range writeCorpusModes {
@@ -271,7 +268,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		// first (warm) or none holding the document (cold), and records the step it fills in with
 		// the markdown of the version it wrote, read back from the store, and the document's token
 		// and markdown, once it commits.
-		transaction := func(name string, write func(ctx context.Context, step *writeCorpusStep, op func(string)) error) {
+		transaction := func(name string, write func(ctx context.Context, step *writeCorpusStep) error) {
 			t.Helper()
 			if mode == "cold" {
 				closeDocumentRoom(t, service, artifactID)
@@ -281,8 +278,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 			step := writeCorpusStep{Name: name}
 			began := time.Now()
 			if err := joinedWrite(service, func(ctx context.Context) error {
-				observe(mode + "/" + name + "/begin")
-				return write(ctx, &step, func(operation string) { observe(mode + "/" + name + "/" + operation) })
+				return write(ctx, &step)
 			}); err != nil {
 				t.Fatalf("%s %s: %v", mode, name, err)
 			}
@@ -301,18 +297,16 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		// anchor writes the API's root comment on quote, a suggestion replacing it with
 		// replaceWith when that is set: the mark, the anchor's version, the suggestion's kind,
 		// and the mark's projection (resolveAnchor, then comment_create's commentMarkRecord).
-		anchor := func(ctx context.Context, step *writeCorpusStep, op func(string), kind MarkKind, id, quote, body, replaceWith string) error {
+		anchor := func(ctx context.Context, step *writeCorpusStep, kind MarkKind, id, quote, body, replaceWith string) error {
 			anchored, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: id, By: writeCorpusReviewer}, quote, nil)
 			if err != nil {
 				return fmt.Errorf("MarkQuote: %w", err)
 			}
-			op("MarkQuote")
 			step.Anchored = &writeCorpusAnchored{Quote: anchored.Quote, BlockID: anchored.BlockID}
 			version, err := service.SnapshotVersion(ctx, artifactID, writeCorpusReviewer)
 			if err != nil {
 				return fmt.Errorf("SnapshotVersion: %w", err)
 			}
-			op("SnapshotVersion")
 			step.Version = &writeCorpusVersion{Number: version.Version.Number, Wrote: version.Wrote}
 			record := MarkRecord{
 				Kind:      "comment",
@@ -326,33 +320,30 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 				if err != nil {
 					return fmt.Errorf("SuggestionKind: %w", err)
 				}
-				op("SuggestionKind")
 				pass.SuggestionKind = suggestionKind
 				record.Kind, record.Content, record.Status = suggestionKind, replaceWith, "pending"
 			}
 			if err := service.ProjectMark(ctx, artifactID, id, record, writeCorpusReviewer); err != nil {
 				return fmt.Errorf("ProjectMark: %w", err)
 			}
-			op("ProjectMark")
 			return nil
 		}
 
-		transaction("comment", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
-			return anchor(ctx, step, op, MarkComment, "c-1", quotes.comment, "A corpus comment.", "")
+		transaction("comment", func(ctx context.Context, step *writeCorpusStep) error {
+			return anchor(ctx, step, MarkComment, "c-1", quotes.comment, "A corpus comment.", "")
 		})
-		transaction("suggestion", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
-			return anchor(ctx, step, op, MarkSuggestion, "s-1", quotes.suggestion, "A corpus suggestion.", quotes.suggestion+" (suggested)")
+		transaction("suggestion", func(ctx context.Context, step *writeCorpusStep) error {
+			return anchor(ctx, step, MarkSuggestion, "s-1", quotes.suggestion, "A corpus suggestion.", quotes.suggestion+" (suggested)")
 		})
 		// The edit runs as editArtifact runs one with no summary: the operations, then a snapshot
 		// once they changed the document.
-		transaction("edit", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("edit", func(ctx context.Context, step *writeCorpusStep) error {
 			edit, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
 				{Op: "replace", Find: quotes.edit, With: quotes.edit + " (corpus edit)"},
 			}, writeCorpusEditor, nil)
 			if err != nil {
 				return fmt.Errorf("ApplyOps: %w", err)
 			}
-			op("ApplyOps")
 			step.Changed = &edit.Changed
 			if !edit.Changed {
 				return nil
@@ -361,7 +352,6 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 			if err != nil {
 				return fmt.Errorf("SnapshotVersion: %w", err)
 			}
-			op("SnapshotVersion")
 			step.Version = &writeCorpusVersion{Number: version.Version.Number, Wrote: version.Wrote}
 			return nil
 		})
@@ -379,10 +369,9 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		)
 		// apply runs ops as the route runs them and records the outcome, or the refusal's words
 		// when refuse is true, in which case the transaction must leave the document as it was.
-		apply := func(ops []model.EditOp, precondition *model.EditPrecondition, refuse bool) func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
-			return func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		apply := func(ops []model.EditOp, precondition *model.EditPrecondition, refuse bool) func(ctx context.Context, step *writeCorpusStep) error {
+			return func(ctx context.Context, step *writeCorpusStep) error {
 				outcome, err := service.ApplyOps(ctx, artifactID, ops, writeCorpusEditor, precondition)
-				op("ApplyOps")
 				if err != nil {
 					if !refuse {
 						return fmt.Errorf("ApplyOps: %w", err)
@@ -397,7 +386,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 				return nil
 			}
 		}
-		firstBlock := func(t *testing.T) model.ArtifactBlock {
+		firstBlock := func(t testing.TB) model.ArtifactBlock {
 			t.Helper()
 			_, blocks, err := service.TextWithBlocks(ctx, artifactID)
 			if err != nil || len(blocks) == 0 {
@@ -405,7 +394,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 			}
 			return blocks[0]
 		}
-		blockHolding := func(t *testing.T, quote string) model.ArtifactBlock {
+		blockHolding := func(t testing.TB, quote string) model.ArtifactBlock {
 			t.Helper()
 			id, err := service.BlockForQuote(ctx, artifactID, quote)
 			if err != nil {
@@ -425,19 +414,19 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		}
 
 		anchorBlock := firstBlock(t)
-		transaction("insert", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("insert", func(ctx context.Context, step *writeCorpusStep) error {
 			return apply([]model.EditOp{
 				{Op: "insert", After: "block:" + anchorBlock.ID, Markdown: inserted},
-			}, nil, false)(ctx, step, op)
+			}, nil, false)(ctx, step)
 		})
-		transaction("batch", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("batch", func(ctx context.Context, step *writeCorpusStep) error {
 			return apply([]model.EditOp{
 				{Op: "replace", Find: inserted, With: edited},
 				{Op: "insert", After: edited, Markdown: second},
-			}, nil, false)(ctx, step, op)
+			}, nil, false)(ctx, step)
 		})
 		documentToken := ""
-		transaction("precondition-document", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("precondition-document", func(ctx context.Context, step *writeCorpusStep) error {
 			_, token, err := service.TextWithToken(ctx, artifactID)
 			if err != nil {
 				return fmt.Errorf("TextWithToken: %w", err)
@@ -445,30 +434,30 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 			documentToken = token
 			return apply([]model.EditOp{
 				{Op: "replace", Find: second, With: qualified},
-			}, &model.EditPrecondition{Document: token}, false)(ctx, step, op)
+			}, &model.EditPrecondition{Document: token}, false)(ctx, step)
 		})
-		transaction("precondition-block", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("precondition-block", func(ctx context.Context, step *writeCorpusStep) error {
 			block := blockHolding(t, qualified)
 			return apply([]model.EditOp{
 				{Op: "replace", Find: qualified, With: qualified + " Twice."},
-			}, &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: block.ID, Token: block.Token}}}, false)(ctx, step, op)
+			}, &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: block.ID, Token: block.Token}}}, false)(ctx, step)
 		})
-		transaction("precondition-stale", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("precondition-stale", func(ctx context.Context, step *writeCorpusStep) error {
 			return apply([]model.EditOp{
 				{Op: "replace", Find: edited, With: edited + " Again."},
-			}, &model.EditPrecondition{Document: documentToken}, true)(ctx, step, op)
+			}, &model.EditPrecondition{Document: documentToken}, true)(ctx, step)
 		})
-		transaction("refused-unreadable", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("refused-unreadable", func(ctx context.Context, step *writeCorpusStep) error {
 			return apply([]model.EditOp{
 				{Op: "replace", Find: edited, With: "<div>x</div>"},
-			}, nil, true)(ctx, step, op)
+			}, nil, true)(ctx, step)
 		})
-		transaction("delete-block", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
+		transaction("delete-block", func(ctx context.Context, step *writeCorpusStep) error {
 			block := blockHolding(t, edited)
-			return apply([]model.EditOp{{Op: "delete", Block: block.ID}}, nil, false)(ctx, step, op)
+			return apply([]model.EditOp{{Op: "delete", Block: block.ID}}, nil, false)(ctx, step)
 		})
-		transaction("delete-found", func(ctx context.Context, step *writeCorpusStep, op func(string)) error {
-			return apply([]model.EditOp{{Op: "delete", Find: qualified + " Twice."}}, nil, false)(ctx, step, op)
+		transaction("delete-found", func(ctx context.Context, step *writeCorpusStep) error {
+			return apply([]model.EditOp{{Op: "delete", Find: qualified + " Twice."}}, nil, false)(ctx, step)
 		})
 
 		_, blocks, err := service.TextWithBlocks(ctx, artifactID)
@@ -487,49 +476,53 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 	return line
 }
 
-func TestWriteCorpus(t *testing.T) {
+// BenchmarkWriteCorpus writes the dump of every spec of DISPATCH_TOKEN_CORPUS to the file
+// DISPATCH_WRITE_CORPUS_OUT names, both its inputs, each spec on a database of its own as a
+// sub-benchmark. It needs the package's test database. Run it once, with -benchtime 1x: each run
+// of a spec's body is that spec's whole pass.
+func BenchmarkWriteCorpus(b *testing.B) {
 	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
 	// (pmdoc.SetBlockIDGenerator in runWriteCorpus).
 	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
 	if dir == "" {
-		t.Skip("DISPATCH_TOKEN_CORPUS unset; set it to a directory of markdown specs to dump the writes on them")
+		b.Skip("DISPATCH_TOKEN_CORPUS unset; set it to a directory of markdown specs to dump the writes on them")
 	}
 	outPath := os.Getenv("DISPATCH_WRITE_CORPUS_OUT")
 	if outPath == "" {
-		t.Fatal("DISPATCH_WRITE_CORPUS_OUT must name the file the dump is written to")
+		b.Fatal("DISPATCH_WRITE_CORPUS_OUT must name the file the dump is written to")
 	}
 	names, err := tokenCorpusSpecs(dir)
 	if err != nil {
-		t.Fatalf("DISPATCH_TOKEN_CORPUS: %v", err)
+		b.Fatalf("DISPATCH_TOKEN_CORPUS: %v", err)
 	}
 	out, err := os.Create(outPath)
 	if err != nil {
-		t.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
+		b.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
 	}
 	defer out.Close()
 	writer := bufio.NewWriter(out)
 	for _, name := range names {
 		source, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+			b.Fatalf("%s: %v", name, err)
 		}
 		var line writeCorpusLine
-		if !t.Run(name, func(t *testing.T) {
-			line = runWriteCorpus(t, newWriteCorpusService(t), name, string(source), nil)
+		if !b.Run(name, func(b *testing.B) {
+			line = runWriteCorpus(b, newWriteCorpusService(b), name, string(source))
 		}) {
-			t.FailNow()
+			b.FailNow()
 		}
 		encoded, err := json.Marshal(line)
 		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+			b.Fatalf("%s: %v", name, err)
 		}
 		writer.Write(encoded)
 		writer.WriteByte('\n')
 	}
 	if err := writer.Flush(); err != nil {
-		t.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
+		b.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
 	}
 	if err := out.Close(); err != nil {
-		t.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
+		b.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
 	}
 }

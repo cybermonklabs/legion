@@ -1609,7 +1609,7 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
 issue of the project they compete with, from a Dispatch server into a JSONL file, for
-`TestRelatedRecallOnDuplicates` (`internal/dispatch/api`). A pair is a done issue whose close
+`BenchmarkRelatedRecallOnDuplicates` (`internal/dispatch/api`). A pair is a done issue whose close
 reason names one other issue that covers it: `Duplicate of`, `Duplicate:`, `Folded into`,
 `Covered by` or `Superseded by`, in any case, followed by a Dispatch issue reference
 (a Dispatch link to `<KEY>`, a bare `<KEY>` of one of the server's projects, or an `/issues/<KEY>` link).
@@ -1644,13 +1644,13 @@ wording, direction, the target's rank in each search and whether each lists it a
 related items, then the counts per wording and over every pair. An idf-weighted coordination rank
 of the same terms is printed beside them as an experiment. `DISPATCH_RECALL_REQUIRE_NO_LOSS=1`
 fails it if the keyword search lists fewer targets than the old query.
-`TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
+`BenchmarkRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
 p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
 10,000-word spec, and the refresh's duration.
 
 ```bash
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+  go test ./internal/dispatch/api -count=1 -run '^$' -bench '^BenchmarkRelated(RecallOnDuplicates|CheckLatencyOnRecallCorpus)$' -benchtime 1x -v -timeout 60m
 ```
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
@@ -1658,23 +1658,23 @@ cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_
 These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
 median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
 measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
-measurement.
+production. `DISPATCH_BENCH_DATABASE_URL` is the one gate, and the statement timings are
+benchmarks: no CI step passes `-bench`, so CI runs no measurement.
 
 ### The statement timings
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
-its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
+its own `statement_timing_test.go`, all named `BenchmarkStatementTimings`: `internal/dispatch/api`,
 `internal/dispatch/refs`, `internal/dispatch/docs` and `internal/dispatch/sessionanswers`.
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
 The runner records the server settings it found and the subjects it bound (the largest project, its most heavily linked issue, the most anchored document, five sessions, an embedding, three words, and the start of the agents' answers window with its three sessions), each read from the database at run time, so a re-seed moves them with it.
-A database seeded before the seed wrote deliveries holds no answers subjects, so every package's `TestStatementTimings` then fails when it binds its subjects: seed the database again with this checkout's `cmd/dispatch-seed`.
+A database seeded before the seed wrote deliveries holds no answers subjects, so every package's `BenchmarkStatementTimings` then fails when it binds its subjects: seed the database again with this checkout's `cmd/dispatch-seed`.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
+  go test -count=1 -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -v -timeout 90m \
   ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
 ```
 
@@ -1684,17 +1684,17 @@ Running this same test against each of the two databases is what puts the two si
 A statement whose gain needs only an index is a pair all the same, as `benchtime`'s package comment says: its before side's `Setup` drops that index, or puts back the one the release before read through, in the measuring transaction, which the run rolls back, so one database holds both sides.
 Each test file says which statement is under which protocol and why.
 
-`TestRelatedTermsRefreshTiming`, in `internal/dispatch/api`, measures the related-terms refresh,
+`BenchmarkRelatedTermsRefreshTiming`, in `internal/dispatch/api`, measures the related-terms refresh,
 which has no statement pair: it times one whole pass of the release before this one, one whole
 pass of this build with no change, and eleven rounds each preceded by a hundred item writes
 outside the timed part, and reports the median of the eleven. It writes 1,100 items to the
 database it measures and leaves them there, so run it after the statement timings.
 Its verdict is the wall time of those passes, which a loaded machine moves as much as the code
-does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
+does, so run it on a quiet machine; no CI step passes `-bench`.
 
 ```bash
-cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
+  go test -count=1 -run '^$' -bench '^BenchmarkRelatedTermsRefreshTiming$' -benchtime 1x -timeout 90m ./internal/dispatch/api
 ```
 
 ### The write routes

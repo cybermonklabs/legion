@@ -68,7 +68,7 @@ variables:
     why: The empty database BenchmarkAsOfMeaningCostOnASyntheticCorpus builds its synthetic corpus in and times a search with meaning on, which the person running it makes and hands it.
   DISPATCH_BENCH_DATABASE_URL:
     class: tool
-    why: The seeded measurement database (cmd/dispatch-seed) the API's measurements read, which the person running one hands it; CI leaves it unset.
+    why: The seeded measurement database (cmd/dispatch-seed) the measurements read - each package's BenchmarkStatementTimings, BenchmarkRelatedTermsRefreshTiming and BenchmarkSearchLatencyOnCorpus among them - which the person running one hands it; CI leaves it unset.
   DISPATCH_COVERAGE_FILL_URL:
     class: tool
     why: The copy of the coverage corpus at scale S that BenchmarkTheServerFillsTheCoverageCountsAtScale starts the head's server on, which scripts/coverage-scale.sh leaves and hands it.
@@ -80,6 +80,9 @@ variables:
     jobs: [dispatch-browser]
     set_by_script: packages/dispatch/e2e/visual-run.sh
     why: The seed file visual-run.sh writes and hands its container, which dispatch-browser's visual leg runs through .github/scripts/dispatch-browser-visual-suite.sh.
+  DISPATCH_EDIT_PROFILE_OUT:
+    class: tool
+    why: The directory BenchmarkProfileTheColdEditOfTheHeaviestDocuments writes its heap profiles to, which the person running it hands it.
   DISPATCH_FIRST_ROLLOUT_BUILD:
     class: set
     jobs: [dispatch-two-builds]
@@ -87,6 +90,9 @@ variables:
   DISPATCH_INTAKE_BURST:
     class: tool
     why: The runner's word that BenchmarkIntakeBurstOfMergedPullRequests, a measurement of the intake no job runs, is to spend its minute.
+  DISPATCH_NEARCOPY_CORPUS:
+    class: tool
+    why: The project history scripts/near-copy-replay.sh exports, which BenchmarkNearCopyRefusalReplay replays against the near-copy gate; the person setting the bars hands it.
   DISPATCH_OUTBOX_LOAD_STEPS:
     class: tool
     why: The runner's word that BenchmarkTheOutboxLoadSteps, the outbox's load steps no job runs, is to spend its minutes.
@@ -97,6 +103,15 @@ variables:
   DISPATCH_READ_DRIVE_ROWS:
     class: opt-out
     why: A person sets it to run some rows of the API's read drive and not all of them; no job sets it, and envoy-go-race-api runs every row.
+  DISPATCH_RECALL_CORPUS:
+    class: tool
+    why: The corpus scripts/related-recall.sh writes, which BenchmarkRelatedRecallOnDuplicates and BenchmarkRelatedCheckLatencyOnRecallCorpus replay; the person running one hands it.
+  DISPATCH_RECALL_LATENCY_ISSUE:
+    class: tool
+    why: The issue of that corpus whose related-item check BenchmarkRelatedCheckLatencyOnRecallCorpus times, which the person running it hands it.
+  DISPATCH_RECALL_REQUIRE_NO_LOSS:
+    class: tool
+    why: The runner's word that BenchmarkRelatedRecallOnDuplicates is to report a recall loss as a failure rather than a reading, for a run that compares two builds.
   DISPATCH_SEARCH_SPLIT_IN:
     class: tool
     why: The directory of plans the psql run of search's read split wrote, which BenchmarkSearchReadSplitReport reads; the person running the split hands it.
@@ -115,7 +130,7 @@ variables:
     why: A box that runs no test containers sets it to skip the S3-compatible server test; no job sets it, and envoy-go runs the test.
   DISPATCH_TOKEN_CORPUS:
     class: tool
-    why: The corpus of real specs BenchmarkTokenCorpusLargest reads, which the person running it hands it.
+    why: The directory of real specs BenchmarkTokenCorpus, BenchmarkTokenCorpusLargest and BenchmarkWriteCorpus read, which the person running one hands it.
   DISPATCH_XID_REQUIRE_GAP_JUDGMENT:
     class: set
     jobs: [envoy-go]
@@ -141,6 +156,9 @@ variables:
   LEGION_READ_RULE_SEEDS:
     class: opt-out
     why: A person sets it to run the read rule's model on a range of seeds in place of its default rows; no job sets it, and envoy-go runs the default rows.
+  LEGION_SCALE_TEST:
+    class: tool
+    why: The runner's word that BenchmarkDismissedScaleHoldsTheInboxsReads, a measurement of the inbox's reads at scale no job runs, is to seed its rows and take its readings.
   LEGION_STATE_CAPTURE:
     class: tool
     why: The capture of a daemon's GET /legion/v1/state BenchmarkTheLegionReadMatchesACapturedDaemonState reads, which the person running it hands it.
@@ -169,6 +187,16 @@ variables:
   PLAYWRIGHT_BASE_URL:
     class: opt-out
     why: A run against a deployed https Dispatch sets it, and the plain-HTTP rows skip there; no job sets it, and dispatch-browser runs those rows.
+  PMDOC_DIFF_BASE:
+    class: set
+    jobs: [envoy-go]
+    set_by_script: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
+    why: The base revision's dump TestDifferentialCompare judges the head's against; differential.sh writes it and sets this before the run of that test, and envoy-go-differential runs the script.
+  PMDOC_DIFF_OUT:
+    class: set
+    jobs: [envoy-go]
+    set_by_script: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
+    why: The file TestDifferentialDump writes each revision's reading of the corpus to; differential.sh sets it before each of the two dump runs, and envoy-go-differential runs the script.
   PMDOC_WRITE_DISPLAY:
     class: opt-out
     why: A person sets it to write testdata's display fixtures again, and TestReadForDisplayMatchesItsFixtures then writes them and returns before it compares; no job sets it, and envoy-go and envoy-go-build run the comparison.

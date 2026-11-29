@@ -2404,7 +2404,6 @@
   - TestDismissLeavesTheUnreadCountAsItWas  # 2.1 s
   - TestDismissRacingAnotherDismissAndAMarkAll  # 20.5 s
   - TestDismissSkipsAReplyThreadWhoseTriggerHoldsTheRowItWrites  # 2.4 s
-  - TestDismissedScaleHoldsTheInboxsReads  # 0.0 s
   - TestDocumentAnchorMustTargetTheDocument  # 0.6 s
   - TestDocumentAsksAndCommentsAreOwnerScoped  # 1.8 s
   - TestDocumentEditAdviceSupersedesNoApprovalWhenThereIsNone  # 0.8 s
@@ -2608,7 +2607,6 @@
   - TestNearCopyChecksACreateWhoseRowCannotReplaceTheRefusalIsNotAdmitted  # 0.7 s
   - TestNearCopyChecksARowHeldUpPastItsSecondIsWrittenOnceTheLockIsReleased  # 1.6 s
   - TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands  # 0.2 s
-  - TestNearCopyRefusalReplay  # 0.0 s
   - TestNewDeliveryRowGivesEveryColourFacetAValue  # 0.0 s
   - TestNewDepsRefusesAnInputWithNoDocumentService  # 0.0 s
   - TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake  # 0.0 s
@@ -2677,7 +2675,6 @@
   - TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout  # 1.2 s
   - TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder  # 0.2 s
   - TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments  # 1.1 s
-  - TestRelatedCheckLatencyOnRecallCorpus  # 0.0 s
   - TestRelatedCheckListsOneItemPerOwner  # 0.8 s
   - TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord  # 0.7 s
   - TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated  # 3.1 s
@@ -2687,11 +2684,9 @@
   - TestRelatedChecksReportCountsNoOfferUnderASourceKindThatHoldsNone  # 1.3 s
   - TestRelatedChecksReportCountsTheOffersOfOneProject  # 1.2 s
   - TestRelatedChecksRouteCountsAndPercentilesOverTheWindow  # 0.9 s
-  - TestRelatedRecallOnDuplicates  # 0.0 s
   - TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing  # 4.0 s
   - TestRelatedTermDFAfterAStepPassEqualsAFullRebuilds  # 0.4 s
   - TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion  # 0.7 s
-  - TestRelatedTermsRefreshTiming  # 0.0 s
   - TestRelatedTermsSkipASingleWordPastTheMatchBudget  # 0.3 s
   - TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt  # 0.6 s
   - TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow  # 1.9 s
@@ -2741,7 +2736,6 @@
   - TestSearchKeywordAnswersOverAnAnchorArtifactIDThatDoesNotCast  # 1.1 s
   - TestSearchKindFilterIsLiteralSQLThatBindsNothing  # 0.0 s
   - TestSearchKindHoldsInTheMeaningPath  # 0.9 s
-  - TestSearchLatencyOnCorpus  # 0.0 s
   - TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm  # 1.0 s
   - TestSearchLinksAnchoredIssueItemsToTheirDocument  # 1.1 s
   - TestSearchListsAnIssueFirstForItsOwnKey  # 0.6 s
@@ -2775,7 +2769,6 @@
   - TestSpecWriteLeavesAnchoredWritesAlone  # 1.3 s
   - TestSpecWriteRefusesAWorkerOnEveryRoute  # 19.8 s
   - TestSpecWriteRefusesAWorkersFileUploadBeforeItsObject  # 0.4 s
-  - TestStatementTimings  # 0.0 s
   - TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply  # 1.5 s
   - TestSubscribersShowADeadSessionsLastHeartbeat  # 0.0 s
   - TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion  # 1.7 s

@@ -842,7 +842,7 @@ not match.
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
 
 `go test -tags memory ./cmd/dispatch`.
-`packages/envoy/cmd/dispatch/memory_profile_test.go#TestProfileTheColdEditOfTheHeaviestDocuments` reads three guides only
+`packages/envoy/cmd/dispatch/memory_profile_test.go#BenchmarkProfileTheColdEditOfTheHeaviestDocuments` reads two guides only
 when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets, so they are
 not here. `packages/envoy/cmd/dispatch/nats_unreachable_test.go#testnats.Start`, which carries no tag, starts the
 in-process NATS.
@@ -3335,9 +3335,85 @@ it, so a run in a leg would ask nothing of it, and TestTheWebFixtureFindsItsFile
 stats that same file, which would make it a read of envoy-go; envoy-go-build runs both, the first
 with the check, and both texts are built from the same list. The backend count's tests of
 cmd/cipher and internal/cipher/api, which envoy-go-skips' count step runs in the same build and env
-(`.github/scripts/ci_job_reads.py#BACKEND_COUNT_TESTS`). And the rows whose bound is on time,
+(`.github/scripts/ci_job_reads.py#BACKEND_COUNT_TESTS`). The rows whose bound is on time,
 which envoy-go-alone runs on a runner nothing else loads
-(`.github/scripts/ci_job_reads.py#UNIT_ALONE_TESTS`).
+(`.github/scripts/ci_job_reads.py#UNIT_ALONE_TESTS`). And the pmdoc differential's two tests,
+which envoy-go-differential runs through
+`packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`
+(`.github/scripts/ci_job_reads.py#DIFFERENTIAL_TESTS`): in a leg each would only skip, since
+nothing there sets PMDOC_DIFF_BASE or PMDOC_DIFF_OUT.
+
+## What the database skip counter's own test holds it to
+
+The unit legs run their packages through the one skip counter of the module's database-backed
+packages, `packages/envoy/scripts/database-skips.sh`, which envoy-go-race-api runs the Dispatch
+API through too, so the counter's own test runs in envoy-go-skips' step "Test the database skip
+counter". `packages/envoy/scripts/database-skips.test.sh` plants a skipped test in
+./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and ./internal/dispatch/api/
+through a Go overlay and holds the counter to count it; holds it to database_skips=UNKNOWN with a
+variable unset and on a report that shows no run (no test of its packages ran, or one package's
+did not); holds it to failing on a failed test; holds its --timeout to ending a test binary;
+holds a copy of it with one line of its expected-skip table deleted, in a temporary checkout of
+this commit, to counting that test's skip; and holds its --count-table to counting the table's
+packages among those it runs, to counting no skip of the others and failing on their failures,
+and to database_skips=NONE for a run that holds no package of the table. Each control stands
+beside a run the counter passes, and each run is narrowed with -run to the tests it is about.
+
+## The pmdoc differential job of envoy-go
+
+envoy-go-differential runs `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`, which
+that script's own header describes: pmdoc's reading of one corpus at two revisions, each
+rendering read back by Go and by the browser editor's engine, and the head judged against the
+base. It needs no Postgres, so it runs beside the legs on a runner of its own, and the job
+envoy-go waits for it as it waits for the legs.
+
+The script builds a test binary per revision with `go test -c` and runs each with `-test.run`, so
+the two tests it drives, TestDifferentialDump and TestDifferentialCompare, are run by their names
+and not by a `go test` of the package. The unit legs therefore leave them out through the step's
+-skip: run there they would only skip, since no leg sets PMDOC_DIFF_BASE or PMDOC_DIFF_OUT, and a
+skip for a missing prerequisite is what c-no-skip refuses.
+
+The base revision the script compares against is the pull request's base sha or the merge group's
+base sha, which the shallow checkout lacks, so a step of its own fetches it and writes it into
+`$GITHUB_ENV` as BASELINE_SHA; a run with neither (a dispatch) compares the checked-out commit
+with its parent, after a depth-2 fetch. The corpus is every tracked `*.md` file of this commit,
+built into one JSONL file of `{"id", "md"}` lines beside the in-repo corpus the script always
+reads. A failed gate names each flagged document in report.jsonl alone, so a failure uploads it.
+
+## What envoy-go's natslive step runs
+
+internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of
+envoy-go-legs runs, start no container. The real-server tests, a rendered authorization on the
+image the hub runs among them, are the one thing an in-process server cannot reproduce: they sit
+behind the natslive tag, and the natslive step of envoy-go-natslive is where they run (INFRA-250).
+internal/bus has tests of its own there. One is the consumer cap: the module links nats-server
+v2.15.1 in process, which caps a stream that sets no cap at a default of its own and takes a
+change of MaxConsumers on a stream that already exists, so the raise of an uncapped
+ENVOY_NOTIFICATIONS to the consumer cap this binary compiles and the keeper's restore of a cap an
+operator lowered or unset are proved in process. What is left for a real image is the pair of 2.10
+cases - the stream with no cap the binary must leave alone, and the refusal of the raise of a lower
+cap, naming the field, the cap and the first server taking the change - and the hub's own reconcile
+on the nats:2.15.1-alpine image the deployment runs (INFRA-1384). The others are a session
+consumer's own messages behind other sessions' traffic on the hub's image, the listener's refusal
+of nats:2.10 (natsversion), and that refusal's control: on 2.10, stepped past, the consumer loses
+its old-form message. internal/cipher/natscallout has one too: that the image the hub runs lets a
+user with an empty publish allow list publish anywhere, the fail-open its guard refuses, so the
+guard is shown able to fail on the server production runs. natsgrant and cmd/listener have the edge
+listener's: the server refuses the edge's user a Dispatch event, and the edge listener starts,
+relays a send and is reached by a role message through a shared listener under its rendered grant,
+with no violation, and ends its start, naming its inbox prefix, under a grant without it; a role
+message of the edge reaches no holder of another project's role; and the relay socket's rows, most
+of the step's time, run two edge listeners and the real broker with 30 s tokens, and carry frames
+and receipts, refuse other sessions' subjects, and close the socket at a token's expiry, a revoke,
+a Reset, a person's removal, a changed answer and an unreachable broker.
+
+Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run the package's
+untagged tests, which already run elsewhere - internal/testnats and natsgrant in a unit leg,
+internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout in both - so the
+-run comes from `.github/scripts/go-tagged-tests.sh`, which reads the names off the source at run
+time, and no test name is spelled in the workflow. Each assignment is a line of its own: under
+bash -e it carries the script's exit status, so an empty or refused list fails the step instead of
+running -run "", which matches every test.
 
 ## What envoy-go-race-impossible runs without the race detector
 
