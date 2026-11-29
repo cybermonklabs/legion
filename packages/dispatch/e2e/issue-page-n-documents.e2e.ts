@@ -2572,6 +2572,35 @@ test("a reference to a block of a document the outline does not draw opens that 
           block,
           `the document did not open on the referenced block ${where}`
         ).toBeInViewport();
+        // R6 (decision 449): the document opens with the focus on that block: on the block or
+        // inside it, or on the editor with its selection inside the block. 2 s: the block is on
+        // screen here, so its editor is drawn and the focus has nothing left to wait for.
+        await expect(async () => {
+          const holder = await page.evaluate((id) => {
+            const opened = document.querySelector(
+              `[data-testid="opened-artifact"] [data-block-id="${id}"]`
+            );
+            const active = document.activeElement;
+            const anchor = window.getSelection()?.anchorNode ?? null;
+            if (opened !== null && active !== null) {
+              if (opened.contains(active)) return "the block";
+              if (active.contains(opened) && anchor !== null && opened.contains(anchor)) {
+                return "the block";
+              }
+            }
+            if (active === null) return "nothing";
+            const role = active.getAttribute("role");
+            const words = (active.getAttribute("aria-label") ?? active.textContent ?? "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 60);
+            return `${active.tagName.toLowerCase()}${role === null ? "" : ` role="${role}"`} "${words}"`;
+          }, TASKS_BLOCK);
+          expect(
+            holder,
+            `the focus is not on the referenced block ${where}: ${holder} holds it`
+          ).toBe("the block");
+        }).toPass({ timeout: 2_000 });
         await expect(
           block,
           `the block the document opened on does not hold the task's words ${where}`
