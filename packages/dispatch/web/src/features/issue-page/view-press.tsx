@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -12,6 +13,7 @@ import { flushSync } from "react-dom";
 
 import { afterPaint, askForTask, holdSlices } from "./drawn-in-slices";
 import type { Preset } from "./page-words";
+import { isFilter } from "./presets";
 import { readOut } from "./tree-read/tree-read";
 
 /**
@@ -21,7 +23,10 @@ import { readOut } from "./tree-read/tree-read";
  * `startPressedViewRead`). Where none of them is out with no answer held, the press moves the
  * address at once, and its commit, in the task of its event, draws the view's first screen from
  * what the page holds, a read the load sent and that is still out included, which the view draws
- * as loading itself. Where one is out, the press's commit has the control read as current and the
+ * as loading itself. But a filter draws from the outline's whole tree, and draws nothing while
+ * that tree is still being built (`useIssueTree.ts`' first screen's prefix and the slices of the
+ * rest, during the load): a press on a filter then is made as one whose read is out, with no read
+ * to wait on. Where one is out, the press's commit has the control read as current and the
  * view's place read busy, with
  * the view the press left still drawn as it was and drawing no further row (`holdSlices`). Once
  * the press's frame is painted, or once those reads answer where they answer first, the view the
@@ -48,7 +53,8 @@ import { readOut } from "./tree-read/tree-read";
  */
 export interface ViewPress {
   /** Turns `to` on by `move`, which moves the address: at once where none of `sent`, the reads the
-   *  press sent, is out with no answer held, and else in two tasks after the press's frame. */
+   *  press sent, is out with no answer held and, where `to` is a filter, the outline's tree is
+   *  built (`treeBuilding`); and else in two tasks after the press's frame. */
   readonly press: (to: Preset, move: () => void, sent: readonly Query[]) => void;
   /** The view a press turned on while it waits on that view's reads; undefined while none does. */
   readonly pending: () => Preset | undefined;
@@ -72,6 +78,9 @@ export interface ViewPress {
    *  task at background priority (`askForTask`), after the page's work at user-visible priority,
    *  and every holder is drawn again in that task. */
   readonly drawn: () => void;
+  /** The page's tree owner says whether the outline's tree is still being built
+   *  (`useTellTreeBuilding`), which a press on a filter reads. */
+  readonly treeBuilding: (building: boolean) => void;
 }
 
 /** The page's press, with how to call its wait off. */
@@ -106,6 +115,8 @@ function pagePress(queryClient: QueryClient): PagePress {
   let letGo = 0;
   let moved = 0;
   let release: (() => void) | undefined;
+  // Whether the outline's tree is still being built (`ViewPress.treeBuilding`).
+  let building = false;
   const listeners = new Set<() => void>();
   const tell = () => {
     for (const listener of listeners) listener();
@@ -145,7 +156,7 @@ function pagePress(queryClient: QueryClient): PagePress {
     press: (to, move, sent) => {
       stop();
       const out = sent.filter(readOut);
-      if (out.length === 0) {
+      if (out.length === 0 && !(building && isFilter(to))) {
         if (pending !== undefined) {
           moved += 1;
           flushSync(() => {
@@ -192,7 +203,8 @@ function pagePress(queryClient: QueryClient): PagePress {
       // unmount nor its remaining work runs after the read answers. If the read answers before
       // that frame, take it down in the task of that answer. A read refused before that frame
       // leaves the view no rows to draw, only its failed read's line, so the address moves at
-      // once in the task of the refusal, as it did before the split.
+      // once in the task of the refusal, as it did before the split. A press on a filter while
+      // the outline's tree is still built has no read out, and waits on that frame alone.
       const cancelLeave = afterPaint(leave);
       const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
         if (event.type !== "updated" || !out.includes(event.query) || out.some(readOut)) return;
@@ -209,6 +221,9 @@ function pagePress(queryClient: QueryClient): PagePress {
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    treeBuilding: (to) => {
+      building = to;
     },
   };
   return press;
@@ -256,6 +271,19 @@ export function useHeldWhilePressed<T>(value: T): T {
 export function usePressMoves(): number {
   const press = useViewPress();
   return useSyncExternalStore(press?.subscribe ?? NO_SUBSCRIPTION, press?.moved ?? NONE);
+}
+
+/** Tells the page's press whether the outline's tree is still being built
+ *  (`ViewPress.treeBuilding`): the page's tree owner calls it with its tree's `building`
+ *  (`issue-tree-owner.tsx`), so a press reads it as of the owner's last commit. Nothing outside
+ *  the page. */
+export function useTellTreeBuilding(building: boolean): void {
+  const press = useViewPress();
+  useLayoutEffect(() => {
+    if (press === undefined) return undefined;
+    press.treeBuilding(building);
+    return () => press.treeBuilding(false);
+  }, [building, press]);
 }
 
 const NO_SUBSCRIPTION = () => () => {};

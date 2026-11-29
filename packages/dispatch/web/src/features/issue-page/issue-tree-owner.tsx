@@ -18,6 +18,7 @@ import { AgentTitleScope } from "../refs/agent-title-scope";
 import { askForTask } from "./drawn-in-slices";
 import { HeldChipLinesProvider } from "./held-chip-lines";
 import { firstScreenReadings, type IssueTreeView, useIssueTree } from "./useIssueTree";
+import { useTellTreeBuilding } from "./view-press";
 
 /** The tree the page's owner holds (`IssueTreeOwnerProvider`), with the key of the issue it is
  *  the tree of. */
@@ -72,6 +73,8 @@ export function IssueTreeOwnerProvider({
   const owned = useMemo((): OwnedTree => ({ key, tree }), [key, tree]);
   const published = usePublishedLater(owned);
   useViewTreesBuilt(tree);
+  // A press on a filter, which draws from the whole tree, reads whether it is still being built.
+  useTellTreeBuilding(tree.building);
   const [agentTitles] = useState(createAgentTitleSelector);
   const { firstScreen } = tree;
   return (

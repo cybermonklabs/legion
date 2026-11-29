@@ -229,9 +229,16 @@ export function IssuePresets({
     event.preventDefault();
     items[to]?.focus();
   };
-  // The control the toolbar's one tab stop rests on, which the arrow keys move from.
+  // The control the toolbar's one tab stop rests on, which the arrow keys move from: the view on,
+  // or the control the focus came to since. It moves to the view on as that changes, in the
+  // render that changes it (React's state adjusted as a prop changes), so the press's commit
+  // draws it and no commit after it draws the row again for it.
   const [stop, setStop] = useState<Preset>(active);
-  useEffect(() => setStop(active), [active]);
+  const [stopFor, setStopFor] = useState<Preset>(active);
+  if (stopFor !== active) {
+    setStopFor(active);
+    setStop(active);
+  }
   // Keys lists the keys as they stand where the reader reads: the outline's own keys are offered
   // while the focus is in the outline, so the focus goes to the outline's tab stop before the
   // list is taken, rather than the list greying every outline key as the button's.
