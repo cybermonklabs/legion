@@ -221,8 +221,11 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
 	t.Cleanup(listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Minute})
-	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, time.Minute
+	// The listener client's window and the roster read's timeout run on the wall clock, and the row
+	// needs neither to end it: both are set past the run, out of reach on any machine, as INFRA-3149
+	// answered (dispatch://INFRA-3149/comment/d8e4bf9f-8f33-4fb3-b070-c1ffc09a4679).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
+	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	seedTestProject(t, database)
 	logged := captureLog(t)
@@ -452,6 +455,12 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // project or filter it names, and none for a query of stop words alone. The line holds no query
 // text and no hash of it a reader could make without the key, the cut among the request's members
 // (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+//
+// Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
+// a timer of another process that no test clock reaches; it bounds statements over the row's few
+// rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the wall
+// clock, which has no setting at main; the server takes a clock nobody moves once that bound runs
+// on s.clock() (INFRA-3149's answer, dispatch://INFRA-3149/comment/d8e4bf9f-8f33-4fb3-b070-c1ffc09a4679).
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
@@ -509,7 +518,10 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 //
 // A search at a cut is answered only once the keyword table's fill has reached the cut
 // (store.TextVersionsAt), so the test takes its two cuts, the later the first the database's clock
-// reads past the earlier, and fills the table past the later before it searches.
+// reads past the earlier, and fills the table past the later before it searches. Each search
+// statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s), a timer of
+// another process that no test clock reaches; it bounds statements over the row's few rows and
+// decides no verdict.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
