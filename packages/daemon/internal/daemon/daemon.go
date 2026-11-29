@@ -289,6 +289,13 @@ type overrides struct {
 	// has done what it needs done before them, and releases them by answering false. nil, in
 	// production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
+	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
+	// bring the claim back and before it hands the claim the task the row carries (the outbox's
+	// supervise, its start), naming the row and its payload, on a context that ends with the lane;
+	// nil, in production, is nothing. An agent that registers between the two finds its claim
+	// still holding an earlier task, and a test holds the hand-over here to put every run in that
+	// order.
+	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// gateRegistrationRead is api.Options.GateRegistrationRead: told of each register_gate call
 	// once its Dispatch reads are made and before its fact is applied, on the route's goroutine,
 	// so a test can act on Dispatch between the two and release the call by returning. nil, in
@@ -1519,9 +1526,10 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// holdOutbox, gateRegistrationRead and dropConsumedEvent are the overrides of those names;
-	// nil holds, tells and drops nothing.
+	// holdOutbox, beforeStartTask, gateRegistrationRead and dropConsumedEvent are the overrides of
+	// those names; nil holds, runs, tells and drops nothing.
 	holdOutbox           func(record.OutboxRow) bool
+	beforeStartTask      func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead func(ctx context.Context, issue string)
 	dropConsumedEvent    func(intake.Fact) bool
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
@@ -1683,7 +1691,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		totalsClock: totalsClock,
 	}

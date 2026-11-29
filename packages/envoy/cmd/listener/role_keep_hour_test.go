@@ -189,6 +189,11 @@ func (r *hourRig) holdClock(at time.Time) { r.setting.Store(&hourClock{held: tru
 // client is the first listener's connection, which the tests read the stream through.
 func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
 
+// hourSweepInterval is how often a sweep loop a row starts itself (startKeptRoleSweep) makes a
+// pass, where main.go sweeps every roleWakeInterval. It is short so that such a row waits for the
+// pass it needs, not for an interval.
+const hourSweepInterval = 200 * time.Millisecond
+
 // sweep makes one pass of each listener's sweep of the kept lanes, the first listener's and then
 // the second's, each as main.go's loop makes one (startKeptRoleSweep), and returns once each pass
 // has ended with every handover it started and the wake report behind it (sweepOnce). A pass
