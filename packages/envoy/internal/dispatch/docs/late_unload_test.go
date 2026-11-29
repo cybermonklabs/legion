@@ -696,6 +696,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 
 		retryEntered, releaseRetry := make(chan struct{}), make(chan struct{})
 		letRetry := sync.OnceFunc(func() { close(releaseRetry) })
+		testcleanup.Add(t, letRetry)
 		var versionWrites atomic.Int32
 		r.service.afterSettleVersionWrite = func(room string) error {
 			if room != r.room {
@@ -722,8 +723,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		retryAt := fake.Now().Add(r.service.settle)
 		fake.AwaitArmedAt(t, "the late settlement's retry", retryAt)
 		join := fake.StartMove("the move that fires the late settlement's retry", retryAt)
-		testcleanup.Add(t, func() { join(t) })
-		testcleanup.Add(t, letRetry)
+		testcleanup.Add(t, func() { letRetry(); join(t) })
 		testwait.Receive(t, "the retry to reach its version write", retryEntered)
 		letEnd()
 		r.awaitSocketEnd("the second room's browser")
