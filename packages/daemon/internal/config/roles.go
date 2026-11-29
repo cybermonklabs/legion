@@ -86,13 +86,15 @@ func roleEntryAt(key string, index int, what string) error {
 // builtinTypes are Legion's five types of a step, in the order a refusal lists them.
 var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// legionName is whether name is a name Legion gives a role of its own: a role of a claim, the
-// controller, the sub-owner of a task (claim.RoleSubOwner), or a role of a step
+// legionName is whether name is a name Legion gives a role of its own: a role of a claim
+// (claim.IsBuiltin), a name claim.IsRole refuses (the controller, and the sub-owner of a task,
+// claim.RoleSubOwner: readRoles has already held name to the grammar claim.IsRole reads, by
+// roleWordShape, so these are the only names it refuses here), or a role of a step
 // (plan.BuiltinRoles, acceptance among them). A role of the deployment takes none of them. `owner`
 // is none: it is the key of a task's owner, and the name of no role, claim, token or slot.
 func legionName(name string) bool {
 	role := claim.Role(name)
-	if slices.Contains(claim.Roles, role) || role == claim.RoleController || role == claim.RoleSubOwner {
+	if claim.IsBuiltin(role) || !claim.IsRole(role) {
 		return true
 	}
 	_, builtin := plan.BuiltinRoles()[name]

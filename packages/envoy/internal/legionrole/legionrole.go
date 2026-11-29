@@ -1,6 +1,8 @@
-// Package legionrole is the one statement, on Envoy's side, of what a role of a Legion issue is and
-// of the token of its claim: the grammar the daemon's claim.IsRole and isStepRole in
-// packages/contracts take, which Dispatch's step write takes too (internal/dispatch/workflowstore).
+// Package legionrole is the one statement, on Envoy's side, of what a role of an issue is and of
+// the token of its claim: the grammar isStepRole in packages/contracts takes, which Dispatch's step
+// write takes too (internal/dispatch/workflowstore), every name of it but the controller's,
+// sub-owner included. The daemon's claim.IsRole also refuses sub-owner, the name it reserves for a
+// task's sub-owner, so the daemon builds no token of it.
 // Every reader of an issue's role asks it here: the Legion agent registry (legionagents), Dispatch's
 // holders of an issue's roles and its reading of a session's title, and the secrets broker's
 // reading of a pod's claim. It imports nothing of theirs, so a reader of a role gains no other
@@ -31,7 +33,8 @@ var (
 
 // IsRole reports whether role is a role of an issue: one of Legion's six, or a role the deployment
 // defines in its settings, a name of Pattern other than the controller's, which is the project's
-// and no issue's.
+// and no issue's. It takes sub-owner, which the daemon's claim.IsRole also refuses, so no token of
+// it is built.
 func IsRole(role string) bool {
 	return role != "controller" && pattern.MatchString(role)
 }
