@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -536,7 +537,8 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 // which checks nothing, or beside the filters, where the server draws the rows itself.
 func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	fake := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	thread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	root := "0a4f4b0c-2c3b-4f6a-9b6a-7a1f0d2e5c48"
@@ -554,7 +556,11 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	named := func(row string, entry any) map[string]any {
 		return map[string]any{"threads": []string{row}, "seen_replies": map[string]any{row: entry}}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// The server judges each mark on the fake, which stands still from before the server's build,
+	// so the other rows' mark is the fake's own moment. A wall-clock read could reach the server
+	// more than the allowance after it, and the route would then answer INVALID_STATE before the
+	// query check.
+	now := fake.Now().UTC().Format(time.RFC3339Nano)
 	for name, refusal := range map[string]struct {
 		body map[string]any
 		code string
@@ -568,11 +574,15 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"no mark":               {map[string]any{}, "INVALID_STATE"},
 		"no mark with filters":  {map[string]any{"project": []string{"TEST"}}, "INVALID_STATE"},
 		"unreadable mark":       {map[string]any{"dismiss_through": "yesterday"}, "INVALID_STATE"},
-		"mark ahead":            {map[string]any{"dismiss_through": time.Now().Add(agentStateCutoffSkew + runLeft(t)).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
-		"both owners":           {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
-		"unknown kind":          {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
-		"unknown priority":      {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
-		"unreadable owner":      {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
+		// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own
+		// clock, which stands still, so the mark stays past it however slowly the run goes. The
+		// offset is written out and not derived from agentStateCutoffSkew, so a change to that
+		// constant fails this test.
+		"mark ahead":       {map[string]any{"dismiss_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
+		"both owners":      {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
+		"unknown kind":     {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
+		"unknown priority": {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
+		"unreadable owner": {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
 		// A row threads names and seen_replies leaves out: the whole map missing, which is the
 		// client that predates it, and a map that carries the other row the request named.
 		"no seen_replies at all": {map[string]any{"threads": []string{replyRow}}, "INVALID_QUERY"},

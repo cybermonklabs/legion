@@ -115,7 +115,7 @@ type settleReading[T any] struct {
 // arms the next within reach for ever, fails the test where the shared wait gives up, with the
 // last reading: what read answered, and the deadlines left armed on each clock. Given no clock,
 // it waits for read alone, as testwait.Until does.
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
 	t.Helper()
 	last := testwait.Until(t, what+", with no settlement armed within reach on the document services' clocks "+
 		"(what was read, then how far ahead of each clock each deadline armed on it stood)", func() (settleReading[T], bool) {

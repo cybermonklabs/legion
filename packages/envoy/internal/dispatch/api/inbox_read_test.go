@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -373,23 +374,33 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 	})
 }
 
-// Every refusal, by status and code: the mark itself - the one ahead of the server's clock is past
-// the minute the product allows (agentStateCutoffSkew) by pastTheRun, so it stays past it however
-// late the request reaches the server - the two owner narrowings together, an unknown value in any
-// list - the empty kind among them, which only the list route's own split of an absent ?kind=
-// stands for - a document id that is not one, and a session, for whom the Inbox is nobody's.
+// Every refusal, by status and code: the mark itself - the one ahead of the server's clock is a
+// second past the minute the product allows (agentStateCutoffSkew) on that clock, a fake that
+// stands still, so it stays past it however late the request reaches the server - the two owner
+// narrowings together, an unknown value in any list - the empty kind among them, which only the
+// list route's own split of an absent ?kind= stands for - a document id that is not one, and a
+// session, for whom the Inbox is nobody's.
 func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	fake := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// The server judges each mark on the fake, which stands still from before the server's build,
+	// so the other rows' mark is the fake's own moment. A wall-clock read could reach the server
+	// more than the allowance after it, and the route would then answer INVALID_STATE before the
+	// query check.
+	now := fake.Now().UTC().Format(time.RFC3339Nano)
 	for name, refusal := range map[string]struct {
 		body map[string]any
 		code string
 	}{
-		"no mark":          {map[string]any{}, "INVALID_STATE"},
-		"unreadable mark":  {map[string]any{"read_through": "yesterday"}, "INVALID_STATE"},
-		"mark ahead":       {map[string]any{"read_through": time.Now().Add(agentStateCutoffSkew + runLeft(t)).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
+		"no mark":         {map[string]any{}, "INVALID_STATE"},
+		"unreadable mark": {map[string]any{"read_through": "yesterday"}, "INVALID_STATE"},
+		// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own
+		// clock, which stands still, so the mark stays past it however slowly the run goes. The
+		// offset is written out and not derived from agentStateCutoffSkew, so a change to that
+		// constant fails this test.
+		"mark ahead":       {map[string]any{"read_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
 		"both owners":      {map[string]any{"read_through": now, "issue": issue.Key, "artifact": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}, "INVALID_QUERY"},
 		"unknown kind":     {map[string]any{"read_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
 		"empty kind":       {map[string]any{"read_through": now, "kind": []string{""}}, "INVALID_QUERY"},
