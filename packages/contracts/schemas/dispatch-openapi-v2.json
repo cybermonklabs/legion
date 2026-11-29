@@ -32257,6 +32257,9 @@
           "body": {
             "type": "string"
           },
+          "check_states_serial": {
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -32307,6 +32310,9 @@
           "author": {
             "$ref": "#/components/schemas/Actor"
           },
+          "check_states_serial": {
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -32342,6 +32348,9 @@
           },
           "body": {
             "type": "string"
+          },
+          "check_states_serial": {
+            "type": "integer"
           },
           "created_at": {
             "format": "date-time",
@@ -42915,6 +42924,7 @@
       "CAP_EXCEEDED": 400,
       "CHECK_AMBIGUOUS": 409,
       "CHECK_PROVED_BY_CI": 409,
+      "CHECK_STATES_UNSETTLED": 503,
       "CLAIM_CONTENDED": 409,
       "CODE_MISMATCH": 403,
       "CODE_REQUIRED": 400,

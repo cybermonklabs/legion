@@ -289,6 +289,7 @@ CHECK_NOT_THIS_JOBS 409 # #4184, a CI run's token writes its project's results a
 CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
+CHECK_STATES_UNSETTLED 503 # #4940, a test handoff waits until the check states its issue's results changed are published
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
