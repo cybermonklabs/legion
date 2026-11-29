@@ -285,8 +285,10 @@ export const PHASE_SEGMENTS: readonly (ChartStatistic & { id: keyof typeof chart
 /** One bar per place on the axis (a Legion role) of each series' first statistic over the whole
  *  window, as long as its share of the longest bar, its value written after it. A series whose
  *  statistics hold the phase-time segments (`PHASE_SEGMENTS`) splits each bar into them, each
- *  segment its own value; the compare range's value is a muted bar behind it. Its frame is each
- *  place's row, its label and its value, with an empty bar. */
+ *  segment its own value, each named in a legend under the bars; the compare range's value is a
+ *  muted bar behind it. Its frame is each place's row, its label and its value, with an empty
+ *  bar and its value naming none (`data-value`), and the legend's entries, each its words beside
+ *  an empty swatch. */
 export function CategoryBars({ model, compare, drawn = true }: ChartRendererProps): ReactNode {
   return model.series.map((series) => {
     const statistic = series.statistics[0]?.id;
@@ -368,7 +370,7 @@ export function CategoryBars({ model, compare, drawn = true }: ChartRendererProp
               </svg>
               <span
                 className="text-right tabular-nums"
-                {...(value === null ? {} : valueMarks(marks, index, value, "window"))}
+                {...(value === null || !drawn ? {} : valueMarks(marks, index, value, "window"))}
               >
                 {value === null ? NO_DATA : write(value)(0)}
               </span>
@@ -380,7 +382,9 @@ export function CategoryBars({ model, compare, drawn = true }: ChartRendererProp
             {segments.map((segment) => (
               <li className="flex items-center gap-1" key={segment.id}>
                 <svg aria-hidden="true" className="h-2 w-2" viewBox="0 0 2 2">
-                  <rect className={chartSegment[segment.id]} height={2} width={2} />
+                  {drawn ? (
+                    <rect className={chartSegment[segment.id]} height={2} width={2} />
+                  ) : null}
                 </svg>
                 {segment.label}
               </li>

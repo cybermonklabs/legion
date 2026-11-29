@@ -142,8 +142,8 @@ export interface ChartRendererProps {
   readonly model: ChartModel;
   readonly compare: boolean;
   /** False: only the chart's frame, the elements it draws at the size it draws them with no bar,
-   *  line or point in them, while the section around holds its charts back (`ChartsDrawn`). A
-   *  renderer with no frame of its own draws whole either way. Absent: drawn. */
+   *  line, point or legend swatch in them, while the section around holds its charts back
+   *  (`ChartsDrawn`). A renderer with no frame of its own draws whole either way. Absent: drawn. */
   readonly drawn?: boolean;
 }
 

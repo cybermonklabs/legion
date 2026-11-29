@@ -7,7 +7,10 @@
 // laid out from what the section's views answer, as the section draws it, through the same parts
 // (`EvalChart`, its renderers' frames, and the parts below), with each chart's series read without
 // their days (`chartSeries`'s `days`) and each CI job list's table a box of the height its row
-// count gives (`jobTableHeight`), so the section draws into it at the same size.
+// count gives (`jobTableHeight`), so the section draws into it at the same size. A box draws only
+// what sets that size: each chart's frame and each job list's table box hold nothing (no mark, no
+// legend swatch, no title of a mark, no table), and what a frame's or a line's size depends on (a
+// title, a figure, a legend entry's words, a control) stands whole.
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useId, useMemo } from "react";
 
@@ -16,7 +19,6 @@ import type { EvalItemRow, EvalItemsResponse, EvalListItem } from "../../api/typ
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import {
-  borderDefault,
   textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
@@ -221,8 +223,8 @@ export function JobListContent({
 }
 
 /** A job list's body under its words: its refused read with a retry, the line while it reads, the
- *  line of a list that holds no job, or its table (`table`; none, an empty box) in a box of the
- *  height its rows give. */
+ *  line of a list that holds no job, or its table (`table`) in a box of the height its rows give,
+ *  which holds nothing where no table is drawn (a section's box). */
 function jobListBody(
   id: JobListId,
   title: string,
@@ -252,11 +254,7 @@ function jobListBody(
   return (
     // The table's box fills the height, rather than its rows setting it.
     <div className="grid grid-rows-[minmax(0,1fr)]" style={{ height: jobTableHeight(rows.length) }}>
-      {table === undefined ? (
-        <div className={`rounded-xl border ${borderDefault}`} />
-      ) : (
-        table(items.data, rows)
-      )}
+      {table?.(items.data, rows)}
     </div>
   );
 }

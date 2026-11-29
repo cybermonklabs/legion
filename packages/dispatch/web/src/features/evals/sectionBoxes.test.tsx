@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import {
   COMPARE,
+  drawnValues,
   evalItem,
   evalSeries,
   evalsView,
@@ -140,8 +141,9 @@ async function answerJobList(sort: string, body: EvalItemsResponse | "refused"):
 }
 
 /** What the box shows of itself beside how it lays out: it is inert and hidden from assistive
- *  technology, draws no chart's marks, and names no job list, method or rows the way the drawn
- *  section does, since it draws none of them; it names each eval it holds, as the section does. */
+ *  technology, draws no chart's marks and names no value one draws, and names no job list, method
+ *  or rows the way the drawn section does, since it draws none of them; it names each eval it
+ *  holds, as the section does. */
 function expectBox(box: HTMLElement, drawn: HTMLElement): void {
   const wrapper = box.firstElementChild;
   expect(wrapper).toHaveAttribute("inert");
@@ -149,6 +151,7 @@ function expectBox(box: HTMLElement, drawn: HTMLElement): void {
   const frames = [...box.querySelectorAll('svg[role="img"]')];
   expect(frames.length).toBeGreaterThan(0);
   expect(frames.every((chart) => chart.childElementCount === 0)).toBe(true);
+  expect(drawnValues(box)).toEqual([]);
   expect(box.querySelector("[data-job-list], [data-method], [data-eval-rows]")).toBeNull();
   const evals = (side: HTMLElement) =>
     [...side.querySelectorAll("[data-eval]")].map((one) => one.getAttribute("data-eval"));
@@ -249,6 +252,7 @@ test("the CI section's box lays out as the section draws it: its timing charts, 
   // The slowest jobs' table stands in a box of three rows' height, which the box holds empty.
   const table = box.querySelector<HTMLElement>('[style*="height"]');
   expect(table?.style.height).toBe("119px");
+  expect(table?.childElementCount).toBe(0);
   expect(table?.textContent).toBe("");
 });
 
@@ -318,6 +322,108 @@ test("the Logged section's box lays out as the section draws it, every view's ev
   await waitFor(() => expect(drawn.querySelectorAll("[data-eval]")).toHaveLength(3));
   expect(laidOut(box)).toBe(laidOut(drawn));
   expectBox(box, drawn);
+});
+
+test("a box draws no chart's content, only what sets its size: each tile, its title, figures and facts, and each chart's frame, empty, where the section draws each chart whole", async () => {
+  const roles = ["architect", "planner", "implementer", "tester", "reviewer", "merger", "no_role"];
+  const phase = {
+    ci_wait: 1,
+    hours: 6,
+    idle: 0.5,
+    in_a_turn: 3,
+    issues: 2,
+    median_per_issue: 3,
+    waiting_on_children: 0.5,
+    waiting_on_person: 1,
+  };
+  const legion = evalsView("legion", [
+    evalItem("legion-work-time", "legion", [
+      compared("hours", "hours", { median: 4, n: 3, p90: 9 }, { median: 5, n: 2, p90: 8 }),
+    ]),
+    evalItem(
+      "legion-phase-time",
+      "legion",
+      roles.map((role) => compared(role, "hours", phase, { ...phase, hours: 4 }, { days: [] }))
+    ),
+  ]);
+  // The Logged section's view, as the tab keeps it: its logged evals alone (`keepLogged`).
+  const loggedView = evalsView("legion", [
+    logged(
+      evalItem("agent-turns", "legion", [
+        compared("turns", "count", { n: 9, value: 4 }, { n: 7, value: 3 }),
+      ])
+    ),
+  ]);
+  for (const [id, view, slugs] of [
+    ["legion", legion, ["legion-work-time", "legion-phase-time"]],
+    ["logged", loggedView, ["agent-turns"]],
+  ] as const) {
+    const { box, drawn } = renderBoth(id, [view]);
+    await waitFor(() => expect(drawn.querySelectorAll("[data-eval]")).toHaveLength(slugs.length));
+    expect(laidOut(box), id).toBe(laidOut(drawn));
+    const frames = (side: HTMLElement) => [...side.querySelectorAll("figure svg")];
+    const texts = (side: HTMLElement, selector: string) =>
+      [...side.querySelectorAll(selector)].map((one) => one.textContent);
+    expect(texts(box, "[data-window-series]").join(""), id).not.toBe("");
+    for (const slug of slugs) {
+      const tile = (side: HTMLElement) => {
+        const found = side.querySelector<HTMLElement>(`article[data-eval="${slug}"]`);
+        if (found === null) throw new Error(`no tile of ${slug}`);
+        return found;
+      };
+      const [boxTile, drawnTile] = [tile(box), tile(drawn)];
+      // The box: the tile, its title line, its figures and its facts, as the section draws them.
+      expect(boxTile.className, slug).toBe(drawnTile.className);
+      expect(texts(boxTile, "figcaption"), slug).toEqual(texts(drawnTile, "figcaption"));
+      expect(texts(boxTile, "[data-window-series]"), slug).toEqual(
+        texts(drawnTile, "[data-window-series]")
+      );
+      expect(boxTile.querySelectorAll("fieldset button"), slug).toHaveLength(2);
+      // Each chart's frame, at the classes that size it, with nothing in it: no bar, line, point,
+      // legend swatch or title of a mark, and no value a mark names.
+      expect(frames(boxTile).length, slug).toBeGreaterThan(0);
+      expect(
+        frames(boxTile).map((frame) => frame.getAttribute("class")),
+        slug
+      ).toEqual(frames(drawnTile).map((frame) => frame.getAttribute("class")));
+      expect(boxTile.querySelectorAll("figure svg *"), slug).toHaveLength(0);
+      expect(drawnValues(boxTile), slug).toEqual([]);
+      // The section: each chart drawn whole into the same frames.
+      expect(
+        frames(drawnTile).every((frame) => frame.childElementCount > 0),
+        slug
+      ).toBe(true);
+      expect(drawnValues(drawnTile).length, slug).toBeGreaterThan(0);
+    }
+    if (id === "legion") {
+      // Phase time's legend: each entry's words in the box, beside an empty swatch.
+      const legend = (side: HTMLElement) =>
+        [...side.querySelectorAll('[data-eval="legion-phase-time"] li')].map((entry) => ({
+          swatch: entry.querySelector("svg")?.childElementCount,
+          words: entry.textContent,
+        }));
+      expect(legend(box).map(({ words }) => words)).toEqual([
+        "In a turn",
+        "CI wait",
+        "Waiting on a person",
+        "Waiting on children",
+        "Idle",
+      ]);
+      expect(legend(box).every(({ swatch }) => swatch === 0)).toBe(true);
+      expect(legend(drawn).map(({ words }) => words)).toEqual(
+        legend(box).map(({ words }) => words)
+      );
+      expect(legend(drawn).every(({ swatch }) => swatch === 1)).toBe(true);
+    } else {
+      // A logged eval's facts line under its chart: the box's is the section's, unmarked.
+      const facts = "in count \u00b7 no target";
+      expect(drawn.querySelector('[data-eval="agent-turns"] [data-eval-facts]')?.textContent).toBe(
+        facts
+      );
+      expect(box.querySelector('[data-eval="agent-turns"] figure + div')?.textContent).toBe(facts);
+    }
+    cleanup();
+  }
 });
 
 test("a section's box with nothing to chart reads as the section does: no data, and a compare range that holds no day", async () => {
