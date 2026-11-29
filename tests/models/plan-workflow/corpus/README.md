@@ -3,7 +3,7 @@
 These are the plans that architect subagents wrote for twelve INFRA issues that closed in November
 2026, for dispatch://INFRA-6542/spec#b-r-corpus (R7). The root's architect attached them to
 dispatch://INFRA-6542 as dispatch://INFRA-6542/artifact/plan-corpus-md; this directory holds version 1
-of that document: 14 plans, 9 normal and 5 optimized for speed.
+of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 - `<issue>-<variant>.md`: the plan's task blocks, in the order of its section of the document: each
   block's `:::plan_task{...}` line as its architect wrote it, with every attribute, and its closing

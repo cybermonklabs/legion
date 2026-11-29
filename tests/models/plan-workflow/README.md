@@ -33,7 +33,7 @@ The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` 
 | --- | --- | --- | --- |
 | CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Legion's own actions run to quiescence (`REDUCE`). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
 | Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one refused merge for each task and one defect on INFRA-1232 normal; each TLC run within the manifest's `timeout` (see "Depths") |
-| Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
+| Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
 
 `depths.ci.simulate` runs Quint's simulator on the same module as `depths.ci.exhaustive`, `plan_workflow`: the runner
 checks each planted fault there and looks for each witness and each `violate` property. Decision 10 of the plan of
@@ -193,11 +193,12 @@ happens.
 ## Rules and planted faults
 
 Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and written `rule("<name>", ...)`, so that
-dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` and each action a witness needs
-can be dropped the same way. A planted fault is the patch `faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the
-fault's fixture plan) in `drop.qnt`; `gen/faults.ts` writes every patch. `faults_test.qnt` reaches each fault's
-violation by fixed actions on its fixture, unreduced and reduced; the manifest's entry lists each fault that the ci
-simulate stage catches, with the one property it breaks.
+dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` can be dropped the same way, and
+so can the sub-owner's report (`action-subReport`), the control of the witness check. A planted fault is the patch
+`faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the fault's fixture plan) in `drop.qnt`; `gen/faults.ts` writes
+every patch. `faults_test.qnt` reaches each fault's violation by fixed actions on its fixture, unreduced and reduced;
+the manifest's entry lists each fault whose break a ci stage reaches (the simulator, or TLC for `terminates`), with the
+one property it breaks.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |
@@ -218,7 +219,7 @@ simulate stage catches, with the one property it breaks.
 | `last-at-head` | R7 | A task is done only when its last step passed at its head. | none (see below) |
 | `all-attesters` | R7, R24, R26 | A task is done only when each step that attests it passed at a head that holds its head, by an agent with no commit of it. | `attestedDone` |
 | `early-inputs` | R24 | A task that started before an input was attested is done only when that input is attested at a head it holds. | `attestedMergeOnFixtures` |
-| `no-open-fix` | R7a | A task is done only when no fix runs or waits. | `doneStays` (by fixed actions only) |
+| `no-open-fix` | R7a | A task is done only when no fix runs or waits. | `doneStays` |
 | `current-ci` | R7, R7a | A task is done only when CI passed at its head. | `completionOnFixtures` |
 | `separate-merge` | R12 | A task that merges by itself goes through the merger. | `mergeOrder` |
 | `merge-needs` | R12 | A task merges only after each task it needs is done. | `mergeOrder` |
@@ -239,15 +240,15 @@ simulate stage catches, with the one property it breaks.
 | `v-substitute` | R26, variant | Variant: an attester that wrote part of the change is replaced by a fresh agent. | `completionOnFixtures` |
 | `v-late-defect` | F-C | Variant: a done task's later failure is a defect. | `completionOnFixtures` (by fixed actions only) |
 | `v-serialize-joined` | F-E | Variant: joined steps that share an agent run in turn. | `oneStepPerAgent` |
-| `v-notify-head` | variant | Variant: Legion tells every newly attested head. | `completionOnFixtures` |
-| `v-adopt-head` | variant | Variant: a task that started early takes each attested head of its inputs before it is done. | `attestedMergeOnFixtures` |
-| `v-targets-done` | variant | Variant: an attesting task finishes only after its targets are done. | `completionOnFixtures` |
+| `v-notify-head` | F-A, variant | Variant: Legion tells every newly attested head. | `completionOnFixtures` |
+| `v-adopt-head` | F-A, variant | Variant: a task that started early takes each attested head of its inputs before it is done. | `attestedMergeOnFixtures` |
+| `v-targets-done` | the early-start arm, variant | Variant: an attesting task finishes only after its targets are done. | `completionOnFixtures` |
 | `refuse-cycle` | R14 | A task that needs itself through other tasks is refused. | `completionOnFixtures` |
 | `refuse-needs-part` | R14 | A task that needs a part of another task is refused. | `completionOnFixtures` |
 | `refuse-steps-and-owner` | R14 | A task with both steps and a sub-owner is refused. | `completionOnFixtures` |
 | `refuse-unattested` | R14, R24 | An implementation task that no step attests is refused. | `attestedDone` |
-| `refuse-attester-keyed` | R14, R24 | An implementation task whose every attester has the key of its implementation step is refused (variant: any attester). | `completionOnFixtures` |
-| `refuse-merge-wait` | R14 | An attester of a task that merges by itself that needs a task waiting for that merge is refused. | `completionOnFixtures` |
+| `refuse-attester-keyed` | R14, R24, R26 | An implementation task whose every attester has the key of its implementation step is refused (variant: any attester). | `completionOnFixtures` |
+| `refuse-merge-wait` | R12, R14 | An attester of a task that merges by itself that needs a task waiting for that merge is refused. | `completionOnFixtures` |
 | `refuse-joined-key` | R14, R25 | Two steps with one key among steps that run together are refused (approved text only). | none |
 | `refuse-wait-cycle` | F-D | Variant: any cycle of waits among starts, reports, finishes and merges is refused. | `completionOnFixtures` |
 | `action-subReport` | R10 | (the witness check's control) The sub-owner's report happens. | `completionOnFixtures`; `didSubReport` unreachable |
@@ -269,8 +270,8 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   (`CLEANUPS`) already ends the re-reads it exists to end. Without that budget, `terminates` is the property for it.
 - `refuse-joined-key`: the spec does not need the rule: with the refusal dropped, R6's one-step-per-agent serialises
   the two joined steps, and every property holds (the first model's finding 6).
-- `no-open-fix`, `v-late-defect`: each breaks its property by fixed actions (`faults_test.qnt`), and random runs at the
-  ci samples reach it too rarely to put in the manifest (measured rates in REPORT.md).
+- `v-late-defect`: it breaks its property by fixed actions (`faults_test.qnt`), and random runs at the ci samples reach
+  it too rarely to put in the manifest (measured rates in REPORT.md).
 - `repeat-attestation`, `take-offer`: they break `terminates`, which only TLC checks.
 
 ## Reductions
@@ -304,7 +305,8 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   unreduced model, with the pass reported just before the step that sets it. `DROP = "reduction-r1"` turns R1 off.
   Witness: `gen/deadends.py` counts, with TLC, the states where no work can happen with R1 and R2 and without them, on
   INFRA-1232 normal and on `plans/ci_shape_1232_sample.qnt`, both texts, with one failed report for each step and every
-  other bound 0, and exits 1 when a count differs; REPORT.md gives its counts at the head it names.
+  other bound 0, and exits 1 when a count differs or a TLC run gives no count; REPORT.md gives its counts at the head it
+  names.
 - **The witness-only flags behind `WITNESS_FLAGS` (R2).** `tookHead`, `joinedReturn` and `nextChanged` record the last
   act for the witnesses `didTakeHead`, `didJoinedReturn` and `didNextChange`, and change only when `WITNESS_FLAGS` is
   true. Each module that looks for a witness binds it true (`plan_workflow`, `deep`, `sim_deep`, `fault_basis` and the
@@ -312,8 +314,11 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   effect, monitor or property reads the flags, so with it false each run passes through states that differ only in
   them, with the same verdicts. Witness: `gen/deadends.py`, as for R1 (it compares R1 and R2 on, against both off).
 - **Plans up to renaming of tasks.** A generated family holds one plan for each class of plans that differ only in the
-  names of their tasks (`canonicalise` in `gen/families.ts`). Witness: `gen/families.test.ts` maps every renaming of a
-  nested plan to one plan, and the corpus plan INFRA-1232 normal, canonicalised, is a member of `ci_shape_1232`.
+  names of their tasks (`canonicalise` in `gen/families.ts`). `canonicalise` tries every permutation of the tasks of a
+  plan of up to seven tasks. Above 720 permutations that keep the tasks' refined colours, it keeps the refined order,
+  which is not proved canonical: a sampled family of larger plans (`sim12`) may then hold two plans of one class.
+  Witness: `gen/families.test.ts` maps every renaming of a nested plan to one plan, and the corpus plan INFRA-1232
+  normal, canonicalised, is a member of `ci_shape_1232`.
 - **Shards.** A family's plans are independent initial states: each state holds its plan, so no two plans share a state,
   and the reduction acts inside one plan's runs. A check of a family split into shards (every n-th plan) explores exactly
   the union of the shards' states, and finds exactly the union of their counterexamples.
@@ -335,8 +340,11 @@ Apalache 0.62.4; REPORT.md names each Job and its head.
   is about 10 s: each call parses and typechecks the model again), and the exhaustive stage 679 s (31 TLC runs, each
   about 18 s before TLC explores; the hold run explores 112,361 distinct states in 37.5 s, `terminates` the same states
   in 68 s). The CI job's limit is 25 minutes for every model the change selects.
-- **R4's CI bound.** Every plan of INFRA-1232 normal's shape is the family `ci_shape_1232` of `gen/families.ts`, 16,377
-  plans up to the renaming of tasks. TLC checked every 16th of them (1,024 plans) with one failed report for each step:
+- **R4's CI bound.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
+  together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
+  cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
+  the family `ci_shape_1232` of `gen/families.ts`: 16,377 plans up to the renaming of tasks. TLC checked every 16th of
+  them (1,024 plans) with one failed report for each step:
   the hold invariants took 5 min 43 s for the approved text (1,771,739 distinct states) and 27 min 24 s for the variant
   (6,808,651), and `terminates` 16 min 35 s for the approved text. So TLC's list of every state does not fit the CI job
   for the whole family; the issue's architect has this measured, with the methods that may (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
@@ -351,7 +359,7 @@ Apalache 0.62.4; REPORT.md names each Job and its head.
   314 s and 748 s. A stop and a later version on INFRA-1232 normal take 145 s (approved, 640,764 states) and 407 s
   (variant, 1,826,745 states) for the hold run alone.
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`). Each
-  plan's own exhaustive check, its time and the plans it does not fit are in the corpus README and REPORT.md.
+  plan's own exhaustive check, its time and the plans it does not fit are in REPORT.md.
 
 ## Findings
 
