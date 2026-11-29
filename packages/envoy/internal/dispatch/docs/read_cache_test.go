@@ -295,17 +295,18 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
-// coldFoldService is newSchemaRepairService on a held clock (clocktest.Held), for a test whose
-// cold read's fold of the stored history must run to its end rather than to coldReadTimeout's
-// minute. That bound runs on the service's clock, and a held clock fires no timer until the test
-// moves it, which these tests never do. The fold of oversizedHistory replays eleven rows of
-// 100,000 items each and merges them before ygo's item cap refuses the result (documentThrough,
-// mergedThrough): CPU work that took 20 s under the race detector alone and more than the minute
-// on a runner whose cores other work was taking (envoy-go-race-docs at 12 busy loops), where the
-// read then answered a timeout instead of the refusal it is asked for. A test that reads such a
-// history waits on that fold's end, which is its subject, and not on how fast the machine is. The
-// service's settlement timers run on the same clock and never fire either; its Shutdown settles
-// what a room owes itself, under a drain budget on that clock that never ends.
+// coldFoldService is newSchemaRepairService's dependencies with an hour's settle delay, on a held
+// clock (clocktest.Held), for a test whose cold read's fold of the stored history must run to its
+// end rather than to coldReadTimeout's minute. That bound runs on the service's clock, and a held
+// clock fires no timer until the test moves it, which these tests never do. The fold of
+// oversizedHistory replays eleven rows of 100,000 items each and merges them before ygo's item cap
+// refuses the result (documentThrough, mergedThrough): CPU work that took 20 s under the race
+// detector alone and more than the minute on a runner whose cores other work was taking
+// (envoy-go-race-docs at 12 busy loops), where the read then answered a timeout instead of the
+// refusal it is asked for. A test that reads such a history waits on that fold's end, which is its
+// subject, and not on how fast the machine is. The service's settlement timers run on the same
+// clock and never fire either; its Shutdown settles what a room owes itself, under a drain budget
+// on that clock that never ends.
 func coldFoldService(database *store.Store) *Service {
 	return New(Deps{
 		Store:   database,
