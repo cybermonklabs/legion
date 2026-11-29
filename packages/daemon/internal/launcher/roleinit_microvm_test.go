@@ -77,7 +77,6 @@ type microVMAgentPlan struct {
 	Role       string
 	Sibling    string
 	Cover      RoleCover
-	Generation uint64
 	Paths      []microVMPath
 	Control    string
 	Shim       string
@@ -146,6 +145,30 @@ func TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn(t *testing.T) {
 			t.Errorf("the stage gave %s the kind %q, want a number\n%s", path, report[key], output)
 			continue
 		}
+		// Each reading the kind is held to, the stage's and the agent's, is there and is a
+		// reading: a view the reader could not list is `unreadable: …`, and one never reported
+		// is no list at all, either of which the comparisons below would take for an empty view.
+		what := "view"
+		switch roleReplacementKind(kind) {
+		case roleProc:
+			what = "dev"
+		case roleOverlaid:
+			what = "fs"
+		}
+		readable := true
+		for _, who := range []string{"stage", "agent"} {
+			if who == "stage" && what == "fs" {
+				continue
+			}
+			got, reported := report[who+" "+what+":"+path]
+			if !reported || strings.HasPrefix(got, "unreadable:") {
+				t.Errorf("%s %s of %s = %q (reported: %t), want a reading of it\n%s", who, what, path, got, reported, output)
+				readable = false
+			}
+		}
+		if !readable {
+			continue
+		}
 		stageView, agentView := listed(report["stage view:"+path]), listed(report["agent view:"+path])
 		switch roleReplacementKind(kind) {
 		case roleProc:
@@ -206,7 +229,7 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 	t.Parallel()
 	requireRoleNamespaces(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "namespaces"})
-	for _, want := range []struct{ key, value, why string }{
+	requireReadings(t, report, output, []reading{
 		{"stage status", "0", "role-init reports its agent's own exit"},
 		{"agent home-fs", "overlay", "the role's home is an overlay of its own"},
 		{"agent home-userxattr", "yes", "the home overlay is mounted with userxattr"},
@@ -237,11 +260,7 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 		{"agent-sibling sibling", "absent", "the sibling reaches no other role's directory"},
 		{"agent-sibling roles-entries", "0", "the sibling's roles directory is covered too"},
 		{"stage roles-user-namespaces", "apart", "neither role's user namespace is the other's or an ancestor of it"},
-	} {
-		if got, ok := report[want.key]; !ok || got != want.value {
-			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
-		}
-	}
+	})
 	// The namespaces: the agent's PID namespace is the stage's, and its user, mount and IPC
 	// namespaces are its role's own.
 	if stage, agent := report["stage ns-pid"], report["agent ns-pid"]; stage == "" || agent != stage {
@@ -267,15 +286,11 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 	t.Logf("the home overlay's mountinfo line: %s", report["agent home-line"])
 	t.Logf("the home layer's mountinfo line: %s", report["agent layer-line"])
 	if report["stage mqueue"] == "present" {
-		for _, want := range []struct{ key, value, why string }{
+		requireReadings(t, report, output, []reading{
 			{"agent container-queue", "absent", "the role's /dev/mqueue shows none of the container's queues"},
 			{"agent own-queue", "made", "the role can make a queue in its own /dev/mqueue"},
 			{"stage role-queue", "absent", "the container's /dev/mqueue shows none of the role's queues"},
-		} {
-			if got := report[want.key]; got != want.value {
-				t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
-			}
-		}
+		})
 	} else if report["stage mqueue"] != "absent" {
 		t.Errorf("stage mqueue = %q, want present or absent\n%s", report["stage mqueue"], output)
 	}
@@ -480,6 +495,55 @@ func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.
 	}
 }
 
+// A process lives while any of its threads does (liveTask): a leader whose own stat says it runs
+// is its own live task; a leader its stat shows exited (Z, or X as it goes), which is how Linux
+// shows a thread-group leader that has exited ahead of its other threads, lives through any other
+// thread whose own stat says it runs, which liveTask names; and a process every thread of which has
+// exited, or that has no thread list left to read, is gone. The tree is a fake /proc of the case's
+// own in the kernel's layout, <pid>/stat and <pid>/task/<tid>/stat, each with a command that holds
+// a space and a parenthesis, so the state is read past the command (statStateParentAndGroup).
+func TestAProcessLivesWhileAnyOfItsThreadsDoes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	stat := func(path string, pid int, state string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, fmt.Appendf(nil, "%d (a b)) %s 1 %d 0 0\n", pid, state, pid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		pid     int
+		leader  string
+		threads map[int]string
+		want    int
+	}{
+		{"a running leader", 100, "S", map[int]string{100: "S", 101: "Z"}, 100},
+		{"an exited leader whose other thread runs", 200, "Z", map[int]string{200: "Z", 201: "Z", 202: "R"}, 202},
+		{"a dying leader whose other thread sleeps", 300, "X", map[int]string{300: "X", 301: "D"}, 301},
+		{"an exited leader whose threads have all exited", 400, "Z", map[int]string{400: "Z", 401: "X"}, 0},
+		{"an exited leader with no thread list", 500, "Z", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(root, strconv.Itoa(tc.pid))
+			stat(filepath.Join(dir, "stat"), tc.pid, tc.leader)
+			for tid, state := range tc.threads {
+				stat(filepath.Join(dir, "task", strconv.Itoa(tid), "stat"), tid, state)
+			}
+			state, _, _, ok := statStateParentAndGroup(root, tc.pid)
+			if !ok || state != tc.leader {
+				t.Fatalf("the leader's stat reads %q (ok %t), want %q", state, ok, tc.leader)
+			}
+			if got := liveTask(root, tc.pid, state); got != tc.want {
+				t.Errorf("liveTask = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // launcherUIDMap admits exactly one line `0 <id> 1`, its columns padded as the kernel writes them,
 // and nothing else: the machine's own map, a role shim's, two lines and an empty map are refused.
 func TestLauncherUIDMapAdmitsTheOneUIDMapOfTheLaunchersCloneAlone(t *testing.T) {
@@ -593,12 +657,12 @@ func mountFlag(options, name string) bool {
 	})
 }
 
-// microVMStageReport runs the stage of plan in a user, mount, PID and IPC namespace of its own
-// (roleStageAttr, with an IPC namespace of the stage's own), with its layout on stageMountPoint and
-// the case's beforeDeadline as the plan's Deadline, and answers every `<who> <key>=<value>` line it
-// and its roles printed (reported), with its whole output for a failure's message. It waits for the
-// stage to end with no bound of its own (reentry): the stage is the init of its PID namespace, so
-// its end ends every process of its roles, and its own -test.timeout ends it.
+// microVMStageReport runs the stage of plan as a microVM stage (asMicroVMStage), with its layout
+// on stageMountPoint and the case's beforeDeadline as the plan's Deadline, and answers every
+// `<who> <key>=<value>` line it and its roles printed (reported), with its whole output for a
+// failure's message. It waits for the stage to end with no bound of its own (reentry): the stage
+// is the init of its PID namespace, so its end ends every process of its roles, and its own
+// -test.timeout ends it.
 func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, string) {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
@@ -615,18 +679,37 @@ func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, stri
 		t.Fatal(err)
 	}
 	stage := exec.Command(self, reentry(t, "TestMicroVMRoleStageHelper")...)
-	// Once the stage has exited, its output is read for a second more at most: a process that
-	// still held the pipe would otherwise hold this wait.
-	stage.WaitDelay = time.Second
 	stage.Env = append(os.Environ(), microVMStageEnv+"="+string(encoded))
-	attr := roleStageAttr()
-	attr.Cloneflags |= syscall.CLONE_NEWIPC
-	stage.SysProcAttr = attr
+	asMicroVMStage(stage)
 	output, err := stage.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the stage: %v\n%s", err, output)
 	}
 	return reported(string(output)), string(output)
+}
+
+// asMicroVMStage starts stage, a copy of this test binary that stands for a microVM pod's
+// container, in a user, mount, PID and IPC namespace of its own (roleStageAttr, with the IPC
+// namespace a container has), and has its wait read its output for a second more at most once it
+// has exited: a process that still held the pipe would otherwise hold that wait. The stage is the
+// init of its PID namespace, so its end ends every process it started there. Each microVM case
+// starts its stage so (microVMStageReport, runInMicroVMStage), and the stage then enters itself
+// (enterMicroVMStage).
+func asMicroVMStage(stage *exec.Cmd) {
+	attr := roleStageAttr()
+	attr.Cloneflags |= syscall.CLONE_NEWIPC
+	stage.SysProcAttr = attr
+	stage.WaitDelay = time.Second
+}
+
+// enterMicroVMStage is a microVM stage's first act (asMicroVMStage): its mounts held to itself,
+// and its PID namespace's own /proc mounted (stageOwnProc), through which the stage and the roles
+// it runs read the stage's processes alone, as a microVM pod's processes read the container's.
+func enterMicroVMStage() error {
+	if err := privateMounts(); err != nil {
+		return err
+	}
+	return stageOwnProc()
 }
 
 // TestMicroVMRoleStageHelper is the stage of this file's cases: it builds a role layout on a memory
@@ -657,10 +740,7 @@ type microVMStage struct {
 }
 
 func runMicroVMStage(t *testing.T, plan microVMPlan) error {
-	if err := privateMounts(); err != nil {
-		return err
-	}
-	if err := stageOwnProc(); err != nil {
+	if err := enterMicroVMStage(); err != nil {
 		return err
 	}
 	if err := mountTmpfs(plan.Mount, "size=32m"); err != nil {
@@ -750,7 +830,7 @@ func (s *microVMStage) layOut() error {
 // start runs one generation of role over the stage's layout through role-init in microVM mode, its
 // shim the agent with agent's plan, and answers role-init once it has started.
 func (s *microVMStage) start(role string, generation uint64, agent microVMAgentPlan) (*roleProcess, error) {
-	agent.Role, agent.Cover, agent.Generation, agent.Deadline = role, s.cover, generation, s.plan.Deadline
+	agent.Role, agent.Cover, agent.Deadline = role, s.cover, s.plan.Deadline
 	body, err := json.Marshal(agent)
 	if err != nil {
 		return nil, err
@@ -880,7 +960,7 @@ func (s *microVMStage) inventory() error {
 // wrote landed, and whether the two roles' user namespaces are apart.
 func (s *microVMStage) namespaces() error {
 	for _, kind := range []string{"pid", "user", "mnt", "ipc"} {
-		fmt.Printf("stage ns-%s=%s\n", kind, namespaceLink(kind))
+		fmt.Printf("stage ns-%s=%s\n", kind, namespaceLink(os.Getpid(), kind))
 	}
 	fmt.Printf("stage proc-dev=%s\n", deviceOf("/proc"))
 	pty, err := holdContainersOwn("container-queue")
@@ -1079,7 +1159,7 @@ func readInventory(plan microVMAgentPlan, say func(key, value string)) {
 func readNamespaces(plan microVMAgentPlan, say func(key, value string)) {
 	cover := plan.Cover
 	for _, kind := range []string{"pid", "user", "mnt", "ipc"} {
-		say("ns-"+kind, namespaceLink(kind))
+		say("ns-"+kind, namespaceLink(os.Getpid(), kind))
 	}
 	say("proc-dev", deviceOf("/proc"))
 	say("role-init-pid", strconv.Itoa(os.Getppid()))
@@ -1156,7 +1236,7 @@ func readNamespaces(plan microVMAgentPlan, say func(key, value string)) {
 // ready, and stays until the stage's release.
 func standAsOtherRole(t *testing.T, plan microVMAgentPlan, say func(key, value string)) error {
 	self := strconv.Itoa(os.Getpid())
-	if err := os.WriteFile(filepath.Join(plan.Control, "b.pid"), []byte(self), 0o644); err != nil {
+	if err := controllerLiveWrite(filepath.Join(plan.Control, "b.pid"), self); err != nil {
 		return err
 	}
 	if err := runProbe(t, plan.Label+"-child", microVMOpen{"b-root", filepath.Join("/proc", self, "root")}, microVMOpen{"b-environ", filepath.Join("/proc", self, "environ")}); err != nil {
@@ -1302,9 +1382,10 @@ func errnoName(err error) string {
 	return err.Error()
 }
 
-// namespaceLink is the link of this process's namespace of kind, `pid:[4026531836]` say.
-func namespaceLink(kind string) string {
-	link, err := os.Readlink(filepath.Join("/proc/self/ns", kind))
+// namespaceLink is the link of the namespace of kind of the process at pid in the /proc this
+// process sees, `pid:[4026531836]` say, or why it could not be read.
+func namespaceLink(pid int, kind string) string {
+	link, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "ns", kind))
 	if err != nil {
 		return "unreadable: " + err.Error()
 	}
@@ -1752,17 +1833,14 @@ func (w pidfdWatch) close() {
 	}
 }
 
-// writeReady writes pids, a `<name> <pid>` line each, at path in one rename, so a reader finds the
-// whole of it or nothing.
+// writeReady writes pids, a `<name> <pid>` line each, at path whole (controllerLiveWrite), so a
+// reader finds the whole of it or nothing.
 func writeReady(path string, pids map[string]int) error {
 	var body strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(pids)) {
 		fmt.Fprintf(&body, "%s %d\n", name, pids[name])
 	}
-	if err := os.WriteFile(path+".new", []byte(body.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(path+".new", path)
+	return controllerLiveWrite(path, body.String())
 }
 
 // roleTmp is name in role's own /tmp, as the stage sees it under the role-homes directory.
@@ -2138,7 +2216,7 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	}
 	defer bWatch.close()
 	body, err := json.Marshal(microVMAgentPlan{
-		Case: "state", Label: "agent-a", Role: "a", Sibling: "b", Cover: s.cover, Generation: 1,
+		Case: "state", Label: "agent-a", Role: "a", Sibling: "b", Cover: s.cover,
 		Shim: row.Shim, IgnoreTerm: row.IgnoreTerm, Deadline: s.plan.Deadline,
 	})
 	if err != nil {

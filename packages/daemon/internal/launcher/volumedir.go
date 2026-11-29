@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // The directory handles every read of the trimmer goes through, and the one rule they keep: a
@@ -111,6 +112,20 @@ func (d *dirHandle) path() string {
 // pod's deleter has none.
 func descriptorPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
+}
+
+// openRetrying is open again on an interrupted call, as the os package's own opens are
+// (ignoringEINTR): a signal the launcher takes — the SIGCHLD of every generation it reaps — must
+// not make the trimmer skip a root, and one the deleter takes must not fail a removal. Every open
+// of the trimmer's (volumedir_linux.go) and of its deleter's (openPassedDir, volumedelete.go)
+// goes through it.
+func openRetrying(open func() (int, error)) (int, error) {
+	for {
+		fd, err := open()
+		if err != syscall.EINTR {
+			return fd, err
+		}
+	}
 }
 
 // isOneName is whether name is one name in one directory: not empty, not "." or "..", and with no

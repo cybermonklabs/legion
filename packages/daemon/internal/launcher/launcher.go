@@ -283,7 +283,8 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 // volumedelete.go). Only a launcher that names a roles directory reaches here: an issue pod's
 // container, or the controller's where the session database names a writer audience. guard is
 // the launcher's pidGuard, which each sweep's deleter starts through so PID 1's reaper leaves its
-// exit to the deleter's own wait (startRemover).
+// exit to the deleter's own wait, in the namespaces the pod's sandbox (Config.MicroVM) allows
+// (startRemover).
 func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	if !containerInit() {
@@ -292,7 +293,7 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), guard, m.cfg.MicroVM)
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), startRemover(guard, m.cfg.MicroVM))
 	go func() {
 		defer close(done)
 		select {

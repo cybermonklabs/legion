@@ -54,23 +54,18 @@ func init() {
 }
 
 // runInMicroVMStage is inMicroVMStage under Linux. In the test process it starts the test binary
-// again as the stage, in a user, mount, PID and IPC namespace of its own (roleStageAttr, with the
-// IPC namespace a container has, as microVMStageReport starts its stage), running t alone with
-// -test.v, and waits for it with no bound of its own (reentry): the stage is the init of its PID
-// namespace, so its end ends every process the case started there. t then passes, with the stage's
-// output in its log, or fails or skips as the stage's run of it did. In the stage it holds its
-// mounts to itself and mounts its PID namespace's own /proc (stageOwnProc), through which the case
-// reads the stage's processes alone, and answers true.
+// again as a microVM stage (asMicroVMStage), running t alone with -test.v, and waits for it with no
+// bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
+// process the case started there. t then passes, with the stage's output in its log, or fails or
+// skips as the stage's run of it did. In the stage it enters the stage (enterMicroVMStage), whose
+// own /proc the case reads the stage's processes alone through, and answers true.
 func runInMicroVMStage(t *testing.T) bool {
 	t.Helper()
 	if os.Getenv(microVMCaseEnv) == t.Name() {
 		if os.Getpid() != 1 {
 			t.Fatalf("the stage of %s is pid %d, want 1 of a PID namespace of its own", t.Name(), os.Getpid())
 		}
-		if err := privateMounts(); err != nil {
-			t.Fatal(err)
-		}
-		if err := stageOwnProc(); err != nil {
+		if err := enterMicroVMStage(); err != nil {
 			t.Fatal(err)
 		}
 		return true
@@ -90,12 +85,7 @@ func runInMicroVMStage(t *testing.T) bool {
 	}
 	stage := exec.Command(self, append(reentry(t, strings.Join(levels, "$/^")), "-test.v")...)
 	stage.Env = append(os.Environ(), microVMCaseEnv+"="+t.Name())
-	attr := roleStageAttr()
-	attr.Cloneflags |= syscall.CLONE_NEWIPC
-	stage.SysProcAttr = attr
-	// Once the stage has exited, its output is read for a second more at most: a process that
-	// still held the pipe would otherwise hold this wait.
-	stage.WaitDelay = time.Second
+	asMicroVMStage(stage)
 	output, err := stage.CombinedOutput()
 	switch {
 	case err != nil:

@@ -79,12 +79,12 @@ type SandboxConfig struct {
 type MicroVM struct {
 	ComputeClass, StorageClass string
 	// RuntimeClass is microvm.runtime_class, the RuntimeClass every microVM pod runs under;
-	// defaultMicroVMRuntimeClass where it is "", as the loader settles a block that names none
-	// (runtimeClass).
+	// runtime.DefaultMicroVMRuntimeClass where it is "", as the loader settles a block that names
+	// none (runtimeClass).
 	RuntimeClass string
 	// DefaultMemory is microvm.default_memory, the guest memory in MiB that every microVM pod asks
-	// its Kata hypervisor for (kataDefaultMemoryAnnotation); defaultMicroVMMemory where it is 0 or
-	// less, as the loader settles a block that names none (defaultMemory).
+	// its Kata hypervisor for (kataDefaultMemoryAnnotation); runtime.DefaultMicroVMMemory where it
+	// is 0 or less, as the loader settles a block that names none (defaultMemory).
 	DefaultMemory int
 	// KeepVolume is microvm.keep_volume. It applies to an issue pod that runs in a microVM alone:
 	// that pod's volume is then a claim that the issue's Sandbox owns, and the claim outlives the
@@ -94,16 +94,16 @@ type MicroVM struct {
 }
 
 // runtimeClass is the RuntimeClass a pod in m's microVM runs under: RuntimeClass, or
-// defaultMicroVMRuntimeClass where it names none.
+// runtime.DefaultMicroVMRuntimeClass where it names none.
 func (m *MicroVM) runtimeClass() string {
-	return cmp.Or(m.RuntimeClass, defaultMicroVMRuntimeClass)
+	return cmp.Or(m.RuntimeClass, runtime.DefaultMicroVMRuntimeClass)
 }
 
 // defaultMemory is the guest memory, in MiB, a pod in m's microVM asks Kata for: DefaultMemory,
-// or defaultMicroVMMemory where it names no positive amount.
+// or runtime.DefaultMicroVMMemory where it names no positive amount.
 func (m *MicroVM) defaultMemory() int {
 	if m.DefaultMemory <= 0 {
-		return defaultMicroVMMemory
+		return runtime.DefaultMicroVMMemory
 	}
 	return m.DefaultMemory
 }

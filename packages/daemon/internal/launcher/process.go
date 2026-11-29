@@ -339,11 +339,15 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 }
 
 // namespaceReapPoll is how often a wait for a role's processes to go asks again: the span between
-// two passes of reapNamespace, here and in role-init's own drain (roleNamespaceDrain,
-// roleinit_linux.go). Ten milliseconds, because what either wait is there for is a git or a jj
-// that leaves on its SIGTERM in milliseconds, and a pass costs one read of /proc and one Wait4
-// per process: short enough that a teardown is not held past what its processes need, cheap
-// enough to run for the whole of a deadline nothing answers inside.
+// two passes of reapNamespace, here and in a gVisor role-init's own drain (roleNamespaceDrain,
+// roleinit_linux.go), and between two passes of a microVM role-init's drain and kill
+// (reapDescendants, killDescendants) and of the launcher's sweep of a microVM role
+// (sweepUserNamespace). Ten milliseconds, because what each wait is there for is a git or a jj
+// that leaves on its SIGTERM in milliseconds. A pass costs one read of /proc and one Wait4 per
+// process; a microVM role-init's reads the stat of every process of the pod instead, and a sweep's
+// pass reads the stat and walks the user namespaces of every process of the pod. Each is short
+// enough that a teardown is not held past what its processes need, and cheap enough to run for
+// the whole of a deadline nothing answers inside.
 const namespaceReapPoll = 10 * time.Millisecond
 
 // Cleanup finishes before the exit is reported, credentials are removed or a new generation is

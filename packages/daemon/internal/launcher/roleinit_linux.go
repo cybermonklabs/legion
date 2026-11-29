@@ -676,7 +676,10 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	}
 	// What the role's processes are, by sandbox: every process of a gVisor role's PID namespace,
 	// whose PID 1 this is, and a microVM role-init's descendants (roleDescendants). A reap leaves
-	// each process of skip, the shim while its own wait reads it, to that wait.
+	// each process of skip, the shim while its own wait reads it, to that wait. The reap at each
+	// SIGCHLD is reapNamespace's in both: it waits on every pid of /proc with WNOHANG, which reaps
+	// this process's own exited children alone, and reads no process's stat; the drain below counts
+	// what is left, which a microVM role-init reads from its descendants.
 	self := os.Getpid()
 	terminate := func() error {
 		if cfg.MicroVM {
@@ -684,11 +687,11 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		}
 		return signalGeneration(cmd.Process.Pid, syscall.SIGTERM)
 	}
-	reap := func(skip ...int) (bool, error) {
+	drain := func() (bool, error) {
 		if cfg.MicroVM {
-			return reapDescendants(self, skip...)
+			return reapDescendants(self)
 		}
-		return reapNamespace(skip...)
+		return reapNamespace()
 	}
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()
@@ -699,7 +702,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		case <-ended:
 			running = false
 		case <-exits:
-			if _, err := reap(cmd.Process.Pid); err != nil {
+			if _, err := reapNamespace(cmd.Process.Pid); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		case sig := <-dropped:
@@ -737,7 +740,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		began := time.Now()
 		drained := began.Add(roleDrainBound)
 		for draining := true; draining; {
-			remaining, err := reap()
+			remaining, err := drain()
 			switch {
 			case err != nil:
 				roleLogf(cfg, "role-init: %v", err)
@@ -767,7 +770,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 
 // descendant is one process of a microVM role-init's subtree as one listing of /proc read it: its
 // pid, its parent's, how many steps its parent chain takes to reach role-init (1 for a child of
-// role-init's), and whether it is live, which a zombie (state Z, or X as it goes) is not.
+// role-init's), and whether it is live (liveTask).
 type descendant struct {
 	pid, parent, depth int
 	live               bool
@@ -787,10 +790,42 @@ func roleDescendants(self int) ([]descendant, error) {
 	read := make(map[int]descendant, len(pids))
 	for _, pid := range pids {
 		if state, ppid, _, ok := statStateParentAndGroup("/proc", pid); ok {
-			read[pid] = descendant{pid: pid, parent: ppid, live: state != "Z" && state != "X"}
+			read[pid] = descendant{pid: pid, parent: ppid, live: liveTask("/proc", pid, state) != 0}
 		}
 	}
 	return descendantsIn(read, self), nil
+}
+
+// exitedState reports whether a /proc stat's state is a task that has exited: a zombie (Z), or
+// one being reaped (X).
+func exitedState(state string) bool { return state == "Z" || state == "X" }
+
+// liveTask is a task of the process at pid, in the /proc mounted at root, that has not exited, 0
+// when none has not: pid itself where its own stat's state, leader, says it runs, and else the
+// first other thread of its thread group whose /proc/<pid>/task/<tid>/stat says it runs. A
+// process lives while any of its threads does, and Linux shows its thread-group leader as a
+// zombie from the leader's own exit until its last thread's, so a leader's state alone would read
+// a process whose other threads still run as gone: a drain would end early, and a kill and a
+// sweep would pass it over.
+func liveTask(root string, pid int, leader string) int {
+	if !exitedState(leader) {
+		return pid
+	}
+	tasks := root + "/" + strconv.Itoa(pid) + "/task"
+	entries, err := os.ReadDir(tasks)
+	if err != nil {
+		return 0
+	}
+	for _, entry := range entries {
+		tid, err := strconv.Atoi(entry.Name())
+		if err != nil || tid == pid {
+			continue
+		}
+		if state, _, _, ok := statStateParentAndGroup(tasks, tid); ok && !exitedState(state) {
+			return tid
+		}
+	}
+	return 0
 }
 
 // descendantsIn is every process of read, one listing by pid, whose parent chain reaches self,
@@ -801,10 +836,7 @@ func roleDescendants(self int) ([]descendant, error) {
 // The order is what a stop sent process by process needs (signalDescendants): each process's
 // SIGTERM is pending before any of its children's is sent, so a process that starts a child again
 // when one ends — a shell's loop that traps SIGTERM — has its own signal in hand before it can see
-// that child end, and starts no child the stop never reaches. Sent the other way round, the child
-// ended first and the shell started another before its own SIGTERM came, which ran a drain to its
-// bound in CI's daemon-go-race (job 141287875903) and in one run of twelve in an issue pod on
-// 2026-11-29, and none of twenty-four once sent in this order. kill(-1), a gVisor role's stop,
+// that child end, and starts no child the stop never reaches. kill(-1), a gVisor role's stop,
 // holds every fork back until it has signalled every process. A process the role starts after the
 // listing for any other reason is not signalled, and the kill at role-init's end ends it
 // (killDescendants).
@@ -845,13 +877,22 @@ func descends(pid, ancestor, steps int) bool {
 }
 
 // signalDescendant sends sig to pid, a descendant of self's in an earlier listing of steps
-// processes, through a pidfd opened on it, and only once a fresh reading of its parent chain made
-// after the open still reaches self. The pidfd names the process that held the number at the open
-// and no other, so what the reading finds is that process, or a process that has taken the number
-// since that one exited, which the signal through the pidfd then cannot reach: a number the
-// kernel handed to a process outside the role since the listing is never signalled. A process
-// gone before the open, or before the signal, is passed over.
+// processes (signalThroughPidfd), once a fresh reading of its parent chain still reaches self.
 func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
+	return signalThroughPidfd(pid, sig, "signal", func() (bool, error) { return descends(pid, self, steps), nil })
+}
+
+// signalThroughPidfd sends sig to pid through a pidfd opened on it, and only once still, a fresh
+// reading made after the open, says pid is still the process the caller listed: a descendant of
+// role-init's (signalDescendant), or a process of the role's user namespace (sweepUserNamespace).
+// The pidfd names the process that held the number at the open and no other, so what the reading
+// finds is that process, or a process that has taken the number since that one exited, which the
+// signal through the pidfd then cannot reach: a number the kernel handed to a process outside the
+// role since the listing is never signalled. The signal reaches the whole thread group, a leader
+// that has exited ahead of its other threads included. A process gone before the open, or before
+// the signal, is passed over; a reading that fails is answered, and so is a refused signal, which
+// verb names.
+func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (bool, error)) error {
 	fd, err := unix.PidfdOpen(pid, 0)
 	if errors.Is(err, unix.ESRCH) {
 		return nil
@@ -860,11 +901,11 @@ func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
 		return fmt.Errorf("open role process %d: %w", pid, err)
 	}
 	defer unix.Close(fd)
-	if !descends(pid, self, steps) {
-		return nil
+	if listed, err := still(); err != nil || !listed {
+		return err
 	}
 	if err := unix.PidfdSendSignal(fd, sig, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
-		return fmt.Errorf("signal role process %d: %w", pid, err)
+		return fmt.Errorf("%s role process %d: %w", verb, pid, err)
 	}
 	return nil
 }
@@ -944,15 +985,11 @@ func killDescendants(cfg RoleInitConfig, self int) {
 	}
 }
 
-// nsGetParent is NS_GET_PARENT, _IO(0xb7, 0x2) (include/uapi/linux/nsfs.h): the ioctl that opens
-// the parent of the user namespace a descriptor holds.
-const nsGetParent = 0xb702
-
-// namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT). The kernel
-// refuses it, with EPERM, for a parent outside the caller's own user namespace and those under
-// it.
+// namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT, _IO(0xb7, 0x2)
+// in include/uapi/linux/nsfs.h). The kernel refuses it, with EPERM, for a parent outside the
+// caller's own user namespace and those under it.
 func namespaceParent(file *os.File) (*os.File, error) {
-	fd, err := unix.IoctlRetInt(int(file.Fd()), nsGetParent)
+	fd, err := unix.IoctlRetInt(int(file.Fd()), unix.NS_GET_PARENT)
 	if err != nil {
 		return nil, err
 	}
@@ -960,19 +997,35 @@ func namespaceParent(file *os.File) (*os.File, error) {
 }
 
 // inUserNamespace reports whether the live process at pid runs in the user namespace role, a
-// stat of its namespace file, or in one nested under it: the namespace /proc/<pid>/ns/user opens,
-// or one of the parents NS_GET_PARENT opens above it, up to the first the kernel refuses with
-// EPERM, which is above this process's own. A process that is gone, a zombie, or one whose
-// namespace the kernel will not show this process, is in none. Any other refusal is an error: a
-// kernel that answers NS_GET_PARENT with ENOTTY, as gVisor does, cannot say which processes are
-// in a nested namespace, and a sweep that took that for no is one that leaves them running.
+// stat of its namespace file, or in one nested under it: the namespace its user namespace link
+// opens, or one of the parents NS_GET_PARENT opens above it, up to the first the kernel refuses
+// with EPERM, which is above this process's own. The link is the process's own, or, where its
+// thread-group leader has exited ahead of its other threads, a live thread's
+// (/proc/<pid>/task/<tid>/ns/user, liveTask): a process lives while any of its threads does. A
+// process that is gone, one with no live thread, and one whose namespace the kernel will not show
+// this process (EACCES, EPERM) are in none. Any other refusal is an error: a process whose
+// namespace cannot be read, for want of a descriptor say, may be the role's, and a kernel that
+// answers NS_GET_PARENT with ENOTTY, as gVisor does, cannot say which processes are in a nested
+// namespace; a sweep that took either for no is one that leaves them running.
 func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
-	if state, _, _, ok := statStateParentAndGroup("/proc", pid); !ok || state == "Z" || state == "X" {
+	state, _, _, ok := statStateParentAndGroup("/proc", pid)
+	if !ok {
 		return false, nil
 	}
-	file, err := os.Open("/proc/" + strconv.Itoa(pid) + "/ns/user")
-	if err != nil {
+	task := liveTask("/proc", pid, state)
+	if task == 0 {
 		return false, nil
+	}
+	link := "/proc/" + strconv.Itoa(pid) + "/ns/user"
+	if task != pid {
+		link = "/proc/" + strconv.Itoa(pid) + "/task/" + strconv.Itoa(task) + "/ns/user"
+	}
+	file, err := os.Open(link)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH), errors.Is(err, fs.ErrPermission):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("open the user namespace of process %d: %w", pid, err)
 	}
 	defer func() { _ = file.Close() }()
 	// More than the 32 levels of user namespaces the kernel allows.
@@ -1005,13 +1058,13 @@ func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
 // own. The launcher owns user, so it may read the namespace of every process in it, and every
 // process outside it is in another role's, the launcher's own or one above, which the walk stops
 // at (inUserNamespace). Each is signalled through a pidfd opened on it, and only once a reading of
-// its namespace made after the open still places it in user's subtree, so a number the kernel has
-// handed to a process outside the role is never signalled. user is held open for the whole sweep,
-// so no namespace made since takes its number. The processes it kills that reparented to the
-// launcher, PID 1 of the container, are reaped by its orphan reaper (reapOrphans), and the zombies
-// they leave meanwhile are no process of the role's. A pass that could not place a process kills
-// every process it did place and then answers the first such failure, since no later pass could
-// say the role is gone.
+// its namespace made after the open still places it in user's subtree (signalThroughPidfd), so a
+// number the kernel has handed to a process outside the role is never signalled. user is held
+// open for the whole sweep, so no namespace made since takes its number. The processes it kills
+// that reparented to the launcher, PID 1 of the container, are reaped by its orphan reaper
+// (reapOrphans), and the zombies they leave meanwhile are no process of the role's. A pass that
+// could not place a process kills every process it did place and then answers the first such
+// failure, since no later pass could say the role is gone.
 func sweepUserNamespace(user *os.File) error {
 	var role unix.Stat_t
 	if err := unix.Fstat(int(user.Fd()), &role); err != nil {
@@ -1038,7 +1091,7 @@ func sweepUserNamespace(user *os.File) error {
 				continue
 			}
 			found = true
-			if err := killInUserNamespace(pid, role); err != nil {
+			if err := signalThroughPidfd(pid, syscall.SIGKILL, "kill", func() (bool, error) { return inUserNamespace(pid, role) }); err != nil {
 				return err
 			}
 		}
@@ -1050,27 +1103,6 @@ func sweepUserNamespace(user *os.File) error {
 		}
 		time.Sleep(namespaceReapPoll)
 	}
-}
-
-// killInUserNamespace sends SIGKILL to pid through a pidfd opened on it, once a reading of its
-// user namespace made after the open still places it in role's subtree (sweepUserNamespace). A
-// process gone in between is passed over.
-func killInUserNamespace(pid int, role unix.Stat_t) error {
-	fd, err := unix.PidfdOpen(pid, 0)
-	if errors.Is(err, unix.ESRCH) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("open role process %d: %w", pid, err)
-	}
-	defer unix.Close(fd)
-	if in, err := inUserNamespace(pid, role); err != nil || !in {
-		return err
-	}
-	if err := unix.PidfdSendSignal(fd, syscall.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
-		return fmt.Errorf("kill role process %d: %w", pid, err)
-	}
-	return nil
 }
 
 // roleInitDropped are the signals role-init catches and drops while its shim runs (runRoleShim):

@@ -1445,17 +1445,22 @@ the context the launcher starts the proxy with bounds only its start, and once s
 It is closed once the child, and in the pod the generation's leftover processes (`cleanExitedGeneration`), have exited, and before the generation's directory goes, so the launcher exits with nothing bound, nothing is left listening over a socket that has been removed, and between generations nothing is bound and no connection file exists (`manager.wait`).
 The next generation binds a socket and writes a file of its own.
 
-How long the proxy outlives the moment the generation is told to end, in a pod, where every process of the generation is signalled: by role-init in an issue pod, as PID 1 of the role's PID namespace in gVisor and as the child subreaper of the role's processes in a microVM (`runRoleShim`, `roleinit_linux.go`), and by the launcher in the controller's pod (`signalGeneration`, `process.go`):
+How long the proxy outlives the moment the generation is told to end depends on two things: the deadline by which every process of the generation has been signalled, and the cleanup that follows, which the proxy waits for.
+In a pod every process of the generation is signalled: by role-init in an issue pod, as PID 1 of the role's PID namespace in gVisor and as the child subreaper of the role's processes in a microVM (`runRoleShim`, `roleinit_linux.go`), and by the launcher in the controller's pod (`signalGeneration`, `process.go`).
+The signals' deadline:
 
 - **A stop** — the daemon's stop, with its grace, or the container's SIGTERM, with `--stop-grace` (`worker_stop_timeout_seconds`, which is also the pod's `terminationGracePeriodSeconds`): at most that one grace.
-  The stop's SIGTERM and, at the grace, its SIGKILL reach every process of the role, the child and whatever it left behind alike, so the leftovers' cleanup ends inside the same grace, and no process is left to hold a connection open.
-  In a microVM pod the SIGTERM goes to each descendant of role-init, and the SIGKILL at the grace is the launcher's sweep of every process of role-init's user namespace and of those nested under it (`endGeneration`, `process.go`).
+  The stop's SIGTERM and, at the grace, its SIGKILL reach every process of the role, the child and whatever it left behind alike, so the leftovers' cleanup is signalled inside the same grace.
+  In a microVM pod the SIGTERM goes to each descendant of role-init, and the SIGKILL at the grace is the launcher's sweep of every process of role-init's user namespace and of those nested under it, then its SIGKILL of role-init (`endGeneration`, `process.go`).
 
 - **A child that exits on its own** and leaves processes behind:
   in the controller's pod, where the launcher is not namespaced, the leftovers get up to `--stop-grace` more, SIGTERM then SIGKILL (`cleanExitedGeneration`, `internal/launcher/process.go`), with the proxy still serving them, so at most one grace after the child's exit.
   In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM (`runRoleShim`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
-  In a microVM pod the launcher then sweeps role-init's user namespace before it closes the proxy, so no process of the role outlives role-init (`manager.wait`, `launcher.go`).
   The role's output then says how that wait ended, with its span by role-init's own clock: `role-init: the role's namespace emptied <span> after its SIGTERM` when the processes left, or `role-init: the role's processes still ran <span> after its SIGTERM, the drain's bound of 2s: killing them` when the bound came first, which is where a git or a jj the role left can leave its lock in the issue's clone.
+
+The proxy closes only once the cleanup has completed, which can come after that deadline (`manager.wait`, `launcher.go`).
+In a gVisor issue pod it completes as role-init exits, since the role's PID namespace ends with its init, and in the controller's pod once `cleanExitedGeneration` finds no process of the generation left.
+In a microVM pod no namespace ends with role-init, and a process of the role may still run when role-init exits, whatever ended it: the launcher then waits up to `roleNamespaceDrain`, two seconds, for the generation's output, which such a process can still hold (`newRoleProcess`, `roleinit.go`), sweeps every process of role-init's user namespace and of those nested under it until none is left, and only then closes the proxy.
 
 When the proxy is closed, it lets connections still open finish for up to one second (`sessionDrain`, `launcher.go`;
 `Config.Drain`, `sessionproxy.go`), then closes both ends of those left.

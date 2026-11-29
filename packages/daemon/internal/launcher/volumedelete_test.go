@@ -950,13 +950,6 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	if !inMicroVMStage(t) {
 		return
 	}
-	namespaceOf := func(pid int, kind string) string {
-		link, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/%s", pid, kind))
-		if err != nil {
-			return "unreadable: " + err.Error()
-		}
-		return link
-	}
 	launchTestDeleter(t, trimDeleteHelperPlan{SaysProc: true})
 	f := newTrimFixture(t, 4)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
@@ -971,7 +964,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 			return nil, err
 		}
 		deleter = remover
-		deleterPID, deleterUser = namespaceOf(remover.process(), "pid"), namespaceOf(remover.process(), "user")
+		deleterPID, deleterUser = namespaceLink(remover.process(), "pid"), namespaceLink(remover.process(), "user")
 		return remover, nil
 	}
 	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
@@ -985,10 +978,10 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	if left := len(f.entries) - len(f.gone()); left != 0 {
 		t.Errorf("%d of the %d entries the fixture staged are still there, want them deleted by a microVM pod's deleter", left, len(f.entries))
 	}
-	if stage := namespaceOf(os.Getpid(), "pid"); deleterPID != stage {
+	if stage := namespaceLink(os.Getpid(), "pid"); deleterPID != stage {
 		t.Errorf("the deleter's PID namespace is %s, want the stage's %s: a microVM pod's deleter has none of its own", deleterPID, stage)
 	}
-	if stage := namespaceOf(os.Getpid(), "user"); deleterUser == stage || !strings.HasPrefix(deleterUser, "user:[") {
+	if stage := namespaceLink(os.Getpid(), "user"); deleterUser == stage || !strings.HasPrefix(deleterUser, "user:[") {
 		t.Errorf("the deleter's user namespace is %s, want one of its own beside the stage's %s", deleterUser, stage)
 	}
 	deleter.said.mu.Lock()

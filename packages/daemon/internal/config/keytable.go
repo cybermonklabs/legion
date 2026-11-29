@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -932,9 +933,9 @@ var nestedKeys = []memberGroup{
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "The GKE ComputeClass whose nodes run the microVM pods, which a microVM pod selects by `cloud.google.com/compute-class` in place of any class `scheduling.node_selector` names, and whose taint it tolerates."},
-		{Name: "runtime_class", Default: "`microvm`", RequiredBy: "no",
-			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, such as one whose fixed overhead leaves room for `default_memory`; a change replaces each running microVM pod, an issue's through its update round and the controller's at its next launch, and a gVisor pod runs under `gvisor` whatever this says."},
-		{Name: "default_memory", Default: "`256`", RequiredBy: "no",
+		{Name: "runtime_class", Default: "`" + runtime.DefaultMicroVMRuntimeClass + "`", RequiredBy: "no",
+			Description: "The RuntimeClass every microVM pod runs under, an issue's and the controller's, such as one whose fixed overhead leaves room for `default_memory`; a change replaces each running microVM pod, an issue's once it drains, at its idle release, and the controller's at its next launch that installs nothing, and a gVisor pod runs under `gvisor` whatever this says."},
+		{Name: "default_memory", Default: "`" + strconv.Itoa(runtime.DefaultMicroVMMemory) + "`", RequiredBy: "no",
 			Description: "The memory, in MiB and above 0, each microVM pod's guest boots with before its container's limit is added, which the pod asks of Kata by the annotation `io.katacontainers.config.hypervisor.default_memory`; past the RuntimeClass's fixed overhead it lets the guest outgrow the room the node keeps for it, a change replaces each running microVM pod as `runtime_class` does, and a gVisor pod carries no such annotation."},
 		{Name: "storage_class", Default: "`runtime.kubernetes.storage_class`", RequiredBy: "no",
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},

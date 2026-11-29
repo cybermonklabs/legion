@@ -494,13 +494,16 @@ func removeOneRequest(dirs map[int]*os.File, request string, names []byte) error
 }
 
 // openPassedDir opens the directory the trimmer passed at fd again, with `openat(fd, ".",
-// O_RDONLY|O_DIRECTORY|O_CLOEXEC)`: a new open file description of the directory fd names, read
-// through no /proc, which a microVM pod's deleter is given none of (containDeletions). It refuses a
-// descriptor that is not a directory, by the open and again by the fstat of what it opened, as
-// every open of the trimmer's knows a directory (volumedir.go): the trimmer passes only
-// directories, so anything else at that number is not one of them.
+// O_RDONLY|O_DIRECTORY|O_CLOEXEC)`, again on an interrupted call (openRetrying): a new open file
+// description of the directory fd names, read through no /proc, which a microVM pod's deleter is
+// given none of (containDeletions). It refuses a descriptor that is not a directory, by the open
+// and again by the fstat of what it opened, as every open of the trimmer's knows a directory
+// (volumedir.go): the trimmer passes only directories, so anything else at that number is not one
+// of them.
 func openPassedDir(fd int) (*os.File, error) {
-	opened, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	opened, err := openRetrying(func() (int, error) {
+		return unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("the directory at descriptor %d: %w", fd, err)
 	}

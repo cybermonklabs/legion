@@ -606,12 +606,14 @@ func TestACanaryIssueOfAMicroVMProjectDriftsToGVisor(t *testing.T) {
 }
 
 // The microvm block's storage class is in a microVM pod's shape, as its disk's class, so a change
-// of it opens a round over every microVM pod and the round's next pod is on the new class; the
-// gVisor pods of the same project are on runtime.kubernetes.storage_class, which the block's does
-// not touch, and read nothing. The block's metadata endpoint, its runtime class and its guest
-// memory are the other settings a microVM pod alone is built from (the launcher's flags and its
-// projected token, the pod's RuntimeClass, and its Kata annotation), and each drifts the same pods:
-// a pod runs under one RuntimeClass and boots its guest with one memory for its whole life.
+// of it drifts every microVM issue pod: the sandbox is drift that drains, so each such pod keeps
+// working until its idle release and the issue's next pod is on the new class; the gVisor pods of
+// the same project are on runtime.kubernetes.storage_class, which the block's does not touch, and
+// read nothing. The block's metadata endpoint, its runtime class and its guest memory are the
+// other settings a microVM pod alone is built from (the launcher's flags and its projected token,
+// the pod's RuntimeClass, and its Kata annotation), and each drifts the same pods, which drain the
+// same way, while the controller's pod is replaced at its next launch that installs nothing: a pod
+// runs under one RuntimeClass and boots its guest with one memory for its whole life.
 func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -653,11 +655,11 @@ func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 }
 
 // keep_volume is in a microVM issue pod's shape, as where its disk comes from, so turning it on or
-// off opens a round over every microVM pod and the round's next pod is on the disk the setting
-// now gives it. The gVisor pods of the same project read nothing: the setting keeps none of their
-// volumes. The setting off is written nowhere, so a microVM pod's shape with it off carries no
-// keep_volume key, as the release before the setting recorded, and the setting's arrival opened no
-// round.
+// off drifts every microVM issue pod, which drains, and the pod after its idle release is on the
+// disk the setting now gives it. The gVisor pods of the same project read nothing: the setting
+// keeps none of their volumes. The setting off is written nowhere, so a microVM pod's shape with it
+// off carries no keep_volume key, as the release before the setting recorded, and the setting's
+// arrival drifted no pod.
 func TestAKeepVolumeChangeDriftsMicroVMPodsAlone(t *testing.T) {
 	t.Parallel()
 	kept := strings.Replace(testMicroVMSandboxShape, `"storage_class":"example-microvm-rwo"`, `"storage_class":"example-microvm-rwo","keep_volume":true`, 1)

@@ -320,11 +320,13 @@ type RoleInitConfig struct {
 	Stderr io.Writer `json:"-"`
 }
 
-// MicroVMFlag is the flag `legion launcher role-init` and `legion launcher volume-trim-delete`
-// are each told a microVM pod by, beside their cover (RoleCoverFlags): the launcher writes it on
-// both command lines from Config.MicroVM (roleInitLaunch, trimDeleteLaunch), and both commands
-// register it under this name with MicroVMFlagUsage. It is a bool, which CoverFlagSet, a table
-// of directories, does not register.
+// MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init` and `legion
+// launcher volume-trim-delete` are each told a microVM pod by: the pod builder renders it on a
+// microVM pod's launcher (runtime/sandbox's microVMLauncher), the launcher writes it on both of
+// its subcommands' command lines from Config.MicroVM (roleInitLaunch, trimDeleteLaunch), and all
+// three commands register it under this name with MicroVMFlagUsage, the subcommands beside their
+// cover (RoleCoverFlags). It is a bool, which CoverFlagSet, a table of directories, does not
+// register.
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"

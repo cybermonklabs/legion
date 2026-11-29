@@ -1769,8 +1769,9 @@ claim_restarted_or_held() {
 # claim's generation and sends SIGKILL to its worker-shim alone (role_kill_sh). role-init reports
 # the shim's SIGKILL to the launcher, sends SIGTERM to the role's other processes, Oh My Pi among
 # them, waits up to 2 s for them to go, kills what is left and ends its namespaces, and the
-# launcher, the container's PID 1 and every role's, runs on: no other role's process and not the
-# container ends. `delete` ends the entire issue pod. It records the current pod
+# container's launcher, PID 1 of the roles container, and every other role's role-init, PID 1 of
+# its own role's PID namespace in this gVisor scenario, run on: no other role's process and not
+# the container ends. `delete` ends the entire issue pod. It records the current pod
 # UID plus the composed process incarnation and returns only after the corresponding fact is
 # observable: for `kill`, that generation's role-init gone from the container while the container
 # and every other role's role-init are the ones that ran before (role_generation_ended).

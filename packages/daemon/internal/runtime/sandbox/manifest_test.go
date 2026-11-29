@@ -2437,7 +2437,7 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 					if tc.class != "" {
 						wantSelector[computeClassKey] = tc.class
 						wantTolerations = append(wantTolerations, computeClassToleration(tc.class))
-						runtimeClass = defaultMicroVMRuntimeClass
+						runtimeClass = "microvm"
 					}
 					if !maps.Equal(tc.pod.NodeSelector, wantSelector) {
 						t.Errorf("the pod selects %v, want exactly %v", tc.pod.NodeSelector, wantSelector)
@@ -2622,7 +2622,7 @@ func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	t.Helper()
 	pod := template.Spec
 	marks := map[string]bool{
-		"runtimeClassName " + defaultMicroVMRuntimeClass:                pod.RuntimeClassName != nil && *pod.RuntimeClassName == defaultMicroVMRuntimeClass,
+		"runtimeClassName microvm":                                      pod.RuntimeClassName != nil && *pod.RuntimeClassName == "microvm",
 		"the node selector " + computeClassKey + "=" + testComputeClass: pod.NodeSelector[computeClassKey] == testComputeClass,
 		"the toleration of " + testComputeClass:                         slices.Contains(pod.Tolerations, computeClassToleration(testComputeClass)),
 		"the label " + labelSandbox + "=microvm":                        template.Metadata.Labels[labelSandbox] == "microvm",
@@ -3360,8 +3360,8 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 			}
 			if tc.controller == SandboxMicroVM {
 				pod := controller.Spec
-				if pod.RuntimeClassName == nil || *pod.RuntimeClassName != defaultMicroVMRuntimeClass {
-					t.Errorf("the controller's pod runs under the RuntimeClass %s, want %s", runtimeClassText(pod.RuntimeClassName), defaultMicroVMRuntimeClass)
+				if pod.RuntimeClassName == nil || *pod.RuntimeClassName != "microvm" {
+					t.Errorf("the controller's pod runs under the RuntimeClass %s, want microvm", runtimeClassText(pod.RuntimeClassName))
 				}
 				if got := controller.Metadata.Annotations[kataDefaultMemoryAnnotation]; got != "256" {
 					t.Errorf("the controller's pod asks Kata for %s=%q, want 256", kataDefaultMemoryAnnotation, got)
@@ -3412,7 +3412,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 					t.Errorf("the controller's recorded shape names the storage class %v, which its disk is not on", class)
 				}
 				want := map[string]any{
-					"runtime_class": defaultMicroVMRuntimeClass, "default_memory": float64(defaultMicroVMMemory), "compute_class": testComputeClass,
+					"runtime_class": "microvm", "default_memory": float64(256), "compute_class": testComputeClass,
 					"metadata": map[string]any{"workload_pool": testWorkloadPool, "identity_provider": testIdentityProvider},
 				}
 				if !reflect.DeepEqual(record.Sandbox, want) {

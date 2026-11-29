@@ -44,11 +44,11 @@ import (
 )
 
 // The names the Sandbox runtime puts on the controller's pod and in its launcher's private
-// directory, written out because they are package sandbox's own (manifest.go's gvisor,
-// defaultMicroVMRuntimeClass, the class of a microvm block that names none, as this test's does,
-// and computeClassKey, names.go's labelSandbox and bootTokenKey, drift.go's podShapeAnnotation,
-// podkind.go's --microvm): a test of what the daemon renders reads them off the pod the fake
-// cluster made, as an operator reads them off the cluster.
+// directory, written out because they are package sandbox's own (manifest.go's gvisor and
+// computeClassKey, runtime.DefaultMicroVMRuntimeClass, the class of a microvm block that names
+// none, as this test's does, names.go's labelSandbox and bootTokenKey, drift.go's
+// podShapeAnnotation, podkind.go's --microvm): a test of what the daemon renders reads them off the
+// pod the fake cluster made, as an operator reads them off the cluster.
 const (
 	controllerSandboxComputeKey    = "cloud.google.com/compute-class"
 	controllerSandboxLabel         = "legion.dev/sandbox"
