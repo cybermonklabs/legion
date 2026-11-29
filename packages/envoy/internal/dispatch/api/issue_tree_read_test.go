@@ -114,11 +114,12 @@ func treeEnd(kind, id string) model.IssueTreeEnd { return model.IssueTreeEnd{Kin
 // converted holds a person's comment of two blocks, a message and an open ask, each block id taken
 // from the item's own blocks read; a person writes a criterion in the issue's room under the
 // comment's first block. The tree read answers one criterion node whose text is the text the room
-// holds for it and whose author is that person; its authored_by tuple names the person, and no
-// attribute of the node holds the person, which a planted copy of the attributes shows the search
-// finds; following the parents the answer gives from the criterion reaches the comment's block,
-// the comment and its words, and the issue; and ?view=spec answers the criterion as the query's,
-// with its parent's id, supertag and first line naming the comment's first block.
+// holds for it and, character for character, the block the person wrote, and whose author is that
+// person; its authored_by tuple names the person, and no attribute of the node holds the person,
+// which a planted copy of the attributes shows the search finds; following the parents the answer
+// gives from the criterion reaches the comment's block, the comment and its words, and the issue;
+// and ?view=spec answers the criterion as the query's, with its parent's id, supertag and first
+// line naming the comment's first block.
 //
 // A requirement ra serving the criterion stands under it, and a check h1 and a plan node t1, each
 // serving ra, stand under ra, and the failing result recorded on h1 under h1. A second criterion
@@ -153,8 +154,9 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 	}
 	createIssueAsk(t, handler, issue.Key, "Does the list hold answered asks?")
 	const words = "I want the urgent asks first."
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end",
-		"markdown": ":::criterion{#k1 parent=\"" + blockRef + "\"}\n" + words + "\n:::\n"}})
+	// The block the person wrote: its directive line, its words and its fence.
+	wrote := ":::criterion{#k1 parent=\"" + blockRef + "\"}\n" + words + "\n:::\n"
+	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": wrote}})
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	criterionNode := spec.address("k1")
 
@@ -173,6 +175,13 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 	}
 	if held == "" || criterion.Text != held || !strings.Contains(criterion.Text, words) {
 		t.Errorf("the criterion's text is %q, want the text its room holds for it, %q, holding the person's words (the spec reads %q)", criterion.Text, held, markdown)
+	}
+	// Character for character: the node's text is the block the edit inserted, less its final line
+	// ending, which a block's range of its document leaves out. A room that stored the block in
+	// another spelling (an attribute dropped, moved or quoted otherwise, another fence) and answered
+	// that spelling as the node's text passes the comparison above and fails this one.
+	if want := strings.TrimSuffix(wrote, "\n"); criterion.Text != want {
+		t.Errorf("the criterion's text is %q, want the text the person wrote, character for character, %q", criterion.Text, want)
 	}
 	if len(criterion.Author) != 1 || criterion.Author[0].Kind != "user" || criterion.Author[0].ID != "alice" {
 		t.Errorf("the criterion's author is %+v, want alice, who wrote it", criterion.Author)

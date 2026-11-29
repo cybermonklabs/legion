@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,10 +66,12 @@ func replyParentValue(value *string) string {
 // head and a reply to that reply, the write flattens reply_to onto the head and keeps the comment
 // the request named in answers. The tree read hangs the reply to the head under the head and the
 // reply to a reply under the comment it answers, and the references read answers that comment as
-// its parent.
+// its parent. A reply a process of the release before wrote, its reply_to naming the head and its
+// answers null (insertPersonComment), hangs under the head in both reads: the reply_to arm, which
+// no reply this build writes reaches, since each names the comment it answers in answers.
 func TestAReplyToAReplyHangsUnderTheCommentItAnswers(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A reply to a reply", "A spec")
 	head := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The head."}, "alice")
 	middle := createThreadComment(t, handler, issue.Key, map[string]any{
@@ -92,6 +96,18 @@ func TestAReplyToAReplyHangsUnderTheCommentItAnswers(t *testing.T) {
 	if got := replyParentInReferences(t, handler, leafRef); got != answered {
 		t.Errorf("the references read answers the reply to a reply %s with the parent %q, want the comment it answers %s, not its thread's head %s",
 			leaf.ID, got, answered, headNode)
+	}
+
+	// coalesce(answers, reply_to, ask_id) where answers is null: the reply_to arm alone.
+	released := uuid.NewString()
+	insertPersonComment(t, database, issue.Key, released, head.ID, "On the head, written before answers.", time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond))
+	if got := replyParentInTree(t, handler, issue.Key, graphstore.KindComment, released); got != headNode {
+		t.Errorf("the tree read hangs the reply %s, whose reply_to names the head %s and whose answers is null, under %q, want the head %s: its parent is coalesce(answers, reply_to, ask_id)",
+			released, head.ID, got, headNode)
+	}
+	if got := replyParentInReferences(t, handler, "dispatch://"+issue.Key+"/comment/"+released); got != headNode {
+		t.Errorf("the references read answers the reply %s, whose reply_to names the head %s and whose answers is null, with the parent %q, want the head %s: its parent is coalesce(answers, reply_to, ask_id)",
+			released, head.ID, got, headNode)
 	}
 }
 
