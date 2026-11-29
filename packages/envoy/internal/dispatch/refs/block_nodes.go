@@ -2162,13 +2162,13 @@ type heldBlockValue struct {
 // compared with what that indexing stated of it, which the store holds only once the write phase
 // has run.
 //
-// textsStale is the BlockIndex's stand read by blockStand.textsStale: another release indexed the
+// Where the stand reads its texts as stale (blockStand.textsStale), another release indexed the
 // document after a pass of this build last stated its blocks - a release that states nothing of
 // them in the store (stale), or a build of marking rule 1, which writes store_version as this
 // build does but no stated_version - and rewrote the rows and the document_block_texts of each
 // block whose text its version moved while stating no text value. The sums the pass compared the
 // render with are that release's, so a block whose text that release moved is in no changed set,
-// and its text value still says what a pass of this build last stated. Such a pass states the
+// and its text value still says what a pass of this build last stated. There the pass states the
 // text of every block it places, as the first index of a document does.
 func planBlockValues(
 	ctx context.Context,
@@ -2179,7 +2179,6 @@ func planBlockValues(
 	nodes []model.ArtifactBlock,
 	placement blockPlacement,
 	changed map[string]struct{},
-	textsStale bool,
 	fragments map[string]fragmentDocument,
 ) (*blockValueRun, map[string]heldBlockValue, error) {
 	standing := maps.Clone(indexed.values)
@@ -2228,6 +2227,7 @@ func planBlockValues(
 		document: document, ids: placement.ids, standing: standing,
 		states: make([]uint8, len(placement.ids)), texts: make([]string, len(placement.ids)), batch: -1,
 	}
+	textsStale := indexed.stand.textsStale()
 	for index, id := range placement.ids {
 		block := nodes[placement.placed[index]]
 		var states uint8

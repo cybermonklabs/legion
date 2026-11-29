@@ -1218,7 +1218,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	indexing.stated.State(parents...)
 	// The blocks' values are held as a run the append builds a batch at a time (blockValueRun), in
 	// their place among the pass's facts, rather than as the tuples of every block at once.
-	values, heldValues, err := planBlockValues(ctx, q, index, record, markdown, nodes, placement, changed, index.stand.textsStale(), fragments)
+	values, heldValues, err := planBlockValues(ctx, q, index, record, markdown, nodes, placement, changed, fragments)
 	if err != nil {
 		return BlockIndexing{}, err
 	}

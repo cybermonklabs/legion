@@ -2629,21 +2629,26 @@ type treePosition struct {
 	documents string
 }
 
-// cursor is the cursor that names position: treeCursor's, then the cut's seq and its time in
-// microseconds since the Unix epoch, the precision Postgres keeps, each in decimal, and the
-// documents' digest where the read has one, each after a dot, which URL base64 never holds. A
-// page read through it reads the store at that cut again (issueTreeReadCut). A cut of seq 0, the
-// head of a store whose tuple log is empty, writes treeCursor's alone.
+// cursor is the cursor that names position: treeCursor's, then cutPart's. A page read through it
+// reads the store at that cut again (issueTreeReadCut).
 func (position treePosition) cursor() string {
-	cursor := treeCursor(position.node.Kind, position.node.ID)
+	return treeCursor(position.node.Kind, position.node.ID) + position.cutPart()
+}
+
+// cutPart is what the cursor that names position writes after treeCursor's, whatever node it
+// starts at: the cut's seq and its time in microseconds since the Unix epoch, the precision
+// Postgres keeps, each in decimal, and the documents' digest where the read has one, each after a
+// dot, which URL base64 never holds. A cut of seq 0, the head of a store whose tuple log is empty,
+// writes "", so its cursor is treeCursor's alone.
+func (position treePosition) cutPart() string {
 	if position.cut.ReadSeq == 0 {
-		return cursor
+		return ""
 	}
-	cursor += "." + strconv.FormatInt(position.cut.ReadSeq, 10) + "." + strconv.FormatInt(position.cut.At.UnixMicro(), 10)
+	part := "." + strconv.FormatInt(position.cut.ReadSeq, 10) + "." + strconv.FormatInt(position.cut.At.UnixMicro(), 10)
 	if position.documents != "" {
-		cursor += "." + position.documents
+		part += "." + position.documents
 	}
-	return cursor
+	return part
 }
 
 // startingAt is position with the node of kind and id as the node its page starts at.
@@ -2653,7 +2658,7 @@ func (position treePosition) startingAt(kind, id string) treePosition {
 }
 
 // parseTreeCursor reads a cursor treePosition.cursor or treeCursor wrote, and false for a cursor
-// of another shape.
+// of another shape, one whose digest is not treeDocumentsDigest's lowercase hex among them.
 func parseTreeCursor(cursor string) (treePosition, bool) {
 	parts := strings.Split(cursor, ".")
 	var position treePosition
@@ -2667,7 +2672,8 @@ func parseTreeCursor(cursor string) (treePosition, bool) {
 		}
 		position.cut = refs.TreeCut{ReadSeq: seq, At: time.UnixMicro(micros).UTC()}
 		if len(parts) == 4 {
-			if len(parts[3]) != treeDocumentsDigestSize*2 {
+			notLowerHex := func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') }
+			if len(parts[3]) != treeDocumentsDigestSize*2 || strings.ContainsFunc(parts[3], notLowerHex) {
 				return treePosition{}, false
 			}
 			position.documents = parts[3]

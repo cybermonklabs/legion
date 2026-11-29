@@ -288,9 +288,9 @@ func ReviewedTriggerNames(table string) []string {
 
 // ReviewedTriggerFiring is the columns an update fires the trigger of table for and its when
 // clause, as reviewedTriggers' entry of it states them (reviewedTrigger's update and when), and
-// false where no entry names it: the census reads neither, so a store's own test holds the create
-// trigger statements of its migrations to them (dispatch store's
-// migrationSizeRequireTheNamedMigrations).
+// false where no entry names it: the census reads neither, so the dispatch store's migration size
+// test (migrationSizeRequireTheNamedMigrations) holds each create trigger statement of the head
+// projection's migration (20261127120803) to its entry.
 func ReviewedTriggerFiring(table, trigger string) (update []string, when string, ok bool) {
 	for _, reviewed := range reviewedTriggers {
 		if reviewed.table == table && reviewed.trigger == trigger {

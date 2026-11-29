@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"math"
@@ -96,7 +97,9 @@ func (plan *treePagePlan) cut(read *model.IssueTreeRead, bound int) (model.Issue
 	}
 	var scratch []byte
 	sizes := make([]int, len(read.Nodes))
-	longest := 0
+	// A cut page's cursor is its node's treeCursor and the read's cutPart (treePosition.cursor):
+	// the cutPart is built once, and each walk node's treeCursor is sized without being built.
+	cutLen, longest := len(plan.named.cutPart()), 0
 	for index := range read.Nodes {
 		encoded, err := appendIssueTreeNode(scratch[:0], &read.Nodes[index])
 		if err != nil {
@@ -108,7 +111,8 @@ func (plan *treePagePlan) cut(read *model.IssueTreeRead, bound int) (model.Issue
 			sizes[index] += len(appendTreeTuple(scratch[:0], &read.Tuples[tuple])) + len(",")
 		}
 		if index < plan.walk {
-			longest = max(longest, len(plan.named.startingAt(read.Nodes[index].Kind, read.Nodes[index].ID).cursor()))
+			node := &read.Nodes[index]
+			longest = max(longest, base64.RawURLEncoding.EncodedLen(len(node.Kind)+1+len(node.ID))+cutLen)
 		}
 	}
 	// The envelope with the longest cursor and the widest remaining a cut page can answer.

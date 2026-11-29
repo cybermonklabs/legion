@@ -29,10 +29,11 @@ const pageSeqSpec = ":::requirement{#r1}\nA tree read reads each of its pages at
 // write moves between the first page and the second is answered once, at its place as of the first
 // page; a comment written between the two is answered on no page; and the pages answer the first
 // page's nodes and its remaining, each node once. A later page of the read with no view whose
-// documents changed since its first page is refused 409 TREE_CURSOR_STALE, and a cursor that
-// names no cut, as a server of the release before wrote it, reads the head. Each case reads an
-// issue of its own, which the head projection holds whole (issue_head_marks), on a test server
-// whose pages end at the node the case names.
+// documents changed since its first page is refused 409 TREE_CURSOR_STALE, a cursor whose digest
+// of the documents is not lowercase hex 400 INVALID_QUERY, and a cursor that names no cut, as a
+// server of the release before wrote it, reads the head. Each case reads an issue of its own,
+// which the head projection holds whole (issue_head_marks), on a test server whose pages end at
+// the node the case names.
 func TestALaterPageOfATreeCursorReadsTheSeqTheFirstPageRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -191,8 +192,9 @@ func pageSeqLaterComment(t *testing.T, handler, whole http.Handler, database *st
 // cursor names the documents whose blocks it opened. alice then uploads a plan, a document whose
 // blocks the read with no view opens. The page the first page's cursor names is refused 409
 // TREE_CURSOR_STALE, the code a client restarts the read on, naming that the issue's documents
-// changed since the first page and that the reader reads the first page again; the first page read
-// again answers a cursor whose page reads.
+// changed since the first page and that the reader reads the first page again; that cursor with
+// its digest replaced by 16 characters that are not lowercase hex is malformed, not stale, and
+// refused 400 INVALID_QUERY; the first page read again answers a cursor whose page reads.
 func pageSeqChangedDocuments(t *testing.T, handler, whole http.Handler, database *store.Store) {
 	key := createDigestIssue(t, handler, database, "PSEQ", "A document written between two pages of a tree read",
 		":::requirement{#r1}\nThe documents a page opens stay those of the first page.\n:::\n\n"+
@@ -218,6 +220,12 @@ func pageSeqChangedDocuments(t *testing.T, handler, whole http.Handler, database
 		!strings.Contains(refusal.Error, "documents changed since its first page") || !strings.Contains(refusal.Error, "read the first page again") {
 		t.Errorf("c-tree-read-bound: after alice uploaded a plan to %s, the page the first page's cursor %q names answers status %d %.300s, "+
 			"want 409 TREE_CURSOR_STALE naming that the documents changed since the first page and to read the first page again", key, *first.Cursor, response.Code, response.Body.String())
+	}
+	malformed := (*first.Cursor)[:strings.LastIndexByte(*first.Cursor, '.')+1] + "ZZZZZZZZZZZZZZZZ"
+	response = treeResponse(t, small, key, treeCursorTarget("", malformed), "alice", false)
+	if refusal = decodeBody[refusalAnswer](t, response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
+		t.Errorf("c-tree-read-bound: the cursor %q of %s, the first page's with a digest of the documents that is not lowercase hex, answers status %d code %q, "+
+			"want 400 INVALID_QUERY: a malformed cursor is no stale one", malformed, key, response.Code, refusal.Code)
 	}
 	again := treeRead(t, small, key, "", "alice", false)
 	if next := treeResponse(t, small, key, treeCursorTarget("", *orFatal(t, "the first page of "+key+" read again", again.Cursor)), "alice", false); next.Code != http.StatusOK {
