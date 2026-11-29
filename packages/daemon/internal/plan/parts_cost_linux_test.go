@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,10 +151,10 @@ func partsNeedingOneTask(size int) (blocks []Block, want []Refusal) {
 // the parts of its task, and register_plan reads and checks the plan (FromBlocks, then Refusals)
 // with no deadline of its own. So the read and the check of parts take time near-linear in the plan
 // in each of these shapes:
-//   - a chain of 10,000 tasks of the top level, each needing the one before: a plan with no part,
-//     whose needs the rules of parts search no wait for;
+//   - a chain of 10,000 tasks of the top level, each needing the one before: a plan with no
+//     sub-owner and no part, for which the rules of parts build no waits at all;
 //   - a chain of 9,999 parts of one task, siblings each needing the one before, whose waits close
-//     no cycle, so the rules search no wait for them either;
+//     no cycle, so the rules search no wait for them;
 //   - two nestings of 4,999 parts under one task, each part a part of the one before, each part of
 //     the second needing the part of the first at its depth: each such need but the first is a need
 //     of a part of another task, named at the top of the first nesting;
@@ -174,10 +175,10 @@ func partsNeedingOneTask(size int) (blocks []Block, want []Refusal) {
 // holds the need only after its search, quadratic in the depth for each need of the deepest part;
 // and a search of a need's component for each need that lies in it, quadratic in the parts that
 // need one task. The controls are needReasons searching the waits of every need across the whole
-// plan, with no test that its two moments lie in one component of the waits, under which the chain
-// of tasks alone spent 81 s of CPU; and needReasons searching a need's component for each need in
-// it, the check of #5169's third round, under which the parts that need one task spent over a
-// minute. The bound catches those searches at this size; it proves no bound of time in general.
+// plan, with no test that its two moments lie in one component of the waits, quadratic on the
+// chain of parts; and needReasons searching a need's component for each need in it, under which
+// the parts that need one task spent over a minute. The bound catches those searches at this size;
+// it proves no bound of time in general, and the check's bound is waits.needReasons'.
 func TestEachShapeOfALongPlanIsCheckedInNearLinearTime(t *testing.T) {
 	nesting, nested := nestingBlocks(costOfShapeSize)
 	deep, deepWant := siblingsOfADeepPart(costOfShapeSize, deepSiblings)
@@ -215,6 +216,43 @@ func TestEachShapeOfALongPlanIsCheckedInNearLinearTime(t *testing.T) {
 			t.Logf("FromBlocks and Validate(%s, %d blocks) spent %v of CPU", tc.name, len(tc.blocks), spent)
 		})
 	}
+}
+
+// A plan whose tasks name no sub-owner and are no part gives the rules of parts nothing to refuse,
+// so Validate builds none of their waits for it: no index of the nesting (newWaits) and no
+// components of the waits (waits.needReasons). register_plan runs Validate on every plan before
+// Supported refuses a sub-owner or a part, so each plan this release takes is such a plan. The
+// waits of a chain of 10,000 tasks of the top level hold each task, the index of its nesting and
+// the components of each pass, about nine in ten of the objects a check that builds them
+// allocates, so Validate allocates fewer than half the objects on the chain that it allocates on
+// the same chain whose first task names a sub-owner, for which it does build them.
+//
+// The count of allocations, not the CPU time, tells the two apart: the waits of this chain cost
+// some 20 ms of CPU, which the thread's clock here reads in steps of 10 ms. The fault is a check
+// that builds the waits for every plan; the control is partRefusals with no test of the plan's
+// sub-owners and parts, under which the two counts are about equal.
+func TestAPlanWithNoSubOwnerAndNoPartBuildsNoWaits(t *testing.T) {
+	blocks := chainBlocks(costOfShapeSize, false)
+	owned := slices.Clone(blocks)
+	owned[0] = partBlock("t00000", "", "owner", "architect")
+	plans := make([]Plan, 2)
+	for i, of := range [][]Block{blocks, owned} {
+		p, err := FromBlocks("plan-md", planDocument, 1, of)
+		if err != nil {
+			t.Fatalf("FromBlocks(a chain of %d tasks): %v", len(of), err)
+		}
+		if got := Validate(p, builtin); got != nil {
+			t.Fatalf("Validate(a chain of %d tasks) = %+v, want none", len(of), got)
+		}
+		plans[i] = p
+	}
+	plain := testing.AllocsPerRun(1, func() { Validate(plans[0], builtin) })
+	withSubOwner := testing.AllocsPerRun(1, func() { Validate(plans[1], builtin) })
+	if 2*plain > withSubOwner {
+		t.Fatalf("Validate allocated %.0f objects on a chain of %d tasks with no sub-owner and no part, and %.0f on it with one sub-owner: "+
+			"want fewer than half, since only a sub-owner or a part builds the waits", plain, costOfShapeSize, withSubOwner)
+	}
+	t.Logf("Validate allocated %.0f objects on the chain with no sub-owner and no part, and %.0f on it with one sub-owner", plain, withSubOwner)
 }
 
 // firstDifference says where got first differs from want, for a failure whose reasons name a whole

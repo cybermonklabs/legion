@@ -19,7 +19,8 @@ import (
 // order, which the rule reads as a task with no needs and no task above it; at is each name's index
 // in names. up[k][i] is the index of the name 2^k steps above name i through PartOf, -1 above the
 // top, and depth[i] the count of names above name i, so holds and outsideOf climb the nesting by
-// halves.
+// halves: for a plan of T tasks the index holds O(T log T) entries, and each climb reads O(log T)
+// of them.
 type waits struct {
 	ids   []string
 	task  map[string]Task
@@ -134,23 +135,47 @@ func (w waits) holds(task, id string) bool {
 
 // outsideOf is the task that id stands outside where its need need is a part of it: the outermost
 // task above need that does not hold id. ok is false where need is no part, or where each task
-// above need holds id. The tasks above need that hold id are the outermost ones, since a task above
-// one that holds id holds it too, so the climb takes each step that leads to a task that does not.
+// above need holds id. A task holds id where it is id or a task above id, so the tasks above need
+// that hold id are the tasks above both, the outermost ones, and the task sought is the one just
+// below the lowest of those on need's side, or the top of need's nesting where no task is above
+// both. One climb finds it by halves, as the lowest task above two names is found: need's task at
+// id's depth, then both climbed together while the tasks above them differ. Each step reads the
+// index once, with no test of holds inside it, so a need costs O(log T) for a plan of T tasks,
+// where a test of holds at each step of the climb cost O(log² T).
 func (w waits) outsideOf(id, need string) (string, bool) {
 	from, known := w.at[need]
-	if !known {
+	to, ok := w.at[id]
+	if !known || !ok {
 		return "", false
 	}
-	outside := from
+	a, b := from, to
+	if below := w.depth[a] - w.depth[b]; below > 0 {
+		lifted := w.climb(a, below)
+		if lifted == b {
+			// id is above need, so the task sought is the one just below id on need's side: none
+			// where that is need itself, a part of id.
+			if below == 1 {
+				return "", false
+			}
+			return w.names[w.climb(a, below-1)], true
+		}
+		a = lifted
+	} else if below < 0 {
+		b = w.climb(b, -below)
+	}
+	if a == b {
+		// need is id or a task above it, so each task above need holds id.
+		return "", false
+	}
 	for k := len(w.up) - 1; k >= 0; k-- {
-		if above := w.up[k][outside]; above >= 0 && !w.holds(w.names[above], id) {
-			outside = above
+		if x, y := w.up[k][a], w.up[k][b]; x != y {
+			a, b = x, y
 		}
 	}
-	if outside == from {
+	if a == from {
 		return "", false
 	}
-	return w.names[outside], true
+	return w.names[a], true
 }
 
 // partOfAnother is the reason of id's need need where need is a part of another task, which no task
@@ -317,30 +342,40 @@ func (w waits) waitReason(id, need string, cut map[waitEdge]bool, component []in
 // that names the waits holding a need back costs one search for each reason named, and none for a
 // need counted alone.
 //
-// onCycle is each need on a cycle of needs (cycles), which Validate names in the reason of its
-// set's cycle, so they get none here and are left out of every wait below. Then each need of a part
-// of another task (partOfAnother) gets that reason and is left out too: the waits less those needs
-// are the first pass's. Then each need of a task that is done only after that task itself starts,
-// so the task never starts and the tasks above it are never done, in two passes:
+// inChain is each need that the reason of a cycle of needs names or counts in its chain
+// (partRefusals), which Validate refuses with that reason, so they get none here and are left out
+// of every wait below. onCycle is each need between two tasks of one set of tasks that need each
+// other (cycles), those of the chains among them: each one of them outside a chain stays in the
+// waits, and gets the reason of partOfAnother or of the first pass where either refuses it.
+// Then each need of a part of another task (partOfAnother) gets that reason and is left out too:
+// the waits less those needs are the first pass's. Then each need of a task that is done only
+// after that task itself starts, so the task never starts and the tasks above it are never done,
+// in two passes:
 //  1. A need that lies on a cycle of the first pass's waits and is a cause (causes): a part's need
 //     of a task it is a part of, directly or through its tasks; a task's need of a part of its own,
 //     which starts only once the task has started; or a part's need of a task that the task it is
 //     a part of does not hold, whose end waits for that task's end.
-//  2. Each other need that lies on a cycle of the waits less the needs the first pass refused too,
-//     so a plan this function answers nothing for holds no task that never starts.
+//  2. Each other need off onCycle that lies on a cycle of the waits less the needs the first pass
+//     refused too, so a plan that neither this function nor the reasons of the cycles of needs
+//     answer anything for holds no task that never starts. A need of onCycle waits for its own
+//     task's start through its set's needs alone, which its set's reason refuses already, so this
+//     pass, which reads no part, gives it none: it would name a cycle of needs again.
 //
 // A task's start waits for the end of each task it needs, by the need itself, so the need lies on a
 // cycle of waits exactly where its two moments lie in one strongly connected component of the
 // waits. So each pass decides each need by its two components, over one computation of the
-// components of its waits (cyclesOfWaits), and the check takes time linear in the plan whatever
-// the shape of its components. Each need is decided by the waits of its pass, whatever the order
-// of the ids: two causes whose cycles close only through each other's needs are both refused in
-// the first pass, and two needs that close one cycle of the second pass's waits are both refused
-// in the second.
-func (w waits) needReasons(onCycle map[waitEdge]bool) map[waitEdge]func() string {
+// components of its waits (cyclesOfWaits), whatever the shape of those components. For a plan of T
+// tasks and N needs the check takes O((T + N) log T): the index of the nesting holds O(T log T)
+// entries (newWaits); each need costs a few climbs of it, of O(log T) each (partOfAnother,
+// causes); each pass's components cost O(T + N); and each reason named costs one search of a
+// component, O(T + N), for at most MostReasons of them. Each need is decided by the waits of its
+// pass, whatever the order of the ids: two causes whose cycles close only through each other's
+// needs are both refused in the first pass, and two needs that close one cycle of the second
+// pass's waits are both refused in the second.
+func (w waits) needReasons(inChain, onCycle map[waitEdge]bool) map[waitEdge]func() string {
 	reasons := map[waitEdge]func() string{}
-	first := make(map[waitEdge]bool, len(onCycle))
-	maps.Copy(first, onCycle)
+	first := make(map[waitEdge]bool, len(inChain))
+	maps.Copy(first, inChain)
 	for _, id := range w.ids {
 		for _, need := range w.task[id].Needs {
 			edge := waitEdge{id, need}
@@ -370,7 +405,7 @@ func (w waits) needReasons(onCycle map[waitEdge]bool) map[waitEdge]func() string
 	for _, id := range w.ids {
 		for _, need := range w.task[id].Needs {
 			edge := waitEdge{id, need}
-			if _, known := w.task[need]; !known || second[edge] || !w.oneComponent(secondComponents, waitNode{need, false}, waitNode{id, true}) {
+			if _, known := w.task[need]; !known || second[edge] || onCycle[edge] || !w.oneComponent(secondComponents, waitNode{need, false}, waitNode{id, true}) {
 				continue
 			}
 			reasons[edge] = w.waitReason(id, need, second, secondComponents)

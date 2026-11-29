@@ -209,11 +209,11 @@ func (r *reasons) refusals() []Refusal {
 // blocks define, refused once for each role at the first step that names it; then one cycle of
 // each set of tasks that need each other (cycles), named by its first task in id order with the
 // chain from that task; then the causes of the tasks with a sub-owner, of their parts and of each
-// need of a part (partRefusals), which read the needs on those cycles from the same pass over the
-// components, so a need on a cycle gets the cycle's reason alone. It refuses no plan for a step the
-// plan lacks. Supported refuses `owner` and a part in this release, so no plan that partRefusals
-// refuses passes register_plan yet; the owner of such a plan reads both causes at once. Its
-// reasons are bounded as reasons bounds each kind.
+// need of a part (partRefusals), which leave each need of those chains to its cycle's reason, so
+// such a need gets the cycle's reason alone, and give each other need of a set the reason a rule of
+// parts gives it. It refuses no plan for a step the plan lacks. Supported refuses `owner` and a
+// part in this release, so no plan that partRefusals refuses passes register_plan yet; the owner
+// of such a plan reads both causes at once. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -283,7 +283,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
 	}
-	partRefusals(p.Tasks, onCycle, d, defined, &found)
+	partRefusals(p.Tasks, sets, onCycle, d, defined, &found)
 	return found.refusals()
 }
 
@@ -295,21 +295,40 @@ func Validate(p Plan, d Deployment) []Refusal {
 //     them) or a role of the deployment or of the plan, and the merger, which no step names, is
 //     none;
 //   - for each of its needs, in its block's order, the one reason the rules of parts give it
-//     (waits.needReasons, which leaves each need of onCycle, the needs on a cycle of needs that
-//     cycles found, to its cycle's reason): a need of a part of another task, which no task needs;
-//     or a need that is done only after the task itself starts, so the task never starts and the
-//     tasks above it are never done; else, for a part, a need of a task of the top level that does
-//     not say merges and that no task of the top level needs: that task would merge by itself
-//     (Sinks), and the part's need makes it merge no more;
+//     (waits.needReasons): a need of a part of another task, which no task needs; or a need that is
+//     done only after the task itself starts, so the task never starts and the tasks above it are
+//     never done; else, for a part, a need of a task of the top level that does not say merges and
+//     that no task of the top level needs: that task would merge by itself (Sinks), and the part's
+//     need makes it merge no more;
 //   - a task whose sub-owner's agent takes the name (SubOwnerAgent) of the agent of a task before
 //     it in id order: one claim cannot be two sub-owners.
 //
+// The rules of parts skip each need that the reason of a cycle names: each need of each cycle of
+// sets, the cycles that cycles found, each task needing the next and the last the first, which
+// that reason names or counts in its chain (chainOf) and refuses. Each other need between two
+// tasks of a set (onCycle) that a rule of parts refuses gets that rule's reason, beside the
+// cycle's, so a cycle hides no need that the owner must fix too (waits.needReasons).
+//
 // A part may need its siblings and a task of the top level that does not wait for its own task
 // and that says merges or that another task of the top level needs, since that need changes no
-// task's merge (dispatch://INFRA-6501/spec, Decisions): Legion carries it out.
-func partRefusals(tasks []Task, onCycle map[waitEdge]bool, d Deployment, defined map[string]bool, found *reasons) {
+// task's merge: Legion carries it out.
+//
+// A plan in which no task names a sub-owner and no task is a part gives these rules nothing to
+// refuse, so partRefusals reads no more of it and builds none of the waits for it (newWaits, whose
+// index of the nesting holds O(T log T) entries for T tasks): register_plan runs Validate on every
+// plan, before Supported refuses a sub-owner or a part.
+func partRefusals(tasks []Task, sets [][]string, onCycle map[waitEdge]bool, d Deployment, defined map[string]bool, found *reasons) {
+	if !slices.ContainsFunc(tasks, func(task Task) bool { return task.Owner != "" || task.PartOf != "" }) {
+		return
+	}
+	inChain := map[waitEdge]bool{}
+	for _, cycle := range sets {
+		for i, task := range cycle {
+			inChain[waitEdge{task, cycle[(i+1)%len(cycle)]}] = true
+		}
+	}
 	w := newWaits(tasks)
-	refused := w.needReasons(onCycle)
+	refused := w.needReasons(inChain, onCycle)
 	neededAtTop := map[string]bool{}
 	for _, task := range tasks {
 		if task.PartOf == "" {
@@ -338,7 +357,7 @@ func partRefusals(tasks []Task, onCycle map[waitEdge]bool, d Deployment, defined
 				continue
 			}
 			needed, known := w.task[need]
-			if task.PartOf == "" || onCycle[edge] || !known || needed.PartOf != "" || needed.Merges || neededAtTop[need] {
+			if task.PartOf == "" || inChain[edge] || !known || needed.PartOf != "" || needed.Merges || neededAtTop[need] {
 				continue
 			}
 			found.add(partNeedStopsMerge, id, func() string {
@@ -394,16 +413,18 @@ func chainOf(cycle []string) string {
 // or one task that needs itself (components, one pass over the tasks and their needs). The cycle
 // is the shortest from the set's first task in id order back to that task, found breadth first
 // inside the set (cycleFrom), as Dispatch's spec graph names its loops (findLoops in
-// packages/envoy/internal/dispatch/specgraph). So the check takes time linear in the tasks and
-// their needs, and a set gives one reason however many cycles run through it, where a search from
-// each task of a set would follow each of its needs once for each task, quadratic on a ring of
-// tasks, and Dispatch takes an owner's plan of 10,000 of them. Each cycle starts at its set's
-// first task, and the cycles are in the order of those tasks' ids. onCycle is each need that lies
-// on a cycle, from the same pass: a need between two tasks of one component, which holds a cycle
-// through each need inside it, a task's need of itself among them. The rules of parts give such a
-// need no reason of their own (partRefusals), since its cycle's reason names it. A need is a task
-// id (FromBlocks); one that names no task of tasks closes no cycle. A task joins at most one
-// search, so the searches follow each need at most once;
+// packages/envoy/internal/dispatch/specgraph). So the searches take time linear in the tasks and
+// their needs, and the sort of the C cycles by their first tasks O(C log C) more, and a set gives
+// one reason however many cycles run through it, where a search from each task of a set would
+// follow each of its needs once for each task, quadratic on a ring of tasks, and Dispatch takes an
+// owner's plan of 10,000 of them. Each cycle starts at its set's first task, and the cycles are in
+// the order of those tasks' ids. onCycle is each need that lies on a cycle, from the same pass: a
+// need between two tasks of one component, which holds a cycle through each need inside it, a
+// task's need of itself among them. The rules of parts leave to a cycle's reason only the needs of
+// its chain (partRefusals), and the pass of theirs that refuses any need on a cycle of waits gives
+// a need of onCycle no reason, since its set's reason already says that its tasks never start
+// (waits.needReasons). A need is a task id (FromBlocks); one that names no task of tasks closes no
+// cycle. A task joins at most one search, so the searches follow each need at most once;
 // TestTheCheckOfCyclesTakesTimeLinearInThePlan holds the check to its thread's CPU time on a ring
 // of 40,000 tasks.
 func cycles(tasks []Task) (found [][]string, onCycle map[waitEdge]bool) {

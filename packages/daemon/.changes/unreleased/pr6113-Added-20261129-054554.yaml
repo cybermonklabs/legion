@@ -22,7 +22,8 @@ body: |-
     the owner's claim reads it through that function. A notice can name the claim it goes to
     (`record.Notice.To`, the key `to`), an architect's claim or a task's sub-owner's
     (`record.NoticeGoesTo`), and the outbox sends it there, in the order the notices for that claim
-    were written; a controller notice never holds it. No plan with a sub-owner or a part passes
+    were written, and releases the notices waiting for that claim once it says it is ready, as for an
+    architect; a controller notice never holds it. No plan with a sub-owner or a part passes
     `register_plan` yet (`plan.Supported`), so no run is on a part and no writer sets `to`. A
     rollback below this release checks that no queued notice holds `to`, which the release before
     refuses, and runs the way back in the header of 20261129183956_sub_owners first, with every
