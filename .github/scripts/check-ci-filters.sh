@@ -492,14 +492,21 @@
 #      its newline, and inside double quotes too; a here-document's lines are read each alone, to
 #      its end word, which loses its leading tabs only after <<-, and a << inside arithmetic opens
 #      none, nor does one inside $[...]; and a case arm's ) ends a command. Each text that a shell
-#      runs as commands of its own is read as a script of its own too, and read again only where it
-#      is shorter than the text it came from, so the reading ends: a quoted string that spans lines
-#      (a bash -c or sh -c body), the word after a shell's -c in any spelling, past its -- and its
-#      option words, su's and flock's -c or --command, env's -S or --split-string, joined to its
-#      value or not, a here-string, the words after eval, parallel's command words, and a
-#      backtick's body; grep's or jq's -c hands no shell a script. A go test in such a text whose
-#      command xargs or parallel runs is refused as one they run, since their input reaches the
-#      text as {}, % or "$@". A go test of a plain go and test counts wherever it
+#      runs as commands of its own is read as a script of its own too, once however many texts
+#      hold it, and again only where it is shorter than the text it came from, so the reading ends:
+#      a quoted string that spans lines (a bash -c or sh -c body); the operand of a shell's -c in
+#      any spelling, past its option words, the values of -o, -O, --rcfile and --init-file, and
+#      redirections, before the -c or after it; su's, runuser's, script's and flock's -c, in a word
+#      of its program's letters too, and env's -S, each where it is an option of that program, and
+#      joined to its value or not as that program takes it, with the words env adds after -S's
+#      string; a here-string to a shell; the words after eval; parallel's command words, or its
+#      inputs where it has no command; and a backtick's body. grep's and jq's -c, and an -S or -c
+#      of a program flock or env runs, hand no shell a script, and a here-string to xargs or echo is
+#      their input. A go test in such a text that xargs or parallel runs is refused as one they
+#      run, since their input reaches the text as {}, % or "$@", and so is one whose command runs
+#      after a word the rule cannot read, as "$XARGS" or "$SHELL", which can name one of them or a
+#      shell; a backtick's body runs once, in the outer shell. A go test of a plain go and test
+#      counts wherever it
 #      stands. A word bash fills in where go or test stands counts where the program of its command
 #      can stand: past the words that open a command (if, then, do, !, coproc, function NAME, NAME
 #      (), a case's pattern), NAME=value words and redirections wherever they stand, and each
@@ -512,8 +519,9 @@
 #      list that runs its arguments (chroot, ssh, docker run), which the rule cannot read. A
 #      NAME=value word names no program, env's among them, and bash splits none that leads a
 #      command. The rule cannot read a go test that another program runs from a file or a value (a
-#      script, a Makefile, bash -c "$CMD", an alias) or from a one-line string handed to it any
-#      other way (ssh host '...', nix-shell --run '...'). One expanding word passes: one that
+#      script, a Makefile, bash -c "$CMD", an alias), from its input (printf ... | parallel, the
+#      inputs of parallel :::: file) or from a one-line string handed to it any other way (ssh host
+#      '...', nix-shell --run '...'). One expanding word passes: one that
 #      bash fills in only inside double quotes, with no "$@", no ${ } that holds a quote, $ or @,
 #      and no ${{ }}, as the value of a go test flag that takes one, before -args (-run "$pattern",
 #      -run="$pattern"). bash neither splits that word nor matches it to file names, and go test
