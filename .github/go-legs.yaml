@@ -32,12 +32,11 @@
 # safety off (#5515, 2026-11-25 14:32Z-16:27Z: runs 45634905903, 45640650357, 45646796488 and
 # 45651378097, daemon-go jobs 139278625735, 139299288707, 139321421329, 139337574002 and
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
-# ran under a second or has no test. internal/ghroute, internal/conversation/omp,
-# internal/conversation/claude, internal/agenthistory, internal/ghtool and internal/dispatchtool
-# had run in no merge group when they were listed, so their times are one pull-request run's,
-# 45683245721 (daemon-go job 139449902589); internal/answer, internal/omprpc and
-# internal/answerloop had run in no CI job when they were listed, so their times are one run in a
-# Legion issue pod (2026-11-29).
+# ran under a second or has no test. internal/ghroute, internal/agenthistory, internal/ghtool and
+# internal/dispatchtool had run in no merge group when they were listed, so their times are one
+# pull-request run's, 45683245721 (daemon-go job 139449902589); internal/answer, internal/omprpc
+# and internal/answerloop had run in no CI job when they were listed, so their times are one run in
+# a Legion issue pod (2026-11-29).
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -53,12 +52,12 @@ packages/daemon:
   # tests and the Stage 1 proof), and the step that runs internal/ompsessions' left-setting test by
   # name, which ci_job_reads.py holds to this leg. Leg 3 is the rest, with the stamped shape gate,
   # which runs internal/api's two shape tests in the leg that runs that package; internal/workspace the
-  # longest, about 971 s of package time over four cores. Its times are not the four groups' above:
+  # longest, about 921 s of package time over four cores. Its times are not the four groups' above:
   # they are the medians of the last ten green merge groups that ran these legs (2026-11-25
   # 20:27Z-22:55Z: runs 45695186634, 45696132960, 45700055287, 45700222985, 45708557702,
   # 45711933885, 45712646870, 45713803817, 45715584525 and 45717072988), internal/runtime/sandbox's
-  # of the seven since its tests run in parallel (#5507), and the two conversation packages',
-  # internal/ghtool's and internal/answer's from the runs named above.
+  # of the seven since its tests run in parallel (#5507), and internal/ghtool's and
+  # internal/answer's from the runs named above.
   daemon-go:
     1:
       - cmd/legion                              # 432 s
@@ -114,7 +113,6 @@ packages/daemon:
       - internal/clock/clocktest
       - internal/experiment
       - internal/ompdirs
-      - internal/conversation
       - internal/omplaunch
       - internal/store/migrations
       - internal/plan
@@ -168,8 +166,6 @@ packages/daemon:
       - internal/classify                       # 38 s
       - internal/answer                         # 33 s
       - internal/testnats                       # 28 s
-      - internal/conversation/omp               # 26 s
-      - internal/conversation/claude            # 24 s
       - internal/ghtool                         # 14 s
       - internal/supervise                      # 13 s
       - internal/shim                           # 12 s

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"time"
@@ -48,9 +49,10 @@ var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 // loop is then off.
 type Answers struct {
 	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
-	// deployment's agents read, resolved against the file's directory where it is relative and
-	// kept as written where it is absolute. The loader read it for the names of its providers,
-	// which Providers is keyed by; no daemon code reads it after the load yet.
+	// deployment's agents read, an absolute path: a relative one resolved against the file's
+	// directory, and against the working directory too where the file was named by a relative
+	// path. The loader read it for the names of its providers, which Providers is keyed by; no
+	// daemon code reads it after the load yet.
 	RoutesFile string
 	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
 	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
@@ -96,11 +98,15 @@ type AnswerEndpoint struct {
 	Credential AnswerCredential
 }
 
-// AnswerCredential is a provider's key as the file names it: exactly one of File, a path resolved
-// against the file's directory (`api_key_file`), and Command, a command that prints the key
-// (`api_key_command`). Nothing reads it at load or at boot: Read reads it again for every model
-// call, so a key the operator rotates, or a short-lived token a command mints, is the one each call
-// carries.
+// AnswerCredential is a provider's key as the file names it: exactly one of File, the file that
+// holds the key (`api_key_file`), kept as an absolute path (resolveAnswers), and Command, a shell
+// command that prints the key (`api_key_command`). Neither the load, `legion config check`
+// included, nor boot reads the file or runs the command. For an answer, Oh My Pi reads the key at
+// the answer's first model call and again after a 401, and it reads the file or runs the command
+// under its own environment in an empty directory of the answer engine's own: so File is absolute,
+// and a key command names its program and its files by absolute path and takes its inputs as
+// arguments. For web_search, the daemon reads the key again on each search (Read), so a key the
+// operator rotates, or a short-lived token a command mints, is the one each search carries.
 type AnswerCredential struct {
 	File    string
 	Command string
@@ -110,11 +116,12 @@ type AnswerCredential struct {
 	key string
 }
 
-// Read is the provider's key now: the file read again, or the command run again (under sh, with
-// the daemon's environment less its NATS seeds, ended with ctx), its surrounding whitespace
-// trimmed. An unreadable or empty file, and a command that fails or prints nothing, are refusals
-// naming the key and the file or the command's exit and stderr; no refusal and no log line carries
-// the key itself.
+// Read is the provider's key now, as the daemon reads it for each web_search call: the file read
+// again, or the command run again (under sh, with the daemon's environment less its NATS seeds,
+// ended with ctx), its surrounding whitespace trimmed. An answer's model calls do not call it:
+// Oh My Pi reads the key for them (AnswerCredential). An unreadable or empty file, and a command
+// that fails or prints nothing, are refusals naming the key and the file or the command's exit
+// and stderr; no refusal and no log line carries the key itself.
 func (c AnswerCredential) Read(ctx context.Context) (string, error) {
 	switch {
 	case c.File != "":
@@ -533,9 +540,11 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 	return &number, nil
 }
 
-// resolveAnswers settles `answers` once the runtime is: routes_file and each api_key_file against
-// the file's directory, the routes file read and every key of `answers.providers` held to a
-// provider it names (checkRoutesFile), and the conversation store the runtime's own store needs
+// resolveAnswers settles `answers` once the runtime is: routes_file and each api_key_file made
+// absolute against the file's directory, and against the working directory too where the file was
+// named by a relative path (a refusal naming the key where the working directory cannot be read),
+// the routes file read and every key of `answers.providers` held to a provider it names
+// (checkRoutesFile), and the conversation store the runtime's own store needs
 // (conversationStoreOf). A block that names no model provider, or no such store, or that the file
 // sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as with no
 // block, and adds one line to cfg.Warnings saying why: the broker line whatever else is missing,
@@ -554,7 +563,11 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	routesFile := ""
 	if read.routesFile != "" {
-		routesFile = underConfig(read.routesFile, configDir)
+		absolute, err := filepath.Abs(underConfig(read.routesFile, configDir))
+		if err != nil {
+			return fmt.Errorf("%s could not be made an absolute path: %w", routesFileKey, err)
+		}
+		routesFile = absolute
 		if err := checkRoutesFile(routesFile, read.providerKeys); err != nil {
 			return err
 		}
@@ -589,7 +602,11 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	for provider, endpoint := range read.providers {
 		if endpoint.Credential.File != "" {
-			endpoint.Credential.File = underConfig(endpoint.Credential.File, configDir)
+			absolute, err := filepath.Abs(underConfig(endpoint.Credential.File, configDir))
+			if err != nil {
+				return fmt.Errorf("%s.api_key_file could not be made an absolute path: %w", endpoint.Credential.key, err)
+			}
+			endpoint.Credential.File = absolute
 		}
 		answers.Providers[provider] = endpoint
 	}

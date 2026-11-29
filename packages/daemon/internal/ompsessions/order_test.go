@@ -141,10 +141,6 @@ func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 			_, _, err := Read(ctx, sessions, podSessionFile)
 			return err
 		}},
-		{"HasTable", func() error {
-			_, err := HasTable(ctx, sessions)
-			return err
-		}},
 		{"Titles", func() error {
 			_, err := Titles(ctx, sessions)
 			return err

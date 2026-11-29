@@ -24,8 +24,14 @@
 // way and read by Load and LoadForValidation alike, for the names of its providers, which every
 // key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
 // where that file is, and no other daemon code reads it yet. A model provider's key
-// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these:
-// AnswerCredential.Read reads it again at each call, and no daemon code calls it yet.
+// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
+// For an answer, Oh My Pi reads it at the answer's first model call and again after a 401, and runs
+// `api_key_command` under its own environment in an empty directory of the answer engine's own, so
+// a key command names its program and its files by absolute path and takes its inputs as
+// arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
+// The load keeps `api_key_file`, as it keeps `answers.routes_file`, as an absolute path, made so
+// against the working directory too where the file is named by a relative path. No daemon code
+// reads the key yet.
 package config
 
 import (
