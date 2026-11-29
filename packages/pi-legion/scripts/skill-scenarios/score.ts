@@ -304,8 +304,7 @@ interface Row {
   faults?: number;
   steBreaks?: number;
   /** Whether the row's first line carries a flag: `outside=`, `skills=` (scoreRuns), or
-   * `writes_seen=` or `unjudged=` (specRow). A flagged run is counted where its pass is judged;
-   * the flag says what to read before trusting it. */
+   * `writes_seen=` or `unjudged=` (specRow). The flag says what to read before trusting the run. */
   flagged?: boolean;
   /** spec-writing and spec-rewrite: the run's pass cannot be judged, because a score is `unknown`
    * and none is false (specRow). Such a run is neither passed nor failed: scoreRuns prints it
@@ -1542,9 +1541,11 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   log.
  * - A ledger line belongs to the tool call whose call time is at or before the line's time and
  *   whose result time is at or after it; of two such calls (one message's parallel calls), to the
- *   one whose result came first. Within that call it belongs to the next `dispatch` command of its
- *   tool, in the call's order, that the CLI logs. A line that no command takes (a command in a
- *   loop, one Python ran) belongs to the call alone, and one outside every call's time to no call.
+ *   one whose result came first. An `eval` cell is no such call: the CLI logs nothing of one
+ *   (below), so a line in its time is another call's. Within that call it belongs to the next
+ *   `dispatch` command of its tool, in the call's order, that the CLI logs. A line that no command
+ *   takes (a command in a loop, one Python ran) belongs to the call alone, and one outside every
+ *   call's time to no call.
  * - A refusal is fixed by the first ledger line with no `error` whose tool call the agent made after
  *   the refused call's result came back (after the line's time, for a line of no call): a call
  *   made before then cannot show that the agent fixed the refusal from its text.
@@ -1555,7 +1556,7 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  * Each block names the call, the ledger's tool and time when the ledger holds it, its refusal text,
  * and the read or the missing fix. `unknown` holds one line per `dispatch` command of an `eval`
  * cell that the cell's output holds no evidence of (below); no later call settles it, and specRow
- * makes the refusals score `unknown` for any. */
+ * makes the refusals score `unknown` when no refusal stands. */
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],
@@ -1577,7 +1578,7 @@ function refusalBlocks(
   const owner = (line: LedgerLine): Call | undefined => {
     const at = Date.parse(line.at);
     return calls
-      .filter((call) => call.start <= at && at <= call.end)
+      .filter((call) => call.step.tool !== "eval" && call.start <= at && at <= call.end)
       .sort((a, b) => a.end - b.end)[0];
   };
   // Each ledger line's call and, when a command of that call takes it, the command's place in ops.
@@ -1638,12 +1639,13 @@ function refusalBlocks(
   };
   // An `eval` cell runs `dispatch` through its own language, and Oh My Pi gives its kernel an
   // environment of allowlisted names alone, with no session id in it, so the CLI knows no session
-  // and logs nothing of it. Each `dispatch` command of such a cell (one per command its code holds,
-  // as operationsOf counts them, so a command in a loop is one) is judged by one rule: only a CLI
-  // line that names the command, in a cell with one call of that command, read with its left
+  // and logs nothing of it (owner). Each `dispatch` command of such a cell (one per command its code
+  // holds, as operationsOf counts them, so a command in a loop is one) is judged by one rule: only a
+  // CLI line that names the command, in a cell with one call of that command, read with its left
   // margin, is that call's evidence. Every other call is unknown, a bare exit code included.
   // - A CLI line that names a command is `dispatch <command> was not called: …`, which refuses it,
-  //   or `Usage: dispatch <command>` or the command's ANSWER, which say it ran.
+  //   or `Usage: dispatch <command>` or the command's ANSWER, which say it ran. The CLI prints a
+  //   command's help for `--help` alone, so a `Usage:` line is no evidence of a call without it.
   // - Its left margin is the start of the output line, or the end of an exit code the cell printed
   //   before it (EVAL_EXIT), which is no call's. An indented line is a quote.
   // A command with a refusal among its lines is refused; with lines and no refusal among them it
@@ -1651,34 +1653,34 @@ function refusalBlocks(
   // names no command, or one of a command the cell calls twice) is a refusal of the cell. What
   // operationsOf read of such a cell's output is not this rule, so no refusal it found there counts.
   const uncertain: Refusal[] = [];
-  const judgedByOutput = new Set(
-    calls
-      .filter((call) => call.step.tool === "eval" && !lines.some((entry) => entry.call === call))
-      .map((call) => call.step.id)
-  );
   const evalRefusals = calls.flatMap((call): Refusal[] => {
-    if (!judgedByOutput.has(call.step.id)) return [];
+    if (call.step.tool !== "eval") return [];
     const where = `eval cell ${call.step.id}, which the CLI logged no call of`;
     const cell = ops.flatMap((op, place) =>
       op.kind === "dispatch" && op.step.id === call.step.id
-        ? [{ op, place, shown: false, refusal: undefined as string | undefined }]
+        ? [{ op, place, shown: false, strayHelp: false, refusal: undefined as string | undefined }]
         : []
     );
     const output = (results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "");
     const loose: Refusal[] = [];
     for (const line of output.split("\n")) {
       const [refusal] = cliRefusals(line);
+      const help =
+        refusal === undefined ? /^Usage: dispatch ([a-z][a-z-]*)\b/.exec(line)?.[1] : undefined;
       const named =
         refusal !== undefined
           ? refusal.command
-          : (/^Usage: dispatch ([a-z][a-z-]*)\b/.exec(line)?.[1] ??
-            Object.entries(ANSWER).find(([, answer]) => answer.test(line))?.[0]);
+          : (help ?? Object.entries(ANSWER).find(([, answer]) => answer.test(line))?.[0]);
       if (named === undefined) continue;
       const owners = named === null ? [] : cell.filter((one) => one.op.call.command === named);
       const owner = owners.length === 1 ? owners[0] : undefined;
       if (owner === undefined) {
         if (refusal !== undefined)
           loose.push({ where, text: refusal.line, call, op: undefined, at: call.start });
+        continue;
+      }
+      if (help !== undefined && owner.op.call.flag("help") === undefined) {
+        owner.strayHelp = true;
         continue;
       }
       owner.shown = true;
@@ -1694,7 +1696,9 @@ function refusalBlocks(
           ? "the cell printed nothing, and a refusal of no session or no Dispatch goes to stderr alone"
           : count > 1
             ? `the cell holds ${count} calls of dispatch ${one.op.call.command}, so no line of the CLI's is one call's`
-            : "no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's";
+            : one.strayHelp
+              ? "a `Usage:` line names this command, but the CLI prints help only for `--help`, which this call does not have"
+              : "no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's";
       uncertain.push({
         where,
         text: `${one.op.call.text}: no line of the cell's output is this command's (${why})`,
@@ -1729,7 +1733,7 @@ function refusalBlocks(
         op.kind !== "dispatch" ||
         op.refusal === undefined ||
         logged.has(place) ||
-        judgedByOutput.has(op.step.id)
+        op.step.tool === "eval"
       )
         return [];
       const call = callOf(op.step);
