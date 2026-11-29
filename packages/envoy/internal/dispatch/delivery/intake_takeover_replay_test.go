@@ -68,7 +68,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 			unsettled, fetchesOf(standby, pullRequests(last)), consumerState(publisher))
 	})
 	awaitEverythingAcknowledged(t, publisher)
-	// A redelivery still on its way once the durable reads settled would arrive within this.
+	// Room for a redelivery still on its way once the durable reads settled.
 	time.Sleep(2 * time.Second)
 
 	var repeats []int
@@ -87,7 +87,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	}
 }
 
-// pullRequests is the numbers 1 to last, for a failure message (fetchesOf).
+// pullRequests is the numbers 1 to last.
 func pullRequests(last int) []int {
 	numbers := make([]int, last)
 	for i := range numbers {

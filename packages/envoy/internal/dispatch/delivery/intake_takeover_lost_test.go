@@ -162,12 +162,11 @@ const worstPhasePoll = 3 * durableBindInterval
 // until a whole number of polls before worstPhaseEarly ahead of the moment the next renewal sets,
 // and starts that run then (newTakeOverProcess builds it unstarted). One of its ticks then comes
 // worstPhaseEarly (100 ms) before the moment, inside holdUntil's window, and the tick before it
-// worstPhaseEarly before the window opens: a tick more than 100 ms late, or a next renewal that
-// lands more than 100 ms sooner than intakeHoldRenew after the one the row read, misses the phase.
-// Nor do they fix what that read finds: it finds the hold live only when it reaches Postgres within
-// worstPhaseLead (10 ms) of the moment, before the lapse, and the holder's death is the instant
-// after its renewal only when that renewal's answer returned within worstPhaseLead of its landing.
-// The standby's next poll comes worstPhasePoll after the held tick.
+// worstPhaseEarly before the window opens. Nor do they fix what that read finds: it finds the hold
+// live only when it reaches Postgres within worstPhaseLead (10 ms) of the moment, before the
+// lapse, and the holder's death is the instant after its renewal only when that renewal's answer
+// returned within worstPhaseLead of its landing. The standby's next poll comes worstPhasePoll
+// after the held tick.
 //
 // The row checks that the phase was met: the holder died within worstPhaseLead of its renewal, the
 // standby's last read before the lapse went out within twice worstPhaseLead of it and found the
@@ -207,9 +206,8 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 }
 
 // worstPhaseTries is how many times the worst-phase row sets its phase up before it fails as
-// UNARRANGED. A try misses when a tick, a renewal or a read lands outside the row's margins
-// (worstPhaseLead, worstPhaseEarly), which a loaded run makes likelier, the race detector's above
-// all; a miss says nothing of the take-over, so another try costs the row nothing but its time.
+// UNARRANGED. A miss says nothing of the take-over, so another try costs the row nothing but its
+// time.
 const worstPhaseTries = 5
 
 // worstPhaseTry is one try of the worst-phase row, on a fresh holder, standby, database and NATS
@@ -379,8 +377,7 @@ func (r *holdReads) holdUntil(until time.Time, window time.Duration) {
 	r.heldFrom, r.heldUntil = until.Add(-window), until
 }
 
-// spinUntil returns at at: it sleeps to a few milliseconds before at and spins through those,
-// since a sleep wakes up to milliseconds late.
+// spinUntil sleeps to a few milliseconds before at and spins through those.
 func spinUntil(at time.Time) {
 	time.Sleep(time.Until(at) - 10*time.Millisecond)
 	for time.Now().Before(at) {

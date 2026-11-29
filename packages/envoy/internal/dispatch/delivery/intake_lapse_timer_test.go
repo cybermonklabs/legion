@@ -68,8 +68,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	renewals := &heldRenewals{DurableLeases: holder.intake.leases}
 	holder.intake.leases = renewals
 	startIntake(t, holder.intake)
-	// Registered after the holder's run, so it runs before the run's stop: a stop whose release
-	// waited on the gate would wait out the release's own deadline.
+	// Registered after the holder's run, so it runs before startIntake's cleanup waits for that
+	// run: a stop whose release waited on the gate would wait out the release's own deadline.
 	t.Cleanup(renewals.release)
 	awaitBoundDurable(t, publisher)
 	held, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -252,9 +252,9 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 // standby that delivered would show nothing either way, since run attempts nothing while the
 // intake delivers.
 //
-// The other process's hold lapses an odd number of seconds after the standby's first read, so the
-// lapse falls halfway between two of the standby's polls after the take. The row fails rather than
-// prove nothing when its arrangement missed.
+// The other process's hold lapses an odd number of seconds after the row writes it, just before
+// the standby's run starts, so the lapse falls about halfway between two of the standby's polls
+// after the take. The row fails rather than prove nothing when its arrangement missed.
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

@@ -59,9 +59,8 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	for number := 1; number <= last; number++ {
 		sequences[number] = publishMergedPullRequest(t, publisher, number)
 	}
-	// Each negative control fails the row only when pull request 4 is stored right after pull
-	// request 3: the floor then sits at pull request 3, and the sequence after it is pull
-	// request 4's.
+	// The negative control withinStream(floor+2, ends) fails the row only when pull request 4 is
+	// stored right after pull request 3.
 	if sequences[unsettled] != sequences[acknowledged]+1 {
 		t.Fatalf("the row is not arranged: pull request %d is stored at %d, not right after pull request %d at %d: stream sequences %v",
 			unsettled, sequences[unsettled], acknowledged, sequences[acknowledged], sequences)
