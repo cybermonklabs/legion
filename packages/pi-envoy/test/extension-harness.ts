@@ -798,44 +798,34 @@ export async function onFakeTimers<T>(body: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Settles `pending` on the test's clock (`onFakeTimers`), moving it `stepMs` at a time for at
- * most `steps` steps, and answers with what it settled to and how far the test's clock had moved
- * when it settled. The default, a second at a time for a minute, is for a write Dispatch keeps
- * failing, which is asked again under its key until the accept's 10 s bound: those pauses and
- * that bound pass at once rather than in real time. With `waiting`, the clock stands still until
- * it says the work is waiting on it: before its first request, the accept reads the session's
- * envoy.json, which is real I/O, while the accept's bound (an `AbortSignal.timeout`, on the
- * test's clock) already runs, and a step moved then would be one the code under test never
- * waited. That wait is on real turns, and it ends at the row's deadline, read in real time
- * (`realTimeDeadline`), since the shared wait refuses to start on the test's clock: work that has
- * not waited on the clock by then fails here, naming what the row waited for and that deadline,
- * with real timers restored, before the command's guard would end the row. It stops once its row
- * has ended too (`stillOn`).
+ * Settles `pending` on the test's clock (`onFakeTimers`), moving it a second at a time for at
+ * most a minute, and answers with what it settled to. This is the form main's
+ * `extensions/envoy.test.ts` calls. A write Dispatch keeps failing is asked again under its key
+ * until the accept's 10 s bound: those pauses and that bound pass at once rather than in real
+ * time. With `waiting`, the clock stands still until it says the work is waiting on it: before
+ * its first request, the accept reads the session's envoy.json, which is real I/O, while the
+ * accept's bound (an `AbortSignal.timeout`, on the test's clock) already runs, and a second moved
+ * then would be one the code under test never waited. That wait is on real turns, and it ends at
+ * the row's deadline, read in real time (`realTimeDeadline`), since the shared wait refuses to
+ * start on the test's clock: work that has not waited on the clock by then fails here, naming
+ * what the row waited for and that deadline, with real timers restored, before the command's
+ * guard would end the row. It stops once its row has ended too (`stillOn`).
  *
- * A pending that has not settled when the steps run out fails here, at once and with real timers
- * already restored. Left to the command's guard instead, Bun abandons the row with fake timers
- * still on, and every later row's `setTimeout` and `Bun.sleep` stop with them: measured on bun
- * 1.4.4, one such defect in the `session_shutdown` row failed six correct rows after it and cost
- * `envoy.test.ts` about 145 s more. Each move of the clock throws instead once the row has ended
- * (`stillOn`), as `onFakeTimers` does at the start.
+ * A pending that has not settled when the minute runs out fails here, at once and with real
+ * timers already restored. Left to the command's guard instead, Bun abandons the row with fake
+ * timers still on, and every later row's `setTimeout` and `Bun.sleep` stop with them: measured on
+ * bun 1.4.4, one such defect in the `session_shutdown` row failed six correct rows after it and
+ * cost `envoy.test.ts` about 145 s more. Each move of the clock throws instead once the row has
+ * ended (`stillOn`), as `onFakeTimers` does at the start.
  */
-export function onTestClock<T>(
-  pending: () => Promise<T>,
-  {
-    stepMs = 1_000,
-    steps = 60,
-    waiting,
-  }: { stepMs?: number; steps?: number; waiting?: () => boolean } = {}
-): Promise<{ value: T; elapsedMs: number }> {
+export function onTestClock<T>(pending: () => Promise<T>, waiting?: () => boolean): Promise<T> {
+  const stepMs = 1_000;
+  const steps = 60;
   const ownRow = rowCheck();
   return onFakeTimers(async () => {
     let settled = false;
-    let elapsedMs = 0;
-    const startedAt = Date.now();
     const watched = pending().finally(() => {
       settled = true;
-      // Read while the test's clock is still the clock.
-      elapsedMs = Date.now() - startedAt;
     });
     watched.catch(() => undefined);
     if (waiting !== undefined) {
@@ -862,7 +852,7 @@ export function onTestClock<T>(
     if (!settled) {
       throw new Error(`did not settle within ${steps * stepMs} ms of the test's clock`);
     }
-    return { value: await watched, elapsedMs };
+    return await watched;
   });
 }
 
