@@ -2,11 +2,14 @@ package bus
 
 import (
 	"fmt"
+	"io"
 	"net"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -92,4 +95,71 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A foreground client whose own clock (WithClock) the row holds still makes the retry after a
+// failed first dial, and its constructor returns the client the next dial connected: the wait
+// between connect tries is not on that clock. A row holds WithClock on a fake to hold a timer of its
+// own, such as the life check's period, and a first dial that a loaded machine fails would
+// otherwise leave its constructor waiting connectRetryWait on that fake for good. The row's
+// listener closes the first dial and relays every later one to an account of the row's own on the
+// shared server; it waits through testwait for the constructor's return.
+func TestAClientWhoseClockIsHeldStillRetriesAFailedFirstDial(t *testing.T) {
+	t.Parallel()
+	server, err := url.Parse(testnats.URL(t))
+	if err != nil {
+		t.Fatalf("read the test server's URL: %v", err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	dials := make(chan struct{}, connectTries+1)
+	go func() {
+		for first := true; ; first = false {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			dials <- struct{}{}
+			if first {
+				_ = conn.Close()
+				continue
+			}
+			go relayTo(conn, server.Host)
+		}
+	}()
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+
+	returned := runCall(func() (*Client, error) {
+		return Connect([]string{relayed.String()}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()))
+	})
+	client, err := returned.await(t, "the constructor to retry its failed first dial while the row holds the client's clock (WithClock), and return the client its second dial connected")
+	if err != nil {
+		t.Fatalf("connect through a listener that closes only the first dial: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	if !client.Connection().IsConnected() {
+		t.Fatal("the constructor returned a client whose connection is not connected")
+	}
+	if got := len(dials); got != 2 {
+		t.Fatalf("the constructor dialled %d times, want 2: one closed, one connected", got)
+	}
+}
+
+// relayTo carries conn to the server at host and back until either side closes, then closes both.
+func relayTo(conn net.Conn, host string) {
+	defer conn.Close()
+	upstream, err := net.Dial("tcp", host)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	go func() {
+		_, _ = io.Copy(upstream, conn)
+		_ = upstream.Close()
+	}()
+	_, _ = io.Copy(conn, upstream)
 }
