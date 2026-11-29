@@ -101,8 +101,10 @@ const messageWakePacingVersion = 20261125163328
 // too, since #5285's line names the other two alone. So are the ways back the doc gives for a
 // store that #4903's, #4590's or #5310's release migrated, as a later release's store is, since
 // none touches outbox_kind_check or deletes the version row of a migration that writes it:
-// #4903's and #5310's delete the version rows of 20261121170714_dispatch_issue_applied_seq and
-// 20261124033010_plan_earlier_givers, neither of which writes the check, and #4590's steps delete
+// #4903's deletes the version row of 20261121170714_dispatch_issue_applied_seq, and #5310's those
+// of 20261124033010_plan_earlier_givers and, with the steps of "Rolling back the release whose
+// owner's plan picks the steps", of 20261117034837_issue_plans and
+// 20261124022547_plan_tasks_parent_ref, none of which writes the check, and #4590's steps delete
 // rows alone and keep the version row of 20261120144241_intake_failures.
 func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySignalsAndItsRollForward(t *testing.T) {
 	t.Parallel()

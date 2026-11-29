@@ -19,14 +19,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// pauseTestProject opens a pause of the package's project at at, as the operator's pause writes
-// its row (store's Pause, project_pauses), and answers its id.
+// pauseTestProject opens a pause of the package's project at at (pauseProject), and answers its
+// id.
 func pauseTestProject(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
+	t.Helper()
+	return pauseProject(t, pool, testProject, at)
+}
+
+// pauseProject opens a pause of project at at, as the operator's pause writes its row (store's
+// Pause, project_pauses), and answers its id.
+func pauseProject(t *testing.T, pool *pgxpool.Pool, project string, at time.Time) int64 {
 	t.Helper()
 	var id int64
 	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ($1, $2, 'operator', 'the model provider is down') returning id`, testProject, at).Scan(&id); err != nil {
-		t.Fatalf("pause %s: %v", testProject, err)
+		values ($1, $2, 'operator', 'the model provider is down') returning id`, project, at).Scan(&id); err != nil {
+		t.Fatalf("pause %s: %v", project, err)
 	}
 	return id
 }

@@ -302,8 +302,9 @@ func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (in
 // The series-moved pass rule for a report of model requests and a turn edge (signalsMoved): each
 // keeps its fact and sets the deadline again, and runs the pass only where a
 // series' hold moved against the last committed pass's or one of the five but the headroom
-// qualifies for a value entry against its last written value. While the project is paused each
-// keeps its fact alone: it runs no pass, keeps no mark, reads no series and sets no deadline.
+// qualifies for a value entry against its last written value. While the project is paused neither
+// keeps the mark that runs the pass nor reads a series, and a report that would set the deadline
+// sets none.
 func TestSignalReportPredicate(t *testing.T) {
 	// moves-nothing: a turn edge that starts an idle hour and a report whose tokens fall in the
 	// minute under way change no hold and no value the last pass recorded: each runs no pass, the
@@ -369,74 +370,51 @@ func TestSignalReportPredicate(t *testing.T) {
 			t.Errorf("after the report's pass: %s, want the root started", got)
 		}
 	})
-	// paused: no pass of a paused project writes the newest entries the rule compares with, so a
-	// report and a slot holder's turn edge applied while the project is paused, after the holder's
-	// turn moved the idle share by its step against the last committed pass, each run no pass,
-	// keep no mark that would run one, read no series with the rule on and set no deadline: the
-	// resume's own pass reads the series and writes the entries.
+	// paused: no pass of a paused project writes the newest entries the rule compares with, so
+	// while the project is paused, under a limit of the provider's headroom, a report whose tokens
+	// fall in the minute under way, which with the project not paused would set the deadline to
+	// 12:01:00 as moves-nothing's does, and then a slot holder's turn edge after the holder's turn
+	// moved the idle share by its step against the last committed pass, which would run the pass,
+	// each keep no mark that would run one and read no series, and the report sets no deadline:
+	// the resume's own pass reads the series and writes the entries.
 	t.Run("paused", func(t *testing.T) {
 		pool := migratedPool(t)
 		ctx := context.Background()
 		const holder = "ACME-350"
-		lt := newLiveTest(t, 2, nil, on(nil))
-		counted := &readsCounted{Store: lt.admission.store}
-		lt.admission.store = counted
-		lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-		holderAt(t, pool, holder, clockAt(10, 0, 0), clockAt(10, 30, 0), false)
-		lt.resume(t, pool, "resume")
-		if got := newestIdleValue(t, pool); got == nil || *got != 1 {
-			t.Fatalf("after the resume's pass the idle share's newest value is %v, want 1: its one holder is idle since 10:30", got)
-		}
-		// The holder's turn starts, which moves the idle share from 1 to 0, and then the project
-		// is paused.
-		token := acmeToken(t, holder, claim.RoleImplementer)
-		if err := claimStore(t, pool).PutClaim(ctx, supervise.Claim{Token: token, Project: acmeProjectToken(t), Tree: holder, Issue: holder,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_" + holder,
-			LastTurnStart: clockAt(12, 0, 10), LastTurnEnd: clockAt(10, 30, 0)}); err != nil {
-			t.Fatalf("record the holder's turn: %v", err)
-		}
-		if _, err := pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-			values ($1, $2, 'operator', 'the model provider is down')`, acmeProject, clockAt(12, 0, 15)); err != nil {
-			t.Fatalf("pause %s: %v", acmeProject, err)
-		}
+		lt, counted := idleHolderTest(t, pool, on(map[string]float64{signals.Provider: 1}), holder)
+		pauseProject(t, pool, acmeProject, clockAt(12, 0, 15))
 		lt.at(clockAt(12, 0, 20))
-		passes, deadline, armed := lt.passCount(), committedDeadline(t, pool), len(lt.armed)
+		deadline, armed := committedDeadline(t, pool), len(lt.armed)
 		counted.reads()
-		tokens := int64(10)
-		for _, step := range []struct {
-			source, id string
-			fact       intake.Fact
-		}{
-			{"api", "requests-r1", intake.ModelRequests{Claim: acmeToken(t, "ACME-9", claim.RoleImplementer), Generation: 1,
-				Requests: []claim.ModelRequest{{ID: "r1", Session: "ses_9", Model: "acme-model", EndedAt: clockAt(12, 0, 16), UncachedInputTokens: &tokens}}}},
-			{"supervise", "turn-start", intake.TurnEdge{Claim: token, Issue: holder, Start: true, At: clockAt(12, 0, 10)}},
-		} {
-			// The mark is read by a handler after admission's, in the fact's own context.
+		// apply applies fact, with a handler after admission's that reads the mark in the fact's
+		// own context.
+		apply := func(source, id string, fact intake.Fact) {
+			t.Helper()
 			var marked bool
 			mark := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
 				marked = record.RecordsWritten(ctx)
 				return intake.Result{}, nil
 			})
-			result, err := intake.ApplyFact(ctx, pool, step.source, step.id, step.fact,
+			result, err := intake.ApplyFact(ctx, pool, source, id, fact,
 				append(Handlers(record.NewStore(), acmeProject, lt.admission.engine, lt.admission), mark)...)
 			if err != nil || result.Refusal != nil {
-				t.Fatalf("apply %s = %+v, %v", step.id, result.Refusal, err)
+				t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 			}
 			if marked {
-				t.Errorf("%s while the project is paused kept the mark that runs the pass, want none", step.id)
+				t.Errorf("%s while the project is paused kept the mark that runs the pass, want none", id)
 			}
 			if minutes, approvals := counted.reads(); minutes != 0 || approvals != 0 {
 				t.Errorf("%s while the project is paused read the provider's minutes %d times and the approvals %d, want neither: the rule reads no series of a paused project",
-					step.id, minutes, approvals)
+					id, minutes, approvals)
 			}
 		}
-		if got := lt.passCount(); got != passes {
-			t.Errorf("the report and the turn edge ran %d passes while the project is paused, want none", got-passes)
-		}
+		apply("api", "requests-r1", requestFact(t, "r1", clockAt(12, 0, 15), 7000))
 		if got := committedDeadline(t, pool); got != deadline || len(lt.armed) != armed {
-			t.Errorf("after the report and the turn edge the committed deadline is %+v and %d were armed, want %+v and none: a fact of a paused project sets no deadline",
+			t.Errorf("after the report the committed deadline is %+v and %d were armed, want %+v and none: a report of a paused project sets no deadline, which would be 12:01:00 were it not paused",
 				got, len(lt.armed)-armed, deadline)
 		}
+		// The holder's turn starts, which moves the idle share from 1 to 0.
+		apply("supervise", "turn-start", holderTurnStarts(t, pool, holder))
 	})
 }
 
@@ -500,6 +478,36 @@ func newestIdleValue(t *testing.T, pool *pgxpool.Pool) *float64 {
 	return value
 }
 
+// idleHolderTest is a live test of acmeProject under sw whose store counts its reads
+// (readsCounted), booted, with holder holding a slot, idle since its turn ended at 10:30, and the
+// resume's pass run, which wrote the idle share's value 1.
+func idleHolderTest(t *testing.T, pool *pgxpool.Pool, sw SignalSwitch, holder string) (*liveTest, *readsCounted) {
+	t.Helper()
+	lt := newLiveTest(t, 2, nil, sw)
+	counted := &readsCounted{Store: lt.admission.store}
+	lt.admission.store = counted
+	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
+	holderAt(t, pool, holder, clockAt(10, 0, 0), clockAt(10, 30, 0), false)
+	lt.resume(t, pool, "resume")
+	if got := newestIdleValue(t, pool); got == nil || *got != 1 {
+		t.Fatalf("after the resume's pass the idle share's newest value is %v, want 1: its one holder is idle since 10:30", got)
+	}
+	return lt, counted
+}
+
+// holderTurnStarts records the turn of holder, which idleHolderTest left idle, as started at
+// 12:00:10, which moves the idle share from 1 to 0, and answers the turn edge that tells it.
+func holderTurnStarts(t *testing.T, pool *pgxpool.Pool, holder string) intake.TurnEdge {
+	t.Helper()
+	token := acmeToken(t, holder, claim.RoleImplementer)
+	if err := claimStore(t, pool).PutClaim(context.Background(), supervise.Claim{Token: token, Project: acmeProjectToken(t), Tree: holder, Issue: holder,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_" + holder,
+		LastTurnStart: clockAt(12, 0, 10), LastTurnEnd: clockAt(10, 30, 0)}); err != nil {
+		t.Fatalf("record the holder's turn: %v", err)
+	}
+	return intake.TurnEdge{Claim: token, Issue: holder, Start: true, At: clockAt(12, 0, 10)}
+}
+
 // A report of model requests and a turn edge keep no processed mark (intake's keepsMark), so
 // neither adds a row to processed_events, which nothing prunes, and one applied again under the
 // same id applies again and keeps nothing twice. While admission by signals is off, a report
@@ -511,26 +519,12 @@ func TestASignalFactKeepsNoMarkAndReadsOnlyWhatItCanMove(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	const holder = "ACME-350"
-	lt := newLiveTest(t, 2, nil, SignalSwitch{})
-	counted := &readsCounted{Store: lt.admission.store}
-	lt.admission.store = counted
-	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-	holderAt(t, pool, holder, clockAt(10, 0, 0), clockAt(10, 30, 0), false)
-	lt.resume(t, pool, "resume")
-	if got := newestIdleValue(t, pool); got == nil || *got != 1 {
-		t.Fatalf("after the resume's pass the idle share's newest value is %v, want 1: its one holder is idle since 10:30", got)
-	}
+	lt, counted := idleHolderTest(t, pool, SignalSwitch{}, holder)
 	marks, passes := processedMarks(t, pool), lt.passCount()
 
 	// The holder's turn starts, which moves the idle share from 1 to 0.
 	lt.at(clockAt(12, 0, 20))
-	token := acmeToken(t, holder, claim.RoleImplementer)
-	if err := claimStore(t, pool).PutClaim(ctx, supervise.Claim{Token: token, Project: acmeProjectToken(t), Tree: holder, Issue: holder,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_" + holder,
-		LastTurnStart: clockAt(12, 0, 10), LastTurnEnd: clockAt(10, 30, 0)}); err != nil {
-		t.Fatalf("record the holder's turn: %v", err)
-	}
-	edge := intake.TurnEdge{Claim: token, Issue: holder, Start: true, At: clockAt(12, 0, 10)}
+	edge := holderTurnStarts(t, pool, holder)
 	applyThrough(t, pool, lt.admission, "supervise", "turn-start", edge)
 	if got := lt.passCount(); got != passes+1 {
 		t.Errorf("the turn's start ran %d passes, want 1: it moved the idle share by its step", got-passes)

@@ -17,12 +17,12 @@ import (
 
 // The project's one deadline of admission by signals (S5): from the inputs each fact committed,
 // the moment the earliest series with a limit would next cross it with no new event
-// (LiveReading.Deadline). It is computed again at each pass and, while admission by signals is
-// on, at each report of model requests and turn edge of a project not paused (signalFactMoved),
-// written in that fact's transaction under a fence that rises at each change (nextDeadline), and
-// armed once the fact commits (UseLiveSignals' arm, DeadlineTimer). Its firing is
-// intake.SignalDeadline, carrying the fence, which runs one pass of a deadline where it is still
-// the committed deadline and due (deadlineFires), and that pass computes the deadline again.
+// (LiveReading.Deadline). It is computed again at each pass of a project not paused and, while
+// admission by signals is on, at each report of model requests and turn edge of such a project
+// (signalFactMoved), written in that fact's transaction under a fence that rises at each change
+// (nextDeadline), and armed once the fact commits (UseLiveSignals' arm, DeadlineTimer). Its firing
+// is intake.SignalDeadline, carrying the fence, which runs one pass of a deadline where it is
+// still the committed deadline and due (deadlineFires), and that pass computes the deadline again.
 // Nothing fires on a period, and a fact rolled back neither writes nor arms anything.
 
 // SignalHeldStartLine is the line of each start a signal held at a pass (S4), once its fact
@@ -126,42 +126,45 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // the admission's clock, sets the deadline again from them, and keeps the mark that runs the pass
 // (record.NoteSignalsMoved) only where they moved against the last committed pass, the record's
 // newest entries of each series (signalsMoved). A pass it runs computes the deadline again itself.
-// Where admission keeps no live signals, it keeps nothing. While the project is paused
-// (readStallFloor) it keeps no mark, reads no series and sets no deadline, whether admission by
-// signals is on or off, since no pass of a paused project writes the newest entries it compares
-// with, and the resume's own pass (intake.ProjectResumed) reads the series, writes them and
-// computes the deadline again.
+// Where admission keeps no live signals, it keeps nothing. It reads the switch first and then,
+// before any series, whether the project is paused (readStallFloor), save for a report with the
+// rule off, which reads nothing past the switch (below). While the project is paused it keeps no
+// mark, reads no series and sets no deadline, whether admission by signals is on or off, since no
+// pass of a paused project writes the newest entries it compares with, and the resume's own pass
+// (intake.ProjectResumed) reads the series, writes them and computes the deadline again.
 //
-// While admission by signals is off, it reads the switch and what readOff reads at the
-// admission's clock, no more than the one series the fact moves, and sets no deadline: every hold
-// is then 0, and no deadline is due (LiveReading.Deadline), so the committed one is none from the
-// pass of the fact that turned the rule off on. A report moves only the provider's headroom, whose
-// value entry a pass writes only where it moves a slot or the hold changes, so it moves nothing
-// the record keeps and hands in no read. A turn edge moves the idle share, whose value entry a
-// pass writes while the rule is off too (passChanges), so it hands in the read of the idle share
-// alone and runs the pass where that moved. A series that moved since the last pass by the clock
-// alone is left to the next pass, as no entry is written because a clock reached a time.
+// While admission by signals is off, it reads the switch and, where readOff is not nil, the pause
+// and what readOff reads at the admission's clock, no more than the one series the fact moves, and
+// sets no deadline: every hold is then 0, and no deadline is due (LiveReading.Deadline), so the
+// committed one is none from the pass of the fact that turned the rule off on. A report moves only
+// the provider's headroom, whose value entry a pass writes only where it moves a slot or the hold
+// changes, so it moves nothing the record keeps, hands in no read and reads no pause: every
+// project starts with the rule off, and reports are the most frequent fact. A turn edge moves the
+// idle share, whose value entry a pass writes while the rule is off too (passChanges), so it hands
+// in the read of the idle share alone and runs the pass where that moved. A series that moved
+// since the last pass by the clock alone is left to the next pass, as no entry is written because
+// a clock reached a time.
 func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string, readOff func(at time.Time) (SeriesReading, error)) error {
 	if a.live == nil {
 		return nil
-	}
-	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
-		return err
 	}
 	settings, err := a.live.signalSwitch(ctx, tx)
 	if err != nil {
 		return err
 	}
+	if !settings.On && readOff == nil {
+		return nil
+	}
+	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
+		return err
+	}
 	at := a.now()
 	var reading LiveReading
-	switch {
-	case settings.On:
+	if settings.On {
 		if reading, _, err = a.live.readUnder(ctx, tx, settings, at, signals.MinuteBefore(at)); err != nil {
 			return fmt.Errorf("read the signals at a fact that moves the %s series: %w", input, err)
 		}
-	case readOff == nil:
-		return nil
-	default:
+	} else {
 		series, err := readOff(at)
 		if err != nil {
 			return err

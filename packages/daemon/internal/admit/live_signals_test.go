@@ -143,11 +143,18 @@ func (lt *liveTest) queued(t *testing.T, pool *pgxpool.Pool, number int, entered
 }
 
 // request applies one report of a host's model request id, ended at ended, of tokens uncached
-// input tokens.
+// input tokens (requestFact).
 func (lt *liveTest) request(t *testing.T, pool *pgxpool.Pool, id string, ended time.Time, tokens int64) {
 	t.Helper()
-	applyThrough(t, pool, lt.admission, "api", "requests-"+id, intake.ModelRequests{Claim: acmeToken(t, "ACME-9", claim.RoleImplementer), Generation: 1,
-		Requests: []claim.ModelRequest{{ID: id, Session: "ses_9", Model: "acme-model", EndedAt: ended, UncachedInputTokens: &tokens}}})
+	applyThrough(t, pool, lt.admission, "api", "requests-"+id, requestFact(t, id, ended, tokens))
+}
+
+// requestFact is one report of a host's model request id in ACME-9's session, ended at ended, of
+// tokens uncached input tokens.
+func requestFact(t *testing.T, id string, ended time.Time, tokens int64) intake.ModelRequests {
+	t.Helper()
+	return intake.ModelRequests{Claim: acmeToken(t, "ACME-9", claim.RoleImplementer), Generation: 1,
+		Requests: []claim.ModelRequest{{ID: id, Session: "ses_9", Model: "acme-model", EndedAt: ended, UncachedInputTokens: &tokens}}}
 }
 
 // untold applies one report of a host's model request id of model, ended at ended, with no token
@@ -376,10 +383,7 @@ func lineRows() []lineRow {
 		}},
 		{hold: "paused project", cap: 2, keys: []string{"ACME-327"}, held: "ACME-327", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
 			acmeQueuedRoot(t, pool, "ACME-327", "a")
-			if _, err := pool.Exec(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-				values ($1, $2, 'operator', 'the model provider is down')`, acmeProject, fixedNow.Add(-time.Hour)); err != nil {
-				t.Fatalf("pause %s: %v", acmeProject, err)
-			}
+			pauseProject(t, pool, acmeProject, fixedNow.Add(-time.Hour))
 		}},
 		{hold: "boot catch-up", cap: 2, keys: []string{"ACME-328"}, held: "ACME-328", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			acmeQueuedRoot(t, pool, "ACME-328", "a")
