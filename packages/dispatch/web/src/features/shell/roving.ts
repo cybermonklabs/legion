@@ -4,11 +4,38 @@ export function closestMatching(node: Element | null, selector: string): HTMLEle
 }
 
 /** Whether focus has fallen to the document, where a control that is disabled or leaves the page
- *  drops it. That is the only focus a page takes back on the reader's behalf: anywhere else, the
- *  reader put it there. */
+ *  drops it. It says only that the control holding the focus went, not who took it: the reader's
+ *  own act, or a live update that took away a control the reader had moved to. A hand-on that
+ *  answers an act of the reader's tells the two apart with `watchFocusLeaving`. */
 export function focusOnDocument(): boolean {
   const focused = document.activeElement;
   return focused === null || focused === document.body;
+}
+
+/**
+ * Watches whether the reader moves the focus out of a place: from the call on, the first focus
+ * that lands on a node `stays` does not accept, or the first pointer press on one, calls `moved`
+ * once and ends the watch. Answers what ends the watch without calling `moved`.
+ *
+ * A focus on the document (`focusOnDocument`) says only that a control holding it went, not who
+ * took it. A hand-on that answers an act of the reader's once that act's wait is over - a send
+ * landing, a list answering - gives a focus on the document back only while this has not fired
+ * since the act. A removal or a disable that drops the focus to the body sends neither event, so
+ * the act's own loss ends nothing; once the reader has moved the focus elsewhere, the control
+ * that lost it may be one a live update took away, which no act of theirs caused, and the focus
+ * stays on the body, as `components/focus-place.ts` states.
+ */
+export function watchFocusLeaving(stays: (into: Node) => boolean, moved: () => void): () => void {
+  const watch = new AbortController();
+  const leaving = (event: Event) => {
+    if (!(event.target instanceof Node) || stays(event.target)) return;
+    watch.abort();
+    moved();
+  };
+  const options = { capture: true, signal: watch.signal };
+  document.addEventListener("focusin", leaving, options);
+  document.addEventListener("pointerdown", leaving, options);
+  return () => watch.abort();
 }
 
 /**

@@ -6,15 +6,25 @@ import {
   openAgents,
   plannerMention,
   plannerSession,
+  pollAgentListEvery,
   reviewerMention,
+  reviewerSession,
   seedAgents,
+  setSessionRecord,
   shownAgentRows,
 } from "./agents";
 import { createMessage } from "./api";
+import { nextFrames } from "./frames";
+import { onBody } from "./keyboard-issue";
 import { refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
+
+/** How often the page of a row that ends a session under the reader reads the agent list
+ *  (`pollAgentListEvery`): the page sees the session's end at its next read, rather than at the
+ *  shell's 15 s one. */
+const ROW_POLL_MS = 500;
 
 test.describe("agents page", () => {
   // @pr: The Agents page's keyboard surface: j/k over the rows, Enter into the composer, i into the issue picker, x to select and Shift+P to pin.
@@ -208,6 +218,67 @@ test.describe("agents page", () => {
       await expect(rows.nth(0).getByRole("button", { name: "Choose issue" })).toContainText(
         "No issue"
       );
+    } finally {
+      await context.close();
+    }
+  });
+
+  // The list takes the focus as its issues land only while the reader has not moved it since the
+  // open, so a focus on the page's body then says only that a control went, not who took it. Here
+  // the reader moves to the Reviewer's mark while the list is loading, and the Reviewer's session
+  // then ends with no act of theirs: its row goes and the focus falls to the body, where the list
+  // answering leaves it. On main the list took any focus on the body for one the open left there
+  // and pulled the reader into its text box.
+  // SLOW(>=2s): an Issue list read held open across a session's end, which the page sees only at
+  // its next read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
+  test("an issue list that answers after a live update took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    await pollAgentListEvery(context, ROW_POLL_MS);
+    try {
+      const page = await context.newPage();
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      await page.route("**/api/v1/issues?*", async (route) => {
+        await held;
+        return route.fallback();
+      });
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      const reviewer = agentRow(page, reviewerSession.session_id);
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("i");
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(planner).toBeFocused();
+
+      // While the list is loading the reader moves to the other agent's mark, and that agent's
+      // session ends under it.
+      const reviewerBox = reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+      await reviewerBox.focus();
+      await expect(reviewerBox).toBeFocused();
+      await setSessionRecord(reviewerSession.session_id, "absent");
+      await expect(reviewer).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+
+      release();
+      // The issues have landed, which is when the list decides whether to take the focus.
+      await expect(issueOption(planner, "CORE-1")).toBeVisible();
+      // The frames a move of the focus into the list's text box would take to come.
+      await nextFrames(page);
+      expect(
+        await onBody(page),
+        "the Issue list took the focus off the page's body a live update had left it on"
+      ).toBe(true);
+      await expect(issueSearchIn(planner)).toHaveCount(1);
+      await expect(issueSearchIn(planner)).not.toBeFocused();
     } finally {
       await context.close();
     }
@@ -799,8 +870,8 @@ test.describe("agents page", () => {
     }
   });
 
-  // The disable takes focus to the document; only that focus is the composer's to take back. A
-  // reader who moved on during the round trip keeps where they went.
+  // Only a focus the send itself took is the composer's to take back. A reader who moved on
+  // during the round trip keeps where they went.
   test("a send in flight does not steal back focus the reader has moved", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -828,6 +899,64 @@ test.describe("agents page", () => {
       send.release();
       await expect(composer).toHaveValue("");
       await expect(reviewerBox).toBeFocused();
+      await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // The send keeps the focus in the field it went from, so a focus on the page's body as it lands
+  // says only that a control went, not who took it. Here the reader moves to the Reviewer's mark
+  // while the send is out, and the Reviewer's session then ends with no act of theirs: its row
+  // goes and the focus falls to the body, where the send landing leaves it. On main the landing
+  // took any focus on the body for the send's own loss and put it back in the composer, pulling
+  // the reader into the box they had sent from.
+  // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
+  // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
+  test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    await pollAgentListEvery(context, ROW_POLL_MS);
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      const reviewer = agentRow(page, reviewerSession.session_id);
+
+      // Hold the send open, as a slow server would, across the session's end.
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+      await page.keyboard.press("Control+Enter");
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+
+      // While the send is out the reader moves to the other agent's mark, and that agent's
+      // session ends under it.
+      const reviewerBox = reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+      await reviewerBox.focus();
+      await expect(reviewerBox).toBeFocused();
+      await setSessionRecord(reviewerSession.session_id, "absent");
+      await expect(reviewer).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+
+      send.release();
+      // The composer clears only once the server has taken the message.
+      await expect(composer).toHaveValue("");
+      // The frames a move of the focus back into the composer would take to come.
+      await nextFrames(page);
+      expect(
+        await onBody(page),
+        "the send landing took the focus off the page's body a live update had left it on"
+      ).toBe(true);
       await expect(composer).not.toBeFocused();
     } finally {
       await context.close();
