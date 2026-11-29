@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -59,4 +61,29 @@ func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 		t.Errorf("the first window pin of the second client answered %v, want nil", pinned)
 	}
 	release()
+}
+
+// The lookup of the client that owns a connection finds a client by the connection it holds now,
+// the one it dialled in place of a closed one included (ensureConnWithContext), and finds no client
+// for the connection it closed: each write of the client's connection updates the copy the lookup
+// reads (Client.owned). The row closes the client's first connection and waits, through testwait,
+// for the client to hold a connected replacement, then looks both connections up.
+func TestTheOwnerOfAReplacedConnectionIsTheClientThatDialledIt(t *testing.T) {
+	t.Parallel()
+	client := sharedServerClient(t)
+	first := client.Connection()
+	if owner := clientOwning(first); owner != client {
+		t.Fatalf("control: clientOwning of the client's first connection = %p, want the client %p", owner, client)
+	}
+	first.Close()
+	replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
+		conn := client.Connection()
+		return conn, conn != first && conn != nil && conn.IsConnected()
+	})
+	if owner := clientOwning(replacement); owner != client {
+		t.Errorf("clientOwning of the connection the client dialled in place of a closed one = %p, want the client %p", owner, client)
+	}
+	if owner := clientOwning(first); owner != nil {
+		t.Errorf("clientOwning of the connection the client replaced = %p, want no client", owner)
+	}
 }
