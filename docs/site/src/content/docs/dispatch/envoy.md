@@ -626,8 +626,11 @@ controller through the listener's HTTP API, not over NATS.
 
 So the NATS user the daemon connects as needs these permissions:
 
-When `envoy-infra:gcp:NatsHub` renders this user, set its `daemon` field to `true`; that selects
-`core.DaemonPermissions()` instead of a host's or an explicit user's grant.
+When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
+`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
+more. That set cannot hold the delete of the daemon's earlier consumers (below), so a daemon user
+of either hub that should delete them sets `permissions` instead: the table's entries and that
+delete.
 
 | Publish | Subscribe |
 | --- | --- |
@@ -649,6 +652,26 @@ waiting count still shown and the other consumers unchanged; a reconcile reads t
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
 releases them on the consumer's own count, and the daemon's log names the refused subject.
 
+Once its consumers are open, the daemon also deletes at each start the consumers its earlier
+releases made for its project and the running release no longer opens: today
+`legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's
+`server.started` announcement. It sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>`
+request for each name and nothing before it, and a delete answered "consumer not found" counts as
+done. The table holds no consumer delete, since the delete names the project and
+`core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
+`daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
+admits by its service token, which the service answers with the same set. A user of either hub
+that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
+both): the table's entries, and
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project.
+A daemon whose user lacks the delete still starts. NATS does not answer the delete it refuses, so
+the daemon waits two seconds for it, logs `NATS refused the daemon a permission` with the subject
+at error and `intake: an earlier release's durable consumer's delete was not answered in time` at
+warn, and leaves the consumer on the stream. The server logs a `Publish Violation` naming the
+subject, which an `aws:NatsService`'s `auth-error` log filter counts into its `AuthErrors` metric.
+A release that renames one of the daemon's consumers adds the old name to those deletes, so its
+delete goes into the grant before that release reaches the daemon.
+
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
 not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
@@ -659,8 +682,9 @@ whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>`
 also receives every reply any client on the server gets, key-value reads and watch updates
 included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
 
-When `envoy-infra:gcp:NatsHub` renders this user, set its `daemon` field to `true`; that selects
-`core.DaemonPermissions()` instead of a host's or an explicit user's grant.
+When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
+`daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
+delete, and `permissions` names the table's entries with that delete; a user sets one of the two.
 
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
