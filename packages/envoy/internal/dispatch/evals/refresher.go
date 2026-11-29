@@ -362,9 +362,9 @@ type refreshed struct {
 	parts     passParts
 }
 
-// slowPass is the shortest pass runRefresher logs the parts of (refreshed.logSlow): a change's day
-// rows are rewritten within 2 s of its commit, the pass a change waits for when it commits during
-// one is part of those 2 s, and one of a tenth of a second or more is a twentieth of them.
+// slowPass is the shortest pass runRefresher logs the parts of (refreshed.logSlow): a change that
+// commits during a pass waits for that pass to end, so a pass of 0.1 s or more is logged in its
+// parts.
 const slowPass = 100 * time.Millisecond
 
 // stopwatch splits a span of wall time into parts: each lap answers the time since the lap before
@@ -585,10 +585,10 @@ func (s *Store) newRefresh(build string, now time.Time, batch int) *refresh {
 }
 
 // pruneSlack is how long after the oldest change passes its retention the loop runs the pass that
-// prunes it, with no wake: the log keeps its 24 hours within these five minutes, the reconcile's
-// prune period. Only a pass that builds the walks' batch prunes (refresh), not one that does its
-// changes' work alone, so a log changes reach every few seconds is pruned about once each
-// RefresherGap, each prune taking what expired since the one before it.
+// prunes it, with no wake, five minutes, the reconcile's prune period. Only a pass that builds the
+// walks' batch prunes (refresh), not one that does its changes' work alone, so a log changes reach
+// every few seconds is pruned about once each RefresherGap, each prune taking what expired since
+// the one before it.
 const pruneSlack = 5 * time.Minute
 
 // nextPass is when the loop should run again with no wake, as far as the stored rows ask: at the

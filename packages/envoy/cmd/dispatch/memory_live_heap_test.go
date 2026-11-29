@@ -87,12 +87,12 @@ func collections(t *testing.T, output string) []collection {
 }
 
 // A line the server writes whole can split a collection's trace line. The idle collection's
-// report split collection 64's line in CI once the window was read from before that report, and a
-// slog line can split another. collections reads each split line whole, so it finds every
-// collection in the window, with the heap each found live.
+// report can fall inside a later collection's line, since the window is read from before that
+// report, and a slog line can split another. collections reads each split line whole, so it finds
+// every collection in the window, with the heap each found live.
 func TestATraceLineSplitByAReportOrALogLineIsReadWhole(t *testing.T) {
 	t.Parallel()
-	// Collection 64's line split by the report as CI printed it, between collections 63 and 65,
+	// Collection 64's line split by the report, between collections 63 and 65,
 	// and 65's line split by a slog line; each split falls where two of the runtime's writes meet.
 	window := "gc 63 @1.734s 2%: 0.41+2.2+0.003 ms clock, 1.6+0/3.2/0+0.012 ms cpu, 6->6->6 MB, 7 MB goal, 0 MB stacks, 0 MB globals, 4 P (forced)\n" +
 		"gc 64 @" +

@@ -328,8 +328,8 @@ func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 // A create of a key a project holds is refused 409 PROJECT_EXISTS whatever its `evals-md` is,
 // here a file, a state the registry expects of a project and whose seed it refuses
 // (EVALS_DOCUMENT_NOT_A_DOCUMENT). The create reads that the key is taken before it seeds
-// anything: a seed run on the existing project first answered the create with that refusal, as
-// 500 INTERNAL. The project keeps the name it was created with.
+// anything: a seed run on the existing project first would answer the create with that refusal,
+// as 500 INTERNAL. The project keeps the name it was created with.
 func TestCreatingATakenProjectKeyWhoseEvalsDocumentIsAFileIsRefusedProjectExists(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

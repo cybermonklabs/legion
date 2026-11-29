@@ -103,8 +103,8 @@ func undeclaredQueryKey(query url.Values, declared []string) error {
 		if key == evalSessionQueryKey || slices.Contains(declared, key) {
 			continue
 		}
-		// The key is the request's, of any length, and the refusal of a write is the answer its
-		// idempotency key keeps, so it names the key cut to a field's bound.
+		// The key is the request's, of any length, so the refusal names the key cut to a field's
+		// bound.
 		if len(declared) == 0 {
 			return errorf(apicode.InvalidQuery, "%q is no query key of this route, which takes none but %s", evals.BoundedField(key), evalSessionQueryKey)
 		}

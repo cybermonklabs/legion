@@ -21,8 +21,8 @@ import (
 )
 
 // GET /api/v1/projects/{key}/evals/{slug}/items: the rows behind an eval's numbers, every row in
-// one shape whatever its kind, so a page draws each row kind with one renderer and a client reads
-// one type.
+// one shape whatever its kind, so a reader draws each row kind with one renderer and a client
+// reads one type.
 //
 // A computed eval answers first the rows its numbers count, by its source (evalComputedItems):
 // the issues a Legion eval counts, closed in the range, and before them the filings in it that
@@ -525,8 +525,7 @@ func evalItemsPath(project, slug string) string {
 // The source answers a page at a time: the stored rows of the range are read whole, since every
 // one of them is counted in the total, but the repositories are resolved (a walk of each issue's
 // parent chain) and the titles read for the page's issues alone, and the page's rows alone are
-// built, where a read of every page made all three over every issue of the range. A repo filter
-// resolves every issue's repository, which the total then counts by.
+// built. A repo filter resolves every issue's repository, which the total then counts by.
 func (s *server) legionItemSource(ctx context.Context, read evalItemsRead) (evalItemSource, error) {
 	if series := read.request.series; series != "" && !slices.ContainsFunc(read.entry.Series, func(held evals.Series) bool { return held.Series == series }) {
 		return listedSource(nil), nil
@@ -892,7 +891,7 @@ func outcomeOf(parts []measures.DayPart) string {
 
 // jobItemRows is pr-ci's jobs over the range, keyed by the job's name: with sort failures, the
 // jobs that failed in the 24 hours before the range's end, the Pipeline's own failing-jobs list
-// for the same from and to (failingJobRows), most failures first; otherwise each job's figures,
+// for an `at` at that end (failingJobRows), most failures first; otherwise each job's figures,
 // its unlisted `job:<name>` day rows of the range folded by measures.FoldTiming, by name, or with
 // sort median the one ranking the Pipeline's slowest-jobs table shows the first
 // measures.SlowestJobs of (measures.FoldSlowestJobs): every job with the job series' min_n timed

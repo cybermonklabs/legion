@@ -22,12 +22,11 @@ import (
 // The registry's writes and the refresher's record their changes in the change log's outbox
 // (delivery_changes_pending, migration 20261117100001) and take no change log lock: each write's
 // drain moves a batch of them into the log in a short transaction of its own after it commits
-// (delivery.DrainPendingBatch). Before that, each took the change log's lock (6900) in a trigger
-// in the middle of its transaction, and then each took it first, before any other lock; in the
-// first order two writers waited on each other in a cycle. The tests below run two writers at once
-// in the orders a review traced to such a deadlock, each through the call its route or the
-// refresher makes, with the first writer paused, by a trigger of the test's own database, at the
-// step after which the old order waited on the second.
+// (delivery.DrainPendingBatch). A writer that took the change log's lock (6900) in a trigger in
+// the middle of its transaction would wait on another in a cycle. The tests below run two writers
+// at once in the orders that would deadlock so, each through the registry's or the refresher's
+// call, with the first writer paused, by a trigger of the test's own database, at the step after
+// which a writer holding the change log's lock would wait on the second.
 
 // pauseKey is the advisory lock a paused insert waits for (pauseInserts).
 const pauseKey = int64(6900_4815)
@@ -127,12 +126,12 @@ func requireNoDeadlock(t *testing.T, what string, err error) {
 
 // TestAReadingsWriteAndTheZeroFillOfItsDayNeverDeadlock: a reading of a logged eval on a day that
 // holds no row of its series yet, and the refresher's fill of that eval's zero rows through the
-// same day, at once. The readings write is paused at its first day row's insert, which in the old
-// order came after its readings' insert had taken the change log's lock; the fill then inserted
-// the day's zero row and waited for that lock, and the readings write, let on, waited for the
-// fill's uncommitted row: a deadlock. The zero rows the first reading's write left are taken away
-// (leaveGaps), so the days after it hold no row. Both now land: the day holds the reading, and the
-// days around it zero rows.
+// same day, at once. The readings write is paused at its first day row's insert. Red where its
+// readings' insert, which precedes that pause, takes the change log's lock: the fill then
+// inserts the day's zero row and waits for that lock, and the readings write, let on, waits for
+// the fill's uncommitted row: a deadlock. The zero rows the first reading's write left are taken
+// away (leaveGaps), so the days after it hold no row. Both land: the day holds the reading, and
+// the days around it zero rows.
 func TestAReadingsWriteAndTheZeroFillOfItsDayNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -216,10 +215,10 @@ func collateSeriesAsADeploymentDoes(t *testing.T, r rig) {
 // commit before it reads or inserts a row; and every statement that inserts or locks those rows
 // takes them in the byte order of their keys (writeDays), so two writers that did run side by side
 // would take them in one order. With the lock taken the second guard is never reached, so the
-// deadlock this test looks for comes back only once both are gone: the fill, taking its rows in
-// the collation's order, inserted latency's rows of the 5th to the 7th, then Queue's of the 5th,
-// and waited for the readings write's uncommitted Queue row of the 6th, and the readings write,
-// let on, waited for the fill's latency row of the 6th. What it observes of the first guard alone
+// deadlock this test looks for happens only where both are gone: the fill, taking its rows in the
+// collation's order, would insert latency's rows of the 5th to the 7th, then Queue's of the 5th,
+// and wait for the readings write's uncommitted Queue row of the 6th, and the readings write, let
+// on, would wait for the fill's latency row of the 6th. What it observes of the first guard alone
 // is that the fill waited on the eval's advisory lock while the paused readings write held it
 // (requireQueuedOnTheEvalLock), which fails once the fill stops taking the lock. Both land: each
 // series holds its readings on the 4th and the 6th and zero rows on the 5th and the 7th.
@@ -296,9 +295,9 @@ func requireQueuedOnTheEvalLock(t *testing.T, holder pgx.Tx, evalID, what string
 // day row the series holds (relistDays), and every other writer of those rows takes the eval's
 // lock before it reads the listing it writes into them, so none writes the listing the register
 // write replaced once that write has committed. The two tests below pause such a writer after its
-// read of the listing while a register write unlists the series. Before, the paused writer held no
-// lock of the eval: the register write unlisted the stored rows and committed beside it, and the
-// writer, let on, wrote the old listing into the rows it wrote, which a window then folded.
+// read of the listing while a register write unlists the series. A paused writer that held no lock
+// of the eval would let the register write unlist the stored rows and commit beside it, and, let
+// on, would write the replaced listing into the rows it wrote, which a window would then fold.
 
 // listDepth is a register write that lists or unlists the depth series of slug.
 func listDepth(r rig, slug string, listed bool) func(ctx context.Context) error {
@@ -364,9 +363,8 @@ func TestARegisterWriteThatUnlistsASeriesBesideAReadingsWriteUnlistsEveryRow(t *
 // TestARegisterWriteThatUnlistsASeriesBesideTheZeroFillUnlistsEveryRow: the refresher's fill of a
 // listed series' zero rows through the 7th, the zero rows the first write left taken away
 // (leaveGaps), is paused at its first zero row's insert, after it read the listing of the series'
-// newest row, while a register write unlists the series. The fill now holds the eval's lock from
-// before that read, so the register write waits for it and then unlists the zero rows with the
-// rest.
+// newest row, while a register write unlists the series. The fill takes the eval's lock ahead of
+// that read, so the register write waits for it and then unlists the zero rows with the rest.
 func TestARegisterWriteThatUnlistsASeriesBesideTheZeroFillUnlistsEveryRow(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -393,8 +391,9 @@ func TestARegisterWriteThatUnlistsASeriesBesideTheZeroFillUnlistsEveryRow(t *tes
 // through the next day, as the first pass after a midnight does while a write that read the day
 // before as its today is running. The fill waits for the write (awaitRegistrations), and then
 // fills the new eval's row of the next day, which the write, whose today is the day before, left
-// to it. Without the wait the fill read the project's logged evals before the write committed,
-// found no such eval, and left the new eval no row of the new day until the next midnight's fill.
+// to it. Without the wait the fill would read the project's logged evals before the write
+// committed, find no such eval, and leave the new eval no row of the new day until the next
+// midnight's fill.
 // It runs where the project has no evals-md yet, which the registration creates under the
 // project's documents' lock, and where an earlier registration made it.
 func TestTheFillOfANewDayWaitsForAFirstReadingItCannotSeeYet(t *testing.T) {

@@ -233,8 +233,8 @@ func (s *Store) owedDays(ctx context.Context, projects []string) ([]owedDay, err
 	return owed, nil
 }
 
-// heldMember is where eval_day_members holds an item: the project and the day it was last counted
-// on.
+// heldMember is where eval_day_members holds an item (member): the project and the day it was last
+// counted on, with the deploy run that shipped it then (shippedBy).
 type heldMember struct {
 	project   string
 	member    string

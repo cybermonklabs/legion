@@ -1548,8 +1548,8 @@ func TestAWriteThatEmptiesADayRowWritesItsZeroRowBesideTheRowsItFills(t *testing
 // After each write every row it added carries its transaction (xmin, the transaction of its
 // reading's row), the change log holds one eval_days change of the eval spanning the days it wrote,
 // and the refresher's fill of the project's logged evals as of the same moment writes no row and
-// logs no change. Before, the fill wrote the days after the reading in a transaction of its own,
-// which logged a second change.
+// logs no change. Red where the fill writes the days after the reading in a transaction of its
+// own, which logs a second change.
 func TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

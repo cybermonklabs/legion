@@ -184,8 +184,8 @@ test("a project refuses a title it already holds and takes one whose slug is a r
     "A document on this project already holds that title: Launch notes."
   );
 
-  // A project holds no document Dispatch makes itself, so the title an issue refuses is a
-  // document of its own here.
+  // A project holds no document Dispatch makes itself but its `evals-md`, so the title an issue
+  // refuses is a document of its own here.
   await form.getByRole("textbox", { name: "Title" }).fill("Plan.md");
   await form.getByRole("button", { name: "Create" }).click();
   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");

@@ -63,8 +63,8 @@ const (
 
 // ItemRow is one row of an eval's items answer: the issue, its stored Legion facts as columns,
 // when they were measured, what computed them and where a reader of the row goes to see the issue.
-// Its fields are those every row kind of the items route carries: a row key, a row kind, the
-// columns, the measured time, the source and a link.
+// The items route answers each as one of its rows (api's evalItemRow), taking its row key, row
+// kind, columns, measured time, source and link.
 //
 // Project is the issue's own project, which is the project the row counts for: the stored row
 // names it, and no caller passes one of its own.

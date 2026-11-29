@@ -1,7 +1,6 @@
-// Package evals is the eval registry's store (dispatch://INFRA-2916, R1 to R5, R9, R12, R15 and
-// R16): every write and read of eval_versions, eval_series and eval_readings, of the day rows
-// (eval_days) and their members (eval_day_members), and of each project's `evals-md` document,
-// which holds one section per eval with the eval's method in it.
+// Package evals is the eval registry's store: every write and read of eval_versions, eval_series
+// and eval_readings, of the day rows (eval_days) and their members (eval_day_members), and of each
+// project's `evals-md` document, which holds one section per eval with the eval's method in it.
 //
 // An eval is one number a project tracks. Its definition is append-only: each change
 // writes the next version (Register), and a reader reads the newest (Current). Its readings are

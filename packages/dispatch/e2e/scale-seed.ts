@@ -81,7 +81,8 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
-/** The project the three copies stand in, which holds nothing else. */
+/** The project the three copies stand in, which holds nothing else but the evals and the
+ *  `evals-md` its create seeds. */
 const PROJECT = "SCALE";
 
 /** The person R21's row signs in as: one who never read the copies, and whom six questions on

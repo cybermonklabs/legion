@@ -109,8 +109,8 @@ func (r *refresherRig) valuesOf(t *testing.T, cut walkCut) map[string]DayRow {
 	return values
 }
 
-// memberLines is every eval_day_members row, `<project> <family> <row key>` mapped to
-// `<day> <repo> <shipped by>`.
+// memberLines is every eval_day_members row, `<project> <family> <deploy repo> <row key>` mapped
+// to `<day> <repo> <shipped by>`.
 func (r *refresherRig) memberLines(t *testing.T) map[string]string {
 	t.Helper()
 	rows, err := r.database.Pool.Query(t.Context(), `
@@ -293,8 +293,8 @@ func (r *refresherRig) rebuildChanges(t *testing.T, seq int64, who string) map[s
 // every eval whose rows moved is one settingsMoves names; and each, as the projects that read it
 // read it (an owner key's under each project that reads the key, readerEvals), has exactly one
 // eval_days change of the pass, and no other eval one. Then the deploy repository is moved to one
-// with pull requests and no run, and back: the
-// pass writes no row and no member, logs no eval_days change and begins no walk, the read of the
+// with pull requests and no run, and back: the pass writes no row and no member, logs no eval_days
+// change of an eval and begins no walk, the read of the
 // evals keyed by the deploy repository answers none of their rows and then the old repository's
 // again, and the first still holds what the second's whole walk under the new settings holds.
 func TestASettingsChangeRewritesInOnePassWhatAWholeWalkWrites(t *testing.T) {
@@ -1519,8 +1519,8 @@ func TestAnUnmappedRepositorysFirstRunsKeepWhatAWholeWalkKeeps(t *testing.T) {
 // day later, so that day holds no input of it. The passes after it leave the database holding the
 // delivery and CI rows and the members of a second database that made the
 // same move before its first walk: the series begins on the next day with input, and the day that
-// lost its input holds no row of it, where it kept its zero row before (the store's first day of
-// the series was that day itself). The page drops the zero row and, in the same commit, the
+// lost its input holds no row of it. Red where that day keeps its zero row, the store's first day
+// of the series being that day itself. The page drops the zero row and, in the same commit, the
 // series' rows of every day up to its next day with input (refresh.writeNamed), which is where a
 // whole walk begins it.
 func TestASeriesWhoseFirstDayLosesItsInputBeginsWhereAWholeWalkBeginsIt(t *testing.T) {
@@ -1686,10 +1686,10 @@ func (c *commitPrints) others(before, after string) int {
 	return len(states)
 }
 
-// spanChange is one change that moved a walk back before a rewound span landed in one commit: its
-// name, what it does to a settled rig before the pass the test judges (prepare, nil for nothing),
-// the change itself, and what a rig that never walked does to stand where prepare left the first
-// (prepareWalk, nil for nothing).
+// spanChange is one change whose rewound span, the days before the ones it names, lands in one
+// commit: its name, what it does to a settled rig before the pass the test judges (prepare, nil
+// for nothing), the change itself, and what a rig that never walked does to stand where prepare
+// left the first (prepareWalk, nil for nothing).
 type spanChange struct {
 	name        string
 	prepare     func(t *testing.T, r *refresherRig)
@@ -1773,11 +1773,10 @@ func (r *refresherRig) walkRecord(t *testing.T) string {
 	return record
 }
 
-// TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt: a change that moves a walk back lands in one
-// commit, never a batch of its days a pass, each day a commit of its own, so the change's day rows
-// are rewritten within 2 s. Over a settled history whose passes walk two days each, so a walk moved
-// back would need several, each of spanChanges is made, and then one pass.
-// That pass:
+// TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt: a change whose span reaches back past the
+// days it names lands in one commit, never a batch of its days a pass, each day a commit of its
+// own. Over a settled history whose passes walk two days each, so a walk over the span would need
+// several passes, each of spanChanges is made, and then one pass. That pass:
 //
 //   - commits every day row and member it writes in one transaction (recordWrites);
 //   - logs one eval_days change of each eval whose rows moved, as the projects that read it read
@@ -1819,10 +1818,10 @@ func TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt(t *testing.T) {
 
 			transactions := wrote()
 			if len(transactions) != 1 {
-				t.Errorf("the pass wrote day rows, members or figures in %d transactions, want one: %v", len(transactions), transactions)
+				t.Errorf("the pass wrote day rows or members in %d transactions, want one: %v", len(transactions), transactions)
 			}
 			if before == after {
-				t.Errorf("the pass left the rows, the members and the figures as they stood, and the change moves them")
+				t.Errorf("the pass left the rows and the members as they stood, and the change moves them")
 			}
 			commits := len(prints.seen)
 			states := prints.others(before, after)
@@ -1968,8 +1967,8 @@ func crowdLastDay(t *testing.T, r *refresherRig, deliveries deliveryseed.Fixture
 // upsert them and delete the ones the day no longer holds, and each of those statements takes at
 // most statementBytes of parameters, the members cut into runs of their keys (memberRuns). The
 // page's write leaves every member where the walk put it, and the day's rows as a second database
-// holds them whose pull request opened so before its first walk. Before, each of the three
-// statements took the day's members whole: 884,665 bytes in one.
+// holds them whose pull request opened so before its first walk. Red where each of the three
+// statements takes the day's members whole.
 func TestADaysMembersPastTheBoundGoInSeveralStatements(t *testing.T) {
 	t.Parallel()
 	const copies = 3000
@@ -2034,7 +2033,7 @@ type spanSeriesChange struct {
 
 // TestASeededSeriesOfSpanChangesLandsInOnePassEachAsAWholeWalkHoldsThem: two databases load one
 // history and walk it whole, the first two days a pass. A seeded series of changes that each
-// moved a walk back before (a pull request merged before every first day, B; the first merge day's
+// build a span (a pull request merged before every first day, B; the first merge day's
 // pull requests merged a day later, E; a repository's first deploy runs, the runs of its earliest
 // day gone, and all its runs gone, C; and the deploy repository's deploys of its first deploy day
 // gone, E and C together) is made in both, one after another; the test prints the seed, and
@@ -2317,7 +2316,7 @@ func (r *refresherRig) deploysWithPRs(t *testing.T, project, repo string, day ti
 // builds no span; the pull request ships with the deploy of the day after, and the one pass writes
 // that deploy's day too (refresh.shippedNeighbours), which no change names: it counts a deploy
 // with pull requests, as a second database holds it whose run was deleted before its first walk
-// (expectSameAsWalk). Before, that day kept counting none.
+// (expectSameAsWalk). Red where that day keeps counting none.
 func TestARunsRemovalRewritesTheDayOfTheDeployThatShipsItsPullRequestsNext(t *testing.T) {
 	t.Parallel()
 	remove := func(t *testing.T, r *refresherRig, deliveries deliveryseed.Fixture) {
@@ -2457,7 +2456,7 @@ func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) 
 				change.name, repo, built.ProductionJobNames, settings.DeployRepo, settings.ProductionJobNames)
 		}
 		if moved := rows.read() != rowsBefore; moved != change.rows {
-			t.Errorf("%s: the pass moved the rows, the members or the figures is %t, want %t", change.name, moved, change.rows)
+			t.Errorf("%s: the pass moved the rows or the members is %t, want %t", change.name, moved, change.rows)
 		}
 		if states := prints.others(before, after); states > 0 {
 			t.Errorf("%s: a reader between two commits of the pass saw %d states of the rows and the settings that are neither the one before it nor the one after it",
@@ -2516,11 +2515,11 @@ func TestASettingsChangeSaysTheRowsStandAtItWhereItMovesTheDeployRepository(t *t
 			}
 		}
 		if applied != change.applied {
-			t.Errorf("%s: the pass logged %d eval_days changes of no eval, want %d", change.name, applied, change.applied)
+			t.Errorf("%s: the pass logged %d changes that the rows stand at the settings, want %d", change.name, applied, change.applied)
 		}
 		if (ofEvals > 0) != change.rows {
 			t.Errorf("%s: the pass logged %d eval_days changes of an eval, and the change moves rows is %t", change.name, ofEvals, change.rows)
 		}
-		t.Logf("%s: the pass logged %d eval_days changes of an eval and %d of no eval", change.name, ofEvals, applied)
+		t.Logf("%s: the pass logged %d eval_days changes of an eval and %d that the rows stand at the settings", change.name, ofEvals, applied)
 	}
 }

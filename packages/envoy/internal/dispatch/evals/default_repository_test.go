@@ -289,15 +289,15 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 	}
 }
 
-// The project whose evals judge the delivery views (judgingProject) is the one whose published
-// default is the deploy repository the delivery settings name, the one the delivery routes read
-// the judging evals of (DeployRepoEvals of delivery_settings.deploy_repo), whichever deploy
+// The judging project (judgingProject) is the one whose published default is the deploy
+// repository the delivery settings name, the one whose evals DeployRepoEvals reads for
+// delivery_settings.deploy_repo, whichever deploy
 // repository the day rows stand built under (eval_days_settings, which lags the settings until the
 // refresher's rewrite of a settings change commits). The settings name acme/next while the rows
 // stand built under acme/before, and ALPHA, which publishes no default yet, holds acme/next as its
-// own: the page reads ALPHA as the judge the move moves to, and its commit logs the one change that
-// marks the delivery views those evals judge (delivery.JudgingMoved). Red where the page judges by
-// the repository the rows stand built under: it then moves no judge, and logs no such change.
+// own: the page reads ALPHA as the judge the move moves to, and its commit logs one change under
+// the deploy repository (delivery.JudgingMoved). Red where the page judges by the repository the
+// rows stand built under: it then moves no judge, and logs no such change.
 func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -340,7 +340,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 		}
 	}
 	if judged != 1 {
-		t.Errorf("the commit of the move logged %d changes that mark the delivery views its judge's evals judge, want one", judged)
+		t.Errorf("the commit of the move logged %d changes that the judging project moved (delivery.JudgingMoved), want one", judged)
 	}
 }
 

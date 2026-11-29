@@ -523,12 +523,12 @@ select id::text from artifacts
 //
 // The server writes that document into every project as the project is created, so in a new
 // project it is one of the few items the statistics count, and its prose holds the common words
-// of a spec. In a project of the document and one issue whose spec said the service "ships",
-// "ship" had df 3 (the document, that issue and its spec) where every other word of the next
-// spec had df 1, so it weighed 0.13 where they weighed 0.98: the next issue about shipping,
-// sharing ten of its thirteen words with an open issue of the same template, scored 0.82 against
-// that issue and was refused. Without the document every one of its words weighs alike and it
-// scores 10/13, 0.77
+// of a spec. Counted, in a project of the document and one issue whose spec says the service
+// "ships", it would give "ship" df 3 (the document, that issue and its spec) where every other
+// word of the next spec has df 1, so "ship" would weigh 0.13 where they weigh 0.98: the next issue
+// about shipping, sharing ten of its thirteen words with an open issue of the same template, would
+// score 0.82 against that issue and be refused. Without the document every one of its words
+// weighs alike and it scores 10/13, 0.77
 // (TestANewProjectsFirstIssuesMeetTheNearCopyGateWithoutItsEvalsDocument). The two bars were
 // calibrated on statistics that held no such document (duplicateRefuseScore). The document is
 // no candidate either way: the gate scores open issues alone.

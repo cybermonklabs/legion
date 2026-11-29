@@ -103,11 +103,12 @@ const keptTables: readonly { table: string; why: string }[] = [
 // - eval_days_cursor, eval_days_walks and eval_rebuild_walks, the state of a day-row refresher of
 //   the eval registry (migration 20261117100021): its positions in the delivery change log and in
 //   the event log, and how far each of its walks, and each walk of its rebuilds, has built. And
-//   eval_days_owed, the days a write of day rows left owing a rewrite (20261117100006). No Go
-//   code of this build names the first three: only their migration, 20261117100021, creates them.
-//   internal/dispatch/evals writes eval_days_owed, and cmd/dispatch does not import it. So no
-//   server process writes these four, they hold no row when the reset runs, and emptying them
-//   changes nothing.
+//   eval_days_owed, the days a write of day rows left owing a rewrite (20261117100006). Every
+//   server process runs that refresher (evals.Store.RunRefresher, which cmd/dispatch starts), so
+//   the four can hold rows when the reset runs. Emptied, they leave the refresher's next pass to
+//   start as on a fresh database (evals/refresher_work.go's page): it finds no cursor row, so its
+//   cursors start at the heads of the change log and the event log, which the reset emptied
+//   beside them, and no record of a walk, so every walk begins again from its first input day.
 //
 // The rest of what the reset empties beside a scenario's own rows is per-scenario data or a
 // cache of it: each such table is keyed by a row the reset deletes, or is written again by the

@@ -89,10 +89,14 @@ func firstApply(merged time.Time, applies []delivery.Apply) *delivery.Apply {
 //     pull requests, and the start day of each of its PR-checks runs, in both projects, since
 //     each counts for its pull request's project;
 //   - a pull request merged again a day earlier rewrites the day it left and the day it joined,
-//     and the start day of the deploy that ships it now;
-//   - a job of a deploy run that newly reaches production rewrites the run's start day and the
-//     merge days of the pull requests it now ships (delivery.FirstShippingApply over the history's
-//     applies and the new one);
+//     the start days of the deploy that shipped it and of the one that ships it now, and the start
+//     day of each of its PR-checks runs;
+//   - a job of a deploy run that newly reaches production rewrites the run's start day, the merge
+//     days of the pull requests it now ships (delivery.FirstShippingApply over the history's
+//     applies and the new one) and the start day of the run that shipped each until then;
+//   - a deploy run that shipped pull requests and stops reaching production (its production job
+//     fails) rewrites the run's start day, the merge days of those pull requests and the start day
+//     of the run that ships each now;
 //   - a session group, a version of a definition and a write of day rows rewrite no day.
 //
 // What no issue attributes counts for its repository's owner key (owners.go): a pull request
@@ -534,7 +538,7 @@ func memberPR(t *testing.T, member string) (string, int) {
 // legionEval is the hand-written Legion history of project EVAL the Legion change checks run
 // over: EVAL-1 and EVAL-2 close on the 2nd (EVAL-1 in acme/web, EVAL-2 in acme/api), EVAL-3 on
 // the 3rd alone, EVAL-4 stays open, and EVAL-10 (in acme/api) is a filing of the 2nd by EVAL-1's
-// architect; the first claim observation falls on the 1st.
+// architect; the first claim observation falls an hour before the 1st.
 type legionEval struct {
 	rows    map[string]legionfacts.Row
 	filing  legionfacts.Filing
@@ -543,8 +547,8 @@ type legionEval struct {
 	project string
 }
 
-// The days of the hand-written Legion history: the history runs from refresherToday's eighth day
-// before it.
+// The days of the hand-written Legion history: the history runs from its 0th day, refresherToday's
+// ninth day before it, on which its issues open.
 func legionHistoryDay(n int) time.Time {
 	return refresherToday.AddDate(0, 0, n-9)
 }
@@ -859,8 +863,8 @@ func (r *refresherRig) mergeDayEarlier(t *testing.T, repo string, day time.Time)
 // attribution (leaveInputsUnread), once every day is walked,
 // every pull request one repository merged on one day is merged again a day earlier, so the
 // repository's last pull request leaves that day. The one pass after it deletes each of the
-// repository's rows of that day, in every project and owner key (owners.go) that held one, where
-// it kept them as zero rows before; it logs an eval_days change spanning that day for the eval of
+// repository's rows of that day, in every project and owner key (owners.go) that held one; it logs
+// an eval_days change spanning that day for the eval of
 // each, an owner key's under each project that reads the key and none where no project does
 // (migration 20261117100014's delete trigger); it
 // creates no repository row of a day that never held that repository's input; and the database
@@ -1149,7 +1153,7 @@ func TestALegionSeriesWhoseFirstDayMovesLandsInOneCommitAsAWholeWalkHoldsIt(t *t
 		report, _ := live.pass(t)
 		transactions := wrote()
 		if len(transactions) != 1 {
-			t.Errorf("%s: the pass wrote day rows, members or figures in %d transactions, want one: %v", move.name, len(transactions), transactions)
+			t.Errorf("%s: the pass wrote day rows or members in %d transactions, want one: %v", move.name, len(transactions), transactions)
 		}
 		if report.walksLeft {
 			t.Errorf("%s: the pass left a walk with days to build", move.name)

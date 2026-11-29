@@ -39,10 +39,10 @@ func basisGateRequirements(title string) string {
 //
 // The fourth issue's spec is the second's template under another heading, so it shares ten of
 // its thirteen words with that open issue. With the document in the statistics, "ship", which the
-// document, the first issue and its spec hold, weighed 0.13 where each other word weighed 0.98,
-// and the fourth scored 0.82 against the second and was refused 409 POSSIBLE_DUPLICATE. The gate
-// leaves the document out of its statistics (pickNearCopyTerms), so every one of those words weighs
-// alike and the fourth scores 10/13, below the refusal bar.
+// document, the first issue and its spec hold, would weigh 0.13 where each other word weighs 0.98,
+// and the fourth would score 0.82 against the second and be refused 409 POSSIBLE_DUPLICATE.
+// The gate leaves the document out of its statistics (pickNearCopyTerms), so every one of those
+// words weighs alike and the fourth scores 10/13, below the refusal bar.
 func TestANewProjectsFirstIssuesMeetTheNearCopyGateWithoutItsEvalsDocument(t *testing.T) {
 	t.Parallel()
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t)})

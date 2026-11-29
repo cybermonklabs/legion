@@ -34,8 +34,8 @@ const windowBound = 50_000
 //
 // A change of one pull request merged on each of the middle day, the day before it and the day
 // after it, and one of the first deploy run, name those four days, which the pass's page reads in
-// one read of several days (readDeliveries). The pass does not fail, where the refusal of the
-// whole read failed it: the middle day holds no row of any eval but pr-ci, whose PR-checks runs
+// one read of several days (readDeliveries). The pass does not fail, as a refusal of the whole
+// read would fail it: the middle day holds no row of any eval but pr-ci, whose PR-checks runs
 // the window does not decide; the first deploy's day holds no row of deploy-frequency,
 // deploy-run-success or the deploy cards as read with the deploy repository, and keeps its lead
 // times and its pr-ci; each of those rows was stored before, and none stands after, in any project

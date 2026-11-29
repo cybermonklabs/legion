@@ -65,10 +65,10 @@ type defaultsMove struct {
 
 // syncDefaults reads the projects' default repositories and the published ones, and where they
 // differ records in w what the page's commit publishes (publishDefaults). One statement, which
-// reads every project's row, a few dozen at most, and the deploy repository of the delivery
-// settings (delivery_settings.deploy_repo), by which judgingProject names the judging project,
-// not the one the day rows stand built under (DeployRepoIn), which lags it until the refresher's
-// rewrite of a settings change commits.
+// reads every project's row and the deploy repository of the delivery settings
+// (delivery_settings.deploy_repo), by which judgingProject names the judging project, not the one
+// the day rows stand built under (DeployRepoIn), which lags it until the refresher's rewrite of a
+// settings change commits.
 func (r *refresh) syncDefaults(ctx context.Context, w *pageWork) error {
 	pool := r.store.database.Pool
 	live, published := map[string]string{}, map[string]string{}
@@ -162,7 +162,8 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *default
 		return movePublished{}, err
 	}
 	// projects is never nil, so a move that clears the last default deletes every published one:
-	// a nil slice is sent as null, `project_key = any(null)` is null, and the delete took none.
+	// a nil slice would be sent as null, `project_key = any(null)` is null, and the delete would
+	// take none.
 	if _, err := tx.Exec(ctx, `delete from eval_days_defaults where not (project_key = any($1))`, projects); err != nil {
 		return movePublished{}, fmt.Errorf("publish the default repositories: %w", err)
 	}

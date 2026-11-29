@@ -47,7 +47,7 @@ func TestTheBarAddsNoReplicaRoute(t *testing.T) {
 	// /api/v1/projects/{key}/evals/{slug}/items pages, by limit and offset, the rows behind one
 	// eval's number: the pull requests, runs or issues it counted in a window. It serves no
 	// snapshot of the issues and documents, no delta and no cursor, so no browser can build a
-	// replica of the graph from it, and its caller is the Delivery page, not the bar. The decision
+	// replica of the graph from it, and the bar does not call it. The decision
 	// this test holds refuses a replica, not the list behind one number. Only that method and
 	// path, matched exactly, are exempt: every other "items" segment is refused. The argument is
 	// held below as far as the route's own shapes state it: the query keys it declares

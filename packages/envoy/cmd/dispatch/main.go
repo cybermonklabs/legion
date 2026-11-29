@@ -1621,7 +1621,7 @@ func main() {
 	})
 	// Every project holds the computed evals of the catalogue, each with its section of the
 	// project's evals-md. A project created through the API is seeded in its own transaction
-	// (api's createProject). The eval day-row refresher keeps every project's stored day rows
+	// (api's createProjectFrom). The eval day-row refresher keeps every project's stored day rows
 	// (eval_days) true to their inputs: it rewrites the days each delivery change and issue event
 	// names, walks every day of each family from its first input day once per build and each new
 	// UTC day as it comes, which writes the explicit zero rows, and prunes the delivery change

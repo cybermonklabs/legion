@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// The computed day rows' write (dispatch://INFRA-2916, R12), shared by every family of computed
+// The computed day rows' write, shared by every family of computed
 // evals: projects' rows of UTC days and the items they counted (ProjectDay), written in one
 // transaction (writeProjectDays), as a walk writes one day of the delivery and CI evals of every
 // project and owner key (delivery_days.go) or of one project's Legion evals (legion_days.go) with

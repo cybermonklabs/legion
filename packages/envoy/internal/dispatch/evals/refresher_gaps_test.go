@@ -53,8 +53,8 @@ func (r *refresherRig) failingPass(t *testing.T) {
 // (refresh.writeNamed). The test fails the first write of one of the zero rows: the commit fails
 // whole, so the pass leaves every day row, the delivery walk's record and the change cursor as
 // they stood, and the pass after it, which reads the same change again, leaves every day from the
-// new first day to today with a row. Before, the new first day was written in a transaction of
-// its own, which moved the walk back, and the walk wrote the zero rows.
+// new first day to today with a row. Red where the new first day is written in a transaction of
+// its own, which moves the walk back, and the walk writes the zero rows.
 func TestAFirstDayMovedEarlierLeavesNoDayWithoutARowThoughThePassFails(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -131,8 +131,9 @@ func (r *refresherRig) owe(t *testing.T, project, family string, day time.Time) 
 // TestARunAPullRequestLeftIsRewrittenThoughThePassFailsBeforeIt: a pull request of the deploy
 // repository, merged a day earlier, ships with another deploy run, and the run that shipped it
 // before counts it in its own day's rows until that day is written again. The pull request names an
-// issue of the main project, which it counts for through that issue (one that names none counts for
-// no project): where the history's names none, it is given one before the history settles. A page
+// issue of the main project, which it counts for through that issue (one that names none counts
+// under its repository's plain owner key, in no project's own rows): where the history's names
+// none, it is given one before the history settles. A page
 // names the days its items leave itself, in the one commit that writes the others (nameLeft), so a
 // day stays owing a rewrite (eval_days_owed) only where a write of another day moved an item off it
 // and no page named it. That is the state the test stands in: the change cursor is moved to the

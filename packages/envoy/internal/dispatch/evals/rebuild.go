@@ -18,8 +18,9 @@ import (
 
 // rebuild.go is the verified rebuild: how stored rows that serve readers are rebuilt where no
 // input changed and every day may have moved. A release (a process whose first pass finds the rows
-// served by another build), a lost change cursor, and delivery settings the rows stand built under
-// that are not recorded each rebuild the served families (eval_days_serving) aside and make what
+// served by another build), a lost change cursor, no change cursor recorded (no row of
+// eval_days_cursor), and delivery settings the rows stand built under that are not recorded each
+// rebuild the served families (eval_days_serving) aside and make what
 // moved visible in one short commit. A family no rows are served of yet, a database's or a
 // project's first seen, has nothing to keep serving: its walk builds it in the open, one day of
 // every key a commit that moves its serving record past it (walkWrite, recordWalkIn), each day and
@@ -570,7 +571,7 @@ type stagedMember struct {
 
 // stageDays stages what days, one family's days of rb as the rebuild built them, differ from the
 // stored rows and members, in one transaction: it deletes what the rebuild had staged of those days
-// (a batch walked again, or a day a page wrote and the flip's pass builds again), of a batch of a
+// (a batch walked again, or a day a page wrote that verifyQueued builds again), of a batch of a
 // walk (progress) every day the batch walked, from where the walk stood to progress.next, the days
 // it built no row of among them (unstageWalked); it stages each built row whose stored row holds
 // other values or is missing (`u`), each stored row of a day the days no longer hold (`d`), each
@@ -929,7 +930,7 @@ func recordRebuildProgress(ctx context.Context, tx pgx.Tx, rb int64, progress wa
 }
 
 // dropVerified deletes, in tx, the days of family verified holds from the rebuild's queue of days
-// to verify: the flip's pass built them again.
+// to verify: the pass built them again (verifyQueued).
 func dropVerified(ctx context.Context, tx pgx.Tx, rb int64, family string, verified []projectDay) error {
 	size := func(one *projectDay) int { return 4 + len(one.project) + 4 + 8 }
 	for chunk := range statementChunks(verified, paramBytes(2, family)+12, size) {

@@ -92,7 +92,7 @@ func readRelatedCheckRows(t *testing.T, database *store.Store, where string, arg
 
 // One word every item of the project shares and words only one item holds: the check searches
 // for the rare words, so it lists that one item and none of the thirty that share only the common
-// word. The old query ORed every word of the text and listed common-word matches beside it. The
+// word. A query ORing every word of the text would list common-word matches beside it. The
 // text's other words are ones no item of the project holds, the project's seeded evals-md included.
 func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) {
 	t.Parallel()
