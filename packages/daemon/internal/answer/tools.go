@@ -252,34 +252,30 @@ const pausedRefusal = store.RefusedPrefix + "the Legion project is paused, and u
 const lastCallRefusal = store.RefusedPrefix + "this answer's last model call has been made, so no tool call runs now and no later call can read its result. " +
 	"Reply with what you already know."
 
-// runGH runs one gh call through the request's GH. What the model reads is gh's output, with its
-// exit status when it failed; a call gh never ran, one a signal ended, or one that failed, is an
-// error result.
+// runGH runs one gh call through the request's GH. What the model reads is gh's (commandOutput).
 func runGH(ctx context.Context, req Request, seq, n int, input json.RawMessage) toolOutput {
-	result := req.GH.Run(ctx, GHCall{Seq: seq, N: n, Args: argsOf(input)})
-	switch {
-	case !result.Ran, result.Exit < 0:
-		return toolOutput{text: result.Output, isError: true}
-	case result.Exit != 0:
-		return toolOutput{text: fmt.Sprintf("%s\n[gh exited %d]", result.Output, result.Exit), isError: true}
-	default:
-		return toolOutput{text: result.Output}
-	}
+	return commandOutput("gh", req.GH.Run(ctx, GHCall{Seq: seq, N: n, Args: argsOf(input)}))
 }
 
 // runDispatch runs one dispatch call through the request's Dispatch, with the input's arguments
-// and stdin. What the model reads is as for a gh call (runGH).
+// and stdin. What the model reads is dispatch's, as for a gh call (commandOutput).
 func runDispatch(ctx context.Context, req Request, seq, n int, input json.RawMessage) toolOutput {
 	var in struct {
 		Stdin string `json:"stdin"`
 	}
 	_ = json.Unmarshal(input, &in)
-	result := req.Dispatch.Run(ctx, dispatchtool.Call{Seq: seq, N: n, Args: argsOf(input), Stdin: in.Stdin})
+	return commandOutput("dispatch", req.Dispatch.Run(ctx, dispatchtool.Call{Seq: seq, N: n, Args: argsOf(input), Stdin: in.Stdin}))
+}
+
+// commandOutput is what the model reads of a call of program, gh or dispatch, that answered
+// result: the program's output, with its exit status when it failed; a call the program never ran,
+// one a signal ended, or one that failed, is an error result.
+func commandOutput(program string, result ghtool.Result) toolOutput {
 	switch {
 	case !result.Ran, result.Exit < 0:
 		return toolOutput{text: result.Output, isError: true}
 	case result.Exit != 0:
-		return toolOutput{text: fmt.Sprintf("%s\n[dispatch exited %d]", result.Output, result.Exit), isError: true}
+		return toolOutput{text: fmt.Sprintf("%s\n[%s exited %d]", result.Output, program, result.Exit), isError: true}
 	default:
 		return toolOutput{text: result.Output}
 	}

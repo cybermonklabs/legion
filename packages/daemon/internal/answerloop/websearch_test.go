@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
@@ -171,7 +172,7 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 	r.drain()
 	q := r.only()
 	posts := r.dispatch.posts()
-	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+AnswerMarker+q.ID+" -->") {
+	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+intake.AnswerMarker+q.ID+" -->") {
 		t.Fatalf("question %s, posts %s; want the reply from the web search posted", q.State, describe(posts))
 	}
 	if !slices.Equal(opened, []string{q.ID}) {

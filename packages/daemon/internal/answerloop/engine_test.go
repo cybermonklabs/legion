@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -209,7 +210,7 @@ func TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted(t *testing.T) {
 	e.drain()
 	q := e.only()
 	posts := e.dispatch.posts()
-	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), answerText+"\n\n"+AnswerMarker+q.ID+" -->") {
+	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), answerText+"\n\n"+intake.AnswerMarker+q.ID+" -->") {
 		t.Fatalf("question %s, posts %s; want the engine's answer posted", q.State, describe(posts))
 	}
 	if starts := e.starts.Load(); starts != 1 {

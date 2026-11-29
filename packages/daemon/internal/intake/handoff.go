@@ -125,12 +125,15 @@ func (e DispatchEvent) HandsTurnBack() bool {
 }
 
 // AnswerMarker opens the marker the daemon's answer loop closes every reply it posts in a stopped
-// agent's name with, `<!-- legion-answer:<id> -->` (answerloop.AnswerMarker is this constant).
-// Two readers need it: the loop, which never answers a hand-off carrying it and reads an ask's
-// thread for it before posting there again, and the decoder, which reads no fact from a comment
-// carrying it (decodeDispatchFact), so that an answer the loop posts moves nothing in the
-// workflow. A comment event carries at most the first contracts.DispatchEventBodyMax units of a
-// body, which no reply inside the loop's output bound comes near.
+// agent's name with, `<!-- legion-answer:<id> -->` (answerloop's answerMark), and every body its
+// dispatch tool posts (dispatchtool.Mark). Two readers need it: the loop, which never answers a
+// hand-off carrying it and reads an ask's thread for it before posting there again, and the
+// decoder, which reads no fact from a comment carrying it (decodeDispatchFact), so that an answer
+// the loop posts moves nothing in the workflow. A comment or message event carries at most the
+// first contracts.DispatchEventBodyMax units of a body (dispatchtool.EventBodyMax), and a marker
+// at the end of a longer body is not in it, so every marked body is kept within the bound: the
+// loop cuts a reply it posts on Dispatch to fit with its marker (answerloop's withinEvent), and
+// the dispatch tool refuses a body too long for its marker to fit.
 const AnswerMarker = "<!-- legion-answer:"
 
 // DispatchOf decodes a Dispatch envelope's payload: a targeted send's {event, delivery} frame, or

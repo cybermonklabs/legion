@@ -1,5 +1,7 @@
 package dispatchtool
 
+//ci:reads packages/contracts/src/dispatch-tools.ts TestEventBodyMaxIsDispatchsOwn reads Dispatch's DISPATCH_EVENT_BODY_MAX, which EventBodyMax copies
+
 import (
 	"bytes"
 	"context"
@@ -351,6 +353,57 @@ func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	f.run(6, "", "resolve-comment", "--comment", "c-1")
 	if want := []string{"resolve-comment", "--comment", "c-1"}; !slices.Equal(f.argv(), want) {
 		t.Errorf("a resolution ran with %q; want %q as given", f.argv(), want)
+	}
+}
+
+// EventBodyMax is Dispatch's own bound on the body an event carries whole, as packages/contracts
+// declares it (DISPATCH_EVENT_BODY_MAX), which no package the daemon may import exports.
+func TestEventBodyMaxIsDispatchsOwn(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-tools.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("export const DISPATCH_EVENT_BODY_MAX = %d;", EventBodyMax); !strings.Contains(string(source), want) {
+		t.Fatalf("packages/contracts/src/dispatch-tools.ts declares no %q; want EventBodyMax to be Dispatch's bound", want)
+	}
+}
+
+// A body the tool posts reaches the Dispatch event of it with the loop's mark, which the loop reads
+// there (EventBodyMax): a body that fits with its mark to the unit runs, and one a unit longer is
+// refused before dispatch starts, naming the bound and the most the body may be, whether it is
+// given in --body, in --body= or on stdin, a character outside the Basic Multilingual Plane
+// counting the two units of its surrogate pair.
+func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
+	f := newFixture(t, "")
+	room := EventBodyMax - Units16(Mark(question, 1)) // every seq below makes a mark of one length
+	flag := func(f *fixture) string { return f.argv()[4] }
+	inline := func(f *fixture) string { return strings.TrimPrefix(f.argv()[3], "--body=") }
+	stdin := func(f *fixture) string { return f.file("stdin") }
+	for i, c := range []struct {
+		stdin  string
+		argv   []string
+		fits   bool
+		posted func(*fixture) string
+	}{
+		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room)}, true, flag},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room+1)}, false, flag},
+		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
+		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
+		{strings.Repeat("a", room), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, true, stdin},
+		{strings.Repeat("a", room+1), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, false, stdin},
+	} {
+		seq := i + 1
+		got := f.run(seq, c.stdin, c.argv...)
+		if c.fits {
+			if posted := c.posted(f); !got.Ran || Units16(posted) != EventBodyMax || !strings.HasSuffix(posted, Mark(question, seq)) {
+				t.Errorf("call %d (%s) = %+v, posting %d units; want it run, its body with its mark at the bound of %d", seq, c.argv[0], got, Units16(posted), EventBodyMax)
+			}
+			continue
+		}
+		limit, most := fmt.Sprintf("the %d characters a Dispatch event carries", EventBodyMax), fmt.Sprintf("at most %d characters", room)
+		if got.Ran || f.ran() || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, limit) || !strings.Contains(got.Output, most) {
+			t.Errorf("call %d (%s) = %+v, ran %t; want it refused before dispatch starts, naming %q and %q", seq, c.argv[0], got, f.ran(), limit, most)
+		}
 	}
 }
 

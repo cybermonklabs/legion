@@ -38,11 +38,16 @@ const (
 	KindEnvoy Kind = "envoy"
 )
 
-// AnswerMarker opens the marker every reply the loop posts carries, `<!-- legion-answer:<id> -->`:
-// a hand-off carrying it is the loop's own answer and is never answered, and the loop reads an
-// ask's thread for it before posting there again. It is intake's, the one constant, because the
-// Dispatch decoder reads a comment carrying it as no fact of the workflow's (intake.AnswerMarker).
-const AnswerMarker = intake.AnswerMarker
+// answerMark is the marker every reply the loop posts for the question id closes with,
+// `<!-- legion-answer:<id> -->`: a hand-off carrying the loop's marker (intake.AnswerMarker) is
+// its own answer and is never answered (carriesLoopMark), and the loop reads a thread for the
+// reply carrying id's before posting there again (holdsAnswer). The marker is intake's, the one
+// constant, because the Dispatch decoder reads a comment carrying it as no fact of the workflow's.
+func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
+
+// escapedAnswerMarker is intake.AnswerMarker as JSON escapes it, its `<` written \u003c, as an
+// Envoy payload carrying a Dispatch event's JSON holds it.
+var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 
 // answerDedupePrefix marks the loop's own Envoy publishes (a forward's dedupe key).
 const answerDedupePrefix = "legion-answer:"
@@ -286,7 +291,7 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 			return Verdict{Because: "an answer to an ask the agent did not open", wake: wakesFollower}, nil
 		case !event.Actor.Person():
 			return asksNothing("an answer no person gave"), nil
-		case event.Payload.Kind == "approval":
+		case event.Payload.Kind == record.AskApproval:
 			return Verdict{Because: reviewForArchitect, wake: wakesNobody}, nil
 		}
 		if decision, err = decisionFor(event, conv); err != nil {
@@ -430,8 +435,9 @@ func eventIssue(event intake.DispatchEvent) string {
 	return ""
 }
 
-// itemRef is the Dispatch reference of an issue's ask or comment, `dispatch://<KEY>/<kind>/<id>`,
-// or `dispatch <kind> <id>` for one on a document, which has no issue.
+// itemRef is the Dispatch reference of an issue's ask, comment or message,
+// `dispatch://<KEY>/<kind>/<id>`, or `dispatch <kind> <id>` for one with no issue: a document's,
+// or a message on the agent's conversation page.
 func itemRef(issue, kind, id string) string {
 	if issue == "" {
 		return "dispatch " + kind + " " + id
@@ -480,11 +486,11 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	o := Origin{Identity: "dispatch:" + p.ID, Text: p.Body, Asker: event.Actor.Kind + ":" + event.Actor.ID, Issue: issue}
 	switch {
 	case event.Type == "message.created" && event.Delivery != nil:
-		o.Kind, o.MessageID, o.Attempt = KindMessage, p.ID, event.Delivery.Attempt
+		o.Kind, o.MessageID, o.Attempt, o.Ref = KindMessage, p.ID, event.Delivery.Attempt, itemRef(issue, "message", p.ID)
 		if issue == "" {
-			o.Where, o.Ref = "a message on the agent's Dispatch conversation page", "dispatch message "+p.ID
+			o.Where = "a message on the agent's Dispatch conversation page"
 		} else {
-			o.Where, o.Ref = "a Dispatch message on "+issue, "dispatch://"+issue+"/message/"+p.ID
+			o.Where = "a Dispatch message on " + issue
 		}
 	case event.Type == "comment.created" && event.Delivery != nil:
 		o.Kind, o.CommentID, o.Target, o.Attempt = KindMention, p.ID, event.Delivery.Target, event.Delivery.Attempt
@@ -500,7 +506,7 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 			return Origin{}, fmt.Errorf("the reply %s is on a document's ask, which has no issue thread to answer on", p.ID)
 		}
 		o.Kind, o.CommentID, o.AskID = KindAskReply, p.ID, *p.AskID
-		o.Where, o.Ref = "a reply on "+askWhere(*p.AskID, issue, followed), "dispatch://"+issue+"/comment/"+p.ID
+		o.Where, o.Ref = "a reply on "+askWhere(*p.AskID, issue, followed), itemRef(issue, "comment", p.ID)
 		// A person's reply that hands the ask back to the agent is a decision, which may ask nothing.
 		o.MayAskNothing = event.HandsTurnBack()
 	case event.Type == "comment.created" && event.Delivery == nil && p.AskID == nil && p.ReplyTo != nil:
@@ -547,7 +553,7 @@ var legionFooter = regexp.MustCompile(`<!--\s*legion:\s*(\{[^<>]*\})\s*-->`)
 // carriesLoopMark is whether text carries the loop's own marker, raw or as JSON escapes it, or a
 // Legion footer with an `answer` key (a gh comment or review the loop's tool posted).
 func carriesLoopMark(text string) bool {
-	if strings.Contains(text, AnswerMarker) || strings.Contains(text, `\u003c!-- legion-answer:`) {
+	if strings.Contains(text, intake.AnswerMarker) || strings.Contains(text, escapedAnswerMarker) {
 		return true
 	}
 	for _, match := range legionFooter.FindAllStringSubmatch(text, -1) {

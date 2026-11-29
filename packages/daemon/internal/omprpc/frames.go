@@ -1,14 +1,15 @@
 package omprpc
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
 
 // The frames are the pinned Oh My Pi's RPC wire as packages/coding-agent/src/modes/rpc/rpc-types.ts
 // and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261127-055727: each type below holds
-// the members of its frame the engine reads, and encoding/json drops every other member, so a
-// frame that grows a member still decodes.
+// the members of its frame the engine and its tests read, and encoding/json drops every other
+// member, so a frame that grows a member still decodes.
 
 // Response is the frame that answers one command (`type: "response"`): the command's id and name,
 // whether it succeeded, the error and its machine-readable code when it did not, and its data.
@@ -120,10 +121,6 @@ type PromptError struct {
 	Code       string `json:"code"`
 }
 
-// CyberPolicy is the prompt error code of OpenAI's cyber-policy refusal, or of a request Oh My Pi
-// held after one: the same content sent again is refused again.
-const CyberPolicy = "cyber_policy"
-
 // MessageEvent is a message_start, message_update or message_end frame: the message as it stands.
 type MessageEvent struct {
 	MessageID string  `json:"messageId"`
@@ -147,18 +144,15 @@ type Message struct {
 	IsError      bool            `json:"isError"`
 }
 
-// The roles and stop reasons the engine reads (StopReason in wire/content.ts).
+// The roles, stop reasons and block types the engine reads (StopReason in wire/content.ts).
 const (
 	RoleUser       = "user"
 	RoleAssistant  = "assistant"
 	RoleToolResult = "toolResult"
 	StopToolUse    = "toolUse"
 	StopLength     = "length"
-	StopError      = "error"
-	StopAborted    = "aborted"
 	BlockText      = "text"
 	BlockToolCall  = "toolCall"
-	BlockThinking  = "thinking"
 )
 
 // Usage is an assistant message's token counts (Usage in wire/content.ts).
@@ -185,7 +179,7 @@ type Block struct {
 // Blocks are the message's content blocks. A user message whose content is a plain string is one
 // text block of it; content that is neither is no blocks.
 func (m Message) Blocks() []Block {
-	if strings.HasPrefix(strings.TrimSpace(string(m.Content)), `"`) {
+	if bytes.HasPrefix(bytes.TrimLeft(m.Content, " \t\r\n"), []byte{'"'}) {
 		var text string
 		if json.Unmarshal(m.Content, &text) == nil {
 			return []Block{{Type: BlockText, Text: text}}
@@ -268,16 +262,7 @@ const (
 	TypeUIRequest      = "extension_ui_request"
 	TypeNotice         = "notice"
 	TypeMessageStart   = "message_start"
-	TypeMessageUpdate  = "message_update"
 	TypeMessageEnd     = "message_end"
-	TypeAgentStart     = "agent_start"
-	TypeAgentEnd       = "agent_end"
-	TypeTurnStart      = "turn_start"
-	TypeTurnEnd        = "turn_end"
-	TypeToolStart      = "tool_execution_start"
-	TypeToolEnd        = "tool_execution_end"
-	TypeRetryStart     = "auto_retry_start"
-	TypeRetryEnd       = "auto_retry_end"
 	typeResponse       = "response"
 	typeReady          = "ready"
 )
@@ -288,19 +273,19 @@ const (
 var known = map[string]bool{
 	// Session events.
 	"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true,
-	"message_start": true, "message_update": true, "message_end": true,
+	TypeMessageStart: true, "message_update": true, TypeMessageEnd: true,
 	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, "tool_execution_end": true,
 	"auto_compaction_start": true, "auto_compaction_end": true, "manual_compaction_start": true, "manual_compaction_end": true,
 	"auto_retry_start": true, "auto_retry_end": true, "cache_warming_start": true, "cache_warming_end": true,
 	"retry_fallback_applied": true, "retry_fallback_succeeded": true, "model_changed": true, "config_warnings_changed": true,
 	"advisor_cost_changed": true, "advisor_yielded": true, "ttsr_triggered": true, "todo_reminder": true, "todo_auto_clear": true,
-	"irc_message": true, "notice": true, "thinking_level_changed": true, "goal_updated": true, "queue_update": true,
+	"irc_message": true, TypeNotice: true, "thinking_level_changed": true, "goal_updated": true, "queue_update": true,
 	"user_wait_start": true, "user_wait_end": true,
 	// Every other output frame.
 	"available_commands_update": true, "btw_delta": true, "btw_record": true, "command_output": true, "config_update": true,
 	"dictation_end": true, "dictation_state": true, "dictation_transcript": true, "extension_error": true,
-	"extension_ui_request": true, "host_tool_call": true, "host_tool_cancel": true, "host_uri_cancel": true,
+	TypeUIRequest: true, TypeHostToolCall: true, TypeHostToolCancel: true, "host_uri_cancel": true,
 	"host_uri_request": true, "live_end": true, "live_levels": true, "live_phase": true, "live_transcript": true,
-	"prompt_result": true, "rpc_frame_error": true, "session_info_update": true, "session_settled": true,
+	TypePromptResult: true, "rpc_frame_error": true, "session_info_update": true, "session_settled": true,
 	"subagent_event": true, "subagent_lifecycle": true, "subagent_progress": true,
 }

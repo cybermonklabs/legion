@@ -44,7 +44,7 @@ func TestTheLoopsOwnAnswerIsKeptForAStoppedAsker(t *testing.T) {
 	r := newRig(t)
 	path := r.conversation("ses_asker", testerToken, 0)
 	before := fileContent(t, path)
-	answer := "Plum, from Which?\n\n" + AnswerMarker + firstKey + " -->"
+	answer := "Plum, from Which?\n\n" + intake.AnswerMarker + firstKey + " -->"
 	handoff := answerHandoff("ses_asker", "ses_tester", "evt-9", dedupeKey, answer)
 	r.receive(handoff)
 	r.receive(handoff)
@@ -87,7 +87,7 @@ func TestTheLoopsOwnAnswerReachesARunningAskerLive(t *testing.T) {
 	path := r.conversation("ses_asker", testerToken, 0)
 	before := fileContent(t, path)
 	r.gate.set(r.gate.running, "ses_asker", true)
-	answer := "Plum.\n\n" + AnswerMarker + "k9 -->"
+	answer := "Plum.\n\n" + intake.AnswerMarker + "k9 -->"
 	if dropped, err := r.loop.Receive(r.ctx, answerHandoff("ses_asker", "ses_tester", "evt-9", "agent.ses_asker.k9", answer), nil); err != nil || dropped {
 		t.Fatalf("Receive = dropped %t, %v; want the answer given to the running asker", dropped, err)
 	}
@@ -109,7 +109,7 @@ func TestAReleasedAskerGetsTheLoopsOwnAnswerThroughItsWake(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_asker", testerToken, 0)
 	r.gate.set(r.gate.released, "ses_asker", true)
-	answer := "Plum.\n\n" + AnswerMarker + "k9 -->"
+	answer := "Plum.\n\n" + intake.AnswerMarker + "k9 -->"
 	handoff := answerHandoff("ses_asker", "ses_tester", "evt-9", "agent.ses_asker.k9", answer)
 	r.receive(handoff)
 	r.receive(handoff)

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -624,7 +625,8 @@ func exitText(exit *int) string {
 // thread are read for the question's marker first, an Envoy message carries the question's id as
 // its idempotency key). Then the question is passed on when it must be, and marked done. A post
 // refused for good drops the question and passes it on. It posts while the project is paused as
-// while it runs.
+// while it runs. A reply posted on Dispatch is cut, where it must be, so its body with the
+// question's marker fits whole in the Dispatch event of it (withinEvent); the row keeps it whole.
 //
 // For an agent whose claim the daemon released, a reply the loop does not post as its answer (one
 // it would pass on, or one that asks nothing: store.AnswerQuestion.Wake) and a post refused for
@@ -643,7 +645,12 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	if q.Wake && unposted(q) {
 		return l.woken(ctx, q, origin)
 	}
-	body := q.ReplyText + "\n\n" + AnswerMarker + q.ID + " -->"
+	mark := "\n\n" + answerMark(q.ID)
+	text := q.ReplyText
+	if origin.Kind != KindEnvoy {
+		text = withinEvent(text, mark)
+	}
+	body := text + mark
 	var err error
 	switch origin.Kind {
 	case KindMessage:
@@ -691,6 +698,28 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 		return fmt.Errorf("pass the question on: %w", err)
 	}
 	return l.move(ctx, &q, store.QuestionPassedOn, store.QuestionAppended)
+}
+
+// withinEvent is text cut, where it must be, so that text and then mark, the question's marker
+// after a blank line, are at most the dispatchtool.EventBodyMax UTF-16 units a Dispatch event
+// carries of a body whole. The event of a longer body carries its first part alone, which leaves
+// the marker at its end off: the decoder would read the loop's answer as the agent's own act on
+// an ask, and the loop could read its own reply as a question. A cut text ends in "…", cut
+// between two characters, so no surrogate pair is split. An Envoy message carries its whole text
+// (intake.HandoffEnvelope's Payload), so post cuts no reply it sends there.
+func withinEvent(text, mark string) string {
+	room := dispatchtool.EventBodyMax - dispatchtool.Units16(mark)
+	if dispatchtool.Units16(text) <= room {
+		return text
+	}
+	room-- // the "…" the cut text ends in, one unit
+	units := 0
+	for at, r := range text {
+		if units += utf16.RuneLen(r); units > room {
+			return text[:at] + "…"
+		}
+	}
+	return text
 }
 
 // toolPlace is where post posts the reply to q, whose hand-off is o, as the answer's dispatch tool
@@ -830,7 +859,7 @@ func (l *Loop) postInThread(ctx context.Context, q store.AnswerQuestion, origin 
 
 // holdsAnswer is whether replies, those of where, hold the agent's reply carrying q's marker.
 func (l *Loop) holdsAnswer(q store.AnswerQuestion, replies []dispatch.Comment, where string) bool {
-	marker := AnswerMarker + q.ID + " -->"
+	marker := answerMark(q.ID)
 	for _, reply := range replies {
 		if reply.Author.Kind == "session" && reply.Author.ID == q.Session && strings.Contains(reply.Body, marker) {
 			l.cfg.Log.Info("answers: "+where+" already holds the reply; not posted again", "question", q.ID, "comment", reply.ID)
@@ -840,15 +869,13 @@ func (l *Loop) holdsAnswer(q store.AnswerQuestion, replies []dispatch.Comment, w
 	return false
 }
 
-// refusedForGood is whether err is a refusal a retry would meet again: Dispatch's 4xx but a
-// timeout or rate limit, or the listener's refusal (notify.ErrRefused: its 4xx but an outage, a
-// 408 or a 429 that something in front of it sent).
+// refusedForGood is whether err is a refusal a retry would meet again: Dispatch's own refusal of
+// the write, as the outbox reads one (dispatch.PermanentRefusal: a 4xx with Dispatch's code, but a
+// credential answer, a stale issue, a contended parent or an outage), or the listener's refusal
+// (notify.ErrRefused: its 4xx but an outage, a 408 or a 429 that something in front of it sent).
 func refusedForGood(err error) bool {
-	var refused *dispatch.Error
-	if errors.As(err, &refused) {
-		return refused.Status >= 400 && refused.Status < 500 && refused.Status != 408 && refused.Status != 429
-	}
-	return errors.Is(err, notify.ErrRefused)
+	_, permanent := dispatch.PermanentRefusal(err)
+	return permanent || errors.Is(err, notify.ErrRefused)
 }
 
 // drop ends q with nothing posted.

@@ -7,11 +7,12 @@
 //
 // A call runs only when its command is one of the twenty the tool runs (ReadCommands and
 // WriteCommands, checked before any process starts), it names no file of the daemon's host, it
-// aims no write where the loop posts the answer itself (Place), and its answer has made fewer than
-// answers.bounds.gh_calls dispatch calls, counted apart from its gh calls. What it posts carries
-// the loop's mark (Mark), and it runs under an environment of nothing of the daemon's own, a time
-// bound and an output bound, recorded before it runs and finished after (answer_tool_calls, its
-// tool dispatch).
+// aims no write where the loop posts the answer itself (Place), each body it posts fits whole,
+// with the loop's mark, in the Dispatch event of it (EventBodyMax), and its answer has made fewer
+// than answers.bounds.gh_calls dispatch calls, counted apart from its gh calls. What it posts
+// carries the loop's mark (Mark), and it runs under an environment of nothing of the daemon's own,
+// a time bound and an output bound, recorded before it runs and finished after (answer_tool_calls,
+// its tool dispatch).
 package dispatchtool
 
 import (
@@ -117,13 +118,15 @@ type Result = ghtool.Result
 
 // Run runs call. It is refused, with dispatch never started, when its arguments are no JSON array
 // of strings, its number among the answer's dispatch calls is past the gh_calls bound, its command
-// is none of the twenty the tool runs, it names a file of the daemon's host (refusal), or it is a
+// is none of the twenty the tool runs, it names a file of the daemon's host (refusal), it is a
 // write aimed where the loop posts the answer's reply itself, the answer's Place (aimRefusal), a
-// second reply there. Every other call runs with the loop's mark added to the body it posts
-// (withMark), the answer's environment (env), its HOME the working directory, the gh_seconds bound
-// and the gh_output_chars bound. Every call is recorded with what the model reads of it: an
-// allowed one before dispatch starts and finished after it ends, a refused one with its refusal;
-// one whose start cannot be recorded does not run. Each logs one `answers: dispatch` line.
+// second reply there, or a body it posts is too long for the loop's mark to reach the Dispatch
+// event of it (eventRefusal), where the loop reads it. Every other call runs with the loop's mark
+// added to the body it posts (withMark), the answer's environment (env), its HOME the working
+// directory, the gh_seconds bound and the gh_output_chars bound. Every call is recorded with what
+// the model reads of it: an allowed one before dispatch starts and finished after it ends, a
+// refused one with its refusal; one whose start cannot be recorded does not run. Each logs one
+// `answers: dispatch` line.
 func (a *Answer) Run(ctx context.Context, call Call) Result {
 	started := a.host.Now()
 	argv, err := ghtool.DecodeArgs(call.Args, "dispatch")
@@ -145,7 +148,12 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	if why := aimRefusal(argv, call.Stdin, a.place); why != "" {
 		return a.refuse(ctx, call.Seq, argv, started, why)
 	}
-	run, stdin := withMark(argv, call.Stdin, Mark(a.question, call.Seq))
+	mark := Mark(a.question, call.Seq)
+	run, stdin, longest := withMark(argv, call.Stdin, mark)
+	if longest > EventBodyMax {
+		markUnits := Units16(mark)
+		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf(eventRefusal, longest-markUnits, EventBodyMax, EventBodyMax-markUnits))
+	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
 		a.log(call.Seq, run, result)

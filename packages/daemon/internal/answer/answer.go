@@ -207,10 +207,12 @@ type Request struct {
 	// MayAskNothing is a decision message, a reply in a comment thread or an agent's Envoy message,
 	// which may carry a question or not: only then may the agent reply None.
 	MayAskNothing bool
-	// Again is a question an earlier run began answering and whose reply was not decided, as a
-	// restart finds one (store.QuestionGenerating), or one an earlier run of which ended (Ended):
-	// before anything is asked of the model, the engine reads what the session holds of it (the
-	// restart read, restart.go).
+	// Again has the engine read, before anything is asked of the model, what the session holds of
+	// the question from earlier runs (the restart read, restart.go): the reply an earlier run's
+	// model made, which answers with no model call, else the turn a run was cut off in, which the
+	// model finishes. The loop sets it on every answer, reading the session first each time, since
+	// the question's row alone does not say whether a run began it; the read finds nothing of a
+	// question no run began, which is then asked as a first question is.
 	Again bool
 	// Earlier are the tool calls the earlier runs of this question already made (Again), in seq
 	// order, each with its tool and its result as the daemon recorded them. New calls are numbered
@@ -386,7 +388,7 @@ func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 		return Reply{}, err
 	}
 	defer e.release(req.Agent.Session, running)
-	r := &run{e: e, req: req, log: log, bounds: e.answers.Bounds}
+	r := &run{e: e, req: req, log: log}
 	reply := r.answer(ctx)
 	if reply.Fault != "" {
 		reply.Kind, reply.Text, reply.Needs = NotAnswered, "", ""

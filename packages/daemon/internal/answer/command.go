@@ -277,26 +277,14 @@ func (e *Engine) writeConfiguration() error {
 }
 
 // writeAgentFile writes content into the agent directory's file name, 0600, by a rename so a
-// process starting meanwhile reads the old file or the new one whole, and only where they differ,
-// so Oh My Pi's own reload sees no change it need act on.
+// process starting meanwhile reads the old file or the new one whole (runtime.ReplaceFile), and
+// only where they differ, so Oh My Pi's own reload sees no change it need act on.
 func (e *Engine) writeAgentFile(name string, content []byte) error {
 	path := filepath.Join(e.agentDir(), name)
 	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 		return nil
 	}
-	temp, err := os.CreateTemp(e.agentDir(), "."+name+".*")
-	if err != nil {
-		return fmt.Errorf("answer: write %s: %w", name, err)
-	}
-	defer os.Remove(temp.Name())
-	if _, err := temp.Write(content); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("answer: write %s: %w", name, err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("answer: write %s: %w", name, err)
-	}
-	if err := os.Rename(temp.Name(), path); err != nil {
+	if err := runtime.ReplaceFile(path, string(content)); err != nil {
 		return fmt.Errorf("answer: write %s: %w", name, err)
 	}
 	return nil

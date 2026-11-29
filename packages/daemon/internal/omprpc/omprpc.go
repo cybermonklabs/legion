@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -83,15 +84,16 @@ type Client struct {
 	notify   chan struct{}
 	waitErr  error
 
-	events     chan Frame
-	ready      chan struct{}
-	readyOnce  sync.Once
-	readyAt    Ready
-	readEnd    chan struct{}
-	exited     chan struct{}
-	closed     chan struct{}
-	closeOnce  sync.Once
-	closedOnce sync.Once
+	events    chan Frame
+	ready     chan struct{}
+	readyOnce sync.Once
+	readyAt   Ready
+	readEnd   chan struct{}
+	exited    chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+	// aborted is whether an abort succeeded (Abort), after which Close sends none of its own.
+	aborted atomic.Bool
 }
 
 // Start starts the process spec names, in a process group of its own, and the client's reading of
@@ -292,52 +294,59 @@ func (c *Client) SessionHeld() bool {
 // Pid is the process's id, which is also its process group's.
 func (c *Client) Pid() int { return c.cmd.Process.Pid }
 
-// Close ends the process: unless it has already exited, it sends abort, which stops a running turn
-// and withdraws every host tool call still pending (abort in rpc-mode.ts), and waits up to
-// abortWait for its answer; it closes stdin, on which Oh My Pi drains the work it accepted and
-// exits; once the grace has passed with the process still there, it sends SIGTERM to the process
-// group, and SIGKILL after procgroup.StopGraceNow; and it waits until the process has been reaped.
-// A process that has not written its ready frame yet reads no command and holds no turn to drain,
-// so it gets SIGTERM at once instead, which Oh My Pi handles at any point of its start by
-// disposing of what it opened (postmortem, rpc-mode.ts). Every signal goes to the group whose id
-// is the started process's own. Close is safe to call more than once; each call returns once the
-// process is reaped.
-func (c *Client) Close() error {
+// Close ends the process: unless it has already exited, or an abort already succeeded (Abort), it
+// sends abort, which stops a running turn and withdraws every host tool call still pending (abort
+// in rpc-mode.ts), and waits up to abortWait for its answer; it closes stdin, on which Oh My Pi
+// drains the work it accepted and exits; once the grace has passed with the process still there,
+// it sends SIGTERM to the process group, and SIGKILL after procgroup.StopGraceNow; and it waits
+// until the process has been reaped. A process that has not written its ready frame yet reads no
+// command and holds no turn to drain, so it gets SIGTERM at once instead, which Oh My Pi handles
+// at any point of its start by disposing of what it opened (postmortem, rpc-mode.ts). Every signal
+// goes to the group whose id is the started process's own. Close is safe to call more than once;
+// each call returns once the process is reaped.
+func (c *Client) Close() {
 	c.closeOnce.Do(func() {
-		grace := c.grace
+		c.end()
+		<-c.exited
+		close(c.closed)
+	})
+}
+
+// end is Close's ending of the process, up to the signal that ends it, without waiting for it to
+// be reaped.
+func (c *Client) end() {
+	grace := c.grace
+	select {
+	case <-c.exited:
+	default:
 		select {
-		case <-c.exited:
-		default:
-			select {
-			case <-c.ready:
+		case <-c.ready:
+			if !c.aborted.Load() {
 				ctx, cancel := context.WithTimeout(context.Background(), abortWait)
-				if _, err := c.Call(ctx, "abort", nil); err != nil && !errors.Is(err, ErrExited) {
+				if err := c.Abort(ctx); err != nil && !errors.Is(err, ErrExited) {
 					c.log.Debug("omprpc: abort before close", "pid", c.Pid(), "err", err)
 				}
 				cancel()
-			default:
-				grace = 0
 			}
+		default:
+			grace = 0
 		}
-		_ = c.stdin.Close()
-		if grace > 0 {
-			select {
-			case <-c.exited:
-				return
-			case <-time.After(grace):
-			}
-		}
-		c.signal(syscall.SIGTERM)
+	}
+	_ = c.stdin.Close()
+	if grace > 0 {
 		select {
 		case <-c.exited:
 			return
-		case <-time.After(procgroup.StopGraceNow()):
+		case <-time.After(grace):
 		}
-		c.signal(syscall.SIGKILL)
-	})
-	<-c.exited
-	c.closedOnce.Do(func() { close(c.closed) })
-	return nil
+	}
+	c.signal(syscall.SIGTERM)
+	select {
+	case <-c.exited:
+		return
+	case <-time.After(procgroup.StopGraceNow()):
+	}
+	c.signal(syscall.SIGKILL)
 }
 
 // signal sends sig to the process's group, which holds the started process and every child it
@@ -529,7 +538,7 @@ func clip(line []byte) string {
 	return string(line)
 }
 
-// tail keeps the last limit bytes written to it.
+// tail keeps the last limit bytes written to it, and never holds more than limit bytes.
 type tail struct {
 	mu    sync.Mutex
 	limit int
@@ -539,10 +548,14 @@ type tail struct {
 func (t *tail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.data = append(t.data, p...)
-	if over := len(t.data) - t.limit; over > 0 {
+	if len(p) >= t.limit {
+		t.data = append(t.data[:0], p[len(p)-t.limit:]...)
+		return len(p), nil
+	}
+	if over := len(t.data) + len(p) - t.limit; over > 0 {
 		t.data = append(t.data[:0], t.data[over:]...)
 	}
+	t.data = append(t.data, p...)
 	return len(p), nil
 }
 

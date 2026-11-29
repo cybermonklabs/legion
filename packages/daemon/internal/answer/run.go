@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 )
@@ -32,10 +33,9 @@ const abortWait = 5 * time.Second
 // so far. Only the goroutine running answer touches it, but for the tool calls it starts, which
 // hand their outputs back on done.
 type run struct {
-	e      *Engine
-	req    Request
-	log    *slog.Logger
-	bounds config.AnswerBounds
+	e   *Engine
+	req Request
+	log *slog.Logger
 
 	client *omprpc.Client
 	// ready is whether the process wrote its ready frame, and reads commands.
@@ -58,12 +58,11 @@ type run struct {
 	seq  int
 	made map[string]int
 	// running are the tool calls running now, by host call id; done takes each one's output.
-	running    map[string]*toolRun
-	done       chan toolDone
-	toolCtx    context.Context
-	toolCancel context.CancelFunc
-	searches   int
-	searchUSD  float64
+	running   map[string]*toolRun
+	done      chan toolDone
+	toolCtx   context.Context
+	searches  int
+	searchUSD float64
 }
 
 // toolRun is one tool call running, and whether Oh My Pi withdrew it.
@@ -105,7 +104,7 @@ func ended(parent context.Context) ending {
 
 // answer runs the answer under its own time bound and turns its ending into the Reply.
 func (r *run) answer(parent context.Context) Reply {
-	ctx, cancel := boundedContext(parent, r.bounds.Answer)
+	ctx, cancel := boundedContext(parent, r.e.answers.Bounds.Answer)
 	defer cancel()
 	r.made, r.running, r.done = map[string]int{}, map[string]*toolRun{}, make(chan toolDone)
 	for _, call := range r.req.Earlier {
@@ -115,8 +114,9 @@ func (r *run) answer(parent context.Context) Reply {
 	// A tool call ends when it finishes, when Oh My Pi withdraws it, at the end of the answer, or
 	// when the daemon ends the answer: never at the time bound alone, which the abort that ends the
 	// answer already turns into the withdrawal of every call still running.
-	r.toolCtx, r.toolCancel = context.WithCancel(parent)
-	defer r.toolCancel()
+	var toolCancel context.CancelFunc
+	r.toolCtx, toolCancel = context.WithCancel(parent)
+	defer toolCancel()
 	end := r.converse(ctx, parent)
 	r.stop()
 	reply := Reply{
@@ -171,22 +171,25 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	if state.Model != nil {
 		r.model = state.Model.Provider + "/" + state.Model.ID
 	}
-	prompt := promptText(r.req, r.bounds)
+	var before earlier
 	if r.req.Again {
-		before, end := r.restartRead(ctx, parent)
-		if end.fault != "" {
+		var end ending
+		if before, end = r.restartRead(ctx, parent); end.fault != "" {
 			return end
 		}
 		if before.reply != nil {
 			return ending{form: before.reply, held: true}
 		}
 		r.seq = max(r.seq, before.seq)
-		if before.asked {
-			prompt = continuationText(r.req, before.lacking)
-		}
 	}
 	if end := r.checkModel(state, unread); end.fault != "" {
 		return end
+	}
+	var prompt string
+	if before.asked {
+		prompt = continuationText(r.req, before.lacking)
+	} else {
+		prompt = promptText(r.req, r.e.answers.Bounds)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	r.promptID, err = r.client.Prompt(callCtx, prompt)
@@ -232,7 +235,7 @@ func (r *run) broke(ctx, parent context.Context, what string, err error) ending 
 	case parent.Err() != nil:
 		return ended(parent)
 	case errors.Is(context.Cause(ctx), errAnswerSeconds):
-		return faulted(AnswerSeconds, "the answer ran to its %s bound before Oh My Pi answered %s", r.bounds.Answer, what)
+		return faulted(AnswerSeconds, "the answer ran to its %s bound before Oh My Pi answered %s", r.e.answers.Bounds.Answer, what)
 	case errors.Is(err, omprpc.ErrExited):
 		return r.exited(what)
 	}
@@ -254,9 +257,9 @@ func (r *run) exited(what string) ending {
 // must be exactly the ones the engine offered; one more, as an extension or an MCP server adds, or
 // one fewer is ToolList.
 func (r *run) checkTools(state omprpc.State) ending {
-	offered := []string{}
-	for _, t := range hostTools(r.req) {
-		offered = append(offered, t.Name)
+	offered := []string{replyTool}
+	for _, t := range r.req.offeredTools() {
+		offered = append(offered, t.name)
 	}
 	listed := []string{}
 	for _, t := range state.DumpTools {
@@ -284,8 +287,8 @@ func (r *run) checkModel(state omprpc.State, unread map[config.AnswerProvider]er
 	if err := unread[provider]; err != nil {
 		return faulted(ProviderError, "the key of %s could not be read: %v", provider, err)
 	}
-	if state.Model.MaxTokens != r.bounds.OutputTokens {
-		return faulted(NoProvider, "the routes give the session's model %s an output limit of %d, not the output_tokens bound %d", r.model, state.Model.MaxTokens, r.bounds.OutputTokens)
+	if bound := r.e.answers.Bounds.OutputTokens; state.Model.MaxTokens != bound {
+		return faulted(NoProvider, "the routes give the session's model %s an output limit of %d, not the output_tokens bound %d", r.model, state.Model.MaxTokens, bound)
 	}
 	price, ok := r.e.answers.Prices[r.model]
 	if !ok {
@@ -313,7 +316,7 @@ func (r *run) read(ctx, parent context.Context) ending {
 			if parent.Err() != nil {
 				return ended(parent)
 			}
-			return faulted(AnswerSeconds, "the answer ran to its %s bound", r.bounds.Answer)
+			return faulted(AnswerSeconds, "the answer ran to its %s bound", r.e.answers.Bounds.Answer)
 		}
 	}
 }
@@ -327,10 +330,10 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 			return ending{}, false
 		}
 		r.calls++
-		if r.calls > r.bounds.ModelCalls {
-			return faulted(ModelCalls, "Oh My Pi started model call %d, past the model_calls bound of %d", r.calls, r.bounds.ModelCalls), true
+		if bound := r.e.answers.Bounds.ModelCalls; r.calls > bound {
+			return faulted(ModelCalls, "Oh My Pi started model call %d, past the model_calls bound of %d", r.calls, bound), true
 		}
-		r.lastCall = r.calls == r.bounds.ModelCalls
+		r.lastCall = r.calls == r.e.answers.Bounds.ModelCalls
 	case omprpc.TypeMessageEnd:
 		var event omprpc.MessageEvent
 		if frame.Decode(&event) != nil || event.Message.Role != omprpc.RoleAssistant {
@@ -436,7 +439,7 @@ func (r *run) result(result omprpc.PromptResult) ending {
 		if result.Error == nil {
 			return faulted(ProviderError, "the run failed and Oh My Pi named no error")
 		}
-		if result.Error.Code == omprpc.CyberPolicy {
+		if result.Error.Code == claim.TurnCodeCyberPolicy {
 			return faulted(CyberPolicy, "%s", result.Error.Message)
 		}
 		if result.Error.HTTPStatus != 0 {
@@ -448,7 +451,7 @@ func (r *run) result(result omprpc.PromptResult) ending {
 	}
 	switch {
 	case r.lastStop == omprpc.StopLength:
-		return faulted(Length, "the run's last model call was cut at the output_tokens bound of %d", r.bounds.OutputTokens)
+		return faulted(Length, "the run's last model call was cut at the output_tokens bound of %d", r.e.answers.Bounds.OutputTokens)
 	case r.refused != "":
 		return faulted(Malformed, "the run ended after a reply out of form: %s", r.refused)
 	default:
@@ -462,12 +465,13 @@ func (r *run) result(result omprpc.PromptResult) ending {
 // while the project is paused, a gh or dispatch call that writes, are answered with their refusal
 // and never handed to their tool.
 func (r *run) startTool(call omprpc.HostToolCall) {
-	i := slices.IndexFunc(r.req.offeredTools(), func(t tool) bool { return t.name == call.ToolName })
+	offered := r.req.offeredTools()
+	i := slices.IndexFunc(offered, func(t tool) bool { return t.name == call.ToolName })
 	if i < 0 {
 		r.send(call.ID, fmt.Sprintf("refused: this answer offers no tool %q", call.ToolName), true)
 		return
 	}
-	t := r.req.offeredTools()[i]
+	t := offered[i]
 	r.seq++
 	seq := r.seq
 	if r.lastCall {
@@ -538,7 +542,5 @@ func (r *run) stop() {
 	for len(r.running) > 0 {
 		r.finished(<-r.done, false)
 	}
-	if err := r.client.Close(); err != nil {
-		r.log.Warn("answers: close the answer's Oh My Pi", "session", r.req.Agent.Session, "err", err)
-	}
+	r.client.Close()
 }

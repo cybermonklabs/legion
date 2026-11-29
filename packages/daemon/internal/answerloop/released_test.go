@@ -323,12 +323,12 @@ func TestIdleReleasedAgentIsGivenWhatAsksItNothingAndNothingThatIsNotItsOwn(t *t
 	comment := dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": "c-root", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil}))
 	decided := dispatchHandoff("ses_tester", answeredEvent(35, person, askID, "question", []string{"B"}, nil))
-	ownAnswer := answerHandoff("ses_tester", "ses_asker", "evt-answer", "agent.ses_tester.kans", "Plum.\n\n"+AnswerMarker+"0123 -->")
+	ownAnswer := answerHandoff("ses_tester", "ses_asker", "evt-answer", "agent.ses_tester.kans", "Plum.\n\n"+intake.AnswerMarker+"0123 -->")
 	notYours := []intake.Handoff{
 		dispatchHandoff("ses_tester", bare("comment.created", daemon, new("LEGION-9"),
 			map[string]any{"id": "c-daemon", "issue_key": "LEGION-9", "body": "LEGION-9 moved to testing."})),
 		dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
-			map[string]any{"id": "c-marked", "issue_key": "LEGION-9", "body": "Plum.\n\n" + AnswerMarker + "0123 -->"})),
+			map[string]any{"id": "c-marked", "issue_key": "LEGION-9", "body": "Plum.\n\n" + intake.AnswerMarker + "0123 -->"})),
 		envoyHandoff("notifications.role."+string(testerToken), "ses_tester", "evt-notice", "legion-outbox:7", "phase-finished on LEGION-9"),
 	}
 	broker := envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-broker", "envoy.k1", "your session was reaped")

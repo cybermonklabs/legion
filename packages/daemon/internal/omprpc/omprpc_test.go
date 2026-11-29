@@ -39,10 +39,10 @@ func TestMain(m *testing.M) {
 
 // peer is a stand-in for Oh My Pi's RPC mode. Every mode but unready writes the ready frame first.
 //   - frames: writes a line that is no JSON, a frame of a type the pin never writes, then a notice;
-//     answers `slow` only after the next command, get_messages_page with the two pages of
-//     pagedMessages (the second for the cursor the first names; an error for a page of any other
-//     limit than messagesPage), and every other command at once, echoing its type; exits on stdin's
-//     end.
+//     writes the type of each command it reads on stderr (`command <type>`); answers `slow` only
+//     after the next command, get_messages_page with the two pages of pagedMessages (the second
+//     for the cursor the first names; an error for a page of any other limit than messagesPage),
+//     and every other command at once, echoing its type; exits on stdin's end.
 //   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
 //   - held: writes on stderr the line the pin writes as it stops a session another process writes,
 //     under OMP_SESSION_EXCLUSIVE=1, and exits 1.
@@ -91,6 +91,7 @@ func peer(mode string) {
 		if json.Unmarshal(scanner.Bytes(), &command) != nil {
 			continue
 		}
+		fmt.Fprintln(os.Stderr, "command", command.Type)
 		answer := func(id, typ string) string {
 			if typ == "fails" {
 				return fmt.Sprintf(`{"type":"response","id":%q,"command":%q,"success":false,"error":"it failed","code":"busy"}`, id, typ)
@@ -140,7 +141,7 @@ func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Close() })
+	t.Cleanup(c.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := c.Ready(ctx); err != nil {
@@ -288,9 +289,7 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	start := time.Now()
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	c.Close()
 	if took := time.Since(start); took > abortWait {
 		t.Errorf("Close took %s; want the process signalled at once", took)
 	}
@@ -318,9 +317,7 @@ func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 		t.Fatal("no notice of the child")
 	}
 	start := time.Now()
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	c.Close()
 	if took := time.Since(start); took > 300*time.Millisecond+procgroup.StopGraceNow()+abortWait+5*time.Second {
 		t.Errorf("Close took %s", took)
 	}
@@ -339,8 +336,28 @@ func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 	if err := syscall.Kill(child, 0); err == nil {
 		t.Errorf("the process's child %d outlived Close", child)
 	}
-	if err := c.Close(); err != nil {
-		t.Errorf("a second Close = %v", err)
+	c.Close()
+}
+
+// TestCloseAbortsOnlyWhereNoAbortSucceeded closes a ready process twice over: Close alone sends its
+// own abort, and Close after an Abort that succeeded sends none, so an answer's end, which aborts
+// before it closes (internal/answer's run.stop), sends one abort and not two.
+func TestCloseAbortsOnlyWhereNoAbortSucceeded(t *testing.T) {
+	aborts := func(c *Client) int { return strings.Count(c.Stderr(), "command abort\n") }
+	closed := startPeer(t, "frames", time.Second, nil)
+	closed.Close()
+	if n := aborts(closed); n != 1 {
+		t.Errorf("Close alone sent %d aborts; want its own one (stderr %q)", n, closed.Stderr())
+	}
+	aborted := startPeer(t, "frames", time.Second, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := aborted.Abort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	aborted.Close()
+	if n := aborts(aborted); n != 1 {
+		t.Errorf("Abort and then Close sent %d aborts; want Abort's one alone (stderr %q)", n, aborted.Stderr())
 	}
 }
 
@@ -466,9 +483,7 @@ func TestClientRunsThePinnedOMP(t *testing.T) {
 		t.Fatalf("messages = %+v", messages)
 	}
 	start := time.Now()
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	c.Close()
 	if took := time.Since(start); took > DefaultGrace {
 		t.Errorf("Close took %s; want Oh My Pi to exit on its own once its stdin closed", took)
 	}

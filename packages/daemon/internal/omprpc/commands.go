@@ -62,10 +62,13 @@ func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
 }
 
 // Abort stops the running turn and withdraws every host tool call still pending, each answered to
-// the model as aborted.
+// the model as aborted. Once an abort has succeeded, Close sends none of its own.
 func (c *Client) Abort(ctx context.Context) error {
-	_, err := c.Call(ctx, "abort", nil)
-	return err
+	if _, err := c.Call(ctx, "abort", nil); err != nil {
+		return err
+	}
+	c.aborted.Store(true)
+	return nil
 }
 
 // messagesPage is how many messages each get_messages_page asks for: the most a page holds

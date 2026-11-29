@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/google/uuid"
 
@@ -66,6 +67,32 @@ const PlaceAdvice = "Put what you would post there in your reply: the daemon pos
 // that aims it as given, the command, and that place, then PlaceAdvice.
 const placeRefusal = "`%s` aims this `dispatch %s` where the daemon posts your reply to this question itself, %s, " +
 	"so it would be a second reply there. " + PlaceAdvice
+
+// EventBodyMax is the most of a body, in UTF-16 units (Units16), that a Dispatch comment or
+// message event carries whole: Dispatch's contracts.DispatchEventBodyMax (DISPATCH_EVENT_BODY_MAX
+// in packages/contracts/src/dispatch-tools.ts), which no package of envoy's the daemon may import
+// exports, so it is written here and held to that source by a test. The event of a longer body
+// carries its first part alone, so a mark at the body's end reaches no reader of the event.
+const EventBodyMax = 32000
+
+// Units16 is s's length in UTF-16 units, as Dispatch counts a body: a character outside the Basic
+// Multilingual Plane is the two units of its surrogate pair, and a byte that is no UTF-8 is the one
+// unit of the U+FFFD a JSON encoder writes in its place.
+func Units16(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// eventRefusal is the reason a write is refused whose body, with the loop's mark (Mark) added, is
+// longer than a Dispatch event carries whole (EventBodyMax), so the event would leave the mark off
+// and the loop could read the post as a question: the body's length, the bound, and the most the
+// body may be beside the mark, each in Dispatch's count.
+const eventRefusal = "this body is %d characters (UTF-16 units, as Dispatch counts them), and with the daemon's mark added it passes " +
+	"the %d characters a Dispatch event carries of a body whole, so the event would lose the mark that tells the daemon the post is its own. " +
+	"Post a body of at most %d characters."
 
 // refusal is the reason argv is refused before dispatch starts, "" for none: its command, the
 // first argument, is none of ReadCommands and WriteCommands, a command the CLI adds later among
@@ -246,25 +273,34 @@ func Mark(question string, seq int) string {
 // withMark is argv and stdin as dispatch runs them: for a comment, a message or an agent's message,
 // mark added to its body wherever the body comes from, the value of `--body` (or `--body=`), or
 // stdin where the body's option is `--body-file -` (or `--body-file=-`); every other call as given.
-func withMark(argv []string, stdin, mark string) ([]string, string) {
+// It answers too the longest body it marked, mark included, in UTF-16 units (Units16), 0 for none.
+func withMark(argv []string, stdin, mark string) ([]string, string, int) {
 	if !slices.Contains(marked, argv[0]) {
-		return argv, stdin
+		return argv, stdin, 0
 	}
-	run := slices.Clone(argv)
+	run, longest, markUnits := slices.Clone(argv), 0, Units16(mark)
 	for i := 1; i < len(run); i++ {
 		name, value, ok, inline := option(run, i)
+		var body int
 		switch {
 		case !ok:
+			continue
 		case name == "--body" && inline:
 			run[i] += mark
+			body = Units16(value)
 		case name == "--body":
 			run[i+1] += mark
+			body = Units16(value)
 			i++
 		case name == "--body-file" && value == "-":
+			body = Units16(stdin)
 			stdin += mark
+		default:
+			continue
 		}
+		longest = max(longest, body+markUnits)
 	}
-	return run, stdin
+	return run, stdin, longest
 }
 
 // UnknownOutcome is the result a restart records for a dispatch call the daemon stopped while it

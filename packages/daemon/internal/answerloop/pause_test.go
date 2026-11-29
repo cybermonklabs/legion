@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -241,7 +242,7 @@ func TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite(t *testing.T) {
 
 	q := e.only()
 	posts := e.dispatch.posts()
-	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+AnswerMarker+q.ID+" -->") {
+	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+intake.AnswerMarker+q.ID+" -->") {
 		t.Fatalf("question %s, posts %s with the project paused; want the reply posted", q.State, describe(posts))
 	}
 	encoded := func(args []string) string {

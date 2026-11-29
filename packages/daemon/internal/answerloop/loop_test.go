@@ -8,12 +8,14 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -72,7 +74,7 @@ func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 		{"an edit, which asks nothing", dispatchHandoff("ses_tester", bare("comment.edited", person, new("LEGION-9"),
 			map[string]any{"id": "c-6", "issue_key": "LEGION-9", "body": "edited"})), true},
 		{"the loop's own answer to an asker the listener knows nothing of", answerHandoff("ses_asker", "ses_tester", "evt-9", "agent.ses_asker.k9",
-			"Plum.\n\n"+AnswerMarker+"k9 -->"), true},
+			"Plum.\n\n"+intake.AnswerMarker+"k9 -->"), true},
 		{"a question", messageHandoff("ses_tester", "m-2", 1, "Why plum?"), false},
 		{"a decision that asks nothing besides", dispatchHandoff("ses_tester", answeredEvent(35, person, askID, "question", []string{"B"}, nil)), false},
 	} {
@@ -239,7 +241,7 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 		}
 		ids[q.Identity] = q.ID
 	}
-	marker := func(identity string) string { return "\n\n" + AnswerMarker + ids[identity] + " -->" }
+	marker := func(identity string) string { return "\n\n" + intake.AnswerMarker + ids[identity] + " -->" }
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
 	want := []request{
 		{"POST", "/api/v1/messages/m-1/reply", map[string]any{"actor": agent, "attempt": float64(1), "body": "Plum, from Why?" + marker("dispatch:m-1")}},
@@ -284,7 +286,7 @@ func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.ask["replies"] = []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
-		"body": "Because B.\n\n" + AnswerMarker + q.ID + " -->"}}
+		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}
 	r.restart()
 	r.drain()
 	if posts := r.dispatch.posts(); len(posts) != 0 {
@@ -308,7 +310,7 @@ func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 	r.mu.Lock()
 	r.thread["replies"] = append(r.thread["replies"].([]any), map[string]any{"id": "c-4", "author": map[string]any{"kind": "session", "id": "ses_tester"},
-		"body": "Because B.\n\n" + AnswerMarker + q.ID + " -->"})
+		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"})
 	r.mu.Unlock()
 	r.restart()
 	r.drain()
@@ -369,7 +371,7 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 	}
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
 	want := []request{{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID,
-		"body": "Plum, from Selected: B\n\nUse B. Why did you test A?\n\n" + AnswerMarker + q.ID + " -->"}}}
+		"body": "Plum, from Selected: B\n\nUse B. Why did you test A?\n\n" + intake.AnswerMarker + q.ID + " -->"}}}
 	if got := r.dispatch.posts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Dispatch posts:\n%s\nwant:\n%s", describe(got), describe(want))
 	}
@@ -382,7 +384,7 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 		}
 	}
 	r.receive(dispatchHandoff("ses_tester", bare("comment.created", intake.DispatchActor{Kind: "session", ID: "ses_tester"}, new("LEGION-9"),
-		map[string]any{"id": "c-own", "issue_key": "LEGION-9", "body": "Plum.\n\n" + AnswerMarker + q.ID + " -->", "ask_id": askID, "ask_waiting_on": "human"})))
+		map[string]any{"id": "c-own", "issue_key": "LEGION-9", "body": "Plum.\n\n" + intake.AnswerMarker + q.ID + " -->", "ask_id": askID, "ask_waiting_on": "human"})))
 	r.receive(dispatchHandoff("ses_tester", bare("comment.created", intake.DispatchActor{Kind: "session", ID: "ses_asker"}, new("LEGION-9"),
 		map[string]any{"id": "c-agent", "issue_key": "LEGION-9", "body": "B is green.", "ask_id": askID, "ask_waiting_on": "agent"})))
 	if len(r.rec.decisions) != 3 {
@@ -940,7 +942,7 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 				t.Fatalf("question = %s; want %s", q.State, tc.state)
 			case tc.post == "" && len(sends) != 0:
 				t.Fatalf("sends = %s; want none", describe(sends))
-			case tc.post != "" && (len(sends) != 1 || !strings.HasPrefix(sends[0].Body["message"].(string), tc.post+"\n\n"+AnswerMarker)):
+			case tc.post != "" && (len(sends) != 1 || !strings.HasPrefix(sends[0].Body["message"].(string), tc.post+"\n\n"+intake.AnswerMarker)):
 				t.Fatalf("sends = %s; want %q", describe(sends), tc.post)
 			}
 			if tc.reason == "" && len(r.rec.passed) != 0 || tc.reason != "" && (len(r.rec.passed) != 1 || r.rec.passed[0].Reason != tc.reason) {
@@ -987,7 +989,7 @@ func TestAFaultedAnswerNamesItsWritesAndIsRecordedBeforeItIsPosted(t *testing.T)
 	switch {
 	case r.answerCount() != 1:
 		t.Errorf("the engine was asked %d times; want once", r.answerCount())
-	case len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+AnswerMarker):
+	case len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+intake.AnswerMarker):
 		t.Errorf("posts = %s; want one reply naming the merge alone: %q", describe(posts), reply)
 	case q.State != store.QuestionPassedOn || len(r.rec.passed) != 1 || r.rec.passed[0].Reason != "model_calls":
 		t.Errorf("question = %s, passed on %+v; want it passed on once as model_calls", q.State, r.rec.passed)
@@ -1023,6 +1025,105 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 		t.Fatalf("passed on = %+v; want the question passed on once as post_refused", r.rec.passed)
 	case r.rec.rowReasons[0] != string(ReasonPostRefused):
 		t.Fatalf("the row's pass_reason at the pass = %q; want post_refused written before the pass", r.rec.rowReasons[0])
+	}
+}
+
+// A reply Dispatch refuses as it refuses no write for good (dispatch.PermanentRefusal, the
+// outbox's rule) is kept, appended, for a later pass to post, and nothing is passed on: a 401 of an
+// expired token, which an operator restores, a 409 ISSUE_CHANGED, and a 400 with no code, which
+// only something in front of Dispatch sends. Once Dispatch takes the post, the question is
+// posted. A refusal the rule reads as permanent, a 404 of an issue Dispatch does not know, drops
+// the question as post_refused.
+func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		kept   bool
+	}{
+		{"an expired token", http.StatusUnauthorized, `{"code":"UNAUTHORIZED","error":"the token expired"}`, true},
+		{"an issue changed since it was read", http.StatusConflict, `{"code":"ISSUE_CHANGED","error":"the issue changed"}`, true},
+		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, true},
+		{"an issue Dispatch does not know", http.StatusNotFound, `{"code":"ISSUE_NOT_FOUND","error":"no issue LEGION-9"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			var refusing atomic.Bool
+			refusing.Store(true)
+			stand := newStandIn(t, func(w http.ResponseWriter, _ request) {
+				w.Header().Set("Content-Type", "application/json")
+				if refusing.Load() {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"reply"}`))
+			})
+			r.cfg.Dispatch = dispatch.New(stand.URL, dispatch.BearerTransport("dispatch-token", nil))
+			r.restart()
+			r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+			r.drain()
+			q := r.only()
+			switch {
+			case len(stand.posts()) == 0:
+				t.Fatalf("posts = %s; want the reply posted", describe(stand.posts()))
+			case !tc.kept && (q.State != store.QuestionDropped || len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonPostRefused)):
+				t.Fatalf("after Dispatch answered %d: question = %s, passed on %+v; want it dropped and passed on once as post_refused", tc.status, q.State, r.rec.passed)
+			case !tc.kept:
+				return
+			case q.State != store.QuestionAppended || q.PassReason != "" || q.ReplyText == "" || len(r.rec.passed) != 0:
+				t.Fatalf("after Dispatch answered %d: question = %s, pass_reason %q, reply %q, passed on %+v; want it appended with its reply for a later pass, nothing passed on",
+					tc.status, q.State, q.PassReason, q.ReplyText, r.rec.passed)
+			}
+			refusing.Store(false)
+			r.drain()
+			if q := r.only(); q.State != store.QuestionPosted || len(r.rec.passed) != 0 || r.answerCount() != 1 {
+				t.Fatalf("once Dispatch takes the post: question = %s, passed on %+v, %d answers; want it posted from the one answer", q.State, r.rec.passed, r.answerCount())
+			}
+		})
+	}
+}
+
+// A reply posted on Dispatch is cut, where it must be, so that its body with the question's
+// marker fits whole in the Dispatch event of it (dispatchtool.EventBodyMax units), where the
+// decoder and the loop read the marker: a reply that fits to the unit is posted whole, and one a
+// unit longer, whose last character is outside the Basic Multilingual Plane and so two units, is
+// cut before that character, its surrogate pair kept whole, and ends in "…". The row keeps the
+// reply whole.
+func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	markOf := func(message string) string {
+		return "\n\n" + intake.AnswerMarker + QuestionID(project, "dispatch:"+message, string(testerToken)) + " -->"
+	}
+	room := dispatchtool.EventBodyMax - len(markOf("m-1"))
+	whole, split := strings.Repeat("a", room), strings.Repeat("a", room-1)+"𝄞"
+	replies := map[string]string{"Whole?": whole, "Split?": split}
+	r.answer = func(req answer.Request) (answer.Reply, error) { return answered(req, replies[req.Question.Text]), nil }
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "Whole?"))
+	r.receive(messageHandoff("ses_tester", "m-2", 1, "Split?"))
+	r.drain()
+	posted := map[string]string{}
+	for _, post := range r.dispatch.posts() {
+		posted[post.Path], _ = post.Body["body"].(string)
+	}
+	for _, tc := range []struct{ message, reply, text string }{
+		{"m-1", whole, whole},
+		{"m-2", split, strings.Repeat("a", room-1) + "…"},
+	} {
+		got, want := posted["/api/v1/messages/"+tc.message+"/reply"], tc.text+markOf(tc.message)
+		if got != want {
+			t.Errorf("the reply to %s was posted as %d units ending %q; want %d units ending %q",
+				tc.message, dispatchtool.Units16(got), got[max(0, len(got)-60):], dispatchtool.Units16(want), want[len(want)-60:])
+		}
+		if units := dispatchtool.Units16(want); units != dispatchtool.EventBodyMax {
+			t.Errorf("the body wanted for %s is %d units; want the test's body at the bound of %d", tc.message, units, dispatchtool.EventBodyMax)
+		}
+		if q := r.questions()[QuestionID(project, "dispatch:"+tc.message, string(testerToken))]; q.State != store.QuestionPosted || q.ReplyText != tc.reply {
+			t.Errorf("the question of %s = %s with a reply of %d units; want it posted, its reply kept whole", tc.message, q.State, dispatchtool.Units16(q.ReplyText))
+		}
 	}
 }
 

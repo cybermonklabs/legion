@@ -79,7 +79,7 @@ func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 	r.drain()
 	q := r.only()
 	posts := r.dispatch.posts()
-	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), "Plum, from what LEGION-9: a comment since you stopped says plum\n\n"+AnswerMarker+q.ID+" -->") {
+	if q.State != store.QuestionPosted || len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), "Plum, from what LEGION-9: a comment since you stopped says plum\n\n"+intake.AnswerMarker+q.ID+" -->") {
 		t.Fatalf("question %s, posts %s; want the reply from the dispatch read posted", q.State, describe(posts))
 	}
 	tools.mu.Lock()
@@ -269,7 +269,7 @@ func TestAFaultedAnswerNamesItsDispatchWrites(t *testing.T) {
 	r.drain()
 	const reply = "I could not answer within the bound of 8 model calls. I had already run these gh writes: `gh pr merge` on acme/widgets (exit 0). " +
 		"I had already run these Dispatch writes: `dispatch comment` (exit 0); `dispatch message` (exit 1). I passed your question to the Legion controller."
-	if posts := r.dispatch.posts(); len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+AnswerMarker) {
+	if posts := r.dispatch.posts(); len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply+"\n\n"+intake.AnswerMarker) {
 		t.Fatalf("posts = %s; want one reply naming the merge, the comment and the message: %q", describe(posts), reply)
 	}
 }
