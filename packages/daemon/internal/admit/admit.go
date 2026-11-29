@@ -42,10 +42,10 @@ type Admission struct {
 	log     *slog.Logger
 	now     func() time.Time
 	// experiments are the project's declared experiments (UseExperiments,
-	// config.Project.ExperimentsDeclared), drawn for each unit this admission records: every
-	// tree-unit experiment when it opens a tree for the first time, and every issue-unit
-	// experiment when it first records an issue (drawExperiments), each drawn with the engine's
-	// random source (workflow.Engine's ExperimentSource), the one source of the daemon's draws.
+	// config.Project.ExperimentsDeclared), of which every issue-unit one is drawn for each issue
+	// this admission first records (drawExperiments), with the engine's random source
+	// (workflow.Engine's ExperimentSource), the one source of the daemon's draws. The tree-unit
+	// ones are the engine's to settle, from its own declared list (workflow.Engine.TakeTreeDraw).
 	experiments []config.Experiment
 	// stalledTreeNotice is `stalled_tree_notice_hours` (UseStalledTreeNotice), how long a tree
 	// of this project may be quiet before the pass tells the project's controller once that it
@@ -167,13 +167,13 @@ func (a *Admission) ReportCapabilities(open func() []string) {
 }
 
 // UseExperiments registers the project's declared experiments
-// (config.Project.ExperimentsDeclared), each of which is drawn for the units this admission
-// records (drawExperiments). Every project the loader reads declares the memory experiment, at
-// mode off where the file writes no `memory` block, and a draw of an experiment at mode off
-// records its unit at no variant, so such a project has one answer recorded for each tree it
-// opens. The empty list, which draws nothing at all, is a caller that declared no experiment at
-// all: a test that builds one by hand. It is a setter rather than a parameter of New because
-// every test that admits anything builds an admission, and most of them declare no experiment.
+// (config.Project.ExperimentsDeclared), the same list the engine is configured with
+// (workflow.Config.Experiments), of which this admission draws the issue-unit ones for each issue
+// it first records (drawExperiments); the engine settles the tree-unit ones from its own copy
+// (workflow.Engine.TakeTreeDraw). The empty list, which draws nothing at all, is a caller that
+// declared no experiment at all: a test that builds one by hand. It is a setter rather than a
+// parameter of New because every test that admits anything builds an admission, and most of them
+// declare no experiment.
 func (a *Admission) UseExperiments(experiments []config.Experiment) {
 	a.experiments = experiments
 }
@@ -281,30 +281,6 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
 		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
 		keeper: record.NewTreeKeeper(log), retroHeldReads: make(map[string]retroHeldRead)}
-}
-
-// takeTreeDraw settles the tree-unit experiments of key at its first start (R17 of
-// dispatch://INFRA-3320): each experiment the nearest issue above it in Legion's work holds a row
-// for is copied from that issue (record.Store.CarryAssignments), and key draws its own for each
-// experiment it holds no row of after that, and only those, with the engine's random source, so
-// the source is read for no answer that would not be written. Both writes are write-once, so a
-// draw stays as it was made, and a later change of parent changes no answer.
-func (a *Admission) takeTreeDraw(ctx context.Context, tx pgx.Tx, key string, chains *record.Chains) error {
-	if _, err := a.store.CarryAssignments(ctx, tx, key, chains.Above(key)); err != nil {
-		return err
-	}
-	held, err := a.store.AssignmentsFor(ctx, tx, []string{key})
-	if err != nil {
-		return err
-	}
-	var rest []config.Experiment
-	for _, declared := range a.experiments {
-		if declared.Unit != config.ExperimentTree || slices.ContainsFunc(held[key], func(row record.Assignment) bool { return row.Experiment == declared.Name }) {
-			continue
-		}
-		rest = append(rest, declared)
-	}
-	return experiment.DrawAndRecord(ctx, tx, a.store, key, rest, config.ExperimentTree, a.engine.ExperimentSource(), a.now())
 }
 
 // Apply records a todo observation of an unrecorded root handed to Legion and every newer
@@ -1290,7 +1266,8 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 // drawExperiments draws every issue-unit experiment the project declares (UseExperiments) for the
 // issue key and records the answers against it, in the caller's transaction
 // (experiment.DrawAndRecord), with the engine's random source, when the daemon first records the
-// issue (putNewRoot). The tree-unit ones are settled at an issue's first start (takeTreeDraw).
+// issue (putNewRoot). The tree-unit ones are the engine's, settled where an issue's own lifecycle
+// row is first created (workflow.Engine.TakeTreeDraw).
 func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string) error {
 	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, config.ExperimentIssue, a.engine.ExperimentSource(), a.now())
 }
@@ -2189,10 +2166,10 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			// The issue's row was created by this call, so this is the issue's first start and the
 			// one moment its tree-unit experiments are settled, in the fact's own transaction
-			// (takeTreeDraw): a crash before the commit leaves neither the lifecycle nor the
-			// answers, and every later start creates nothing and settles nothing.
+			// (workflow.Engine.TakeTreeDraw): a crash before the commit leaves neither the
+			// lifecycle nor the answers, and every later start creates nothing and settles nothing.
 			if lifecycle.Created {
-				if err := a.takeTreeDraw(ctx, tx, issue.Key, facts.Chains); err != nil {
+				if err := a.engine.TakeTreeDraw(ctx, tx, issue.Key, facts.Chains); err != nil {
 					return admitted, released, err
 				}
 			}

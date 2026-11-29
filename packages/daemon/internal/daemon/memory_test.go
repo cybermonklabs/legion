@@ -137,8 +137,8 @@ func underProject(variants []runtime.Variant, project string) []runtime.Variant 
 // memorySpecs is a spec builder for a project whose memory instructions boot materialized, over
 // a reader that gives the memory arm alone to the root LEGION-1 and its child LEGION-2, each of
 // which holds the arm in its own row (the child's copied from the root's at its first start, as
-// admit's takeTreeDraw does). The mode is no part of a launch's decision, so it is no part of this
-// builder either.
+// workflow's Engine.TakeTreeDraw does). The mode is no part of a launch's decision, so it is no
+// part of this builder either.
 func memorySpecs(t *testing.T, instructions string) specs {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())

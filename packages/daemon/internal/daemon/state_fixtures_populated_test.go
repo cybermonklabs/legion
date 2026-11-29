@@ -302,7 +302,7 @@ func populatedRecord(s *seeding) {
 		})
 	}
 	// LEGION-220's first start took the memory draw from the nearest issue above it in Legion's
-	// work, LEGION-208, as a row of its own marked carried (admit's takeTreeDraw,
+	// work, LEGION-208, as a row of its own marked carried (workflow's Engine.TakeTreeDraw,
 	// record.Store.CarryAssignments). LEGION-209, held at admitted, has not started, so it holds
 	// no tree draw.
 	s.in("LEGION-220's carried draws", func(ctx context.Context, tx pgx.Tx) error {

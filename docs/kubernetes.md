@@ -11685,8 +11685,9 @@ each issue's pod (every role of it alike) and the image probe's.
 
   (beside the block's other volumes and mounts).
 
-- **The draw is settled once for each issue, at its first start.**
-  It is settled when the issue's own lifecycle row is first created, in that row's own transaction, on both paths that open one — admission's own and the operator's `POST /legion/v1/operator/claims` — and is kept on the issue's own record with the mode it was drawn under and the time of the draw (`takeTreeDraw`, `internal/admit/admit.go`).
+- **The draw is settled once for each issue, when its own lifecycle row is first created.**
+  That row is created by admission's first start of the issue, or, for an issue that never started a phase of its own because an issue beneath it started its run, by the retro Legion runs after its close.
+  The draw is made in the transaction that creates the row, and is kept on the issue's own record with the mode it was drawn under and the time of the draw (`TakeTreeDraw`, `internal/workflow/engine.go`).
   An issue that starts with an issue above it in Legion's work takes the answer of the nearest such issue that holds one, the draw time included, and an issue with none above it draws its own.
   A return to work, a new run and the next epoch after a cleanup keep it, since none of them creates that row again, and a later change of the issue's Dispatch parent changes no answer.
   An issue started before this release has no group and runs without memory, and nothing draws for it later:

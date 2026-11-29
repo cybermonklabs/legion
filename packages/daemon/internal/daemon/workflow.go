@@ -1343,8 +1343,9 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
 // owner gives no plan runs, and its own project's declared experiments are what each issue the
-// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
-// (readBoot), which engineHooks puts in the place of each such hook's path.
+// engine records is drawn for and what each issue's tree-unit draw settles (workflow's
+// TakeTreeDraw). hookPrompts are the words boot read for the hooks that name a file (readBoot),
+// which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
@@ -1368,10 +1369,11 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// The admission stamps and measures on the same one clock as the engine, so the
 	// architect-stalled arms the state serves are judged at the state's own instant.
 	admission.UseClock(clock)
-	// The project's declared experiments decide what each unit admission records is drawn for.
-	// A project whose file writes neither the `memory` block nor an `experiments` key declares
-	// the memory experiment all the same, at mode off, whose draw records each new tree at no
-	// variant (config.Project.ExperimentsDeclared).
+	// The project's declared experiments decide what each issue admission records is drawn for.
+	// The engine holds the same list (engineConfig) and settles each issue's tree-unit ones: a
+	// project whose file writes neither the `memory` block nor an `experiments` key declares the
+	// memory experiment all the same, at mode off, whose draw records each issue at no variant
+	// where its own lifecycle row is first created (config.Project.ExperimentsDeclared).
 	admission.UseExperiments(cfg.ExperimentsDeclared())
 	// `stalled_tree_notice_hours` is the bound the admission pass tells the controller a tree
 	// has stopped at: the loader gives six hours to a file that names no key, so the pass

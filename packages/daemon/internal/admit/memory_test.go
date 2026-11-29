@@ -156,9 +156,7 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission, source := quietDrawing(t, 1)
-			admission.UseExperiments(declaring(tc.mode))
-			source.next = refusingSource(t)
+			admission, source := quietDrawing(t, 1, declaring(tc.mode))
 			if tc.reads {
 				source.next = pinnedSource(tc.value)
 			}
@@ -177,11 +175,11 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 			if got := depthOf(t, pool, root); got != wantDepth {
 				t.Fatalf("the admitted root was drawn %s for the %s experiment, want %s", got, depthExperiment, wantDepth)
 			}
-			// A second pass, under modes the operator changed and a source that must not be read,
-			// writes nothing at all: not an arm, and no other column of any row either.
+			// A second pass, under modes the operator changed (a daemon started again under the
+			// changed file) and a source that must not be read, writes nothing at all: not an
+			// arm, and no other column of any row either.
 			before := answers(t, pool, root)
-			admission.UseExperiments(declaring(config.ExperimentOn))
-			source.next = refusingSource(t)
+			admission, _ = quietDrawing(t, 1, declaring(config.ExperimentOn))
 			tick(t, pool, admission, "second-pass")
 			if after := answers(t, pool, root); !reflect.DeepEqual(after, before) {
 				t.Fatalf("after a pass under changed modes the root holds %v, want %v unchanged", after, before)
@@ -201,10 +199,9 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 func TestATreeOfAProjectThatDeclaresNothingIsRecordedAtTheMemoryExperiment(t *testing.T) {
 	const root = "LEGION-1"
 	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 1)
 	// Exactly what the loader gives such a project: a project with no `memory` block and no
 	// `experiments` key at all.
-	admission.UseExperiments(config.Project{}.ExperimentsDeclared("projects.LEGION"))
+	admission, source := quietDrawing(t, 1, config.Project{}.ExperimentsDeclared("projects.LEGION"))
 	// Mode off decides without a draw, so the source is one that fails the test when it is read.
 	source.next = refusingSource(t)
 	seedWaiting(t, pool, root, "A")
@@ -233,8 +230,7 @@ func TestATreeOfAProjectThatDeclaresNothingIsRecordedAtTheMemoryExperiment(t *te
 func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
-	admission, source := quietDrawing(t, 1)
-	admission.UseExperiments(declaring(config.ExperimentOn))
+	admission, source := quietDrawing(t, 1, declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return fixedNow }}, nil)
@@ -251,9 +247,10 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	if got := depthOf(t, pool, root); got != wantDepth {
 		t.Fatalf("the admitted root was drawn %s for the %s experiment, want %s", got, depthExperiment, wantDepth)
 	}
-	// From here the project is a random one whose source nothing may read: every pass below starts
-	// an issue that was drawn already, so none of them draws.
-	admission.UseExperiments(declaring(config.ExperimentRandom))
+	// From here the project is a random one whose source nothing may read (a daemon started again
+	// under the changed file): every pass below starts an issue that was drawn already, so none of
+	// them draws.
+	admission, _ = quietDrawing(t, 1, declaring(config.ExperimentRandom))
 
 	// The daemon closes the root, and a person hands it back to Legion: a new run of the same
 	// issue (decision 8 of dispatch://INFRA-4730).
@@ -321,8 +318,7 @@ func startUnder(t *testing.T, pool *pgxpool.Pool, admission *Admission, child, p
 // holding other answers, and the passes after it, change none of them, and nothing is drawn again.
 func TestAnExperimentDrawStaysAcrossAReparent(t *testing.T) {
 	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 3)
-	admission.UseExperiments(declaring(config.ExperimentRandom))
+	admission, source := quietDrawing(t, 3, declaring(config.ExperimentRandom))
 	source.next = refusingSource(t)
 	const first, second, child = "LEGION-10", "LEGION-20", "LEGION-11"
 	drawnFirst, drawnSecond := fixedNow.Add(-2*time.Hour), fixedNow.Add(-time.Hour)
@@ -367,8 +363,7 @@ func TestTheNearestAssignedIssueGivesTheDraw(t *testing.T) {
 	seed := func(t *testing.T, parentAssigned bool) (*pgxpool.Pool, *Admission) {
 		t.Helper()
 		pool := migratedPool(t)
-		admission, source := quietDrawing(t, 3)
-		admission.UseExperiments(declaring(config.ExperimentRandom))
+		admission, source := quietDrawing(t, 3, declaring(config.ExperimentRandom))
 		source.next = refusingSource(t)
 		seedOpenTree(t, pool, root)
 		assign(t, pool, root, "memory", "deep", drawnRoot)
@@ -399,8 +394,7 @@ func TestTheNearestAssignedIssueGivesTheDraw(t *testing.T) {
 	})
 	t.Run("nothing above it in work", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission, source := quietDrawing(t, 1)
-		admission.UseExperiments(declaring(config.ExperimentRandom))
+		admission, source := quietDrawing(t, 1, declaring(config.ExperimentRandom))
 		source.next = pinnedSource(1)
 		seedWaiting(t, pool, root, "A")
 		tick(t, pool, admission, "admit")

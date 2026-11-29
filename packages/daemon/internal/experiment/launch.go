@@ -48,12 +48,13 @@ func ForLaunch(declared []config.Experiment, stateDir string) Launch {
 
 // Keys are the issue keys whose recorded answers a launch of issue must read: the issue's own,
 // which holds every answer it runs under, its issue experiments' and its tree experiments' alike.
-// A tree experiment's answer is the issue's own row too, copied at its first start from the
-// nearest issue above it that holds one, or drawn for it there (admit's takeTreeDraw, R17 of
-// dispatch://INFRA-3320), so for an issue the daemon records no tree the record stores and no
-// issue above it is read: a change of parent changes no arm. An issue the daemon holds no record
-// of holds no row, and its caller reads the rows of its Dispatch chain in place of its own
-// (internal/daemon's launchVariants), so its arm follows that chain at each launch.
+// A tree experiment's answer is the issue's own row too, copied when its own lifecycle row is
+// first created from the nearest issue above it that holds one, or drawn for it there
+// (internal/workflow's Engine.TakeTreeDraw, R17 of dispatch://INFRA-3320), so for an issue the
+// daemon records no tree the record stores and no issue above it is read: a change of parent
+// changes no arm. An issue the daemon holds no record of holds no row, and its caller reads the
+// rows of its Dispatch chain in place of its own (internal/daemon's launchVariants), so its arm
+// follows that chain at each launch.
 //
 // It is none at all where no declared arm names a file: an experiment whose every arm names
 // neither a config file nor an instructions path contributes nothing to any launch, since there

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -177,6 +178,17 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 // retro gets no task: its turn goes on, and its completion is taken on its entry. The walk of the
 // run is read for a retro handed its task alone, whose step row and task stand on it. The record
 // writes the tree the issue's record stores, for the release before alone.
+//
+// Before that start is queued, the issue's own lifecycle is opened under the workflow's authority,
+// as admission opens it at the issue's own first start: the claim the start creates or resumes
+// binds that lifecycle (R17 of dispatch://INFRA-3320), and an issue whose run was started by the
+// first phase of an issue beneath it never started a phase of its own, so admission never opened
+// it. A lifecycle that is open stays as it is, and one whose cleanup confirmed opens its next
+// epoch. Where the open creates the issue's lifecycle row, the issue's tree-unit experiments are
+// settled in the same transaction (TakeTreeDraw), over chains, as admission settles them where its
+// start creates that row, so they are drawn once whichever creates it. An issue whose lifecycle
+// the operator holds never comes here, since its leave stops before the retro (leaveWith). A
+// cleanup reserved and not confirmed, or any other refusal, fails the close's fact.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest, chains *record.Chains) error {
 	if plan.kind == retroCloseNone {
 		return nil
@@ -220,6 +232,19 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		"bound", bound, "running", plan.kind == retroCloseRunning)
 	if !plan.handsTask() {
 		return nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return fmt.Errorf("open the retro after the close of %s run %d: %w", issue.Key, plan.run, err)
+	}
+	lifecycle, err := e.store.OpenIssueLifecycle(ctx, tx, project, issue.Key, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		return fmt.Errorf("open the retro after the close of %s run %d: open the issue's own lifecycle: %w", issue.Key, plan.run, err)
+	}
+	if lifecycle.Created {
+		if err := e.TakeTreeDraw(ctx, tx, issue.Key, chains); err != nil {
+			return fmt.Errorf("open the retro after the close of %s run %d: settle its tree-unit experiments: %w", issue.Key, plan.run, err)
+		}
 	}
 	at, err := e.standingPart(ctx, tx, stood, w)
 	if err != nil {

@@ -27,8 +27,8 @@ func declaredPair() []config.Experiment {
 }
 
 // The key a launch reads is its issue's own, whatever unit its experiments draw for, since a tree
-// experiment's answer is the issue's own row too (admit's takeTreeDraw), and none at all where no
-// arm names a file, which is the declaration a launch can do nothing with.
+// experiment's answer is the issue's own row too (workflow's Engine.TakeTreeDraw), and none at
+// all where no arm names a file, which is the declaration a launch can do nothing with.
 func TestTheKeysReadAreTheIssuesOwn(t *testing.T) {
 	const issue = "LEGION-2"
 	for _, tc := range []struct {

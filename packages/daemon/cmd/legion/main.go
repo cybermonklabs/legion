@@ -913,7 +913,8 @@ const waitingLineNamedCap = 10
 // every draw on the issues it applies to. Each issue's `assignments` holds its own rows, of either
 // unit (internal/projection's assignmentViews): a tree-unit row is the one it took at its first
 // start from the nearest issue above it in Legion's work that held one, or drew itself
-// (internal/admit's takeTreeDraw). So one count, of issues, serves an experiment of either unit.
+// (internal/workflow's Engine.TakeTreeDraw). So one count, of issues, serves an experiment of
+// either unit.
 // A count of trees, read off api.Issue.Tree, would fit a tree experiment alone, and even there it
 // would not count draws: an issue that starts under another takes the nearest one's tree-unit rows
 // verbatim — the arm, the mode and the instant alike (record.Postgres.CarryAssignments) — so two

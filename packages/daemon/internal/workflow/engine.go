@@ -172,13 +172,12 @@ type Config struct {
 	Hooks []Hook
 	// Experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
 	// of which every issue-unit one is drawn for each issue this engine records for the first
-	// time, against that issue's own key (recordChild). Every project the loader reads declares
-	// the memory experiment, whose unit is the tree and which is therefore drawn where a tree is
-	// opened and never here, so a project that declares no experiment of its own has this engine
-	// draw nothing. ExperimentSource is the random source a `random` mode is drawn with: nil is
-	// experiment.CryptoSource, the daemon's own, and a test hands in one of its own. It is the one
-	// source of the daemon's draws: admission draws the trees and issues it records with it too
-	// (Engine.ExperimentSource).
+	// time, against that issue's own key (recordChild), and every tree-unit one, the memory
+	// experiment every project the loader reads declares among them, is settled for an issue
+	// where its own lifecycle row is first created (TakeTreeDraw). ExperimentSource is the random
+	// source a `random` mode is drawn with: nil is experiment.CryptoSource, the daemon's own, and
+	// a test hands in one of its own. It is the one source of the daemon's draws: admission draws
+	// the issues it records with it too (Engine.ExperimentSource).
 	Experiments      []config.Experiment
 	ExperimentSource func(uint64) (uint64, error)
 	// StepAgent is the daemon's read of the agent of a step at the moment the engine writes the
@@ -250,8 +249,9 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
 // ExperimentSource is the random source every `random` experiment is drawn with
-// (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
-// tree and issue it records, which reads it here rather than holding a second one.
+// (Config.ExperimentSource): this engine's draws of each child it records and of each tree-unit
+// experiment it settles (TakeTreeDraw), and admission's of each issue it records, which reads it
+// here rather than holding a second one.
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
 // byReviewApp says whether login is the review App's bot (Config.ReviewAppLogin). With no login
@@ -839,10 +839,36 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, chains *record.Chain
 // for issue and records the answers against its own key, in the caller's transaction
 // (experiment.DrawAndRecord): one answer per experiment, under the mode the project declares it
 // at and at this engine's clock. The tree-unit experiments of the issue are no part of this: an
-// issue takes those when it first starts, from the nearest issue above it in Legion's work that
-// holds them, else by a draw of its own (admit's promoteHolds).
+// issue takes those when its own lifecycle row is first created (TakeTreeDraw).
 func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) error {
 	return experiment.DrawAndRecord(ctx, tx, e.store, issue, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
+}
+
+// TakeTreeDraw settles the tree-unit experiments of key (R17 of dispatch://INFRA-3320), in the
+// transaction that first creates key's own lifecycle row (treelifecycle.Lifecycle.Created), the
+// one moment they are settled: admission's first start of the issue, and the retro after the close
+// of an issue that never started a phase of its own (openRetroAfterClose). Each experiment the
+// nearest issue above it in Legion's work on chains holds a row for is copied from that issue
+// (record.Store.CarryAssignments), and key draws its own for each declared tree-unit experiment
+// (Config.Experiments) it holds no row of after that, and only those, with the engine's random
+// source, so the source is read for no answer that would not be written. Both writes are
+// write-once, so a draw stays as it was made, and a later change of parent changes no answer.
+func (e *Engine) TakeTreeDraw(ctx context.Context, tx pgx.Tx, key string, chains *record.Chains) error {
+	if _, err := e.store.CarryAssignments(ctx, tx, key, chains.Above(key)); err != nil {
+		return err
+	}
+	held, err := e.store.AssignmentsFor(ctx, tx, []string{key})
+	if err != nil {
+		return err
+	}
+	var rest []config.Experiment
+	for _, declared := range e.cfg.Experiments {
+		if declared.Unit != config.ExperimentTree || slices.ContainsFunc(held[key], func(row record.Assignment) bool { return row.Experiment == declared.Name }) {
+			continue
+		}
+		rest = append(rest, declared)
+	}
+	return experiment.DrawAndRecord(ctx, tx, e.store, key, rest, config.ExperimentTree, e.cfg.ExperimentSource, e.now())
 }
 
 // leftItsPhase says whether role's completion of a phase its issue has already left is recorded

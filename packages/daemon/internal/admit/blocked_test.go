@@ -35,12 +35,15 @@ type drawSource struct{ next func(uint64) (uint64, error) }
 
 func (s *drawSource) draw(bound uint64) (uint64, error) { return s.next(bound) }
 
-// quietDrawing is quiet whose engine draws every `random` experiment from the drawSource it
-// answers, which reads refusingSource until the test sets another.
-func quietDrawing(t *testing.T, cap int) (*Admission, *drawSource) {
+// quietDrawing is quiet whose engine and admission declare declared (newAdmissionDrawing) and
+// whose engine draws every `random` experiment from the drawSource it answers, which reads
+// refusingSource until the test sets another. A test that changes the declared list between
+// passes builds another, as a daemon reads a changed configuration only when it starts again.
+func quietDrawing(t *testing.T, cap int, declared []config.Experiment) (*Admission, *drawSource) {
 	t.Helper()
 	source := &drawSource{next: refusingSource(t)}
-	return newAdmissionDrawing(t, testProject, cap, config.DesignGate("").Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)), source.draw), source
+	return newAdmissionDrawing(t, testProject, cap, config.DesignGate("").Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)), source.draw,
+		declared), source
 }
 
 // seedMirror writes what Dispatch says of key, an issue of this package's project, as

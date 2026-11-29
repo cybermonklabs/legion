@@ -336,9 +336,9 @@ func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 // starts; C's implementer pushes a head; C's architect writes done on G. A parent starts no phase
 // while a Dispatch child of it is open (main's awaiting_children, #4592): G's filing moves C, its
 // implementer in the middle of its phase, into awaiting_children, and the implementer pushes what
-// it has, as the move tells it to, and stops; G's close brings C back to implementing. G's retro
-// agent gets one task after the close, whose text holds each clause of R2 and names T's architect's
-// role topic, not C's; the retro completes with a plan rating; G's status stays done.
+// it has, as the move tells it to, and stops. G's retro agent gets one task after the close, whose
+// text holds each clause of R2 and names T's architect's role topic, not C's; the retro completes
+// with a plan rating; G stays done, in the phase the close left it in.
 func (r *retroLive) grandchildClosed() {
 	c, g := r.newKey(), r.newKey()
 	r.child = c
@@ -367,23 +367,32 @@ func (r *retroLive) grandchildClosed() {
 	r.note("read back: one retro task went to %s (the implementer of %s, %s) after the close: %s", agent.token, g, r.launchKind(agent.token), firstLine(task.Message))
 	r.completesRetro(g, agent, mark, 4)
 	r.requireStatusStays(g, "done", mark)
-	// With no open child left, C goes back to implementing, and its implementer takes the task the
-	// return gives it, so the close of step 2 finds it idle.
-	r.waitPhase(c, phase.Implementing)
-	implementer.next()
-	implementer.endTurn()
-	r.note("read back: with %s closed, %s came back to implementing and its implementer took the task of the return", g, c)
 }
 
-// child-closed (A1): T's architect writes done on C, whose implementer pushed a head. The same as
-// the grandchild's: one task, whose text holds each clause of R2 and names T's architect's role
-// topic, not that of C's own architect, which step 1 registered; a retro that completes; C's status
-// stays done; and a backward move of C with the retro agent's grant is refused BACKWARD_REFUSED.
+// child-closed (A1): G's close in step 1 brings C back to implementing, and C's implementer takes
+// the task of that return and ends its turn, so T's architect's done on C finds it idle, as a
+// retro's task waits behind a turn of the agent's own (retro-task-held-at-close). T's architect
+// then writes done on C, whose implementer pushed a head. The same as the grandchild's: one task,
+// whose text holds each clause of R2 and names T's architect's role topic, not that of C's own
+// architect, which step 1 registered; a retro that completes; C stays done, in the phase the close
+// left it in; and a backward move of C with the retro agent's grant is refused BACKWARD_REFUSED.
 func (r *retroLive) childClosed() {
 	c := r.child
 	if c == "" || r.childArchitect == nil {
 		r.fail("step 1 left no child C with its own architect registered")
 	}
+	r.mu.Lock()
+	implementer := r.agents[r.token(c, claim.RoleImplementer)]
+	r.mu.Unlock()
+	if implementer == nil {
+		r.fail("step 1 left no process of %s's implementer", c)
+	}
+	r.waitPhase(c, phase.Implementing)
+	implementer.next()
+	r.waitState(implementer.token, supervise.StateWorking)
+	implementer.endTurn()
+	r.waitState(implementer.token, supervise.StateIdle)
+	r.note("read back: with its child closed, %s came back to implementing, and its implementer took the task of the return and ended that turn: it stands idle", c)
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.sessionWrite(r.root, c, "done")
 	r.note("%s's architect wrote done on %s: an issue.updated envelope, actor %s", r.tree, c, r.root.session)
@@ -445,7 +454,8 @@ func (r *retroLive) backlogThenClosed() {
 }
 
 // retro-had: a fourth child runs its plan through its retro, which completes; it then closes by its
-// merge, and no task follows that close.
+// merge, which lands once Dispatch echoes the daemon's write of done (echoClose), and no task
+// follows that close.
 func (r *retroLive) retroHad() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Retro)
@@ -458,6 +468,7 @@ func (r *retroLive) retroHad() {
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.mergeOf(c)
+	r.echoClose(c)
 	r.waitPhase(c, phase.Done)
 	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its merge")
@@ -556,8 +567,8 @@ func (r *retroLive) closedInRetro() {
 // merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
 // while the issue is open, names the test root's architect, the architect of its gate root, as
 // where a requirement it finds unmet goes and says that one another open child carries is
-// pending; the retro completes; the child closes by its merge at merging, and no retro task
-// follows that close.
+// pending; the retro completes; the child closes by its merge at merging, which lands once
+// Dispatch echoes the daemon's write of done (echoClose), and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -576,6 +587,7 @@ func (r *retroLive) mergedEarly() {
 	r.note("read back: %s's retro task, while it is open, names %s and says one another open child carries is pending", c, topic)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
+	r.echoClose(c)
 	r.waitPhase(c, phase.Done)
 	mark := r.markOf(c, claim.RoleImplementer)
 	time.Sleep(liveSettle)
@@ -1531,6 +1543,15 @@ func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 	}
 }
 
+// echoClose waits for the daemon's write of done on key to the Dispatch stand-in, which is all a
+// close the daemon queues (the merge's) writes, and echoes it back as Dispatch delivers it: the
+// daemon moves key to phase done only on that echo (workflow's closeLanded).
+func (r *retroLive) echoClose(key string) {
+	r.t.Helper()
+	r.until("the daemon's write of done on "+key+" to the Dispatch stand-in", retroWait, func() bool { return r.board.wrote(key, "done") })
+	r.echo(key)
+}
+
 // todoChild is a person's move of a new child under parent to todo, which starts its first phase;
 // it answers the child's key once it is planning.
 func (r *retroLive) todoChild(parent string) string {
@@ -1751,8 +1772,8 @@ func (r *retroLive) mergeOf(key string) {
 // taskMark is what the driver held of a claim's process when an issue closed, so that what came after
 // the close is told from what came before it: the process the claim had (nil for none), how many
 // prompts it held, how many launches the claim had had, how many processes the driver had played,
-// how many status writes Dispatch's stand-in held, and how many of the issue's run_retros rows held
-// a retro after a close (retrosAfterClose).
+// how many status writes Dispatch's stand-in held, how many of the issue's run_retros rows held
+// a retro after a close (retrosAfterClose), and the phase the daemon's state showed the issue in.
 type taskMark struct {
 	agent         *retroAgent
 	prompts       int
@@ -1760,6 +1781,7 @@ type taskMark struct {
 	registrations int
 	writes        int
 	retros        int
+	phase         phase.Phase
 }
 
 // markOf is the mark of role's claim on issue now.
@@ -1767,10 +1789,11 @@ func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 	r.t.Helper()
 	token := r.token(issue, role)
 	retros, _ := r.retrosAfterClose(issue)
+	at := r.d.state().Issues[issue].Phase
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	mark := taskMark{agent: r.agents[token], launches: len(launchesSince(r.rt, token, 0)), registrations: r.registrations, writes: len(r.board.writes()),
-		retros: retros}
+		retros: retros, phase: at}
 	if mark.agent != nil {
 		mark.prompts = len(mark.agent.promptsFrom(0))
 	}
@@ -1942,14 +1965,15 @@ func (r *retroLive) requireTaskHolds(issue, task, what string, wants ...string) 
 	}
 }
 
-// requireStatusStays holds that key stands in the status the close left it: done in the daemon's
-// state and on the board, with no status write of the daemon's after mark, the moment before the
-// close.
+// requireStatusStays holds that key stands where the close left it: at status in the daemon's state
+// and on the board, in the phase it stood in at mark, the moment before the close, since a person's
+// done and the owning architect's keep the issue's phase (R20 of dispatch://INFRA-3320) and the
+// retro moves it nowhere, and with no status write of the daemon's after mark.
 func (r *retroLive) requireStatusStays(key, status string, mark taskMark) {
 	r.t.Helper()
 	got := r.d.state().Issues[key]
-	if got.Status != status || got.Phase != phase.Done {
-		r.fail("%s stands in %s/%s after its retro, want it %s as the close left it", key, got.Phase, got.Status, status)
+	if got.Status != status || got.Phase != mark.phase {
+		r.fail("%s stands in %s/%s after its retro, want it in %s/%s as the close left it", key, got.Phase, got.Status, mark.phase, status)
 	}
 	r.board.mu.Lock()
 	shown := r.board.issues[key].status
@@ -1962,7 +1986,7 @@ func (r *retroLive) requireStatusStays(key, status string, mark taskMark) {
 			r.fail("the daemon set %s to %s after its close", key, write.Status)
 		}
 	}
-	r.note("read back: %s stays %s in the daemon's state and on Dispatch's board", key, status)
+	r.note("read back: %s stays %s in %s in the daemon's state, and %s on Dispatch's board", key, status, mark.phase, status)
 }
 
 // launchOf is the spec of the claim's latest launch.
