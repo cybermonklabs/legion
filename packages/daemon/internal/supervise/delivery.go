@@ -1229,10 +1229,10 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // askFirstNeverTakes says whether a turn the agent started by itself is never taken for d's turn
 // by the question a restart left (askFirst): a root architect's task of a run (asksRoot), which
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
-// (unsentNews), and a production check look task no prompt of its own carried to an
-// acknowledgement (unacknowledgedLook).
+// (unsentNews), a production check look task no prompt of its own carried to an
+// acknowledgement (unacknowledgedLook), or an unacknowledged phase task held before adoption.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d)
+	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (m.adopts(d) && d.DeliveredAt.IsZero())
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now

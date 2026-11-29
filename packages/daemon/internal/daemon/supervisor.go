@@ -144,10 +144,10 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (sup
 			return supervise.AdoptionBackgroundHold{}, err
 		}
 		if held && report.Background {
-			return supervise.AdoptionBackgroundHold{Holder: c.Token, Kinds: report.Kinds, Since: report.At}, nil
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
 		}
 		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, Since: c.LastTurnEnd, AwaitingReport: true}
+			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd, AwaitingReport: true}
 		}
 	}
 	return awaiting, nil

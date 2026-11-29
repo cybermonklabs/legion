@@ -13,10 +13,11 @@ import (
 // AdoptionBackgroundHold identifies a live launch holding adoption. Since is the stored
 // activity report's time, or the last turn's end when AwaitingReport is true.
 type AdoptionBackgroundHold struct {
-	Holder         claim.Token
-	Kinds          []string
-	Since          time.Time
-	AwaitingReport bool
+	Holder           claim.Token
+	HolderGeneration uint64
+	Kinds            []string
+	Since            time.Time
+	AwaitingReport   bool
 }
 
 // AdoptionBackgroundStall identifies the hold and the delivery it prevents.
@@ -30,10 +31,11 @@ type AdoptionBackgroundStall struct {
 // adoptionBackgroundHold deduplicates logs and notices while the same holder and cause stand.
 // It carries no clock: a restored machine reads the same age from the store.
 type adoptionBackgroundHold struct {
-	delivery       string
-	holder         claim.Token
-	awaitingReport bool
-	warnedSince    time.Time
+	delivery         string
+	holder           claim.Token
+	holderGeneration uint64
+	awaitingReport   bool
+	warnedSince      time.Time
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -97,8 +99,10 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 		reason = "waiting for activity after a turn"
 	}
 	hold := &m.adoptionBackgroundHold
-	if hold.delivery != p.ID || hold.holder != activity.Holder || hold.awaitingReport != activity.AwaitingReport {
-		*hold = adoptionBackgroundHold{delivery: p.ID, holder: activity.Holder, awaitingReport: activity.AwaitingReport}
+	if hold.delivery != p.ID || hold.holder != activity.Holder ||
+		hold.holderGeneration != activity.HolderGeneration || hold.awaitingReport != activity.AwaitingReport {
+		*hold = adoptionBackgroundHold{delivery: p.ID, holder: activity.Holder,
+			holderGeneration: activity.HolderGeneration, awaitingReport: activity.AwaitingReport}
 		m.log.Info("supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share",
 			"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "kinds", activity.Kinds, "reason", reason)
 	}
