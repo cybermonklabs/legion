@@ -113,7 +113,7 @@ type memberOwnsBody struct {
 func writeMemberOwns(w http.ResponseWriter, r *http.Request, owned *access.MemberOwns) {
 	viewer, ok := store.ViewerFrom(r.Context())
 	sees := func(key string) bool {
-		return ok && (viewer.All || slices.Contains(viewer.Sees, key))
+		return ok && viewer.SeesProject(key)
 	}
 	code, status := refusalPair(r, apicode.MemberOwns)
 	body := memberOwnsBody{

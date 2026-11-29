@@ -41429,11 +41429,11 @@
           "id",
           "name",
           "prefix",
-          "person",
           "scopes",
           "projects",
           "created_at",
-          "last_used_at"
+          "last_used_at",
+          "person"
         ],
         "type": "object"
       },

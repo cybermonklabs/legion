@@ -462,7 +462,7 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 			p.slack_channels, p.slack_channels_changed_at,
 			array(select listed.principal from project_access listed
 				where listed.project_key = p.key and listed.principal_kind = 'person'
-					and not exists (select 1 from people where email = listed.principal and signed_in_at is not null)
+					and not `+store.PersonSignedInSQL("listed.principal")+`
 				order by listed.principal collate "C"),
 			p.closing_since
 		from projects p
@@ -672,7 +672,7 @@ func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string, channe
 		return err
 	}
 	refusal := slackChannelShared{channel: channel}
-	if viewer != nil && (viewer.All || slices.Contains(viewer.Sees, other)) {
+	if viewer != nil && viewer.SeesProject(other) {
 		refusal.other = other
 	}
 	return refusal
@@ -1056,9 +1056,9 @@ func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, prin
 
 // groupMembersSQL selects group g's members and the members nobody has signed in as yet, each
 // sorted.
-const groupMembersSQL = `array(select person from access_group_members where group_name = g.name order by person collate "C"),
+var groupMembersSQL = `array(select person from access_group_members where group_name = g.name order by person collate "C"),
 			array(select member.person from access_group_members member
-				where member.group_name = g.name and not exists (select 1 from people where email = member.person and signed_in_at is not null)
+				where member.group_name = g.name and not ` + store.PersonSignedInSQL("member.person") + `
 				order by member.person collate "C")`
 
 // ReadGroup answers one group, ErrGroupNotFound when no row holds its name.
