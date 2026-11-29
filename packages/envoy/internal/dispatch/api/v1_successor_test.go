@@ -210,8 +210,8 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	rig.handler.ServeHTTP(sink, request)
-	// ServeHTTP has returned on this goroutine, and Flush records each flush in the buffered
-	// channel before it returns, so a flush the handler made is already there: nothing to wait for.
+	// ServeHTTP has returned on this goroutine, and Flush sends on the buffered channel, when it
+	// has room, before it returns, so the handler's first flush is already there to read.
 	select {
 	case <-sink.flushed:
 	default:

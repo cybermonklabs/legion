@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,12 +69,11 @@ func closedClientRequest(route apiRoute, sender closedClientSender, row int) *ht
 func serveClosedClient(t *testing.T, name string, handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, any) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	served := make(chan any, 1)
-	go func() {
-		defer func() { served <- recover() }()
+	var panicked any
+	testwait.Returns(t, name+" to answer a request its client closed", func() {
+		defer func() { panicked = recover() }()
 		handler.ServeHTTP(response, request)
-	}()
-	panicked := testwait.Receive(t, name+" to answer a request its client closed", served)
+	})
 	return response, panicked
 }
 
@@ -106,16 +106,18 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 				continue
 			}
 			requests++
-			requestsBefore, errorsBefore := len(accessLines(t, logged)), len(errorLines(logged))
+			mark := logged.Len()
 			response, panicked := serveClosedClient(t, name+" as "+sender.name, handler, closedClientRequest(route, sender, row))
-			idle := make(chan struct{})
-			go func() {
-				served.detached.wait()
-				close(idle)
-			}()
-			testwait.Receive(t, name+" as "+sender.name+": the work it detached to end", idle)
+			testwait.Returns(t, name+" as "+sender.name+": the work it detached to end", served.detached.wait)
 
-			requestLines, faults := accessLines(t, logged)[requestsBefore:], errorLines(logged)[errorsBefore:]
+			written := logged.String()[mark:]
+			requestLines := accesslogtest.Lines(written)
+			var faults []string
+			for line := range strings.Lines(written) {
+				if strings.Contains(line, "level=ERROR") {
+					faults = append(faults, strings.TrimSuffix(line, "\n"))
+				}
+			}
 			var wrong []string
 			if panicked != nil {
 				wrong = append(wrong, fmt.Sprintf("panicked with %v", panicked))
