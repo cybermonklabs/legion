@@ -572,10 +572,10 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 //
 // Both processes run on a fake clock nothing moves (newQueryProcessesOn): the readers connected on
 // either process cross the relay's sends, and the write's flush and its version's share wait on
-// that fake for task B's answers. The write is held open as startEditInFlight holds one, but on
-// the shared wait's context (testwait.Context), so a call task B never answers ends at the shared
-// wait's give-up and fails the test naming it, where one on startEditInFlight's context would wait
-// to the test binary's own timeout.
+// that fake for task B's answers. The write is held open on the shared wait's context
+// (startEditInFlightOn, testwait.Context), so a call task B never answers ends at the shared
+// wait's give-up and fails the test naming it, where one on startEditInFlight's context, which
+// never ends, would wait to the test binary's own timeout.
 func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
@@ -588,25 +588,12 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	pair.taskB.addConnection(pair.artifactID, 2, bob)
 	pair.taskB.addConnection(pair.artifactID, 3, lostEditAgent)
 
-	ctx := testwait.Context(t)
-	tx, err := pair.taskA.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	if _, _, err := lockArtifactOwner(ctx, tx, pair.artifactID); err != nil {
-		t.Fatalf("lock document owner: %v", err)
-	}
-	joined, ledger := pair.taskA.Join(ctx, tx)
-	testcleanup.Add(t, ledger.Discard)
-	if _, err := pair.taskA.ApplyOps(joined, pair.artifactID, []model.EditOp{{
+	edit := startEditInFlightOn(t, testwait.Context(t), pair.taskA, pair.artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
-	}}, lostEditAgent, nil); err != nil {
-		t.Fatalf("apply agent operations: %v", err)
-	}
+	})
 	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
 
-	_, err = pair.taskA.NamedVersion(joined, pair.artifactID, "the agent's version", lostEditAgent)
+	_, err := pair.taskA.NamedVersion(edit.ctx, pair.artifactID, "the agent's version", lostEditAgent)
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) {
 		t.Fatalf("the agent's version after bob deleted its paragraph on task B = %v, want the write refused as lost", err)
@@ -618,8 +605,8 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 		t.Fatalf("participants = %+v, want %+v: the connected actors of both processes, once each, without the writer", lost.Participants, want)
 	}
 
-	ledger.Discard()
-	if err := tx.Rollback(context.Background()); err != nil {
+	edit.ledger.Discard()
+	if err := edit.tx.Rollback(context.Background()); err != nil {
 		t.Fatalf("roll back the refused write: %v", err)
 	}
 	pair.gateB.release()

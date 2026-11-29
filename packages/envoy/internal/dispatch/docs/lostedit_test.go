@@ -32,9 +32,17 @@ type editInFlight struct {
 	ledger     *Ledger
 }
 
+// startEditInFlight is startEditInFlightOn on context.Background().
 func startEditInFlight(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
 	t.Helper()
-	ctx := context.Background()
+	return startEditInFlightOn(t, context.Background(), service, artifactID, ops...)
+}
+
+// startEditInFlightOn holds an agent's edit of ops open on service (editInFlight): it begins the
+// edit's transaction on ctx, locks the document's owner row, joins the transaction and applies ops
+// as lostEditAgent, and rolls the transaction back and discards its ledger in the test's cleanup.
+func startEditInFlightOn(t *testing.T, ctx context.Context, service *Service, artifactID string, ops ...model.EditOp) *editInFlight {
+	t.Helper()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin edit transaction: %v", err)
