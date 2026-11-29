@@ -1,0 +1,123 @@
+packages/claude-envoy/src/envoy-channel-server.ts:8:  ROLE_TOPIC_PREFIX,
+packages/claude-envoy/src/envoy-channel-server.ts:1988:        if (topic === directSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) continue
+packages/claude-envoy/src/envoy-channel-server.ts:1999:        topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
+packages/contracts/scripts/gen-go.ts:347:const RoleTopicPrefix = "notifications.role."
+packages/contracts/scripts/gen-go.ts:1003:func RoleSubject(project, role string) string {
+packages/contracts/src/legion-roles.ts:1:import { ROLE_TOPIC_PREFIX } from "./subject";
+packages/contracts/src/legion-roles.ts:128:export function roleTopic(token: string): string {
+packages/contracts/src/legion-roles.ts:129:  return `${ROLE_TOPIC_PREFIX}${token}`;
+packages/contracts/src/subject-project.ts:7:  ROLE_TOPIC_PREFIX,
+packages/contracts/src/subject-project.ts:221:  if (topic.startsWith(ROLE_TOPIC_PREFIX)) {
+packages/contracts/src/subject-project.ts:222:    const rest = topic.slice(ROLE_TOPIC_PREFIX.length).split(".");
+packages/contracts/src/subject-project.ts:224:      ? { canonical: `${ROLE_TOPIC_PREFIX}${roleProject(rest[0])}.${rest[0]}`, legacy: true }
+packages/contracts/src/subject-project.ts:269:  for (const prefix of [AGENT_TOPIC_PREFIX, ROLE_TOPIC_PREFIX]) {
+packages/contracts/src/subject.ts:5:export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
+packages/contracts/src/subject.ts:25: * role topic (`ROLE_TOPIC_PREFIX` and `legion-<project>-controller`, the daemon outbox's
+packages/contracts/src/subject.ts:147:> = `${typeof ROLE_TOPIC_PREFIX}${Project}.${Role}`;
+packages/contracts/src/subject.ts:154:  return `${ROLE_TOPIC_PREFIX}${project}.${role}`;
+packages/daemon/internal/daemon/kept_role_message.go:131://   - The publish, with keep, to the Envoy topic of the role's claim (notify.RoleTopicPrefix and
+packages/daemon/internal/daemon/kept_role_message.go:205:	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+packages/daemon/internal/daemon/merge_queue_removal.go:275:	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
+packages/daemon/internal/daemon/notice_exceptions.go:36:const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleTopicPrefix + ">"
+packages/daemon/internal/daemon/notice_exceptions.go:321:	topic := notify.RoleTopicPrefix + string(reported.architect)
+packages/daemon/internal/daemon/notice_exceptions.go:501:	lane, isRole := strings.CutPrefix(exception.OriginalTopic, notify.RoleTopicPrefix)
+packages/daemon/internal/daemon/outbox.go:411:	role, isRole := strings.CutPrefix(topic, notify.RoleTopicPrefix)
+packages/daemon/internal/daemon/outbox.go:2247:	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+packages/daemon/internal/daemon/outbox.go:2316:	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
+packages/daemon/internal/daemon/outbox.go:2616:	topic := notify.RoleTopicPrefix + string(token)
+packages/daemon/internal/daemon/outbox.go:2655:// of the row is published to (publishToRole and publishKeptToRole, under notify.RoleTopicPrefix).
+packages/daemon/internal/daemon/outbox.go:2665:// (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
+packages/daemon/internal/daemon/outbox.go:2684:// of the daemon's own project's controller (notify.RoleTopicPrefix and claim.ControllerToken), and
+packages/daemon/internal/daemon/outbox.go:2797:	topic := notify.RoleTopicPrefix + string(role)
+packages/daemon/internal/daemon/specs.go:653:		notify.RoleTopicPrefix, c.Token, owner, notify.RoleTopicPrefix, architect, notify.RoleTopicPrefix, claim.ControllerToken(project))
+packages/daemon/internal/notify/notify.go:152:// RoleTopicPrefix is the Envoy subject a role token is reached on (ROLE_TOPIC_PREFIX,
+packages/daemon/internal/notify/notify.go:160:const RoleTopicPrefix = "notifications.role."
+packages/daemon/internal/workflow/retro.go:270:	return notify.RoleTopicPrefix + string(token), nil
+packages/daemon/internal/workflow/review.go:1532:			Summary: by, Reason: r.reason, Topic: notify.RoleTopicPrefix + string(reviewer)})
+packages/envoy-client/src/stream-topics.ts:7:  ROLE_TOPIC_PREFIX,
+packages/envoy-client/src/stream-topics.ts:70:    !topic.startsWith(ROLE_TOPIC_PREFIX) &&
+packages/envoy-client/src/stream-topics.ts:245:      !topic.startsWith(ROLE_TOPIC_PREFIX) &&
+packages/envoy-client/src/stream-topics.ts:261:    (topic) => !topic.startsWith(AGENT_TOPIC_PREFIX) && !topic.startsWith(ROLE_TOPIC_PREFIX)
+packages/envoy/cmd/listener/api.go:1323:	case !strings.HasPrefix(request.Topic, contracts.RoleTopicPrefix):
+packages/envoy/cmd/listener/api.go:1324:		message = dispatchPostField + " is taken only on a publish to a role's topic (" + contracts.RoleTopicPrefix + "<role>)"
+packages/envoy/cmd/listener/api.go:1544:		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
+packages/envoy/cmd/listener/api.go:1555:		if lane, ok := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); ok {
+packages/envoy/cmd/listener/delivery.go:362:	return strings.HasPrefix(topic, contracts.RoleTopicPrefix)
+packages/envoy/cmd/listener/delivery.go:557:		case strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix):
+packages/envoy/cmd/listener/delivery.go:713:	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
+packages/envoy/cmd/listener/delivery.go:734:	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
+packages/envoy/cmd/listener/durable.go:410:	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+packages/envoy/cmd/listener/project_scope.go:610:	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
+packages/envoy/cmd/listener/project_scope.go:843:	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole {
+packages/envoy/cmd/listener/role_keep.go:564:	subject := bus.KeptRoleSubject(role)
+packages/envoy/cmd/listener/role_keep.go:600:	stored, err := cfg.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+packages/envoy/cmd/listener/role_keep.go:626:	stored, err := cfg.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+packages/envoy/cmd/listener/role_keep.go:720:	return cfg.client.UndeployedRefusal(bus.KeptRoleSubject(role))
+packages/envoy/cmd/listener/role_keep.go:1181:	last, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+packages/envoy/cmd/listener/role_keep.go:1314:	keptSubject := bus.KeptRoleSubject(role)
+packages/envoy/cmd/listener/role_keep_sweep.go:261:	subject := bus.KeptRoleSubject(role)
+packages/envoy/cmd/listener/role_lane.go:298:	logger.Info("role lane subscribed", slog.String("subject", contracts.RoleTopicPrefix+">"), slog.String("queue", queue))
+packages/envoy/cmd/listener/role_takeover.go:177:	suffix := ":" + bus.KeptRoleSubject(role) + keptFrameMark
+packages/envoy/cmd/listener/role_takeover.go:844:	token, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+packages/envoy/cmd/listener/role_takeover.go:908:		return cfg.keepPublish(ctx, bus.KeptRoleSubject(role), kept, msgID)
+packages/envoy/cmd/listener/role_takeover.go:985:	subject := bus.KeptRoleSubject(role)
+packages/envoy/cmd/listener/role_takeover.go:1043:	stored, err := cfg.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+packages/envoy/internal/bus/nats.go:2543:	return c.UsesCoreTransport(topic) && !strings.HasPrefix(topic, contracts.RoleTopicPrefix)
+packages/envoy/internal/bus/nats.go:3194:	return ForwardMsgID(dedupeKey, KeptRoleSubject(role))
+packages/envoy/internal/bus/role_lane.go:42:// (contracts.RoleTopicPrefix + ">") under the role lane's pending limits (RoleLanePendingMsgs,
+packages/envoy/internal/bus/role_lane.go:94:	subject := contracts.RoleTopicPrefix + ">"
+packages/envoy/internal/bus/stored.go:229:		&nats.StreamInfoRequest{SubjectsFilter: KeptRoleSubject(">")},
+packages/envoy/internal/bus/stream.go:326:// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's kept subject
+packages/envoy/internal/bus/stream.go:328:func KeptRoleSubject(role string) string {
+packages/envoy/internal/bus/stream.go:334:// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's cursor subject
+packages/envoy/internal/bus/stream.go:808:	contracts.RoleTopicPrefix + ">",
+packages/envoy/internal/bus/stream.go:809:	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+packages/envoy/internal/contracts/generated.go:60:const RoleTopicPrefix = "notifications.role."
+packages/envoy/internal/contracts/generated.go:783:func RoleSubject(project, role string) string {
+packages/envoy/internal/contracts/subject_project.go:242:	if role, found := strings.CutPrefix(topic, RoleTopicPrefix); found {
+packages/envoy/internal/contracts/subject_project.go:244:			return RoleTopicPrefix + RoleProject(role) + "." + role, true
+packages/envoy/internal/contracts/subject_project.go:357:	for _, prefix := range []string{AgentTopicPrefix, RoleTopicPrefix} {
+packages/envoy/internal/dispatch/graphcensus/sizing_kinds.go:465:	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
+packages/envoy/internal/dispatch/model/model.go:3471:// topic (contracts.RoleTopicPrefix), a role route not reached yet, whatever session holds the role
+packages/envoy/internal/dispatch/model/model.go:3574:		  and starts_with(owed.owed_key, '` + contracts.RoleTopicPrefix + `')
+packages/envoy/internal/dispatch/outbox/copyrule/copyrule.go:53:		if o.roleTopic == "" || (holds != nil && holds(ctx, strings.TrimPrefix(o.roleTopic, contracts.RoleTopicPrefix))) {
+packages/envoy/internal/dispatch/outbox/delivered_graph.go:294:	if role, found := strings.CutPrefix(subject, contracts.RoleTopicPrefix); found {
+packages/envoy/internal/dispatch/outbox/mentions.go:1064:		return contracts.RoleTopicPrefix + parsed.ID
+packages/envoy/internal/dispatch/outbox/publisher.go:1363:		d.addDestination(destination{subject: contracts.RoleTopicPrefix + parsed.ID, label: "publish route", id: *route,
+packages/envoy/internal/dispatch/outbox/role.go:656:	role, ok := strings.CutPrefix(destination, contracts.RoleTopicPrefix)
+packages/envoy/internal/dispatch/outbox/role.go:869:	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+packages/envoy/internal/dispatch/outbox/role.go:1210:	next, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), after+1)
+packages/envoy/internal/dispatch/outbox/role_expiry_notices.go:317:	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+packages/envoy/internal/dispatch/outbox/role_expiry_notices.go:349:	`, eventID, contracts.RoleTopicPrefix+role).Scan(&routed)
+packages/envoy/internal/shapetest/shapetest.go:31:	return append(topics, contracts.RoleTopicPrefix+role)
+packages/envoy/internal/store/interest_chunks.go:173:		if !strings.HasPrefix(topic, contracts.RoleTopicPrefix) && consumerCarries(topic) {
+packages/envoy/internal/store/interest_chunks.go:206:// That rule also keeps every role lane (contracts.RoleTopicPrefix), which a reader of the row
+packages/envoy/internal/store/legacy_topics.go:45:		if role, isRole := strings.CutPrefix(canonical, contracts.RoleTopicPrefix); isRole {
+packages/envoy/internal/store/role_claim.go:47:	// record (contracts.RoleTopicPrefix).
+packages/envoy/internal/store/role_claim.go:167:	roleTopic := contracts.RoleTopicPrefix + req.Role
+packages/envoy/internal/store/role_renewal.go:302:// roleOfTopic is the claim key of the role whose lane topic (contracts.RoleTopicPrefix) topic is,
+packages/envoy/internal/store/role_renewal.go:312:	if lane, found := strings.CutPrefix(topic, contracts.RoleTopicPrefix); found && !strings.ContainsAny(lane, "*>") {
+packages/envoy/internal/store/role_renewal.go:320:	role, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+packages/envoy/internal/testnats/cmd/refillrig/records.go:89:		out = append(out, contracts.RoleTopicPrefix+role)
+packages/envoy/natsgrant/natsgrant.go:116:			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
+packages/envoy/natsgrant/natsgrant.go:117:			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
+packages/envoy/natsgrant/natsgrant.go:230://     (contracts.RoleTopicPrefix + project): a role message;
+packages/envoy/natsgrant/natsgrant.go:373:		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+packages/envoy/natsgrant/natsgrant.go:382:		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
+packages/envoy/natsgrant/natsgrant.go:608:			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+packages/envoy/subjectforms/subjectforms.go:17:// IssueTopicPrefix begins every issue event's name in both forms, and RoleTopicPrefix every role
+packages/envoy/subjectforms/subjectforms.go:21:	RoleTopicPrefix  = contracts.RoleTopicPrefix
+packages/pi-envoy/extensions/envoy.ts:19:  ROLE_TOPIC_PREFIX,
+packages/pi-envoy/extensions/envoy.ts:4211:      topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
+packages/pi-envoy/extensions/envoy.ts:4420:      const topic = row?.topics.find((candidate) => candidate.startsWith(ROLE_TOPIC_PREFIX));
+packages/pi-envoy/extensions/envoy.ts:4421:      return topic?.slice(ROLE_TOPIC_PREFIX.length);
+packages/pi-envoy/extensions/envoy.ts:5035:    if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
+packages/pi-envoy/extensions/envoy.ts:6195:          const registryRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
+packages/pi-envoy/src/registration-state.ts:1:import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+packages/pi-envoy/src/registration-state.ts:451:  const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
+packages/pi-envoy/src/registration-state.ts:617:          hold.topic !== ROLE_TOPIC_PREFIX + wanted ||
+packages/pi-envoy/src/registration-state.ts:638:      const topic = ROLE_TOPIC_PREFIX + role;
+packages/pi-envoy/src/registration-state.ts:743:      const topic = ROLE_TOPIC_PREFIX + role;
+packages/pi-legion/src/stall-evidence.ts:603:    return { kind: "topic", topic: roleTopic(controllerToken(project)) };
+packages/pi-legion/src/stall-evidence.ts:614:  return { kind: "topic", topic: roleTopic(token) };
+packages/pi-shared/src/phase-reminder.ts:411:      const topic = roleTopic(owner ?? roleToken(deps.project ?? "", claim.tree, "architect"));

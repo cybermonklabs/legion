@@ -102,11 +102,12 @@ type listenerDeliveryHandlerConfig struct {
 	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
 	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
 	roleKeptExpired *metrics.Counter
-	// roleKeptExpiredUnaccounted counts the kept role copies a walk dropped at the end of their
-	// hour telling no one (envoy_role_kept_expired_unaccounted_total, keptRoleDroppedReport): a
-	// copy the listener kept whose publish named no source session (bus.KeptCopyUnanswered), owed
-	// no dead letter and no expiry notice, each also counted on roleKeptExpired and logged at
-	// ERROR. A reading above zero is a role message whose sender was never told it ended.
+	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
+	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
+	// source session (bus.KeptCopyUnanswered), owed no dead letter and no expiry notice, dropped at
+	// the end of its hour (keptRoleDroppedReport, also counted on roleKeptExpired) or inside it
+	// because the role's live holder does not take its delivery mode (keptRoleForwardAllowed), each
+	// logged at ERROR. A reading above zero is a role message whose sender was never told it ended.
 	roleKeptExpiredUnaccounted *metrics.Counter
 	// roleDeadLetters counts the dead letters a walk sent the sender of a kept copy it dropped
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
@@ -759,7 +760,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
-		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines))
+		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
@@ -800,13 +801,15 @@ var roleLaneRefusalLines = roleForwardRefusalLines{
 // refusedRoleForwardOutcome is what a forward to a role's holder that beforeForward refused is
 // owed, for either path that makes one: the role lane (roleTopicDelivery) and the kept lane's
 // drain (keptRoleForwardAllowed). An echo of the holder's own message is skipped and a copy it
-// already took is a dedupe, each counted and logged and neither reported to its sender; a payload
-// its delivery modes do not take, and one whose mode cannot be read, are failed, counted and
-// answered with the delivery_failed a stale holder is answered with. extra is what the path adds
-// to every line of its own, the drain's role among them.
-func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, extra ...slog.Attr) deliveryOutcome {
+// already took is a dedupe, each counted and logged at INFO and neither reported to its sender; a
+// payload its delivery modes do not take, and one whose mode cannot be read, are failed, counted,
+// logged at failedLevel and answered with the delivery_failed a stale holder is answered with: the
+// lane logs them at WARN, and the drain at ERROR for a copy whose end tells no one
+// (keptRoleForwardAllowed). extra is what the path adds to every line of its own, the drain's role
+// among them.
+func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, failedLevel slog.Level, extra ...slog.Attr) deliveryOutcome {
 	outcome := deliveryOutcome{sessionID: sessionID}
-	line, level, attrs := "", slog.LevelWarn, extra
+	line, level, attrs := "", failedLevel, extra
 	switch verdict.kind {
 	case forwardEcho:
 		line, level, outcome.metricStatus = lines.echo, slog.LevelInfo, "skipped"

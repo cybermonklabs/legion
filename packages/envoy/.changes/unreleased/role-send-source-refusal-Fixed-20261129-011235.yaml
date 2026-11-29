@@ -12,8 +12,11 @@ body: |-
   send whose role moved to another session that holds it live is kept for that holder as before,
   and so is one that names a `source_session`. A kept role copy that names no source session and
   that Dispatch does not answer for, whose end therefore tells no one, is now logged at ERROR when
-  the walk drops it at the end of its hour, where it was a WARN, and counted on the new
-  `envoy_role_kept_expired_unaccounted_total`; every other dropped copy is logged at WARN as before.
+  the walk drops it, where it was a WARN: its drop line at the end of its hour, and its delivery
+  mode line when the role's live holder does not take its delivery mode. Each such end is counted
+  on the new `envoy_role_kept_expired_unaccounted_total`, and its line names `forward_unconfirmed`
+  where a forward of the copy may have reached the holder. Every other dropped copy is logged at
+  WARN as before.
 time: 2026-11-29T01:12:35.000000000Z
 custom:
   Issue: role-send-source-refusal

@@ -1701,7 +1701,12 @@ type keptCopyVerdict struct {
 //     when the listener kept it and its publish named a sender session. A copy of Dispatch's
 //     delivery of a post whose delivery mode the holder does not take is owed an expiry notice
 //     instead, with the delivery mode as its reason, so its attempt does not stay queued for good;
-//     an outbox copy's is owed nothing.
+//     an outbox copy's is owed nothing. A copy the listener kept whose publish named no sender
+//     session (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its delivery mode
+//     line is an ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total.
+//
+// The ERROR line of a copy whose end tells no one, by rule 4 or 6, names forward_unconfirmed when
+// the claim this walk takes over says its forward may have reached the holder (keptCopyUntold).
 //
 // Every copy owed a dead letter or an expiry notice, by rule 3, 4 or 6, is dropped as a copy whose
 // forward may have reached the holder (keptRoleDrop.forwarded) when the claim this walk takes
@@ -1740,9 +1745,11 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	// A copy Dispatch answers for is told to Dispatch and owed no dead letter: an outbox copy, and
 	// a copy of Dispatch's delivery of a post, which names no source session. Every other copy is
-	// the listener's, owed a dead letter where it names a sender.
+	// the listener's, owed a dead letter where it names a sender, and its end tells no one where
+	// it names none (untold).
 	kind := bus.ClassifyKeptCopy(item)
 	owed := kind == bus.KeptCopySession
+	untold := keptCopyUntold{untold: kind == bus.KeptCopyUnanswered, forwarded: claim.forwardUnconfirmed()}
 	// deadLetter is the verdict of a copy owed a dead letter for drop, with the report the copy
 	// is owed beside it. Every such verdict is made here, so every drop carries the qualifier of
 	// the claim this walk took over, whatever its reason (keptCopyClaim.forwardUnconfirmed).
@@ -1775,7 +1782,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyExpiryClaimed || keptCopyEnded(at, stored.Time) {
 		age := at.Sub(stored.Time)
 		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
-		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, kind == bus.KeptCopyUnanswered)
+		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, untold)
 		if kind.IsDispatch() {
 			return notice(report, deadLetterExpired)
 		}
@@ -1787,7 +1794,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
 	}
-	verdict, report := keptRoleForwardAllowed(cfg, role, holder, entry, item, takenFrameOriginal(item, stored.MsgID, role), seen)
+	verdict, report := keptRoleForwardAllowed(cfg, role, holder, entry, item, takenFrameOriginal(item, stored.MsgID, role), seen, untold)
 	switch verdict.kind {
 	case forwardAllowed:
 		return keptCopyVerdict{step: keptCopyForward, item: item}
@@ -1799,6 +1806,10 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 			// The notice's claim names the delivery mode (keptRoleDrop.claimReason), so a walk that
 			// takes it over ends the copy with the same notice, as a refusal and no expired copy.
 			return notice(report, deadLetterDeliveryMode)
+		case bus.KeptCopyUnanswered:
+			// Owed no dead letter and no notice: its report is the ERROR line and the count of an
+			// end that tells no one (keptRoleForwardAllowed, untold).
+			return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
 		}
 	}
 	return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
@@ -1810,32 +1821,62 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 // role, the event id, the sender's session, both labels, the copy's age, its dedupe key and its
 // stream sequence. holder is the role's live holder the walk is for, empty for a walk with no
 // holder, which the line names as its session_id. The line is a WARN, but for a copy whose end
-// tells no one (unaccounted: bus.KeptCopyUnanswered, owed no dead letter and no expiry notice),
-// whose line is an ERROR and which is counted on envoy_role_kept_expired_unaccounted_total as
-// well, so a reader of the listener's errors sees each kept role message that ended untold.
-func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, age time.Duration, stale, unaccounted bool) func() {
+// tells no one (keptCopyUntold), whose line is an ERROR and which is counted on
+// envoy_role_kept_expired_unaccounted_total as well, so a reader of the listener's errors sees
+// each kept role message that ended untold.
+func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, age time.Duration, stale bool, untold keptCopyUntold) func() {
 	keptBy := keptCopyKeptBy(item)
-	level := slog.LevelWarn
-	if unaccounted {
-		level = slog.LevelError
-	}
+	attrs := append([]slog.Attr{
+		slog.String("role", role),
+		slog.String("source_session", item.SourceSession),
+		slog.String("kept_by", keptBy),
+		slog.Bool("stale", stale),
+		slog.String("age", age.String()),
+		slog.String("dedupe_key", item.DedupeKey),
+		slog.Uint64("sequence", stored.Sequence),
+	}, untold.attrs()...)
 	return func() {
 		// No role label: a role token names a tree role of one issue, so a deployment sees
 		// unboundedly many of them and each would be a series of its own, kept for the
 		// process's life. The role is on the log line below.
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
-		if unaccounted {
-			cfg.roleKeptExpiredUnaccounted.Inc()
-		}
-		cfg.logger.DeliveryLog(level, roleKeptDroppedLine,
-			holder, item.Topic, item.EventID, "expired",
-			slog.String("role", role),
-			slog.String("source_session", item.SourceSession),
-			slog.String("kept_by", keptBy),
-			slog.Bool("stale", stale),
-			slog.String("age", age.String()),
-			slog.String("dedupe_key", item.DedupeKey),
-			slog.Uint64("sequence", stored.Sequence))
+		untold.count(cfg)
+		cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), roleKeptDroppedLine,
+			holder, item.Topic, item.EventID, "expired", attrs...)
+	}
+}
+
+// keptCopyUntold is whether a copy a walk ends tells no one of its end (untold: a copy the
+// listener kept whose publish named no source session, bus.KeptCopyUnanswered, owed no dead letter
+// and no expiry notice), and, for such a copy, whether a forward of it may have reached the holder
+// (forwarded: keptCopyClaim.forwardUnconfirmed). The walk's line for such an end is an ERROR, at
+// the end of the copy's hour (keptRoleDroppedReport) and inside it for a delivery mode the role's
+// live holder does not take (keptRoleForwardAllowed), and each such end is counted once on
+// envoy_role_kept_expired_unaccounted_total.
+type keptCopyUntold struct{ untold, forwarded bool }
+
+// level is the level of the line of an end that tells no one, ERROR, and otherwise for any other.
+func (u keptCopyUntold) level(otherwise slog.Level) slog.Level {
+	if u.untold {
+		return slog.LevelError
+	}
+	return otherwise
+}
+
+// attrs is what the line of an end that tells no one names beside the line's own:
+// forward_unconfirmed, for a copy whose forward may have reached the holder, so a reader of the
+// ERROR lines can tell a message the holder may have read from one nobody read.
+func (u keptCopyUntold) attrs() []slog.Attr {
+	if u.untold && u.forwarded {
+		return []slog.Attr{slog.Bool("forward_unconfirmed", true)}
+	}
+	return nil
+}
+
+// count counts an end that tells no one on envoy_role_kept_expired_unaccounted_total.
+func (u keptCopyUntold) count(cfg listenerDeliveryHandlerConfig) {
+	if u.untold {
+		cfg.roleKeptExpiredUnaccounted.Inc()
 	}
 }
 
@@ -2277,14 +2318,23 @@ var keptRoleRefusalLines = roleForwardRefusalLines{
 //
 // reported is item as the refusal's exception names it: item itself, or for a takeover's copy the
 // envelope under the message's own dedupe key (takenFrameOriginal), which a reader of the
-// exception, such as the Legion daemon's re-hold, identifies the message by.
-func keptRoleForwardAllowed(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, item, reported contracts.Envelope, seen func(key, recipient string) bool) (forwardVerdict, func()) {
+// exception, such as the Legion daemon's re-hold, identifies the message by. untold is whether the
+// copy's end tells no one (keptCopyUntold): a copy dropped for a delivery mode the holder does not
+// take then has its line at ERROR and is counted on envoy_role_kept_expired_unaccounted_total.
+func keptRoleForwardAllowed(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, item, reported contracts.Envelope, seen func(key, recipient string) bool, untold keptCopyUntold) (forwardVerdict, func()) {
 	verdict := beforeForward(item, holder, entry, seen)
 	if verdict.kind == forwardAllowed {
 		return verdict, nil
 	}
+	attrs := []slog.Attr{slog.String("role", role), slog.String("source_session", item.SourceSession)}
+	dropped := verdict.kind == forwardModeUnadvertised || verdict.kind == forwardModeUnreadable
+	if !dropped {
+		untold = keptCopyUntold{}
+	}
 	outcome := refusedRoleForwardOutcome(verdict, reported, holder, keptRoleRefusalLines,
-		slog.String("role", role),
-		slog.String("source_session", item.SourceSession))
-	return verdict, func() { applyDeliveryOutcome(cfg, reported, outcome) }
+		untold.level(slog.LevelWarn), append(attrs, untold.attrs()...)...)
+	return verdict, func() {
+		applyDeliveryOutcome(cfg, reported, outcome)
+		untold.count(cfg)
+	}
 }

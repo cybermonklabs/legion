@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -35,9 +36,9 @@ const noSourceSessionSendRefusal = "; nothing was kept, because the send names n
 // claim whose holder's session has gone.
 //
 // The preserved rows: a marked send whose role another session holds live is kept for that holder,
-// 202 kept, as before, since the keep hands it to that holder at once; and a marked send that names
-// a source session is kept for the role's next holder, 202 kept, since its sender gets the copy's
-// dead letter when its hour ends.
+// 202 kept, and the keep hands it to that holder at once, on the holder's own agent subject; and a
+// marked send that names a source session is kept for the role's next holder, 202 kept, since its
+// sender gets the copy's dead letter when its hour ends.
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -47,11 +48,17 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 	client := rig.harness.client
 	const target = "ses_no_source_target"
 	rig.register(t, target, nil)
-	// requireRefused fails the test unless answer is the 404 that keeps nothing for role, for the
-	// reason want, naming holder, logged with the outcome role_no_source_session, and nothing is
-	// on role's kept lane.
-	requireRefused := func(t *testing.T, answer markedSendAnswer, role, want, holder string) {
+	// sendRefused sends message to target marked with role and fails the test unless the answer is
+	// the 404 that keeps nothing for role, for the reason want, naming holder, the send wrote
+	// exactly one request line, a WARN with the outcome role_no_source_session and status 404, and
+	// nothing is on role's kept lane.
+	sendRefused := func(t *testing.T, role, message, want, holder string) {
 		t.Helper()
+		requestLines := func() []map[string]any {
+			return linesIn(rig.harness.logs.String(), "listener send", map[string]any{"target_session": target})
+		}
+		before := len(requestLines())
+		answer := sendMarkedByDispatch(t, rig.mux, principal, target, role, message)
 		var refusal listenerwire.RoleRefusal
 		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil {
 			t.Fatalf("decode the refusal %s: %v", answer.raw, err)
@@ -61,16 +68,19 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 			t.Fatalf("a send marked with %s that names no source session: status %d, body %s; want 404 with reason %s naming holder %q, its error ending %q",
 				role, answer.status, answer.raw, want, holder, noSourceSessionSendRefusal)
 		}
-		lines := linesIn(rig.harness.logs.String(), "listener send", map[string]any{"target_session": target, "outcome": "role_no_source_session"})
-		if len(lines) == 0 || lines[len(lines)-1]["status"] != float64(http.StatusNotFound) || lines[len(lines)-1]["level"] != "WARN" {
-			t.Fatalf("the send's request lines with the outcome role_no_source_session are %v, want the last a WARN with status 404", lines)
+		lines := requestLines()
+		if len(lines) != before+1 {
+			t.Fatalf("the send wrote %d request lines, want one: %v", len(lines)-before, lines[before:])
+		}
+		if line := lines[before]; line["outcome"] != "role_no_source_session" || line["status"] != float64(http.StatusNotFound) || line["level"] != "WARN" {
+			t.Fatalf("the send's request line is %v, want a WARN with the outcome role_no_source_session and status 404", line)
 		}
 		assertNothingKept(t, client, role)
 	}
 
 	t.Run("changed: a role nobody claims keeps nothing and is refused 404, and its wake is raised", func(t *testing.T) {
 		role := "no-source-unclaimed-" + id.New()
-		requireRefused(t, sendMarkedByDispatch(t, rig.mux, principal, target, role, "who takes this?"), role, "unclaimed", "")
+		sendRefused(t, role, "who takes this?", "unclaimed", "")
 		awaitWake(t, wakes, wakeKindRole, role)
 	})
 
@@ -83,10 +93,10 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		if err := rig.deps.sessions.Delete(ctx, holder); err != nil {
 			t.Fatalf("end %s's session: %v", holder, err)
 		}
-		requireRefused(t, sendMarkedByDispatch(t, rig.mux, principal, target, role, "are you there?"), role, "holder_lapsed", holder)
+		sendRefused(t, role, "are you there?", "holder_lapsed", holder)
 	})
 
-	t.Run("preserved: a role another session holds live is kept for that holder, 202 kept", func(t *testing.T) {
+	t.Run("preserved: a role another session holds live is kept for that holder, 202 kept, and handed to it at once", func(t *testing.T) {
 		role := "no-source-live-" + id.New()
 		holder := "ses_no_source_live_" + id.New()
 		claimRole(t, rig.deps, holder, role)
@@ -97,6 +107,15 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		if item := waitForKeptRoleMessage(t, client, role, kept.EventID); item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", item.SourceSession)
 		}
+		subject := contracts.LegacyAgentSubject(holder)
+		waitFor(t, "the kept copy "+kept.EventID+" on the holder's agent subject "+subject, func() bool {
+			for _, held := range storedEnvelopes(t, client, subject) {
+				if held.item.EventID == kept.EventID {
+					return true
+				}
+			}
+			return false
+		})
 	})
 
 	t.Run("preserved: a send that names a source session is kept for the role's next holder, 202 kept", func(t *testing.T) {

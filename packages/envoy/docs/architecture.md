@@ -644,8 +644,11 @@ for a publish that names none, except a role publish that names a Dispatch post 
 does the send route for a send Dispatch marks with its role when no session holds the role live.
 A copy kept all the same with no sender session, and not one Dispatch answers for, such as one
 published straight onto the role lane or one kept for a live holder that then did not take it,
-ends telling no one: its drop line is an ERROR, and `envoy_role_kept_expired_unaccounted_total`
-counts it beside `envoy_role_kept_expired_total`. The walk also sends a copy's sender session a
+ends telling no one: its drop line at the end of its hour is an ERROR, and so is its delivery mode
+line when a walk drops it inside its hour because the live holder does not take its delivery mode.
+`envoy_role_kept_expired_unaccounted_total` counts each such end, the one at the hour beside
+`envoy_role_kept_expired_total`, and the line names `forward_unconfirmed` where a walk's forward of
+the copy may have reached the holder. The walk also sends a copy's sender session a
 dead letter for a copy inside its hour whose live holder does not take the copy's delivery mode,
 and `envoy_role_dead_letters_total` counts both. The dead letter is
 a stored envelope from source `envoy` on the sender's agent subject, and it names the role, the copy's
