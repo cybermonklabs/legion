@@ -416,15 +416,12 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 	}
 	acked := map[uint64]string{}
 	var failed int
-	// Where the publisher is, which the wait for it reads: the message it sends and whether it was
-	// answered, and, once it has sent its last message, finished.
-	var mu sync.Mutex
-	place, finished := "no message sent yet", false
-	mark := func(now string, last bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		place, finished = now, last
-	}
+	// Where the publisher is, which the wait for it reads: each message it sends, how many times it
+	// sent it and whether it was answered, and, once it has sent its last message, finished. The
+	// publisher writes acked and failed before it adds finished, and the row reads them once Next
+	// has returned finished: Add and Next take the stream's mutex, so those reads follow the writes.
+	var places testwait.Stream[string]
+	const finished = "its last message, answered"
 	ctx := testwait.Context(t)
 	raised := make(chan struct{})
 	go func() {
@@ -442,9 +439,9 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 				if ctx.Err() != nil {
 					return
 				}
-				mark(fmt.Sprintf("%s, sent %d times with no answer yet", data, sends), false)
+				places.Add(fmt.Sprintf("%s, sent %d times with no answer yet", data, sends))
 				if ack, err = send(data); !unanswered(err) {
-					mark(fmt.Sprintf("%s, answered on its send %d", data, sends), false)
+					places.Add(fmt.Sprintf("%s, answered on its send %d", data, sends))
 					break
 				}
 			}
@@ -454,14 +451,12 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 			}
 			acked[ack.Sequence] = data
 		}
-		mark("its last message, answered", true)
+		places.Add(finished)
 	}()
 	startOnCluster(t, cluster, WithReplicas(3))
 	close(raised)
-	testwait.Until(t, "the publisher to have its 50 messages after the raise answered (the last read is the message it was sending)", func() (string, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		return place, finished
+	testwait.Next(t, "the publisher to have its 50 messages after the raise answered (the last read is the message it was sending)", &places, func(place string) bool {
+		return place == finished
 	})
 
 	testnats.AwaitSettledStream(t, js, Stream)

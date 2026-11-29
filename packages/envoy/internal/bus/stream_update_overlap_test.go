@@ -111,23 +111,20 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(countedReads(t.Context()), wait)
 	defer cancel()
-	ended := make(chan error, 1)
-	go func() {
-		_, err := updateStream(ctx, slog.Default(), js, info, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
-		ended <- err
-	}()
-
-	testwait.Until(t, "the update to be sent again while its wait lasts (the last read is the updates sent)", func() (int, bool) {
-		sent, _ := js.counts()
-		select {
-		case err := <-ended:
-			t.Fatalf("an update the server never answers = %v after %d sends, before its wait ended: want it sent again for as long as the wait lasts", err, len(sent))
-		default:
-		}
-		return len(sent), len(sent) >= 2
+	updated := runCall(func() (streamUpdate, error) {
+		return updateStream(ctx, slog.Default(), js, info, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 	})
+
+	if !untilOrEnded(t, "the update to be sent again while its wait lasts", updated.ended, func() bool {
+		sent, _ := js.counts()
+		return len(sent) >= 2
+	}) {
+		_, err := updated.await(t, "the update that ended before the fake moved")
+		sent, _ := js.counts()
+		t.Fatalf("an update the server never answers = %v after %d sends, before its wait ended: want it sent again for as long as the wait lasts", err, len(sent))
+	}
 	fake.Advance(wait)
-	err := testwait.Receive(t, "the update to end once the fake passed its wait's deadline", ended)
+	_, err := updated.await(t, "the update to end once the fake passed its wait's deadline")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("an update the server never answers = %v, want it to end with the wait's context.DeadlineExceeded", err)
 	}

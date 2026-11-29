@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // unansweredJetStream is a JetStream context that leaves a start's first stream reads and first
@@ -168,23 +167,20 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(withWaitClock(t.Context(), fake), wait)
 	defer cancel()
-	ended := make(chan error, 1)
-	go func() {
-		_, err := ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
-		ended <- err
-	}()
-
-	testwait.Until(t, "the start to send the stream read again while its wait lasts (the last read is the reads sent)", func() (int, bool) {
-		reads, _ := lost.sent()
-		select {
-		case err := <-ended:
-			t.Fatalf("a start whose stream read is never answered = %v after %d reads, before its wait ended: want the read sent again for as long as the wait lasts", err, reads)
-		default:
-		}
-		return reads, reads >= 2
+	ensured := runCall(func() ([]string, error) {
+		return ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
 	})
+
+	if !untilOrEnded(t, "the start to send the stream read again while its wait lasts", ensured.ended, func() bool {
+		reads, _ := lost.sent()
+		return reads >= 2
+	}) {
+		_, err := ensured.await(t, "the start that ended before the fake moved")
+		reads, _ := lost.sent()
+		t.Fatalf("a start whose stream read is never answered = %v after %d reads, before its wait ended: want the read sent again for as long as the wait lasts", err, reads)
+	}
 	fake.Advance(wait)
-	err := testwait.Receive(t, "the start to give up once the fake passed its wait's deadline", ended)
+	_, err := ensured.await(t, "the start to give up once the fake passed its wait's deadline")
 	if !unanswered(err) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a start whose stream read is never answered = %v, want the deadline back: a start that goes on sending writes no fatal line of its own", err)
 	}
