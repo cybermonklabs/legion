@@ -867,6 +867,7 @@
   - TestTheEventFeedSaysWhenItsReplayCoversTheGap  # 0.7 s
   - TestTheEventsRouteIsGone  # 0.1 s
   - TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn  # 1.6 s
+  - TestTheFakeDocumentClock  # new (INFRA-6408): no CI time yet
   - TestTheFillCoversEveryDocumentOverMoreThanOneBatch  # 1.0 s
   - TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent  # 0.6 s
   - TestTheFixWritesEventsTheDaemonReads  # 0.4 s
