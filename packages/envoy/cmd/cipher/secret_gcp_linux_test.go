@@ -55,7 +55,7 @@ const gcloudPidName = "gcloud.pid"
 // runChild goes on; at childWaited the stub exits at once, leaving its child holding its
 // output (TestGcloudSignInSignalledAtGcloudsStartOrEndKillsGcloudsChild).
 func TestGcloudSignInSignalHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_linux_test.go:96); it sets a package variable the package's other tests read (onChildStep set at secret_gcp_linux_test.go:83).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_linux_test.go:98); it sets a package variable the package's other tests read (onChildStep set at secret_gcp_linux_test.go:85).
 	pidFile := os.Getenv("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER")
 	if pidFile == "" {
 		t.Skip("subprocess helper")

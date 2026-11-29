@@ -34,6 +34,7 @@ func openCreateWriter(t *testing.T, opts memory.Options) (*memory.Writer, string
 // written and its answer not yet given, Unsettled names the secret it may have made and the
 // command that checks it. Before Store begins and after it answers success it names nothing.
 func TestUnsettledNamesTheSecretWhileTheCreateIsInFlight(t *testing.T) {
+	t.Parallel()
 	applied, release := make(chan struct{}), make(chan struct{})
 	w, path := openCreateWriter(t, memory.Options{Applied: func(call string) {
 		if call == "create" {

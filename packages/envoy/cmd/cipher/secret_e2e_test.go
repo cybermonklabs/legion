@@ -97,7 +97,7 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 // TestSecretCreateIsServedByTheBrokerAtOnce drives a create end to end: the CLI writes to the
 // store and the broker serves the secret on its very next read, no reload.
 func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:102); it sets a package variable the package's other tests read (secretStdin set at secret_e2e_test.go:105).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:103); it sets a package variable the package's other tests read (secretStdin set at secret_e2e_test.go:106).
 	onE2EStores(t, func(t *testing.T, store string) {
 		rig, _, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
@@ -119,7 +119,7 @@ func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
 // moment the CLI deletes it, and serves it again the moment the CLI restores it, each on the
 // CLI's own reread; a retag the broker would refuse is reported, and exits 1.
 func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:124).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:125).
 	onE2EStores(t, func(t *testing.T, store string) {
 		rig, put, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
@@ -154,7 +154,7 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 // rereads the name after that answer and serves the new secret, with no reload. The line it
 // prints about the unchecked view is TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned's.
 func TestASecretWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:159); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:160); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
 	onE2EStores(t, func(t *testing.T, store string) {
 		rig, _, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)

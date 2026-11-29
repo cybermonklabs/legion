@@ -22,6 +22,7 @@ import (
 // passes, answers before the lock is released that nothing was written, and the file is the same
 // after the release. Control: with the lock free, each write changes the file.
 func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
+	t.Parallel()
 	const id = "test/held"
 	rows := []struct {
 		name    string

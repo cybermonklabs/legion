@@ -36,6 +36,7 @@ func openWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 // once for each write that changed the file, naming its kind, with the file already holding the
 // write; a write the store refuses runs it not at all.
 func TestTheAppliedHookRunsOnceEachWriteChangedTheFile(t *testing.T) {
+	t.Parallel()
 	var applied []string
 	var path string
 	record := func(call string) {
