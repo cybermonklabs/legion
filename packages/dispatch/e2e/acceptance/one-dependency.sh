@@ -41,7 +41,10 @@
 #            blocked_by; needs and blocked_by naming the same targets append one tuple for each;
 #            two lists that differ are 400, naming both; C waiting on its parent P is 409
 #            DEPENDENCY_CYCLE; a plan task of C needing a plan task of an issue outside C's tree is
-#            400 INVALID_MARKDOWN; and a plan task in a second document of C needing C's own t-c1
+#            400 INVALID_MARKDOWN; so is one needing a plan task of S, C's sibling under P, which
+#            the ancestor walk (refs.IssueAncestors) decides: S is no issue above C, though it shares
+#            C's root, and the refusal names S and the rule (`it points only at a block of C or of an
+#            issue above it`); and a plan task in a second document of C needing C's own t-c1
 #            is taken, its `needs` tuple read back;
 #   sizes    t-p1, t-p2 and t-c1 read back 45, 120 and 90 minutes through the node's attributes
 #            (the tree read's plan view), and `dispatch read --ref` prints each size as written,
@@ -503,6 +506,22 @@ printf ':::plan_task{#t-c9 needs="dispatch://%s/artifact/plan-md#b-t-u1"}\nWait 
 one_dependency_upload "$section" "$child" reach.md "$work/reach.md" 400
 expect "$section" "a plan task of $child needing a plan task of $outside, outside its tree, is refused INVALID_MARKDOWN naming $outside" \
   true --arg o "$outside" '.code == "INVALID_MARKDOWN" and (.error | contains($o))'
+# The reach is the issues above the writer, as refs.IssueAncestors walks them, and not the tree
+# under the writer's root: a plan task of C needing a plan task of S, C's sibling under P, is
+# refused too, though S shares C's root, naming S and the rule's words.
+printf ':::plan_task{#t-s1}\nA task of the sibling the child waits on.\n:::\n' >"$work/sibling-plan.md"
+one_dependency_upload "$section" "$sibling" plan.md "$work/sibling-plan.md"
+printf ':::plan_task{#t-c8 needs="dispatch://%s/artifact/plan-md#b-t-s1"}\nWait on a task of the sibling.\n:::\n' \
+  "$sibling" >"$work/sibling-reach.md"
+jq -cn --rawfile c "$work/sibling-reach.md" --argjson a "$(tree_actor)" '{name: "sibling-reach.md", content: $c, actor: $a}' \
+  >"$work/upload.json"
+tree_send POST "/api/v1/issues/$child/artifacts" "@$work/upload.json"
+[[ "$status" == 400 ]] ||
+  fail "$section" "a plan task of $child needing a plan task of its sibling $sibling, which shares its root and is no issue above it, is refused, as the ancestor walk decides" \
+    "POST /api/v1/issues/$child/artifacts answered HTTP $status: $(body)"
+expect "$section" "a plan task of $child needing a plan task of its sibling $sibling is refused INVALID_MARKDOWN, naming $sibling and the issues above $child" \
+  true --arg s "$sibling" --arg c "$child" \
+  '.code == "INVALID_MARKDOWN" and (.error | contains("a block of " + $s + "; it points only at a block of " + $c + " or of an issue above it"))'
 printf ':::plan_task{#t-c3 needs="%s"}\nCheck the reader once it runs.\n:::\n' "$c1_ref" >"$work/steps.md"
 one_dependency_upload "$section" "$child" steps.md "$work/steps.md"
 pass "$section" "a plan task of $child's second document, steps.md, needing $child's own t-c1 is taken"

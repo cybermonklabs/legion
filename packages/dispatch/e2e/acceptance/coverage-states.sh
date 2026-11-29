@@ -25,7 +25,11 @@
 #      no check of the document is there, the failure names the document. It waits until
 #      document_block_versions.version of that document is not null, every 2 s for at most 300 s,
 #      then reads both checks in tree order in GET /api/v1/issues/{key}/tree, each with its serves
-#      tuple, and no owed_documents in either read.
+#      tuple, and no owed_documents in either read. Last it reads what the reconciliation wrote:
+#      document_blocks holds one row for each block the document's blocks read lists, and that read
+#      lists every block of the document written (the opening paragraph, each check and the
+#      paragraph it holds, and the filler); a row missing or left over fails naming the document,
+#      the counts and the first blocks with no row.
 #
 # Inputs: DATABASE_URL (the database the server serves, on this machine: the driver reads the store
 # through psql and writes S4's two tuples there), DISPATCH_URL (the server), DISPATCH_TOKEN or
@@ -409,5 +413,39 @@ coverage_states_proof S6 "$large" r2 "$(jq -cn --arg c "$cb2_node" '[$c]')"
 jq -e '.owed_documents == null' "$work/coverage.json" >/dev/null ||
   fail S6 "the coverage read of $large names no owed document" "its owed_documents are $(jq -c '.owed_documents' "$work/coverage.json")"
 pass S6 "the coverage read of $large names no owed document"
+
+# The reconciliation writes the rest: the document's blocks read, which renders its newest version
+# (renderedBlocks), lists every block of the document written - the opening paragraph, each check
+# and the paragraph it holds, and the filler blocks - and document_blocks holds one row for each of
+# them and no other, not the two checks' rows alone. The rows are read where the block index keys
+# them, as refs.DocumentRoomBlocksSQL reads a document's: under the room the document is edited in
+# (document_rooms, the issue's tree artifact here), each row whose block that document holds
+# (issue_room_blocks), and under the document itself where it is its own room.
+tree_send GET "/api/v1/artifacts/$large_verification/blocks"
+tree_want 200 S6 "read the blocks of $large_verification once it is indexed"
+jq -r '.[].id' "$work/body" >"$work/large-listed.txt" ||
+  fail S6 "read the blocks of $large_verification once it is indexed" "unreadable: $(body)"
+LC_ALL=C sort -o "$work/large-listed.txt" "$work/large-listed.txt"
+large_blocks="$(grep -c . "$work/large-listed.txt" || true)"
+readonly large_blocks
+((large_blocks == filler_blocks + 5)) ||
+  fail S6 "the blocks read of $large_verification lists every block of the document written" \
+    "it lists $large_blocks blocks, want $((filler_blocks + 5)): the opening paragraph, cb1 and cb2 and the paragraph each holds, and $filler_blocks blocks more"
+with_vars S6 "read the document_blocks rows of $large_verification" \
+  "select b.block_id from document_blocks b
+   where b.artifact_id = coalesce((select r.room from document_rooms r where r.artifact_id = :'doc'::uuid), :'doc'::uuid)
+     and coalesce((select rb.document_id from issue_room_blocks rb
+                   where rb.tree_artifact_id = b.artifact_id and block_id_key(rb.block_id) = block_id_key(b.block_id)
+                     and rb.block_id = b.block_id), b.artifact_id) = :'doc'::uuid" \
+  doc="$large_verification"
+printf '%s\n' "$answer" | grep -v '^$' | LC_ALL=C sort >"$work/large-rows.txt" || true
+large_rows="$(grep -c . "$work/large-rows.txt" || true)"
+# sed reads its whole input, so neither comm meets a closed pipe under pipefail.
+rows_missing="$(LC_ALL=C comm -23 "$work/large-listed.txt" "$work/large-rows.txt" | sed -n '1,5p' | paste -sd, -)"
+rows_over="$(LC_ALL=C comm -13 "$work/large-listed.txt" "$work/large-rows.txt" | sed -n '1,5p' | paste -sd, -)"
+[[ -z "$rows_missing" && -z "$rows_over" && "$large_rows" == "$large_blocks" ]] ||
+  fail S6 "the reconciliation writes the rest of $large_verification: one document_blocks row for each of its $large_blocks blocks" \
+    "it holds $large_rows rows for the $large_blocks blocks its blocks read lists; the first blocks with no row: ${rows_missing:-(none)}; the first rows of no block it lists: ${rows_over:-(none)}"
+pass S6 "the reconciliation wrote the rest of $large_verification: $large_rows document_blocks rows, one for each block its blocks read lists"
 
 pass "$driver" "complete 6 sections"
