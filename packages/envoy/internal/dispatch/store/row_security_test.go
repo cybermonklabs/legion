@@ -21,8 +21,9 @@ type tableRowSecurity struct {
 // each table of the classes P to R-repo has row security enabled and not forced (the owner, the
 // old build and the read login meet no policy), with its policy named viewer, for all commands and
 // to public, so it can be made before dispatch_app exists; each table of class N has row security
-// off. An entry whose reason is still UNREVIEWED fails until it is reviewed. graph_edges, the one
-// view, reads its base tables under its caller's row security (security_invoker).
+// off. An entry whose reason is still UNREVIEWED fails until it is reviewed. The two views,
+// graph_edges and graph_edge_links, read their base tables under their caller's row security
+// (security_invoker).
 func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -148,22 +149,27 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		}
 	}
 
-	t.Run("graph_edges_is_security_invoker", func(t *testing.T) {
-		var kind string
-		var invoker bool
-		if err := store.Pool.QueryRow(ctx, `
-			select c.relkind::text, coalesce((select o.option_value::boolean from pg_options_to_table(c.reloptions) o
-				where o.option_name = 'security_invoker'), false)
-			from pg_class c where c.oid = 'public.graph_edges'::regclass`).Scan(&kind, &invoker); err != nil {
-			t.Fatalf("read graph_edges: %v", err)
-		}
-		if kind != "v" {
-			t.Fatalf("graph_edges is a relation of relkind %q, want the view (v)", kind)
-		}
-		if !invoker {
-			t.Errorf("graph_edges does not set security_invoker: its arms read their base tables as the view's owner, past the caller's row security (plan D4: alter view public.graph_edges set (security_invoker = on))")
-		}
-	})
+	// Each view reads its base tables under its caller's row security: graph_edges (plan D4) and
+	// graph_edge_links, the arms of graph_edges whose edge kind is a column, which the keyed edge
+	// reads take in its place (departure 17).
+	for _, view := range []string{"graph_edges", "graph_edge_links"} {
+		t.Run(view+"_is_security_invoker", func(t *testing.T) {
+			var kind string
+			var invoker bool
+			if err := store.Pool.QueryRow(ctx, `
+				select c.relkind::text, coalesce((select o.option_value::boolean from pg_options_to_table(c.reloptions) o
+					where o.option_name = 'security_invoker'), false)
+				from pg_class c where c.oid = ('public.' || $1)::regclass`, view).Scan(&kind, &invoker); err != nil {
+				t.Fatalf("read %s: %v", view, err)
+			}
+			if kind != "v" {
+				t.Fatalf("%s is a relation of relkind %q, want the view (v)", view, kind)
+			}
+			if !invoker {
+				t.Errorf("%s does not set security_invoker: its arms read their base tables as the view's owner, past the caller's row security (plan D4, departure 17: each view is made or stated with security_invoker = on)", view)
+			}
+		})
+	}
 }
 
 // functionSecurity is how a function of schema public runs under the request role: as its owner
@@ -238,10 +244,12 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_person_words_to":        definer("a session's answers: arraycontains (@>) and the predicate's ->> are not leakproof, so only the owner reads events_person_words_destinations; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 	"dispatch_person_words_to_at_cut": definer("a session's answers at a past time: dispatch_person_words_to's read bounded by the cut too, which the events shadow cannot give a function that reads public.events; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
 
-	// Plan D6's owner lookup by visible keys (form F2, 20261129015910): it is given only keys of
-	// rows the caller read under row security, applies no rule, and answers keys alone, which the
-	// statement reads under row security.
-	"dispatch_ask_answered_events": definer("a session's answers count an ask's answers: the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the ids of the asks the events the caller read under row security name, and answers the ids of those asks' ask.answered events, which the statement reads by key under row security"),
+	// Plan D6's owner lookups by visible keys (form F2, 20261129015910, 20261129165558 and
+	// 20261129170856): each is given only keys of rows the caller read under row security, applies
+	// no rule, and answers keys alone, which the statement reads under row security.
+	"dispatch_ask_answered_events":  definer("a session's answers count an ask's answers: the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the ids of the asks the events the caller read under row security name, and answers the ids of those asks' ask.answered events, which the statement reads by key under row security"),
+	"dispatch_ask_edit_events":      definer("an ask node's last editor (refs.loadAskNodes): the payload id's ->> is not leakproof, so only the owner reads events_ask_payload_id; it is given the id of an ask the caller read under row security, and answers the ids of that ask's ask.edited events, which the statement reads by key under row security"),
+	"dispatch_block_refs_by_source": definer("heldByABlock's probe of block_refs: the document's uuid cast to text, which block_refs_to_source keys, calls uuid_out, which is not leakproof, so only the owner reads that index by all three columns; it is given the target and the from_id of a mention edge the caller read under row security, and answers the primary keys of that document's links to the target, which the probe reads by block_refs_pkey under row security"),
 
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write

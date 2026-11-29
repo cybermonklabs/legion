@@ -137,11 +137,11 @@ func itemShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, kin
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
 	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       item.edited_at, item.deleted_at, item.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
+		from unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
 			select item.id, item.issue_key, item.artifact_id, item.`+column+`, `+ItemKind(kind).postMarkColumns("item")+`
 			from `+table+` item
-			where item.id >= p.low::uuid and item.id <= p.high::uuid
+			where item.id >= p.low and item.id <= p.high
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+`
@@ -184,11 +184,11 @@ func messageShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, 
 	args := queryArgs{values: []any{lows, highs, issues}}
 	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body,
 		       m.edited_at, m.deleted_at, m.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		from unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
+			where m.id >= p.low and m.id <= p.high and m.issue_key = p.issue_key`+
 		args.andVisible(who, "message", `m.id::text`)+`
 			order by m.id limit `+prefixLimit+`
 		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)
@@ -227,11 +227,11 @@ func artifactShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor,
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
 	rows, err := q.Query(ctx, `select p.n, `+documentColumns("a")+`, a.name
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		from unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select a.id
 			from artifacts a
-			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
+			where a.id >= p.low and a.id <= p.high and (p.issue_key = '' or a.issue_key = p.issue_key)`+
 		args.andVisible(who, "artifact", `a.ref_key`)+`
 			order by a.id limit `+prefixLimit+`
 		) hit
@@ -328,7 +328,10 @@ func blockShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, id
 
 // shortIDRanges is, for each of ids, the uuid range that its prefix names (uuidRange) and the
 // issue that its scope names, "" for none. Every prefix of ids can start a uuid
-// (ResolvePrefixes).
+// (ResolvePrefixes). Each read binds the ranges as uuid[], cast on the parameter, so its lateral
+// probe compares the item's uuid column with plain uuid columns of the ranges: a cast of a range
+// column inside the probe calls uuid_in on an outer column, which under row security is held to
+// be leaky, and the request role read the item's table whole for each id (form F1, plan D6).
 func shortIDRanges(ids []ShortID) (lows, highs, issues []string) {
 	lows, highs, issues = make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for index, id := range ids {
