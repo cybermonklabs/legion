@@ -54,8 +54,9 @@ A block your caller names as the owner's task is not under review. The rest of t
    has its inventory test, fixtures, state table or list of readers and writers before any task
    that writes code. A clause with no row, or a kind with no list, is a rejection that names it.
 8. **Each block under its task.** Where your caller says that each block of the plan stands under
-   the owner's task by its `parent`, check each task block. Reject the plan and name the block if
-   a task block other than the owner's has no `parent`.
+   the owner's task by its `parent`, check each task block. Use the reference your caller names for
+   the owner's task block as the expected `parent`. Reject the plan if a task block other than the
+   owner's has no `parent` or has a different `parent`. Name the block.
 
 You do not judge whether the approach is the best one, style, naming, edge cases the engineer can
 settle during the work, or anything you would simply do differently.
