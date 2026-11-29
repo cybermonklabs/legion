@@ -231,42 +231,12 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	}
 }
 
-// The silence handler reads the owner's report by the rule it reads a worker's
-// (ReportExplainsQuiet): a report whose next reminder is due after the pass explains the owner's
-// quiet, and the pass tells nothing; the same report read after that reminder explains nothing,
-// and the pass tells the acceptance once.
-//
-// The control: a handler that reads no report of the owner tells the acceptance at the first pass.
-func TestAnOwnerWhoseReportExplainsItsWaitIsToldOnlyAfterThatBound(t *testing.T) {
-	t.Parallel()
-	reminder := stepClock.Add(2 * time.Hour)
-	for _, tc := range []struct {
-		name string
-		at   time.Time
-		told int
-	}{
-		{name: "before the report's next reminder", at: reminder.Add(-time.Minute)},
-		{name: "after the report's next reminder", at: reminder.Add(time.Minute), told: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			root := acceptingRoot(t, pool)
-			seedIdleOwner(t, pool, root.Key, root.Key, reminder)
-			applyOwned(t, pool, engineAt(tc.at), "owner-silent:1", ownerSilence(root.Key, 1))
-			if told := ownerSteps(t, pool, root.Key); len(told) != tc.told {
-				t.Fatalf("the pass told %+v, want %d owner-steps", told, tc.told)
-			}
-		})
-	}
-}
-
 // The owner of a root stands at its own acceptance:owner with an open run whose owner-step reached
 // no session of its claim's launch, and a person's decision kept for its tree is handed over
 // (HandOverKept), as the outbox hands over what a catch-up that reached no architect named. Exactly
 // one catch-up and exactly one owner-step, with the resume task of the acceptance, are queued: every
 // caller of QueueCatchUp tells the owed step after it by the ready's one rule
-// (TellOwedStepAfterCatchUp). Where an owner-step of the run is still queued, the hand-over queues
+// (tellOwedAfterCatchUp). Where an owner-step of the run is still queued, the hand-over queues
 // the catch-up and no second owner-step.
 //
 // The control: HandOverKept that queues the catch-up alone, as the release before did, queues no

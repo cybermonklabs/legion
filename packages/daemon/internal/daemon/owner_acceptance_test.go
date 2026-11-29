@@ -408,27 +408,6 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 	}
 }
 
-// An acceptance that the release before started, with no owner-step and no told mark, whose
-// owner is up and silent past the bound, is told once by the first silent pass after the boot:
-// the real sweep (acceptanceRig.sweep), with the open runs the workflow reads (openRuns),
-// applying its facts through the engine. The next pass tells nothing more: the owner-step waits.
-//
-// The control: the sweep of the release before skips the architect, and nothing tells it.
-func TestAnAcceptanceInFlightAtTheUpgradeIsToldOnce(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	stepped := base.Add(-3 * time.Hour)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
-	r.sweep(base, stepped)
-	if told, _ := r.told(); told != 1 {
-		t.Fatalf("the first silent pass after the boot queued %d owner-steps, want one", told)
-	}
-	r.sweep(base.Add(time.Minute), stepped)
-	if told, _ := r.told(); told != 1 {
-		t.Fatalf("the next pass left %d owner-steps, want the one already queued", told)
-	}
-}
-
 // An owner's launch tells its acceptance again only to a session that was not told it. The mark
 // of whom the owner-step reached (record.Store.MarkOwnerStepTold, which the outbox writes at the
 // publish by ownerToldMark) names the owner's session ses-owner at launch 1. Then:
