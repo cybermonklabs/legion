@@ -299,6 +299,7 @@ EVAL_NOT_FOUND 404 # #6256, the rows behind an eval's numbers, by eval, for ever
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
+IDEMPOTENCY_KEY_REQUIRED 400 # this pull request (INFRA-6238), an eval's readings write needs an Idempotency-Key
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
@@ -315,6 +316,7 @@ PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
+READING_APPEND_ONLY 405 # this pull request (INFRA-6238), an eval's reading is append-only: its PUT and DELETE are refused
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused

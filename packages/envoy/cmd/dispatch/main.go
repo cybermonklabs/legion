@@ -790,6 +790,9 @@ func main() {
 		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
+		// The build the eval readings write records against the day rows it keeps, the one the
+		// eval day-row refresher records (evals.RefresherDeps.Build).
+		Build:          processBuild(),
 		AnswersLatency: answersLatency,
 	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a

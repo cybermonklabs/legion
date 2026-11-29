@@ -10,7 +10,10 @@
 package api
 
 import (
+	"net/http"
 	"sort"
+
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 )
 
 // routeAnswer is one answer a route can give: a status and a zero value of the Go type its body
@@ -88,7 +91,9 @@ type routeShape struct {
 	// state to report, or whose write advice could not be read. Empty for a route whose advice is
 	// always Advice.
 	OtherAdvice []any
-	// Refusals are this route's refusal bodies richer than errorBody, each with its status.
+	// Refusals are this route's refusal answers whose body is richer than the errorBody every
+	// route can give, each with its status. A refusal with the plain body is in none, whatever its
+	// status: the default answer covers it, the 405 of a reading's change included.
 	Refusals []routeAnswer
 	// Opaque is why this route's answer carries no schema, for a route that relays or pre-renders
 	// its bytes rather than modelling them; empty for every other route.
@@ -105,7 +110,7 @@ type routeShape struct {
 //
 // One struct per route, or per set of routes reading the same keys, each field carrying the key
 // it is read from. They are declarations: the handlers keep their own reads of the values, and the
-// items route reads its struct's tags alone, the keys it declares (queryKeysOf, evals.go), to
+// eval routes read their struct's tags alone, the keys it declares (queryKeysOf, evals.go), to
 // refuse any other key. Two keys of the API are named by no struct here. `session` is read by
 // actingPerson (server.go) on every route that resolves a person, so it belongs to the whole API
 // rather than to any one operation and the emitter adds it everywhere; the delivery facet of the
@@ -113,6 +118,14 @@ type routeShape struct {
 // INVALID_QUERY, issue_page.go), and naming it would offer a client a parameter that cannot work.
 // No struct here is ever a request body, and the emitter reads only each field's `query` and
 // `enum` tags and the Go type it carries.
+
+// evalRefusals are the eval writes' refusals that carry the registry's own body (evals.Error,
+// writeEvalError): 400, 404 PROJECT_NOT_FOUND and 409 EVALS_DOCUMENT_NOT_A_DOCUMENT.
+var evalRefusals = []routeAnswer{
+	{Status: http.StatusBadRequest, Body: evals.Error{}},
+	{Status: http.StatusNotFound, Body: evals.Error{}},
+	{Status: http.StatusConflict, Body: evals.Error{}},
+}
 
 // asOfQuery is the query of a route that answers as_of (asOfAnswers, read_classes.go) and reads no
 // other key. Each query struct of a route that answers as_of declares the same AsOf field, but
@@ -214,6 +227,75 @@ type deliveryPipelineQuery struct {
 	// At fixes the day the seven-day Pipeline window ends on, RFC3339; absent it is now.
 	// A malformed value is 400 INVALID_QUERY.
 	At string `query:"at"`
+}
+
+// evalListQuery is the query of GET /projects/{key}/evals, at /api/v1 and /api/v2 alike
+// (OfINFRA979): the window and the compare range, which kind of eval, which repositories' day
+// rows, and the page (parseEvalListQuery).
+type evalListQuery struct {
+	// From is the window's start, RFC3339; absent it is seven days before To. The window is the
+	// UTC days [from, to) covers.
+	From string `query:"from"`
+	// To is the window's end, RFC3339, exclusive; absent it is now. The window spans at most 84
+	// days.
+	To string `query:"to"`
+	// CompareFrom is the compare range's start, RFC3339, named with CompareTo or not at all.
+	CompareFrom string `query:"compare_from"`
+	// CompareTo is the compare range's end, RFC3339, exclusive; the range spans at most 84 days
+	// and need not be as long as the window.
+	CompareTo string `query:"compare_to"`
+	// Kind keeps the evals of one kind.
+	Kind string `query:"kind" enum:"delivery,legion,ci,experiment"`
+	// Repo, repeatable, folds these repositories' day rows in place of the project's own.
+	Repo []string `query:"repo"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
+}
+
+// evalsQuery is the query of GET /evals, at /api/v1 and /api/v2 alike (OfINFRA979): the projects
+// read, and every key the project read takes.
+type evalsQuery struct {
+	// Project, repeatable, names the projects read, in the order named; absent, every project is
+	// read, by key. A key no project holds is 404 PROJECT_NOT_FOUND.
+	Project []string `query:"project"`
+	// From is the window's start, RFC3339; absent it is seven days before To.
+	From string `query:"from"`
+	// To is the window's end, RFC3339, exclusive; absent it is now.
+	To string `query:"to"`
+	// CompareFrom is the compare range's start, RFC3339, named with CompareTo or not at all.
+	CompareFrom string `query:"compare_from"`
+	// CompareTo is the compare range's end, RFC3339, exclusive.
+	CompareTo string `query:"compare_to"`
+	// Kind keeps the evals of one kind.
+	Kind string `query:"kind" enum:"delivery,legion,ci,experiment"`
+	// Repo, repeatable, folds these repositories' day rows in place of each project's own.
+	Repo []string `query:"repo"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts, counted across the projects.
+	Offset int `query:"offset"`
+}
+
+// evalDetailQuery is the query of GET /projects/{key}/evals/{slug}, at /api/v1 and /api/v2 alike
+// (OfINFRA979): the list read's window, compare range and repositories, which the newest
+// version's values are folded over, and the page of versions.
+type evalDetailQuery struct {
+	// From is the window's start, RFC3339; absent it is seven days before To.
+	From string `query:"from"`
+	// To is the window's end, RFC3339, exclusive; absent it is now.
+	To string `query:"to"`
+	// CompareFrom is the compare range's start, RFC3339, named with CompareTo or not at all.
+	CompareFrom string `query:"compare_from"`
+	// CompareTo is the compare range's end, RFC3339, exclusive.
+	CompareTo string `query:"compare_to"`
+	// Repo, repeatable, folds these repositories' day rows in place of the project's own.
+	Repo []string `query:"repo"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
 }
 
 // evalItemsQuery is the query of GET /projects/{key}/evals/{slug}/items, at /api/v1 and /api/v2

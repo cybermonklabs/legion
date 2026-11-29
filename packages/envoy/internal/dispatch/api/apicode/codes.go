@@ -240,6 +240,10 @@ var (
 	HandoffIDInput       = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
+	// IdempotencyKeyRequired refuses an eval readings write that names no Idempotency-Key: the
+	// write is kept under its key, so a retry is answered the first write's answer rather than
+	// stored twice.
+	IdempotencyKeyRequired = both("IDEMPOTENCY_KEY_REQUIRED", http.StatusBadRequest)
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
@@ -371,6 +375,7 @@ var (
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
 	RankInput                      = both("RANK_INPUT", http.StatusBadRequest)
+	ReadingAppendOnly              = both("READING_APPEND_ONLY", http.StatusMethodNotAllowed)
 	ReasonRequired                 = both("REASON_REQUIRED", http.StatusBadRequest)
 	ReferencesTimeout              = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
 	ReplaceFields                  = both("REPLACE_FIELDS", http.StatusBadRequest)

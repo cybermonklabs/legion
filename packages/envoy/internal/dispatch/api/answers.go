@@ -24,7 +24,7 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 }
 
 // parseOffsetPage reads an offset page: limit, 1 to maxLimit (defaultLimit where absent), and
-// offset, from 0. A malformed one is 400 INVALID_QUERY naming it. The answers and the items read
+// offset, from 0. A malformed one is 400 INVALID_QUERY naming it. The answers and the eval reads
 // page this way.
 func parseOffsetPage(query url.Values, defaultLimit, maxLimit int) (limit, offset int, err error) {
 	limit = defaultLimit
