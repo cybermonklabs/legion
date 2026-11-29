@@ -334,9 +334,9 @@ function markChipLine(chip: HTMLElement): void {
  * each made a link to that issue for its chip: the command bar's agent wrote when DEMO-17 last
  * moved as `[DEMO-17](dispatch-time:2026-10-10T09:00:00Z)`, and the words name the item, so the
  * item is drawn (`takeIssueLinks`), not lost to a time. The words become an empty `<a>` to the
- * issue inside the time, as the link pass leaves an anchor for its portal
- * (`collectReferenceAnchors`). A time link whose key the link pass already made a link holds no
- * words of its own by now, and is that link's.
+ * issue inside the time, which its portal draws into, as the link pass empties a link whose words
+ * are plain for its portal (`portalHost`). A time link whose key the link pass already made a link
+ * holds no words of its own by now, and is that link's.
  */
 function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
   const anchors: ReferenceAnchor[] = [];
@@ -353,11 +353,13 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
     link.replaceChildren(anchor);
     anchors.push({
       anchor,
+      host: anchor,
       key: `${reference}:time:${anchors.length}`,
       marked: [],
       reads: "name",
       route,
       text: words,
+      wordsKept: false,
     });
   }
   return anchors;
@@ -523,10 +525,20 @@ function PaintedBody({
       if (reference.route.kind !== "issue") {
         others.push(reference);
       } else if (chipped.has(reference.route.key)) {
-        // The link pass emptied it for a portal; it gets none, so its words go back in.
-        reference.anchor.textContent = reference.text;
+        // It gets no portal, so it shows the words it was written with: words formatted in part
+        // are still in the link, and only the empty span the link pass opened for the portal goes;
+        // any other words go back into what the link pass emptied - the link itself, or the
+        // formatting all of them are under, which they keep.
+        if (reference.wordsKept) {
+          reference.host.remove();
+        } else {
+          reference.host.textContent = reference.text;
+        }
       } else {
         chipped.add(reference.route.key);
+        // The chip is drawn in the link in place of its words: words formatted in part, which the
+        // link pass kept, or a formatting it emptied, would otherwise stand beside it.
+        reference.anchor.replaceChildren();
         const time = reference.anchor.closest<HTMLElement>(`[${TIME_LINK_ATTRIBUTE}]`);
         chips.push({
           anchor: reference.anchor,

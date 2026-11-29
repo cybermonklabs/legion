@@ -2260,6 +2260,42 @@ test("a body drawn with chips draws an issue's chip at its first link, and a lat
   }
 });
 
+// A link whose words are formatted in part is one link that keeps its words as the paint drew
+// them (`portalHost`). At an issue's first link the chip is drawn in place of those words, which
+// are not drawn beside it a second time; a later link to the issue keeps its words, with their
+// formatting.
+test("a body drawn with chips draws the chip in place of its link's words formatted in part, and a later link keeps its own", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      markdown="Mapped in [see **DEMO-7**](dispatch://DEMO-7); the notes of [*DEMO-7* again](dispatch://DEMO-7) say why."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links[0]?.textContent).toBe("DEMO-7DoneMap the lunar craters");
+    expect(links[1]?.textContent).toBe("DEMO-7 again");
+    expect(links[1]?.firstElementChild?.tagName).toBe("EM");
+    expect(view.container.textContent).toBe(
+      "Mapped in DEMO-7DoneMap the lunar craters; the notes of DEMO-7 again say why."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
 // A chip is a box that never breaks (`ItemChip`), and a line may end after a box, so the full stop
 // after a chip went on alone to the next line in the side panel. The link and the punctuation
 // written right after it share one span that does not break, with nothing between them. The
