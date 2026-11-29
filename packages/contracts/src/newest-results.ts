@@ -11,12 +11,14 @@ import type { CheckBlock } from "./dispatch-api";
  * A result counts where its commit stands at one of the compared commits (`at_basis`). A retracted
  * result proves nothing and is left out, and so is one the server says counts for nothing
  * (`not_counted`, a live check's result from another deploy). The API serves a check's results
- * newest first, so the first result of each role is its newest. Each is named by the first eight
- * characters of its id, which its own line names whole. One recorded later than the one before it
- * in the list says `newer`, and one the check's words moved after says so. Where the check
- * compared with heads or named commits the place is `at that commit` or `at those commits`, where
- * with branches `on that branch` or `on those branches`, and for a mix `at what the check
- * compared with`.
+ * newest first, so the first result of each role is its newest. A result stored with no role (the
+ * role "", a session's that holds no role of its recording issue) is named as a session with no
+ * role of the issue, as `A pass stands: yes` names it, never as a role named "". Each is named by
+ * the first eight characters of its id, which its own line names whole. One recorded later than
+ * the one before it in the list says `newer`, and one the check's words moved after says so. Where
+ * the check compared with heads or named commits the place is `at that commit` or `at those
+ * commits`, where with branches `on that branch` or `on those branches`, and for a mix `at what
+ * the check compared with`.
  *
  * Undefined where the check compared with nothing, or no result stands at a compared commit.
  */
@@ -36,7 +38,8 @@ export function newestResultsText(
     const notes = [result.id.slice(0, 8)];
     if (at > 0 && result.created_at !== ordered[at - 1]?.created_at) notes.push("newer");
     if (result.check_words_moved === true) notes.push("the check's words moved after it");
-    return `${result.role}: ${result.verdict} (${notes.join(", ")})`;
+    const recorder = result.role === "" ? "a session with no role of the issue" : result.role;
+    return `${recorder}: ${result.verdict} (${notes.join(", ")})`;
   });
   const branches = bases.filter((basis) => basis.kind === "branch").length;
   const place =

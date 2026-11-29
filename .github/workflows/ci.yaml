@@ -21,6 +21,13 @@ on:
         description: Run every job on a branch too, as a run on main does.
         type: boolean
         default: false
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      two-builds-previous:
+        description: >-
+          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
+          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        type: string
+        required: false
   workflow_call:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
@@ -182,9 +189,9 @@ jobs:
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.filter.outputs.dispatch_memory || 'false' }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.filter.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
-      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
+      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
-      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
+      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
       # The Lean model's own job, which is minutes rather than tens of them: no `full-ci` term,
@@ -211,15 +218,24 @@ jobs:
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
+          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
+            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+            exit 1
+          fi
+          [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
           echo "every_job=$v" >> "$GITHUB_OUTPUT"
+          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
@@ -281,7 +297,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
@@ -289,6 +305,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
+        if: ${{ !steps.scope.outputs.two_builds_alone }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -853,6 +870,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+      previous: ${{ inputs.two-builds-previous }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:

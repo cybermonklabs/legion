@@ -23,6 +23,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
+import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -228,7 +229,7 @@ function Result({
             Retracted
           </span>
         )}
-        <span data-testid="verification-result-role">{result.role}</span>
+        <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
         <span aria-hidden="true">·</span>
         <Timestamp at={result.created_at} />
       </div>
@@ -306,17 +307,21 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
 }
 
 /** One check of the Verification document. Its head line's groups, in this order: its standing
- *  (whether its pass stands, then the newest result of each role for a recorded check, or the
- *  roles its pass stands from for a check CI proves), then its words; when the line is too narrow
+ *  (whether its pass stands, then the newest result of each role for a recorded check, or, for a
+ *  check CI proves, the roles its pass stands from and a session with no role of the issue where
+ *  the server says the pass of one stands), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
-  const roles = check.pass_stands.roles ?? [];
+  const from = [
+    ...(check.pass_stands.roles ?? []),
+    ...(check.pass_stands.no_role === true ? ["a session with no role"] : []),
+  ];
   // A recorded check names the newest result of each role at what it compared with, in the words
   // `dispatch results` prints, since the roles of the passes that stand, alone, read as a verdict
   // and hide a newer fail beside a pass. A check CI proves has one derived result, drawn below,
-  // and keeps the role its pass stands from.
+  // and keeps the roles its pass stands from, a session with no role among them.
   const newest = check.ci === undefined ? newestResultsText(check) : undefined;
   const results = check.results ?? [];
   // The pull requests whose head Dispatch has not read, and those it does not know are this
@@ -337,12 +342,12 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           >
             {PASS_STANDS_LABELS[stands]}
           </span>
-          {check.ci !== undefined && roles.length > 0 ? (
+          {check.ci !== undefined && from.length > 0 ? (
             <span
               className={`text-sm ${textMutedOnSurface}`}
               data-testid="verification-check-roles"
             >
-              from {roles.join(", ")}
+              from {from.join(", ")}
             </span>
           ) : null}
           {newest === undefined ? null : (

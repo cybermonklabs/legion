@@ -282,6 +282,44 @@ test("a check names each role's newest result at the compared commit, a newer fa
   expect(screen.queryByTestId("verification-check-roles")).toBeNull();
 });
 
+// A session that holds no role of the issue it recorded on records its result with no role, and
+// the server names its pass in no_role, never as a role named "": a recorded check's head line
+// names such a session's newest result beside each role's, as a session with no role of the issue,
+// and the result's role cell says it holds none, naming the issue it recorded on where that is not
+// this one. (#6082 asserted "from tester, a session with no role" on the roles a recorded check's
+// pass stands from; this branch's recorded check names each role's newest result there instead,
+// and keeps the roles for a check CI proves.)
+test("a pass of a session with no role reads as such, beside the roles and alone", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-both",
+      [result({ id: "result-1", role: "", session: "ses-none" }), result({ id: "result-2" })],
+      {
+        pass_stands: { answer: "yes", no_role: true, roles: ["tester"] },
+      }
+    ),
+    check(
+      "c-alone",
+      [result({ id: "result-3", issue_key: "CORE-9", role: "", session: "ses-none" })],
+      { pass_stands: { answer: "yes", no_role: true } }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getAllByTestId("verification-check-newest").map((row) => row.textContent)).toEqual([
+    "Newest at that commit: tester: pass (result-2); a session with no role of the issue: pass (result-1)",
+    "Newest at that commit: a session with no role of the issue: pass (result-3)",
+  ]);
+  expect(screen.queryAllByTestId("verification-check-roles")).toEqual([]);
+  expect(screen.getAllByTestId("verification-result-role").map((cell) => cell.textContent)).toEqual(
+    ["no role of this issue", "tester", "no role of CORE-9"]
+  );
+});
+
 // The two facts of R4, kept apart: where the result's commit stands, and whether the check's
 // words moved after it was recorded, with both versions as the reader's handles.
 test("a result says where its commit stands and which words it was recorded against", async () => {

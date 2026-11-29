@@ -184,10 +184,23 @@ function checkWordsText(check: CheckBlock, result: CheckResult, asOf: string | u
     : `The check's words did not move after this result (${versions})`;
 }
 
+/** Whom a pass that stands came from, as `A pass stands: yes` names them: each role, then a
+ *  session with no role of the issue where the server says the pass of one stands (`no_role`).
+ *  The server never names that session among the roles. Empty where it names neither. */
+function passFromText(pass: CheckPassStands): string {
+  const roles = pass.roles ?? [];
+  const from = [
+    ...(roles.length === 0 ? [] : [roles.join(", ")]),
+    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
+  ];
+  return from.length === 0 ? "" : `, from ${from.join(" and from ")}`;
+}
+
 /** R5 for one check: Dispatch's answer to whether a pass of it stands. A check compared with a
  *  branch (after_merge, default_branch) names the fact that decides it. Otherwise the answer
- *  stands alone: a check CI proves names the roles of the passes after it (ciCheckLines), and a
- *  recorded check's head line names the newest result of each role (recordedPassText). At a cut
+ *  stands alone: a check CI proves names whom its pass stands from after it (ciCheckLines,
+ *  passFromText), and a recorded check's head line names the newest result of each role
+ *  (recordedPassText). At a cut
  *  (`asOf`) whether a pass stands is left out: it is read from GitHub and the deploys now. */
 function passStandsText(
   pass: CheckPassStands | undefined,
@@ -219,9 +232,8 @@ function passStandsText(
     const repo = repository ?? check.compared_with?.[0]?.repo ?? "the repository";
     const deploy = pass.deploy;
     const program = deploy?.program ?? check.program ?? "the program";
-    const roles = (pass.roles ?? []).join(", ");
     if (pass.answer === "yes" && passed !== undefined)
-      return `A pass stands: yes, from ${roles}, as the newest result is pass ${passed.id} at ${pass.commit ?? passed.commit_sha}`;
+      return `A pass stands: yes${passFromText(pass)}, as the newest result is pass ${passed.id} at ${pass.commit ?? passed.commit_sha}`;
     switch (pass.reason) {
       case "fail":
         if (failed !== undefined)
@@ -368,16 +380,32 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   return [`${indent}Reading: ${quoted(observed, indent)}`];
 }
 
-/** One result, in the order the API served it: the verdict, the role, the whole commit, R4's two
- *  facts, the time, the id, the retraction that stands against it, and the reading. */
+/** Who recorded a result, with no punctuation of its own: the role its session holds on the issue
+ *  it was recorded on, or, where the result stores no role, that session or person and that it
+ *  was recorded with no role of the issue. "With no role" is true whether the session holds no
+ *  role there or its credential did not prove it on a project that records proven sessions, and
+ *  for a person. `dispatch results` and the answer of `dispatch result` both name the recorder
+ *  with it, each with its own punctuation. */
+export function recorderPhrase(result: CheckResult): string {
+  if (result.role !== "") return result.role;
+  return result.session === ""
+    ? `${actorText(result.actor)}, with no role of ${result.issue_key}`
+    : `session ${result.session}, with no role of ${result.issue_key}`;
+}
+
+/** One result, in the order the API served it: the verdict, who recorded it, the whole commit,
+ *  R4's two facts, the time, the id, the retraction that stands against it, and the reading. */
 function resultLines(
   check: CheckBlock,
   result: CheckResult,
   brief: boolean,
   asOf: string | undefined
 ): string[] {
+  // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
+  // from the issue.
+  const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
   const lines = [
-    `  - ${result.verdict} by ${result.role} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
@@ -451,15 +479,16 @@ function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): strin
  *  result's line says it; a check the run did not decide says why, in the sentence Dispatch wrote.
  *  The check's words end the line. Whether a pass stands follows, from the same `pass_stands` and
  *  in the same words as a recorded check's head line, so the gate reads both kinds alike, and
- *  where one stands the roles of its passes, `from ci`; where it does not stand it names each head
- *  that keeps it from standing (headsWithoutPassText): `ci` is the newest head's read alone, so a
- *  check read at two heads can pass at one and not the other. The pull-request body line Dispatch
- *  wrote for the check follows, which the implementer copies, and then the run's reading: its
- *  conclusion, output and URL. */
+ *  where one stands whom its passes came from, `from ci`, and a session with no role of the issue
+ *  where the server says the pass of one stands (passFromText); where it does not stand it names
+ *  each head that keeps it from standing (headsWithoutPassText): `ci` is the newest head's read
+ *  alone, so a check read at two heads can pass at one and not the other. The pull-request body
+ *  line Dispatch wrote for the check follows, which the implementer copies, and then the run's
+ *  reading: its conclusion, output and URL. */
 function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
   const pass = check.pass_stands;
-  const roles = pass?.answer === "yes" ? (pass.roles ?? []) : [];
-  const passStandsLine = `  ${passStandsText(pass)}${roles.length === 0 ? "" : `, from ${roles.join(", ")}`}${headsWithoutPassText(pass)}.`;
+  const from = pass?.answer === "yes" ? passFromText(pass) : "";
+  const passStandsLine = `  ${passStandsText(pass)}${from}${headsWithoutPassText(pass)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
   const derived = check.results?.[0];
   if (derived === undefined) {
