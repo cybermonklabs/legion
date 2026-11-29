@@ -124,20 +124,20 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		return fmt.Errorf("clear the role's stage: %w", err)
 	}
 	// The role's own layer over its home (privateHome), decided here whole: the overlay's upper and
-	// work directories, the directories made for them on the volume, and whether the work
-	// directories of earlier generations are cleared. A gVisor role's layer is on the volume: its
-	// upper directory under homes, the role's across generations as a role container's own
-	// filesystem was, and the generation's own work directory under works, so its overlay's mount
-	// never waits on the previous generation's namespace letting go of one, which the kernel may
-	// finish after that generation's init is reaped. A microVM role's is a memory filesystem of its
-	// own, mounted on the volume's homeLayerDir (homeLayerOptions), which holds both directories
-	// and goes with the role's mount namespace, its earlier generations' work directories with it.
+	// work directories, and the directories made for them on the volume. A gVisor role's layer is
+	// on the volume: its upper directory under homes, the role's across generations as a role
+	// container's own filesystem was, and the generation's own work directory under works, so its
+	// overlay's mount never waits on the previous generation's namespace letting go of one, which
+	// the kernel may finish after that generation's init is reaped. A microVM role's is a memory
+	// filesystem of its own, mounted on the volume's homeLayerDir (homeLayerOptions), which holds
+	// both directories and goes with the role's mount namespace, its earlier generations' work
+	// directories with it.
 	layer := homeLayer{upper: filepath.Join(homes, "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
-	dirs, clearWorks := []string{layer.upper, layer.work, stage}, true
+	dirs := []string{layer.upper, layer.work, stage}
 	if cfg.MicroVM {
 		memory := filepath.Join(homes, homeLayerDir)
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
-		dirs, clearWorks = []string{memory, stage}, false
+		dirs = []string{memory, stage}
 	}
 	// The role's own directory of every path the list binds from role-init's own directory under
 	// the role-homes directory (roleReplacement.inHomes, RoleCover.replaced), its temporary
@@ -153,9 +153,9 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			return fmt.Errorf("make the role's own %s directory: %w", filepath.Base(dir), err)
 		}
 	}
-	// What earlier generations' overlays left is cleared; a leftover only costs disk, so one that
-	// cannot be cleared is logged and the role starts.
-	if clearWorks {
+	// What earlier generations' overlays left on the volume is cleared; a leftover only costs disk,
+	// so one that cannot be cleared is logged and the role starts. A layer in memory leaves none.
+	if layer.memory == "" {
 		entries, err := os.ReadDir(works)
 		if err != nil {
 			return fmt.Errorf("read the role's overlay work directories: %w", err)

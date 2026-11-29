@@ -72,13 +72,14 @@ var startWrapperRuns = []startWrapperRun{{"microvm", true}, {"shim", false}}
 // The control, in the same run: the same wrapper with its setup command in the shim's own
 // namespace, as a gVisor pod's runs it, whose left process seizes the wrapper and the agent and
 // opens the agent's memory at both points. Yama decides none of this: the wrapper cannot name a
-// tracer, and a microVM guest has no Yama. So the case fails, and does not skip, where
-// kernel.yama.ptrace_scope reads above 0 (the daemon-go-race job sets it to 0 on its runner), since
-// Yama would refuse the control there and prove nothing about the nesting.
+// tracer, and a microVM guest has no Yama. So where kernel.yama.ptrace_scope reads above 0 the
+// case fails under GITHUB_ACTIONS (the daemon-go-race job sets it to 0 on its runner) and skips
+// elsewhere (requireNoYamaScope), since Yama would refuse the control there and prove nothing about
+// the nesting.
 func TestAMicroVMStartWrappersSetupLeavesNoProcessThatCanActAsTheAgent(t *testing.T) {
 	t.Parallel()
-	requireNoYamaScope(t)
 	requireRoleNamespaces(t)
+	requireNoYamaScope(t)
 	report, output := startWrapperStageReport(t)
 	for _, run := range startWrapperRuns {
 		// want fails the run unless its key read one of values; a key never printed reads "", which
@@ -113,9 +114,11 @@ func TestAMicroVMStartWrappersSetupLeavesNoProcessThatCanActAsTheAgent(t *testin
 	}
 }
 
-// requireNoYamaScope fails a case that needs Yama to decide nothing where
-// /proc/sys/kernel/yama/ptrace_scope reads anything but 0, naming what it read. A kernel without
-// Yama has no such file and decides nothing already.
+// requireNoYamaScope stops a case that needs Yama to decide nothing where
+// /proc/sys/kernel/yama/ptrace_scope reads anything but 0, naming what it read: it fails under
+// GITHUB_ACTIONS, whose race job sets the scope to 0, and skips elsewhere (skipOutsideCI), as on a
+// machine whose Yama this test may not turn off. A kernel without Yama has no such file and decides
+// nothing already.
 func requireNoYamaScope(t *testing.T) {
 	t.Helper()
 	const path = "/proc/sys/kernel/yama/ptrace_scope"
@@ -127,7 +130,7 @@ func requireNoYamaScope(t *testing.T) {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	if scope := strings.TrimSpace(string(raw)); scope != "0" {
-		t.Fatalf("%s reads %q, want 0: Yama would refuse a process that is no ancestor of the agent whatever its user namespace, so the case's control would prove nothing; "+
+		skipOutsideCI(t, "%s reads %q, want 0: Yama would refuse a process that is no ancestor of the agent whatever its user namespace, so the case's control would prove nothing; "+
 			"a microVM guest has no Yama, and the daemon-go-race job runs `sudo sysctl -w kernel.yama.ptrace_scope=0` on its runner", path, scope)
 	}
 }

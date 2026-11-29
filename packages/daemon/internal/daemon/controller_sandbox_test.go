@@ -109,9 +109,12 @@ type controllerSandboxSetting struct {
 // (SandboxConfig.Controller in package sandbox).
 func (s controllerSandboxSetting) microVM() bool { return s.sandbox.Type == config.SandboxMicroVM }
 
-// controllerSandboxBlock is the microvm block both settings name.
+// controllerSandboxBlock is the microvm block both settings name, with the runtime_class and
+// default_memory a file that names neither key loads to: the loader settles both for every block it
+// reads, and the sandbox renders what it is given, so a block built by hand carries them too.
 func controllerSandboxBlock() *config.MicroVMConfig {
-	return &config.MicroVMConfig{ComputeClass: controllerSandboxComputeClass, StorageClass: controllerSandboxDiskClass}
+	return &config.MicroVMConfig{ComputeClass: controllerSandboxComputeClass, StorageClass: controllerSandboxDiskClass,
+		RuntimeClass: "microvm", DefaultMemory: 256}
 }
 
 // controllerSandboxScheduling is the operator's scheduling in both settings, as
