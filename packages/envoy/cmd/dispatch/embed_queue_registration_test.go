@@ -103,9 +103,9 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	names := []string{"A", "B"}
 
 	// Both wait on the peer. Each tries again every HeartbeatInterval and gives up at the try
-	// LiveWindow and one HeartbeatInterval after its first refusal (its line's time), so the row
-	// lets the peer leave once LiveWindow less one HeartbeatInterval has passed since the earlier
-	// refusal: the try after that admits, with one more left before either gives up.
+	// LiveWindow and one HeartbeatInterval after its first refusal (its line's time). The row
+	// deletes the peer's row at releaseBy, or once both passes have logged, which is before the
+	// earlier refusal's give-up try, so a try after the delete admits each.
 	var releaseBy time.Time
 	for _, name := range names {
 		process := named[name]
