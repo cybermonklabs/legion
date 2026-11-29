@@ -178,7 +178,7 @@ func TestAJobOfATrackedDeployRunRecordsItsJobsWhileItRuns(t *testing.T) {
 	fake.mu.Unlock()
 	clock := newFakeJobClock()
 	natsClient := intakeTestClient(t)
-	jobs := newJobIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); jobs.Run(runCtx) }()
@@ -242,7 +242,7 @@ func TestAJobIntakeRecordsTheConfiguredProductionApplyStep(t *testing.T) {
 	}
 	fake.mu.Unlock()
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	jobs.receive(ctx, jobPayload("acme/widgets", 500))
 	clock.Advance(jobQuiet)
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
@@ -269,7 +269,7 @@ func TestAJobOfAnUntrackedRunCostsNoGitHubCall(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newJobsFake(t)
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	jobs.receive(ctx, jobPayload("acme/widgets", 999))
 	clock.Advance(jobMaxWait)
 	if armed, calls, mints := clock.armed(), fake.calls.Load(), fake.tokenMints.Load(); armed != 0 || calls != 0 || mints != 0 {
@@ -286,7 +286,7 @@ func TestAJobOfAnotherRepositoryIsIgnored(t *testing.T) {
 	seedRunningDeployRun(t, ctx, pool)
 	fake := newJobsFake(t)
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	jobs.receive(ctx, jobPayload("acme/other", 500))
 	clock.Advance(jobMaxWait)
 	if armed, calls, mints := clock.armed(), fake.calls.Load(), fake.tokenMints.Load(); armed != 0 || calls != 0 || mints != 0 {
@@ -303,7 +303,7 @@ func TestABurstOfJobsOfOneRunReadsItsJobsOnce(t *testing.T) {
 	seedRunningDeployRun(t, ctx, pool)
 	fake := newJobsFake(t)
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	for range 30 {
 		jobs.receive(ctx, jobPayload("acme/widgets", 500))
 		clock.Advance(time.Second / 30)
@@ -323,7 +323,7 @@ func TestABurstThatKeepsComingStillReadsWithinTenSeconds(t *testing.T) {
 	seedRunningDeployRun(t, ctx, pool)
 	fake := newJobsFake(t)
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	for second := range 15 {
 		jobs.receive(ctx, jobPayload("acme/widgets", 500))
 		clock.Advance(time.Second)
@@ -365,7 +365,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	}
 	fake.mu.Unlock()
 
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), newFakeJobClock(), nil)
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), newFakeJobClock(), nil, unrenamed())
 	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, Production{})
 	if err := <-completed; err != nil {
 		t.Fatalf("store the run completion: %v", err)
@@ -416,7 +416,7 @@ func TestAReadThatLandsAfterTheRunEndedUndoesNothing(t *testing.T) {
 	}
 	fake.mu.Unlock()
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	jobs.receive(ctx, jobPayload("acme/widgets", 500))
 	read := make(chan struct{})
 	go func() { defer close(read); clock.Advance(jobQuiet) }()
@@ -473,7 +473,7 @@ func TestAJobsReadThatFailsIsLoggedAndTheRunIsReadAtItsEnd(t *testing.T) {
 	}
 	fake.mu.Unlock()
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	jobs.receive(ctx, jobPayload("acme/widgets", 500))
 	clock.Advance(jobQuiet)
 
@@ -571,7 +571,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	t.Cleanup(releaseOnce)
 
 	clock := &concurrentJobClock{}
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github, clock, nil)
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github, clock, nil, unrenamed())
 	for id := int64(600); id < 600+runs; id++ {
 		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
 	}
@@ -639,7 +639,7 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	})
 
 	clock := &concurrentJobClock{}
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, nil)
+	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, nil, unrenamed())
 	for id := int64(700); id < 700+runs; id++ {
 		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
 	}
@@ -728,7 +728,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	fake := newJobsFake(t)
 	clock := newHoldingJobClock()
 	natsClient := intakeTestClient(t)
-	jobs := newJobIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+	jobs := newJobIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool), unrenamed())
 	// j.ctx is Run's context: this row sets the field Run sets and ends it where Run's caller
 	// would, so the moment below is the one Run leaves open rather than one the row invented.
 	runCtx, endRun := context.WithCancel(ctx)

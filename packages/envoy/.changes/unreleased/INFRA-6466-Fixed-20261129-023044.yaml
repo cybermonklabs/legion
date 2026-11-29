@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  Dispatch's GitHub intake now reads a GitHub event that names a repository by the name it had
+  before a rename, as it reads one that names the new name. GitHub names a repository as it was
+  called when it sent the event, so an event sent before a rename and handled after it named the
+  old name, while the boot's rename pass had moved the stored rows and the delivery settings to
+  the new one. Before this change such an event was dropped or misread at five places:
+  - a deploy or PR-checks workflow run was dropped before any GitHub call, and a run that reached
+    its handler was asked of GitHub under the old name, which GitHub answers 404 for;
+  - a job of a deploy run was dropped, so the deploy showed only once the run ended;
+  - a push of a branch matched no architecture source, so it started no import and the source
+    waited for its five-minute import;
+  - a pull request's head was judged a fork's, because the pull request's repository was compared
+    under the new name and the head's repository under the old one, so the head row was credited
+    to nobody (dispatch://INFRA-6466), and the head row stored the old URL;
+  - the event's handler ran under a key of the old name, so it could run at the same time as the
+    handler of an event of the same pull request, push or run sent after the rename.
+  Each now uses the repository's canonical name (`refs.Renames.Canonical`), and the handler key is
+  in lower case. A head row already stored as a fork's this way is not judged again by this
+  change.
+time: 2026-11-29T02:30:44Z
+custom:
+    Issue: INFRA-6466

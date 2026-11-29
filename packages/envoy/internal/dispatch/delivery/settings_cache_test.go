@@ -133,7 +133,7 @@ func TestJobEventsReadNoSettings(t *testing.T) {
 	seedRunningDeployRun(t, ctx, pool)
 	counted, counter := countedDeliveryPool(t, pool)
 	clock := newFakeJobClock()
-	jobs := newJobIntake(tuningFor(t), nil, counted, nil, newJobsFake(t).newTestClient(), clock, loadedSettingsCache(t, ctx, counted))
+	jobs := newJobIntake(tuningFor(t), nil, counted, nil, newJobsFake(t).newTestClient(), clock, loadedSettingsCache(t, ctx, counted), unrenamed())
 
 	before := counter.reads.Load()
 	for range 10 {

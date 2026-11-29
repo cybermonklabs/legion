@@ -730,49 +730,70 @@ func (d *intakeDelivery) mayAnswer() bool {
 // and deliver would otherwise decode it itself. The payload is another matter -- route parses the
 // same payload string again for its kind and its fields -- so a pull request's or a push's message
 // pays one extra JSON parse, which is what the copy rule costs. A pull request is keyed by its
-// subject's repository and number. A push of a branch is keyed by its subject's repository alone,
+// repository and number. A push of a branch is keyed by its repository alone,
 // `push <owner>/<repo>`: its handler is the importer's one read of that repository's sources,
 // which returns without waiting for an import (PushImports), so the pushes of one repository,
 // handled in delivery order, wait for one another for that read alone. A workflow run's subject
-// names its file and not its run, so its key is its payload's repo and run_id.
+// names its file and not its run, so its key is its repository and its payload's run_id.
+//
+// The repository a key names is the payload's under its canonical name (refs.Renames.Canonical
+// over the pairs attributor holds), in lower case, as the handlers key their rows by the canonical
+// name: an envelope GitHub sent before a rename names the old name in its subject and its payload
+// alike, so it is no copy and is wanted, and keyed by the name it carries it would run beside an
+// envelope of the same pull request, push or run sent after the rename, two handlers at once on
+// one row, as a copy keyed by its own subject would. Lower case, because GitHub compares names
+// without case and spells a name in a payload with its capitals, which a subject does not keep.
 //
 // A message this cannot judge is wanted rather than dropped on a comparison that could not be
-// made, and a pull request or a workflow run keeps the key it had before the rule. The canonical
-// repository is the one the payload names, and a message whose envelope does not decode, whose
+// made, and keeps the key it had before the rule. A message whose envelope does not decode, whose
 // payload does not decode, or whose payload names no repository that splits into an owner and a
 // name -- an empty repo above all -- names none to compare the subject with. A pull request and a
-// push are keyed by their subjects whatever the payload holds. A workflow message whose envelope
-// or payload does not decode is keyed by its subject, and its handler logs it; an envelope that
-// does not decode is handed on undecoded, so deliver reports the decode failure.
-func intakeKey(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wanted bool) {
-	tokens := strings.Split(msg.Subject, ".")
-	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
-		return "", nil, false
+// push are then keyed by their subjects (subjectKey), and a workflow run by its subject where its
+// envelope or payload does not decode, and by the repo and run_id its payload names otherwise; its
+// handler logs it. An envelope that does not decode is handed on undecoded, so deliver reports the
+// decode failure.
+func intakeKey(attributor *Attributor) func(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wanted bool) {
+	return func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		tokens := strings.Split(msg.Subject, ".")
+		if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
+			return "", nil, false
+		}
+		pullRequest := tokens[4] == "pr" && len(tokens) == 6
+		workflow := tokens[4] == "workflow" && len(tokens) == 7
+		branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
+		if !pullRequest && !workflow && !branchPush {
+			return "", nil, false
+		}
+		decoded, err := decodeEnvelope(msg.Data)
+		if err != nil {
+			return subjectKey(msg.Subject, tokens), nil, true
+		}
+		var event struct {
+			Repo  string `json:"repo"`
+			RunID string `json:"run_id"`
+		}
+		if err := json.Unmarshal([]byte(decoded.Payload), &event); err != nil {
+			return subjectKey(msg.Subject, tokens), &decoded, true
+		}
+		owner, name, err := refs.SplitGitHubRepo(event.Repo)
+		if err != nil {
+			if workflow {
+				return "workflow " + event.Repo + "#" + event.RunID, &decoded, true
+			}
+			return subjectKey(msg.Subject, tokens), &decoded, true
+		}
+		if !subjectNamesRepo(tokens, owner, name) {
+			return "", nil, false
+		}
+		repo := strings.ToLower(attributor.canonical(event.Repo))
+		switch {
+		case pullRequest:
+			return "pr " + repo + "#" + tokens[5], &decoded, true
+		case workflow:
+			return "workflow " + repo + "#" + event.RunID, &decoded, true
+		}
+		return "push " + repo, &decoded, true
 	}
-	pullRequest := tokens[4] == "pr" && len(tokens) == 6
-	workflow := tokens[4] == "workflow" && len(tokens) == 7
-	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	if !pullRequest && !workflow && !branchPush {
-		return "", nil, false
-	}
-	decoded, err := decodeEnvelope(msg.Data)
-	if err != nil {
-		return subjectKey(msg.Subject, tokens), nil, true
-	}
-	var event struct {
-		Repo  string `json:"repo"`
-		RunID string `json:"run_id"`
-	}
-	if err := json.Unmarshal([]byte(decoded.Payload), &event); err != nil {
-		return subjectKey(msg.Subject, tokens), &decoded, true
-	}
-	if !subjectNamesRepo(tokens, event.Repo) {
-		return "", nil, false
-	}
-	if workflow {
-		return "workflow " + event.Repo + "#" + event.RunID, &decoded, true
-	}
-	return subjectKey(msg.Subject, tokens), &decoded, true
 }
 
 // subjectKey is the key a message keeps when its subject is all there is to key it by: a pull
@@ -790,17 +811,13 @@ func subjectKey(subject string, tokens []string) string {
 }
 
 // subjectNamesRepo reports whether a GitHub subject's owner and repository tokens (2 and 3) name
-// repo, the "<owner>/<name>" a payload carries, each side sanitized as the publisher sanitizes it
-// (contracts.SanitizeSubjectSegment) and compared without case. A repo refs.SplitGitHubRepo
-// refuses -- an empty one above all, and one whose owner or name GitHub's names do not allow --
-// names no repository to compare, and answers true, so intakeKey wants that message as it always
-// did rather than dropping it; its handler then refuses the name when it splits it, before any
-// GitHub call.
-func subjectNamesRepo(tokens []string, repo string) bool {
-	owner, name, err := refs.SplitGitHubRepo(repo)
-	if err != nil {
-		return true
-	}
+// owner and name, the two halves refs.SplitGitHubRepo made of the "<owner>/<name>" a payload
+// carries, each sanitized as the publisher sanitizes it (contracts.SanitizeSubjectSegment) and
+// compared without case. A repo SplitGitHubRepo refuses -- an empty one above all, and one whose
+// owner or name GitHub's names do not allow -- names no repository to compare, and intakeKey wants
+// that message without asking, as it always did rather than dropping it; its handler then refuses
+// the name when it splits it, before any GitHub call.
+func subjectNamesRepo(tokens []string, owner, name string) bool {
 	return strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2]) &&
 		strings.EqualFold(contracts.SanitizeSubjectSegment(name), tokens[3])
 }

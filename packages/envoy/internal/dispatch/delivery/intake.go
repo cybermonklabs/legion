@@ -78,15 +78,17 @@ type Intake struct {
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
-	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey, in.deliver)
+	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey(attributor), in.deliver)
 	return in
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
 // (architecture.Importer.Pushed), which imports every enabled component source on that repository
-// and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
-// without `refs/heads/`. The delivery package declares it rather than importing the importer, so
-// that it depends on no architecture package.
+// and branch. repo is the repository the push's payload names, `owner/name`, under its canonical
+// name (handlePushEnvelope): in GitHub's case where no rename pair names it, and the pair's new
+// name, in lower case, where one does. branch is the ref without `refs/heads/`. The delivery
+// package declares it rather than importing the importer, so that it depends on no architecture
+// package.
 //
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
@@ -204,6 +206,11 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 // logs before it acknowledges the envelope: the importer's five-minute pass imports the source
 // all the same.
 //
+// The repository is handed over under its canonical name (refs.Renames.Canonical), as
+// recordPullRequestHead keys a head row: a push GitHub sent under a name the repository
+// was renamed away from would otherwise match no source, since the boot's rename pass moved every
+// source's repository to the new name and every source write stores it so.
+//
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
 // the pool on it, so the importer's read of its sources through the pool is not refused as a
@@ -213,7 +220,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if !isBranch || in.pushes == nil {
 		return nil
 	}
-	return in.pushes.Pushed(ctx, payload["repo"], branch)
+	return in.pushes.Pushed(ctx, in.attributor.canonical(payload["repo"]), branch)
 }
 
 // recordDeployed writes the issue.deployed of every pull request the envelope just handled may have
@@ -238,8 +245,14 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 // run of a file with the same path is not one of them, and routing it would fetch a run this slice
 // never stores. A run of a file neither setting names is not fetched either, and with no settings
 // (nil) no run is.
+//
+// The run's repository is compared with the deploy repository under its canonical name
+// (refs.Renames.Canonical), as recordPullRequestHead keys a head row: a run GitHub sent
+// under a name the repository was renamed away from would otherwise be dropped here, since the
+// boot's rename pass moved the settings' deploy repository to the new name, and every settings
+// write stores it so.
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
-	if settings == nil || payload["repo"] != settings.DeployRepo {
+	if settings == nil || in.attributor.canonical(payload["repo"]) != settings.DeployRepo {
 		return false, nil
 	}
 	switch payload["path"] {
@@ -714,11 +727,16 @@ func liveIntakeWindow() TimeWindow {
 // its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
 // are fetched and written only once GitHub reports the run concluded. It reports whether it stored
 // the run, with or without its jobs.
+//
+// The run is read and keyed under its repository's canonical name (refs.Renames.Canonical), as
+// routeWorkflowEnvelope compares it: GitHub answers 404 for the installation of a name the
+// repository was renamed away from, and a row under that name is one no reader of the deploy
+// repository's runs finds.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
-	repoFull := payload["repo"]
+	repoFull := in.attributor.canonical(payload["repo"])
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err

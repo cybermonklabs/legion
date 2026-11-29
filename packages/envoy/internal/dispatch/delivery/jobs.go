@@ -35,6 +35,9 @@ type JobIntake struct {
 	// settings is the delivery settings a job event is checked against, shared with the intake
 	// (StartIntakes): a message reads them from memory, not from delivery_settings.
 	settings *SettingsCache
+	// attributor holds the rename pairs the boot read, which a job event's repository is
+	// canonicalised by (receive), as Intake's handlers canonicalise theirs.
+	attributor *Attributor
 	// heldDurable is this intake's delivery from bus.DispatchJobDurable under the durable's own
 	// hold and consumer lease, one name each per durable, so that a take-over stuck on the other
 	// intake's durable does not keep this one from delivering.
@@ -98,11 +101,12 @@ func (realJobClock) Now() time.Time { return time.Now() }
 func (realJobClock) At(at time.Time, f func()) jobTimer { return time.AfterFunc(time.Until(at), f) }
 
 // newJobIntake builds a JobIntake on natsClient, a connected client StartIntakes opens for it alone,
-// scheduling its reads by clock, checking each job event against settings, and holding its
-// durable and taking it over under a hold and a lease it takes on leases, timed by tuning.
-func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, clock jobClock, settings *SettingsCache) *JobIntake {
+// scheduling its reads by clock, checking each job event against settings under the rename pairs
+// attributor holds, and holding its durable and taking it over under a hold and a lease it takes
+// on leases, timed by tuning.
+func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, clock jobClock, settings *SettingsCache, attributor *Attributor) *JobIntake {
 	j := &JobIntake{
-		pool: pool, github: github, clock: clock, settings: settings,
+		pool: pool, github: github, clock: clock, settings: settings, attributor: attributor,
 		ctx: context.Background(), pending: map[runKey]*pendingRun{},
 		reads: make(chan struct{}, reconcilePartialConcurrency),
 	}
@@ -186,6 +190,11 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 // receive schedules a read of the run a job event names, when it is a run of the deploy repository
 // Dispatch already tracks: the repository is checked against the cached settings, and any other
 // event costs at most one indexed read (RunTracked).
+//
+// The event's repository is compared, read and keyed under its canonical name
+// (refs.Renames.Canonical), as Intake's routeWorkflowEnvelope keys a run: a job GitHub sent under a
+// name the repository was renamed away from would otherwise be dropped here, since the boot's
+// rename pass moved the settings' deploy repository and every stored run to the new name.
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
 		Kind  string `json:"kind"`
@@ -196,7 +205,11 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		return
 	}
 	settings := j.settings.Load()
-	if settings == nil || job.Repo != settings.DeployRepo {
+	if settings == nil {
+		return
+	}
+	repoFull := j.attributor.canonical(job.Repo)
+	if repoFull != settings.DeployRepo {
 		return
 	}
 	runID, err := strconv.ParseInt(job.RunID, 10, 64)
@@ -204,15 +217,15 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		j.tuning.log.Warn("dispatch delivery: job event with a malformed run_id", "run_id", job.RunID)
 		return
 	}
-	tracked, err := RunTracked(ctx, j.pool, job.Repo, runID)
+	tracked, err := RunTracked(ctx, j.pool, repoFull, runID)
 	if err != nil {
-		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", job.Repo, "run_id", runID, "error", err)
+		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", repoFull, "run_id", runID, "error", err)
 		return
 	}
 	if !tracked {
 		return
 	}
-	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production())
+	j.schedule(runKey{repo: repoFull, runID: runID}, settings.Production())
 }
 
 // schedule starts a run's burst or moves its read to jobQuiet after this event, but never past

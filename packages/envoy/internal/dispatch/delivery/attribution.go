@@ -505,6 +505,11 @@ func (a *Attributor) canonical(repo string) string {
 	return a.renames.Canonical(repo)
 }
 
+// canonicalURL is url under the name its repository is called today (refs.Renames.CanonicalURL).
+func (a *Attributor) canonicalURL(url string) string {
+	return a.renames.CanonicalURL(url)
+}
+
 // attributionCandidate is one issue a pull request's sources name: the key, the source that
 // named it, and whether it resolves to the repository the pull request is in. Only a held
 // candidate may be the pull request's issue; the unheld ones above it are what a caller names

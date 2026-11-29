@@ -921,9 +921,9 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload,
 		},
 		{
-			name:    "a repository name holding a dot, which the subject sanitizes",
+			name:    "a repository name holding a dot, which the subject sanitizes and the key keeps",
 			subject: "notifications.github.acme.site_io.pr.7", payload: `{"kind":"pr","repo":"acme/site.io","number":"7"}`,
-			key: "pr acme/site_io#7", wanted: true, envelope: true,
+			key: "pr acme/site.io#7", wanted: true, envelope: true,
 		},
 		{
 			name:    "a capital in the payload's repository against a lowercase subject",
@@ -984,7 +984,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if data == nil {
 				data = githubEnvelopeData(t, tc.subject, tc.payload)
 			}
-			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data})
+			key, envelope, wanted := intakeKey(unrenamed())(&natsgo.Msg{Subject: tc.subject, Data: data})
 			if wanted != tc.wanted || key != tc.key {
 				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
 			}
@@ -1035,7 +1035,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}); wanted {
+		if key, _, wanted := intakeKey(unrenamed())(&natsgo.Msg{Subject: item.Topic, Data: data}); wanted {
 			keys[key]++
 		}
 	}

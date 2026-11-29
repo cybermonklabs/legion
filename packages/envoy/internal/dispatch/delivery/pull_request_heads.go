@@ -1391,7 +1391,11 @@ type headAttributionResult struct {
 // whatever the title names. This is the one place it is tested (headInOwnRepository), and the
 // answer rides back as ownHead, which is what tells attributeHead whether reading the commit
 // messages could change anything, and as complete, since an answer naming no head repository at
-// all left a source unread and so may attribute nobody but delete nobody either.
+// all left a source unread and so may attribute nobody but delete nobody either. The head's
+// repository is compared under its canonical name (refs.Renames.Canonical), as facts.Repo is
+// given: GitHub names a pull request's repository and its head's in one payload, so an envelope
+// sent before a rename names both under the old name, and a canonical name compared with a raw
+// one would make every such pull request a fork's.
 //
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
 // names the first candidate it refused, and a pull request that passed candidates over names them
@@ -1401,7 +1405,7 @@ type headAttributionResult struct {
 func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, pool *store.Pool, facts attributionFacts, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		source:   string(sourceNone),
-		ownHead:  headInOwnRepository(facts.Repo, headRepo),
+		ownHead:  headInOwnRepository(facts.Repo, a.canonical(headRepo)),
 		complete: headRepo != "",
 	}
 	candidates, err := a.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, a.attributionInputsFrom(facts))
@@ -1807,11 +1811,14 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // it is rather than clearing it on the way through — on a merge, which nothing but that arm of
 // the reconcile ever revisits, clearing it would be for good.
 //
-// The envelope's own `repo` comes from outside — the topic a publisher built — so it is
-// canonicalised before anything is read or written (refs.Renames.Canonical), and no row is ever
-// written under a name a repository was renamed away from. It is also what the head is held to:
-// an envelope keyed by an old name carries a `head_repo` GitHub spells under the new one, and
-// comparing those two would make every such pull request a fork's (headInOwnRepository).
+// The envelope's own `repo` comes from outside — the topic a publisher built, or the name GitHub
+// gave the repository when it sent the event — so it is canonicalised before anything is read or
+// written (refs.Renames.Canonical), and no row is ever written under a name a repository was
+// renamed away from. Its `url` is read and stored under the canonical name too
+// (refs.Renames.CanonicalURL), as every write of a stored URL is. The repository is also what the
+// head is held to, and the head's own repository (`head_repo`) is canonicalised where the two are
+// compared (headAttribution): GitHub names both in one payload, so an envelope sent before a
+// rename names both under the old name.
 //
 // The split, the attribution and the write can fail here, and each failure is marked, or left
 // bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
@@ -1829,10 +1836,11 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if err != nil {
 		return nil, err
 	}
+	url := in.attributor.canonicalURL(payload["url"])
 	attributed, err := in.attributor.attributeHead(ctx, in.tuning.log, in.pool, in.github,
 		func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
 		attributionFacts{
-			Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
+			Repo: repoFull, URL: url, Title: payload["title"], Body: payload["body"],
 			HeadRef: payload["head_ref"],
 		}, payload["head_repo"], number)
 	if err != nil {
@@ -1853,7 +1861,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
-		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
+		AttributionComplete: attributed.complete, Title: payload["title"], URL: url,
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true,

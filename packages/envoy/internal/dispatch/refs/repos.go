@@ -23,15 +23,18 @@ import (
 // This is the server's one repository-renaming rule, and it is written here once because every
 // site must come to the same answer or the rename is only half known: delivery's attributionHeld
 // puts both the issue's resolved repository and the pull request's own through it, and its link
-// sources compare a URL under both names of a pair (attributionCandidates); the results route
-// canonicalises the repository of a check's issue before it asks GitHub anything
-// (api/issue_repo.go, server.checkIssueRepository); the three writers of a
+// sources compare a URL under both names of a pair (attributionCandidates); delivery's
+// headAttribution puts a head's own repository through it before holding the head to the pull
+// request's; the results route canonicalises the repository of a check's issue before it asks
+// GitHub anything (api/issue_repo.go, server.checkIssueRepository); the three writers of a
 // pull_request_heads row key the row by it (delivery/pull_request_heads.go:
 // Attributor.RefreshPullRequestHead, Attributor.ReadThroughCommitPulls and
-// Intake.recordPullRequestHead); GET /api/v1/issues/resolve finds a link under either name
-// (api/issue_refs.go, resolveIssueRef); and the CI reconcile reads every repository it covers
-// under the name it has now, so no pass asks GitHub about a name it cannot read
-// (cireconcile/repositories.go, Reconciler.covered).
+// Intake.recordPullRequestHead); the delivery intake compares, reads and keys a workflow run, a job
+// and a push by it, and runs each event's handler under it (delivery's routeWorkflowEnvelope,
+// handleWorkflowEnvelope, JobIntake.receive, handlePushEnvelope and intakeKey); GET
+// /api/v1/issues/resolve finds a link under either name (api/issue_refs.go, resolveIssueRef); and
+// the CI reconcile reads every repository it covers under the name it has now, so no pass asks
+// GitHub about a name it cannot read (cireconcile/repositories.go, Reconciler.covered).
 //
 // Every write of a stored repository name or GitHub URL puts it through the same rule first
 // (Canonical, CanonicalURL), so no write stores an old name: an issue's own repository and its

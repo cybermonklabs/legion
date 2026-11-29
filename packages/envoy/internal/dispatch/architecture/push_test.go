@@ -432,7 +432,8 @@ type pushBus struct {
 }
 
 // startPushBus starts a NATS server of the test's own and the real intakes on it, with importer
-// as what the delivery intake hands a push of a branch to, and returns once that intake has bound
+// as what the delivery intake hands a push of a branch to and renames as the rename pairs the
+// server read at boot, and returns once that intake has bound
 // its durable, so a push published after it is delivered at once. No delivery settings are saved:
 // the delivery intake binds its durable and routes a push whatever the settings say (delivery's
 // Intake.Run), and a push's handler reads none of them (delivery's handlePushEnvelope). The
@@ -441,7 +442,7 @@ type pushBus struct {
 // architecture.Run is not started, so no timer pass imports anything: every import the test sees
 // is one a push or the test itself started. The intakes stop before the importer closes, and the
 // pool with it, because newImporterFixture registered its cleanups first.
-func startPushBus(t *testing.T, importer *Importer, database *store.Store) *pushBus {
+func startPushBus(t *testing.T, importer *Importer, database *store.Store, renames refs.Renames) *pushBus {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
 	publisher, err := bus.ConnectOwningStream([]string{natsURL})
@@ -460,7 +461,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	ctx, cancel := context.WithCancel(t.Context())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(renames))
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -475,6 +476,28 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 		return pushes.durable(), err == nil && info.PushBound
 	})
 	return pushes
+}
+
+// archFormerRepo is the name GitHub knew archRepo by before it was renamed.
+const archFormerRepo = "oldlegion/arch"
+
+// renamedArch records the rename pair archFormerRepo to archRepo — a repo_projects row of CORE
+// under the former name whose renamed_to is archRepo — and answers the pairs the database holds
+// after it, read as the boot reads them (store.ReadRepoRenames).
+func renamedArch(t *testing.T, database *store.Store) refs.Renames {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into repo_projects (repo, project, created_by, is_default, renamed_to)
+		values ($1, 'CORE', '{"kind":"system","id":"architecture-test"}'::jsonb, false, $2)
+	`, archFormerRepo, archRepo); err != nil {
+		t.Fatalf("record %s as renamed to %s: %v", archFormerRepo, archRepo, err)
+	}
+	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the rename pairs: %v", err)
+	}
+	return refs.NewRenames(pairs)
 }
 
 // push publishes the one envelope Envoy's webhook makes of GitHub's push of ref to owner/name: the
@@ -592,7 +615,7 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	t.Run("a push to the source's branch imports it once", func(t *testing.T) {
 		fake := &fakeSource{t: t, files: validFiles()}
 		importer, database := newImporterFixture(t, fake)
-		pushes := startPushBus(t, importer, database)
+		pushes := startPushBus(t, importer, database, refs.Renames{})
 
 		pushes.push(t, "legion", "arch", "refs/heads/main")
 		testwait.UntilPolling(t, 50*time.Millisecond, "an import of legion/arch after a push of its main: a head lookup at the fake GitHub", func() (string, bool) {
@@ -611,10 +634,30 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		}
 	})
 
+	// GitHub names a push's repository as it was called when it sent the event, so a push sent
+	// before a rename and handled after it names the former name, while the source is stored under
+	// the new one: the boot's rename pass (store.RewriteRenamedRepositories) and every source write
+	// store it so. Handed to the importer under the push's own name, it matched no source.
+	t.Run("a push under the repository's former name imports it once", func(t *testing.T) {
+		fake := &fakeSource{t: t, files: validFiles()}
+		importer, database := newImporterFixture(t, fake)
+		pushes := startPushBus(t, importer, database, renamedArch(t, database))
+
+		pushes.push(t, "oldlegion", "arch", "refs/heads/main")
+		pushes.awaitHandedOver(t)
+		waitForPushWorkers(t, importer)
+		if _, heads := fake.lookups(); heads != 1 {
+			t.Fatalf("a push of %s's main, the former name of %s, cost %d head lookups; want 1: one import of the source on %s", archFormerRepo, archRepo, heads, archRepo)
+		}
+		if recorded := recordedImport(t, database); recorded != fake.commit {
+			t.Fatalf("after the push's import the source records %s; want %s, the branch's head", recorded, fake.commit)
+		}
+	})
+
 	t.Run("a push to another branch, of a tag or of another repository imports nothing", func(t *testing.T) {
 		fake := &fakeSource{t: t, files: validFiles()}
 		importer, database := newImporterFixture(t, fake)
-		pushes := startPushBus(t, importer, database)
+		pushes := startPushBus(t, importer, database, refs.Renames{})
 
 		for _, other := range []struct{ owner, name, ref string }{
 			{"legion", "arch", "refs/heads/release"},
@@ -639,7 +682,7 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 
 	t.Run("three pushes while its import runs start one more import", func(t *testing.T) {
 		fake, importer, database, before := movedSource(t)
-		pushes := startPushBus(t, importer, database)
+		pushes := startPushBus(t, importer, database, refs.Renames{})
 
 		pushes.push(t, "legion", "arch", "refs/heads/main")
 		fake.blobs.waitHeld(t)
@@ -664,7 +707,7 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 
 	t.Run("pushes while the five-minute import runs start one more import", func(t *testing.T) {
 		fake, importer, database, before := movedSource(t)
-		pushes := startPushBus(t, importer, database)
+		pushes := startPushBus(t, importer, database, refs.Renames{})
 
 		// The timer's pass imports each source by Sync (syncAll), as this import does.
 		timed := syncInBackground(importer)

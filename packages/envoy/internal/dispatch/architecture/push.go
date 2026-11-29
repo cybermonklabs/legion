@@ -48,10 +48,12 @@ type pushedSource struct {
 }
 
 // Pushed starts an import of every enabled source, of every project, on repo and branch: a push
-// of branch to repo as GitHub's push event names them. repo is `owner/name` in GitHub's case, and
-// it matches a stored repository whatever the case, because a stored one is lower-cased; branch is
-// the name without `refs/heads/`, and it matches exactly, because a git branch name is
-// case-sensitive. A disabled source is not imported, as the five-minute import does not import it.
+// of branch to repo as GitHub's push event names them, the repository under the canonical name the
+// delivery intake hands over (delivery's PushImports), since every source is stored under the name
+// a rename pair gives it now. repo is `owner/name`, and it matches a stored repository whatever
+// the case, because a stored one is lower-cased; branch is the name without `refs/heads/`, and it
+// matches exactly, because a git branch name is case-sensitive. A disabled source is not imported,
+// as the five-minute import does not import it.
 //
 // Pushed records the push against each such source and returns without waiting for an import.
 // The source's push worker, started when none runs, joins or starts an import whose head lookup
