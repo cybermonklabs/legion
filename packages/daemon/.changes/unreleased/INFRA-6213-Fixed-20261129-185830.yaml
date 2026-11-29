@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+    The leak guard reads a push whatever `i18n.logOutputEncoding` the push sets. Under UTF-16, from
+    the repository's configuration or a `git -c` on the push, the guard's `git show` wrote UTF-16,
+    and the guard read a merge or a root commit as a commit of one parent and read none of its
+    files, so a line a merge's resolution or a root commit added passed unread. The guard's git now
+    writes UTF-8.
+
+    The guard no longer trusts a kept public visibility through a symlink to a directory. Under
+    gVisor, which a pod runs under, the guard's open of its cache directory followed such a link;
+    it now refuses the link there, as Linux already did.
+
+    The served leak-check install makes each directory 0755 under any umask. Under umask 077 a
+    nested directory of the check landed 0700, and no other user could reach its files.
+time: 2026-11-29T18:58:30Z
+custom:
+    Issue: INFRA-6213
