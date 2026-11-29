@@ -50,6 +50,10 @@ type Hub struct {
 	// Owner names the process's subsystem in the listener's one log line (Listener.Owner); empty
 	// is "dispatch".
 	Owner string
+	// Clock is the Listener's Clock, the clock each of its waits runs on, the backoff before a
+	// redial among them. Nil, as every serving process leaves it, is clock.Real(). It is set
+	// before Run.
+	Clock clock.Clock
 
 	mu           sync.Mutex
 	started      bool
@@ -62,12 +66,10 @@ type Hub struct {
 	// touches it.
 	established bool
 
-	// listenIdle, pingTimeout and backoff are the Listener's; zero or nil is its default. clock is
-	// the Listener's Clock, the clock each of its waits runs on, the backoff before a redial among
-	// them; nil is clock.Real(). A test of this package sets them before Run.
+	// listenIdle, pingTimeout and backoff are the Listener's; zero or nil is its default. A test
+	// of this package sets them before Run.
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
-	clock                   clock.Clock
 }
 
 // Handle registers onNotify for channel: the hub LISTENs on channel and calls onNotify with the
@@ -162,7 +164,7 @@ func (h *Hub) Run(ctx context.Context) {
 		Channels:    h.channels,
 		ListenIdle:  h.listenIdle,
 		PingTimeout: h.pingTimeout,
-		Clock:       h.clock,
+		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
 		// Listener asks for the backoff once per failure, on this goroutine, right after it has
