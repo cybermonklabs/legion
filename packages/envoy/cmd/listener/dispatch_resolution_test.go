@@ -105,9 +105,16 @@ type dispatchRig struct {
 	// deliveryLog is the warm listener's delivery log, which a test reads for the lines its
 	// delivery of a copy writes.
 	deliveryLog *cmdtest.LockedBuffer
-	// clock is the fake the rig's bounds run on when a test gave it one (newDispatchRigOn), which
-	// the test moves (step); nil for a rig on the real clock.
+	// clock is the fake Dispatch's bounds and pauses run on when a test gave the rig one
+	// (newDispatchRigOn), and the cold listener's too with rigClock.cold, which the test moves
+	// (step); nil for a rig whose Dispatch runs on the real clock.
 	clock *clocktest.Fake
+	// sessionClock is the clock both listeners' session registries stamp each registration with
+	// and judge each session's state by (trailingListenersOn), and both listeners' routes bound
+	// their own work on (stillRouteListeners) unless a test gave the cold listener the rig's
+	// clock: a fake that stands at the moment the rig was built until a row moves it. A row that
+	// writes a registration into the session bucket itself stamps it from here.
+	sessionClock *clocktest.Fake
 }
 
 // rigClock is the fake a rig runs its bounds on (newDispatchRigOn), as one machine's clock:
@@ -120,7 +127,8 @@ type rigClock struct {
 
 // newDispatchRig builds both services: one NATS, two listeners over it, the cold one served over
 // HTTP, one migrated Postgres with the person who writes, and Dispatch pointed at the cold
-// listener, publishing on the rig's NATS. Every bound runs on the real clock.
+// listener, publishing on the rig's NATS. Dispatch's bounds run on the real clock, and the
+// listeners' routes on the rig's still session clock (stillRouteListeners).
 func newDispatchRig(t *testing.T) *dispatchRig {
 	t.Helper()
 	return newDispatchRigOn(t, rigClock{})
@@ -130,7 +138,7 @@ func newDispatchRig(t *testing.T) *dispatchRig {
 // listener's with clocked.cold, set before either serves a request.
 func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 	t.Helper()
-	warm, cold := trailingListeners(t)
+	warm, cold, sessionClock := stillRouteListeners(t)
 	deliveryLog := startListenerDelivery(t, warm)
 	var dispatchClock clock.Clock
 	if clocked.fake != nil {
@@ -145,9 +153,24 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 	listener := httptest.NewServer(mux)
 	t.Cleanup(listener.Close)
 
-	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, clock: clocked.fake}
+	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, clock: clocked.fake, sessionClock: sessionClock}
 	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, dispatchClock)
 	return rig
+}
+
+// stillRouteListeners is trailingListenersOn on a fake session clock of its own, with both
+// listeners' routes on that clock too (onStillClock), and so the warm one's registration consumer
+// calls once its delivery starts (startListenerDelivery): a fake that stands where it was made
+// until a row moves it, so no route's budget or read bound ends a request because the machine is
+// slow. A row that asserts one of those bounds gives the listener a fake of its own and moves it
+// (rigClock.cold); trailingListeners leaves the routes on the real clock.
+func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *clocktest.Fake) {
+	t.Helper()
+	sessionClock = clocktest.New(time.Now())
+	warm, cold = trailingListenersOn(t, sessionClock)
+	onStillClock(warm, sessionClock)
+	onStillClock(cold, sessionClock)
+	return warm, cold, sessionClock
 }
 
 // listenerRigLogger writes the listener's own log lines into the test's output, but only when the
@@ -232,6 +255,11 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	// A registration's consumer calls are bounded on the clock d's routes run on
+	// (sessionDelivery.clock), as a test that holds the registration route's bounds on a fake
+	// hands them the same fake: the real clock for d on the real clock. Set before the relays
+	// start.
+	delivery.clock = d.clock
 	config.consumerGrant.set(delivery.holdsConsumerGrant)
 	relays, err := startSessionRelays(delivery, config)
 	if err != nil {

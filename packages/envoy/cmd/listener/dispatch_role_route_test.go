@@ -132,7 +132,7 @@ func (s *sendWatch) answered() []watchedSend {
 
 func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	t.Helper()
-	warm, cold := trailingListeners(t)
+	warm, cold, sessionClock := stillRouteListeners(t)
 	deliveryLog := startListenerDelivery(t, warm)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
 
@@ -160,7 +160,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	t.Cleanup(server.Close)
 
 	rig := &roleRouteRig{
-		dispatchRig: &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog},
+		dispatchRig: &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, sessionClock: sessionClock},
 		issuer:      issuer, listener: listener, url: server.URL, sends: sends,
 		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t),
 	}
@@ -386,8 +386,9 @@ func (rig *roleRouteRig) claim(t *testing.T, sessionID, role string) {
 }
 
 // crash stops a session as a process that died does: its relay subscription goes with its
-// connection, and its registration ages past the live window, with nothing else of it changed,
-// so the listener still holds its consumer and the role's claim still names it.
+// connection, and its registration ages past the live window of the rig's session clock, which
+// both listeners judge it by, with nothing else of it changed, so the listener still holds its
+// consumer and the role's claim still names it.
 func (rig *roleRouteRig) crash(t *testing.T, s *rigSession) {
 	t.Helper()
 	s.standIn.close()
@@ -403,7 +404,7 @@ func (rig *roleRouteRig) crash(t *testing.T, s *rigSession) {
 	if err := json.Unmarshal(stored.Value(), &entry); err != nil {
 		t.Fatalf("decode %s's registration: %v", s.id, err)
 	}
-	entry.UpdatedAt = time.Now().Add(-(session.LiveWindow + time.Minute)).UnixMilli()
+	entry.UpdatedAt = rig.sessionClock.Now().Add(-(session.LiveWindow + time.Minute)).UnixMilli()
 	value, err := json.Marshal(entry)
 	if err != nil {
 		t.Fatalf("encode %s's registration: %v", s.id, err)

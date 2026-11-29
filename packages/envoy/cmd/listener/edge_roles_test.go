@@ -43,6 +43,7 @@ import (
 func TestEdgeHoldsRolesToTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const sessionID = "ses_edge_roles"
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the registration")
@@ -79,6 +80,7 @@ func mustClaimProject(t *testing.T, role, requested string) string {
 func TestAFreeFormRoleUnderAProjectIsClaimedReadAndReachedUnderThatProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, nil)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	requireFreeFormRoleUnderItsProject(t, rig, "ses_ff_bare", "ses_ff_priv", "ses_ff_sender")
 }
 
@@ -88,6 +90,7 @@ func TestAFreeFormRoleUnderAProjectIsClaimedReadAndReachedUnderThatProject(t *te
 func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const bare = "ses_edge_ff_bare"
 	rig.placeElsewhere(t, bare, "INFRA")
 	if _, err := rig.deps.registry.SetRole(bare, "shared-listener", "lead-reviewer", false); err != nil {
@@ -121,6 +124,7 @@ func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, nil)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const holder, sender, role = "ses_lane_infra_holder", "ses_lane_sender", "legion-infra-reviewer"
 	holderToken, senderToken := rig.personToken(holder, "INFRA"), rig.personToken(sender, "INFRA")
 	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
@@ -422,10 +426,12 @@ func (kv gatedSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
-	// The routes' bounds run on a fake that only the stalled reads below move (listenerDeps.clock),
-	// set before the rig's first request: every read before the stall answers inside its bound.
+	// The routes' bounds, and a registration's consumer calls with them, run on a fake that only
+	// the stalled reads below move (listenerDeps.clock, sessionDelivery.clock), set before the
+	// rig's first request: every read before the stall answers inside its bound.
 	fake := clocktest.New(time.Now())
 	rig.deps.clock = fake
+	rig.deps.consumers.clock = fake
 	const reader, peer, foreign, gone = "ses_edge_answer_reader", "ses_edge_answer_peer", "ses_edge_answer_pub", "ses_edge_answer_pub_gone"
 	const foreignInstance, goneInstance = "instance-of-the-pub-process", "instance-of-the-gone-process"
 	const foreignRole, goneRole, peerRole = "legion-priv-priv-6-tester", "legion-priv-priv-7-tester", "legion-priv-priv-8-tester"
@@ -665,9 +671,10 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		live, _ := rig.deps.sessions.Windows()
 		// The record names its own key, so it is a registration the edge shows (edgeScope.shows):
 		// a record naming no key is no session's, and the row could not tell the holder the forward
-		// went to from the holder the send resolved last.
+		// went to from the holder the send resolved last. It is stamped a minute past the live window
+		// on the clock the listener's session registry judges it by.
 		lapsed, err := json.Marshal(session.SessionEntry{SessionID: movedTo, MachineID: "shared-listener", SelfSubscribed: true, Title: movedTo, Projects: []string{"PRIV"},
-			UpdatedAt: time.Now().Add(-live - time.Minute).UnixMilli()})
+			UpdatedAt: rig.harness.sessionClock.Now().Add(-live - time.Minute).UnixMilli()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -797,6 +804,7 @@ func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *test
 func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, privIssues = "ses_edge_role_moved", "notifications.dispatch.issue.PRIV.>"
 	const infraRole, privRole = "legion-infra-infra-9-reviewer", "legion-priv-priv-9-tester"
 	rig.placeElsewhere(t, moved)
@@ -860,6 +868,7 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const sessionID, infraRole = "ses_edge_forwarded_before", "legion-infra-infra-5-tester"
 	rig.placeElsewhere(t, sessionID, "INFRA")
 	if _, err := rig.deps.registry.SetRole(sessionID, "shared-listener", infraRole, false); err != nil {
@@ -902,6 +911,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 func TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_role_refill", "legion-infra-infra-7-reviewer"
 	rig.placeElsewhere(t, moved)
 	if _, err := rig.deps.registry.SetRole(moved, "shared-listener", infraRole, false); err != nil {
@@ -934,6 +944,7 @@ func TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills(t *testing.T
 func TestAnEdgeReleasesAClaimNoRowNamesWhileTheClaimViewRefills(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_role_unnamed", "legion-infra-infra-8-reviewer"
 	rig.placeElsewhere(t, moved)
 	// A claim whose lane topic is on no row of the session: written to the role bucket alone, as
@@ -976,6 +987,7 @@ func TestAnEdgeReleasesAClaimNoRowNamesWhileTheClaimViewRefills(t *testing.T) {
 func TestAnEdgeRegistrationWhoseRoleReleaseFailsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_release_fails", "legion-infra-infra-6-reviewer"
 	rig.placeElsewhereFollowing(t, moved, []string{}, contracts.RoleTopicPrefix+infraRole)
 	// JSON that is not a claim is a record no read can decode (store.ErrMalformedRoleClaim); a

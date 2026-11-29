@@ -1086,7 +1086,7 @@ func TestDeleteSessionHandler_KeepsAnotherClientInstancesRegistration(t *testing
 func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_relaunched_under_the_stop"
-	registrations := clocktest.Held()
+	registrations := clocktest.New(time.Now())
 	_, sessions := setupSessionsTestWith(t, nil, nil, session.WithSessionClock(registrations.Now))
 	putSessionForInstance(t, sessions, sessionID, "")
 	dead, err := sessions.Get(sessionID)
@@ -1318,7 +1318,7 @@ func TestRoleSetHandler_Validation(t *testing.T) {
 
 func TestRoleSetHandler_SetsRole(t *testing.T) {
 	t.Parallel()
-	registrations := clocktest.Held()
+	registrations := clocktest.New(time.Now())
 	registry, sessions := setupSessionsTestWith(t, nil, nil, session.WithSessionClock(registrations.Now))
 	state := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	handler := roleSetHandler(state, "test-machine", logging.New("test"))
@@ -1569,7 +1569,8 @@ type interestRowLastSeen struct {
 // setupInterestLastSeenTest opens an interest registry whose clock stands three minutes in the
 // past, so each interest row it writes for interests is older than any heartbeat written now, as a
 // row the listener did not rewrite on the session's later heartbeats is, and a session registry
-// opened with options on the same bus.
+// opened on the same bus, on a fake clock standing at the moment it opened (clocktest.New), with
+// options after it, so a row that names a clock of its own (session.WithSessionClock) runs on that.
 func setupInterestLastSeenTest(t *testing.T, interests []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -1583,7 +1584,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, options...)...)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1714,9 +1715,11 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 	return setupSessionsTestWith(t, interests, live)
 }
 
-// setupSessionsTestWith is setupSessionsTest with options on the session registry it opens: a
-// test that orders two registrations of one session without waiting out the millisecond the
-// registry stamps them at runs the registry on a clock of its own (session.WithSessionClock).
+// setupSessionsTestWith is setupSessionsTest with options on the session registry it opens. The
+// registry runs on a fake clock standing at the moment it opened (clocktest.New), so no session it
+// holds lapses while the row runs, however slow the machine is; options come after that clock, so a
+// row that moves the registry's clock (to order two registrations of one session without waiting
+// out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 func setupSessionsTestWith(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -1729,7 +1732,7 @@ func setupSessionsTestWith(t *testing.T, interests map[string][]string, live []s
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, options...)...)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1871,7 +1874,9 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	// The list answers live sessions only, judged on the registry's clock: a fake that stands still,
+	// so the row's session is live however long the machine takes to list it.
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1956,7 +1961,7 @@ func TestSubscribeHandler_StoresSelfSubscribedSessionWithoutPort(t *testing.T) {
 	t.Parallel()
 	// Given
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	handler := subscribeHandler(state, "test-machine", logging.New("test"))
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(
@@ -3216,7 +3221,9 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	harness.sessions.StopWatch()
-	claimant, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1))
+	// The other listener runs on the harness's machine, so it stamps the holder's registration on
+	// the harness's session clock.
+	claimant, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open the claimant's session registry: %v", err)
 	}
@@ -3953,12 +3960,19 @@ func TestListenerDeliveryHandler_FailedDeliveryOnExceptionTopic_NoException(t *t
 }
 
 type listenerDeliveryHarness struct {
-	client      *bus.Client
-	registry    *store.Registry
-	sessions    *session.SessionRegistry
-	metrics     *metrics.Registry
-	handler     natsgo.MsgHandler
-	coreHandler natsgo.MsgHandler
+	client   *bus.Client
+	registry *store.Registry
+	sessions *session.SessionRegistry
+	// sessionClock is the clock sessions stamps each registration with and judges each session's
+	// state by (session.WithSessionClock): a fake that stands at the moment the harness was built
+	// until a row moves it, so no session reads unresponsive or gone because the machine was slow.
+	// A row stamps a record it writes into the session bucket from it, and moves it to age a
+	// session. A caller of newListenerDeliveryHarnessOn whose sessionOptions name a clock of their
+	// own runs sessions on that clock instead, and this one then stamps and judges nothing.
+	sessionClock *clocktest.Fake
+	metrics      *metrics.Registry
+	handler      natsgo.MsgHandler
+	coreHandler  natsgo.MsgHandler
 	// logs captures every listener log line the harness's delivery handlers write.
 	logs *cmdtest.LockedBuffer
 	// config is the handler configuration the harness built; a test copies it,
@@ -3973,8 +3987,9 @@ func newListenerDeliveryHarness(t *testing.T) listenerDeliveryHarness {
 
 // newListenerDeliveryHarnessOn is newListenerDeliveryHarness over client, a listener's connection
 // to a server the test chose (one whose grant it sets, say), with sessionOptions on the session
-// registry it opens: a test that must cross a session window without waiting it out passes its
-// own clock and windows (session.WithSessionClock, session.WithSessionLiveWindow).
+// registry it opens after the harness's own clock (sessionClock), so an option of the caller's wins:
+// a test that must cross a session window passes its own windows (session.WithSessionLiveWindow),
+// and one that drives the registration time itself its own clock (session.WithSessionClock).
 func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
@@ -3985,7 +4000,8 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 	// first read completes, the role claim view refuses RolesHeldBy and the session routes answer
 	// their refilling 503 (waitForRegistry, waitForSessions).
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, sessionOptions...)...)
+	sessionClock := clocktest.New(time.Now())
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now)}, sessionOptions...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -4047,14 +4063,15 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 	// since the forwarder keeps the configuration it was built from.
 	deliveryConfig = wireTestRoleForwarder(t, deliveryConfig)
 	return listenerDeliveryHarness{
-		client:      client,
-		registry:    registry,
-		sessions:    sessions,
-		metrics:     met,
-		handler:     durableTestHandler(t, deliveryConfig),
-		coreHandler: coreNATSDeliveryHandler(deliveryConfig),
-		logs:        logs,
-		config:      deliveryConfig,
+		client:       client,
+		registry:     registry,
+		sessions:     sessions,
+		sessionClock: sessionClock,
+		metrics:      met,
+		handler:      durableTestHandler(t, deliveryConfig),
+		coreHandler:  coreNATSDeliveryHandler(deliveryConfig),
+		logs:         logs,
+		config:       deliveryConfig,
 	}
 }
 

@@ -27,10 +27,10 @@ import (
 // once. Each row has its own issuer, listener, sessions and role, so the two run in parallel.
 func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 	t.Parallel()
-	warm, cold := trailingListeners(t)
+	warm, cold, sessionClock := stillRouteListeners(t)
 	startListenerDelivery(t, warm)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
-	rig := &roleRouteRig{dispatchRig: &dispatchRig{warm: warm, cold: cold}, nats: testnats.URL(t)}
+	rig := &roleRouteRig{dispatchRig: &dispatchRig{warm: warm, cold: cold, sessionClock: sessionClock}, nats: testnats.URL(t)}
 
 	for _, keysServed := range []bool{true, false} {
 		name := "the issuer's key set cannot be read: the send is answered 503 and makes no unmarked copy"

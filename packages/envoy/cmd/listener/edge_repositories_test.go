@@ -545,6 +545,10 @@ func TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead(t *testing.T) 
 	if cached, err := rig.deps.sessions.Get(sessionID); err != nil || cached.RepositoryGap != "" {
 		t.Fatalf("UNKNOWN: this listener's copy of %s's entry reads %+v (%v), not the entry without the mark, so the registration below is not made over a stale read", sessionID, cached, err)
 	}
+	// The registry stamps a registration on the harness's session clock at the millisecond, and
+	// that clock stands still until moved: one millisecond on, the second registration is stamped
+	// strictly after the first, as a heartbeat seconds later is.
+	rig.harness.sessionClock.Advance(time.Millisecond)
 
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the registration after the other listener's mark")
 	stored := storedEdgeSessionEntry(t, rig, sessionID)

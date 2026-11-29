@@ -19,7 +19,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -82,15 +81,16 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 			name = "its record deleted (control)"
 		}
 		t.Run(name, func(t *testing.T) {
-			// The registry's clock is the test's: the wall clock until the row moves it, which it
-			// never does, so every window below is an hour of that clock.
-			now := clocktest.Held()
+			// The registry runs on the harness's session clock, a fake that stands still: the row
+			// never moves it, so the session is as live when the sweep judges it as when it
+			// registered, inside every window below, an hour of that clock. The routes run on it
+			// too (onStillClock).
 			rig := newSessionConsumerRig(t,
 				session.WithSessionTTL(time.Hour),
-				session.WithSessionClock(now.Now),
 				session.WithSessionLiveWindow(time.Hour),
 				session.WithSessionGoneHorizon(time.Hour),
 			)
+			onStillClock(rig.deps, rig.harness.sessionClock)
 			relays := &sessionRelays{}
 			relays.owned.Store(true)
 			sweep := &sessionConsumerSweep{delivery: rig.deps.consumers, sessions: rig.harness.sessions, deps: rig.deps, relays: relays, logger: rig.harness.config.logger}
@@ -137,6 +137,10 @@ func TestAnEdgeGrantsNoScopeToARecordNamingNoKey(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			rig := newEdgeRigServing(t, []string{"PRIV"})
+			// The routes run on the harness's session clock, which this row never moves
+			// (onStillClock), set before the rig's first request: no row here waits a route bound
+			// out.
+			onStillClock(rig.deps, rig.harness.sessionClock)
 			const reader, target = "ses_edge_legacy_reader", "ses_inhouse_legacy"
 			token := rig.personToken(reader, "PRIV")
 			requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")

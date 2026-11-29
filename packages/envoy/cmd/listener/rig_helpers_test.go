@@ -1,10 +1,10 @@
 package main
 
 // The rig several of this package's tests share: a bus client of the test's own, the envelopes it
-// publishes through it, the wait for a durable to have settled, and the wait for a started
-// listener to list a session as registered through a machine. They are here, in a file that tests
-// nothing itself, because the tests that use them are spread across this package and no one of
-// those files owns them.
+// publishes through it, the wait for a durable to have settled, the wait for a started listener
+// to list a session as registered through a machine, and the still clock a listener's routes run
+// on. They are here, in a file that tests nothing itself, because the tests that use them are
+// spread across this package and no one of those files owns them.
 
 import (
 	"encoding/json"
@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -117,4 +118,18 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 		}
 		return fmt.Sprintf("%d %s", status, body), false
 	})
+}
+
+// onStillClock puts d's routes on still, a fake no row moves while d serves a request
+// (listenerDeps.clock), and with them the registration consumer calls of the session-consumer
+// connection d holds, if any (sessionDelivery.clock): no route budget or read bound of theirs then
+// ends a request because the machine is slow, and a registration answers on what its store and
+// consumer calls say. It is called before d serves its first request. A row that waits one of
+// those bounds out gives d a fake of its own and moves it instead. It answers d.
+func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
+	d.clock = still
+	if d.consumers != nil {
+		d.consumers.clock = still
+	}
+	return d
 }

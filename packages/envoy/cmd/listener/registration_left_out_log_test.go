@@ -41,6 +41,8 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 	clk := clocktest.New(time.Now())
 	t.Cleanup(registrationLeftOutLogs.isolate(clk.Now))
 	rig := newSessionConsumerRig(t)
+	// The routes run on the harness's session clock, which no row here moves (onStillClock).
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	// register registers sessionID on topics, fails unless the answer names each of named as not
 	// registered, and answers the registration lines logged meanwhile for sessionID and each topic.
 	register := func(t *testing.T, sessionID string, named []string, topics ...string) map[string]int {
@@ -101,6 +103,9 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 	// however long the machine takes.
 	t.Cleanup(registrationLeftOutLogs.isolate(clocktest.New(time.Now()).Now))
 	rig := newSessionConsumerRig(t)
+	// The routes run on the harness's session clock, which no row here moves (onStillClock): the
+	// 503 is the injected write failure's, never a bound of the route's.
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	// An earlier build's row: it holds a topic the session's consumer filter leaves out, which
 	// this registration's body does not name.
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {

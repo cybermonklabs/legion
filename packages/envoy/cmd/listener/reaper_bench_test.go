@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -39,7 +40,10 @@ func benchmarkReap(b *testing.B, n int) {
 		b.Fatalf("open registry: %v", err)
 	}
 	b.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet))
+	// Every session stays live through every pass on a clock that stands still, however long the
+	// benchmark runs, so each pass reaps nothing.
+	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet),
+		session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		b.Fatalf("open session registry: %v", err)
 	}
