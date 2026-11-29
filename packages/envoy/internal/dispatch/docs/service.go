@@ -235,10 +235,8 @@ type Service struct {
 	// shutdownDrain is Deps.ShutdownDrainDeadline.
 	shutdownDrain clock.Deadline
 	// clock is Deps.Clock, the real clock when that is nil: what every bound and timer Deps.Clock
-	// names runs on, each room's settlement timer (scheduleSettleAfterLocked), a conditional edit's
-	// release bound (conditionalEditReleaseTimeout) and the awareness relay's send bound
-	// (roomSyncSendTimeout, relayClock) among them, so on a fake every settlement waits until the
-	// test moves the fake past its delay.
+	// names runs on, each room's settlement timer among them (scheduleSettleAfterLocked), so on a
+	// fake every settlement waits until the test moves the fake past its delay.
 	clock clock.Clock
 	// excerptClock is Deps.Clock as the caller set it, nil in production: the clock the reference
 	// excerpt reconciliation reads the moment it hands its statements off (excerptMoment), where

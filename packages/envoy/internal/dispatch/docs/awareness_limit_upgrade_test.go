@@ -17,7 +17,7 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	t.Parallel()
 	// Both processes run on a fake nothing moves, so the bound on the relay's send that carries
 	// the marker below to bob (roomSyncSendTimeout) never ends it.
-	pair := newProcessPairOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	carol := pair.openReader(t, pair.serverA, "carol")

@@ -79,7 +79,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	// Both processes run on a fake nothing moves, so the bound on a release's write of the rows
 	// read below (conditionalEditReleaseTimeout) never ends it.
-	pair := newProcessPairOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
 	first, err := taskA.AcquireConditionalEdit(context.Background(), artifactID)
@@ -157,7 +157,7 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	t.Parallel()
 	// Both processes run on a fake nothing moves, so the bound on a release's write of the rows
 	// read below (conditionalEditReleaseTimeout) never ends it.
-	pair := newProcessPairOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
 	gone := uuid.NewString()

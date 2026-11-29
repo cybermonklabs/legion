@@ -148,15 +148,8 @@ func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 		t.Fatalf("replace text: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	version, ok, err := loadDocumentVersion(ctx, service.store, artifactID, 2)
-	if err != nil {
-		t.Fatalf("read version 2: %v", err)
-	}
-	if !ok {
-		t.Fatal("the settlement wrote no version 2")
-	}
-	if !reflect.DeepEqual(version.Authors, []model.Actor{alice}) {
-		t.Fatalf("version 2 authors = %#v, want only %v", version.Authors, alice)
+	if authors := versionAuthors(t, service.store, artifactID, 2); !reflect.DeepEqual(authors, []model.Actor{alice}) {
+		t.Fatalf("version 2 authors = %#v, want only %v", authors, alice)
 	}
 	var eventActor model.Actor
 	if err := service.store.Pool.QueryRow(ctx, `
