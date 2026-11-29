@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -93,15 +92,7 @@ type goingRoutesRig struct {
 // so a stream still polls while nothing moves the held fake.
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
-	return newGoingRoutesRigPolledOn(t, answerer, nil)
-}
-
-// newGoingRoutesRigPolledOn is newGoingRoutesRig whose streams wait between two reads on polls
-// (Deps.GoingStreamPollClock), clock.Real() where it is nil: a row that passes a clocktest fake
-// moves each stream to its next read itself.
-func newGoingRoutesRigPolledOn(t *testing.T, answerer Answerer, polls clock.Clock) goingRoutesRig {
-	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held(), goingStreamPollClock: polls})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
 	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 }
 
