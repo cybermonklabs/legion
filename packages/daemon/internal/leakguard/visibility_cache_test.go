@@ -53,8 +53,8 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 			}
 		},
 		// The link's target is a private directory of this user holding a public entry, so the
-		// link alone makes the entry untrusted. A t.TempDir after the first is made 0777 less the
-		// umask, and one that others can read would be refused for its mode whatever the link.
+		// link alone makes the entry untrusted. Every t.TempDir is made 0777 less the umask, and one
+		// that others can read would be refused for its mode whatever the link.
 		"symlinked directory": func(t *testing.T, path, dir string) {
 			target := t.TempDir()
 			if err := os.Chmod(target, 0o700); err != nil {

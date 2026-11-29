@@ -369,6 +369,8 @@ func InstallServed(ctx context.Context, in ServedInstall) error {
 // regular file fail the unpack rather than being skipped, and no file is written over another
 // (os.O_EXCL): a body holding either is not the body PackTarballManifest makes.
 func unpackServed(body []byte, dir string) (int, error) {
+	// mkdirShared compares the clean targets filepath.Join builds with dir, so dir is cleaned too.
+	dir = filepath.Clean(dir)
 	zipped, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
 		return 0, err
