@@ -324,6 +324,10 @@ type routeDecl struct {
 	// it do not carry it.
 	ResultsScope bool
 
+	// CreatesCredential marks a route that a box sign-in with approve cannot call
+	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
+	CreatesCredential bool
+
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -21,10 +22,11 @@ import (
 // on method, path (including querystring), the bearer header carrying Dispatch's ServiceAccount
 // token, and the body byte-for-byte.
 type capturedRequest struct {
-	Method string
-	Path   string
-	Auth   string
-	Body   []byte
+	Method  string
+	Path    string
+	Auth    string
+	Body    []byte
+	Browser []string
 }
 
 // serveCapturing starts a broker double that records the inbound request and answers with the
@@ -41,6 +43,7 @@ func serveCapturing(t *testing.T, status int, response string) (*httptest.Server
 		captured.Path = r.URL.RequestURI()
 		captured.Auth = r.Header.Get("Authorization")
 		captured.Body = body
+		captured.Browser = r.Header.Values(wire.HeaderApproverBrowser)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(response))
@@ -75,6 +78,9 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 	}
+	if len(captured.Browser) != 0 {
+		t.Fatalf("browser header on a list = %q, want none", captured.Browser)
+	}
 	if string(body) != `{"requests":[]}` {
 		t.Fatalf("body = %s, want the broker's response relayed verbatim", body)
 	}
@@ -87,13 +93,14 @@ func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 	code := "ABCD-1234"
 	for _, tc := range []struct {
 		name, wantPath, wantBody string
+		browser                  bool
 		decide                   func(*Client) (json.RawMessage, error)
 	}{
-		{"approve", "/v1/credential-requests/req-1/approve", `{"approver":"sjawhar"}`, func(c *Client) (json.RawMessage, error) {
-			return c.Approve(context.Background(), "req-1", Decision{Approver: "sjawhar"})
+		{"approve", "/v1/credential-requests/req-1/approve", `{"approver":"person@example.com"}`, true, func(c *Client) (json.RawMessage, error) {
+			return c.Approve(context.Background(), "req-1", Decision{Approver: "person@example.com"}, true)
 		}},
-		{"deny with code", "/v1/credential-requests/req-1/deny", `{"approver":"sjawhar","code":"ABCD-1234"}`, func(c *Client) (json.RawMessage, error) {
-			return c.Deny(context.Background(), "req-1", Decision{Approver: "sjawhar", Code: &code})
+		{"deny with code", "/v1/credential-requests/req-1/deny", `{"approver":"person@example.com","code":"ABCD-1234"}`, false, func(c *Client) (json.RawMessage, error) {
+			return c.Deny(context.Background(), "req-1", Decision{Approver: "person@example.com", Code: &code}, false)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +115,10 @@ func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 			if captured.Auth != "Bearer account-token" {
 				t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 			}
+			if tc.browser && (len(captured.Browser) != 1 || captured.Browser[0] != "true") ||
+				!tc.browser && len(captured.Browser) != 0 {
+				t.Fatalf("browser header = %q, want it present as true only when browser is %t", captured.Browser, tc.browser)
+			}
 			if string(captured.Body) != tc.wantBody {
 				t.Fatalf("body = %s, want %s", captured.Body, tc.wantBody)
 			}
@@ -120,7 +131,7 @@ func TestMachineLookupSendsBearerAndPath(t *testing.T) {
 	defer server.Close()
 
 	requestBody := json.RawMessage(`{"public_key":"ssh-ed25519 AAAA..."}`)
-	if _, err := New(server.URL, tokenFile(t, "account-token")).MachineLookup(context.Background(), requestBody); err != nil {
+	if _, err := New(server.URL, tokenFile(t, "account-token")).MachineLookup(context.Background(), requestBody, true); err != nil {
 		t.Fatalf("MachineLookup: %v", err)
 	}
 	if captured.Method != http.MethodPost || captured.Path != "/v1/machine-logins/lookup" {
@@ -128,6 +139,9 @@ func TestMachineLookupSendsBearerAndPath(t *testing.T) {
 	}
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
+	}
+	if len(captured.Browser) != 1 || captured.Browser[0] != "true" {
+		t.Fatalf("browser header = %q, want [true]", captured.Browser)
 	}
 	if string(captured.Body) != string(requestBody) {
 		t.Fatalf("relayed body = %s, want byte-identical %s", captured.Body, requestBody)
