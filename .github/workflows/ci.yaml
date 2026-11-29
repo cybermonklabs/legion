@@ -107,6 +107,7 @@ env:
   CI_OK_EXEMPT: |
     [
       "cancel-started",
+      "changelog-fragments",
       "ci-ok",
       "dispatch-references",
       "pr-title"
@@ -1058,6 +1059,36 @@ jobs:
         run: |
           payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
           GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+  # Advisory only: ci-ok does not depend on this job.
+  changelog-fragments:
+    if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Warn about added changelog fragments
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The shallow checkout does not have both histories. Ask GitHub for their merge base.
+          if ! base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD?per_page=1" --jq '.merge_base_commit.sha') ||
+             [[ ! $base =~ ^[0-9a-f]{40}$ ]] ||
+             ! git fetch --no-tags --depth=1 --filter=blob:none origin "$base"; then
+            echo "::warning::Could not fetch the pull request's merge base. Changelog fragments were not checked."
+            exit 0
+          fi
+          .github/scripts/check-changelog-fragments.py "$base" "$PR_HEAD"
 
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
