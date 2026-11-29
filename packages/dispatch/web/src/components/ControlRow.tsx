@@ -574,7 +574,12 @@ export function ControlRow({
       <Slot className={phone === undefined ? "ml-auto" : undefined}>{display}</Slot>
     </>
   );
-  const own = "@container flex min-w-0 flex-col gap-2";
+  // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
+  // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
+  // while their shapes line up with the page's words. The row's box takes in that margin too,
+  // `-mx-2.5` given back as `px-2.5`, so every control of the row stands inside its box and
+  // nothing in it moves.
+  const own = `@container flex min-w-0 flex-col gap-2${phone === undefined ? "" : " -mx-2.5 px-2.5"}`;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the row (`armOnPress`), so the row needs no role of its own.
     <div
