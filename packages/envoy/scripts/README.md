@@ -628,9 +628,8 @@ packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 
 It runs only the named tests in only the named packages, `go test -count=1 -timeout 5m -run
 '^(TEST|…)$' PACKAGE...` under gotestsum through `.github/scripts/go-test.sh`, each package a
-`./` path under `packages/envoy`. Its jsonfile is `<GITHUB_JOB>-backend-count.json` under
-go-test.sh's reports directory, which the job uploads, and in a merge group a failed test runs
-once more (go-test.sh's header says when). It reads each subtest's result in the last attempt
+`./` path under `packages/envoy`, and in a merge group a failed test runs once more (go-test.sh's
+header says when). It reads each subtest's result in the last attempt
 that ran it, so a test that failed once and passed on its rerun counts by its rerun, and prints
 `TEST aws=N gcp=M` for each, then `go_test_exit=E`, go-test.sh's exit status. It exits 1 when no
 package or no test is named, when a package is not a `./` path, when a name is not a Go test
@@ -644,6 +643,9 @@ new test's.
 in its time budget; the job runs it as "Count the store-form rows on each backend", over
 `./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
 step skips them by name (`BACKEND_COUNT_TESTS` in `.github/scripts/ci_job_reads.py`).
+On CI the run's jsonfile is `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run
+for the job's artifact, with go-test.sh's rerun report beside it. Locally the jsonfile is a
+temporary file, deleted on exit.
 
 ## database-skips.sh
 
@@ -668,9 +670,8 @@ auth service's `natscallout`, which opens no database, is the one today (`DATABA
 in `.github/scripts/ci_job_reads.py`, which refuses the script when `DEFAULT_EXCEPT` says
 anything else). That is one `go-test.sh go test -count=1 -timeout 15m` from `packages/envoy`,
 which prints gotestsum's test log as the tests run and in a merge group runs a failed test once
-more (go-test.sh's header says when); then it reads the jsonfile,
-`<GITHUB_JOB>-database-skips-<pid>.json` under go-test.sh's reports directory, which the job
-uploads, taking each test's result from the last attempt that ran it. `--var NAME` names a
+more (go-test.sh's header says when); then it reads the jsonfile, taking each test's result from
+the last attempt that ran it. `--var NAME` names a
 variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.
@@ -692,6 +693,9 @@ leg. Any other `-run` shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a
 before any test runs. `--report` reads a `go test -json` report instead and runs nothing, and
 refuses the six options that shape a run (`--var`, `--race`, `--timeout`, `--skip`,
 `--count-table`, `-run`).
+On CI each test run's jsonfile is `$RUNNER_TEMP/go-test-events/database-skips-*.jsonl`, kept for
+the job's artifact with go-test.sh's rerun report beside it. Locally the jsonfile is a temporary
+file, deleted on exit. `--report` writes no events file.
 
 It names the packages as `go list` does under the run's own flags, so a pattern spelled
 `./cmd/./cipherd/` counts the package it runs. It prints `SKIP PACKAGE TEST` for each skip of a
@@ -773,8 +777,8 @@ with no workspace, on a copy of the module's `go.mod`. A workspace that does not
 or that holds a replace, is refused, and so is a module whose `go.mod` replaces nats-server, since
 the hooked copy would take the replacement's place. It reads go's JSON with `jq`: what
 `go work edit -json`, `go list -m -json` and `go mod download -json` print, and the run's
-jsonfile, `<GITHUB_JOB>-forced-order-<pid>.json` under go-test.sh's reports directory, which the
-job uploads. In a merge group a failed test runs once more (go-test.sh's header says when).
+events, which gotestsum writes. In a merge group a failed test runs once more (go-test.sh's
+header says when).
 Nothing else of nats-server changes, the repository's own files are never written, and no other
 build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.1 alone: 2.10.29 writes `o.dat` in
@@ -799,12 +803,15 @@ fails waiting for its hold, and with `-drop server.shutdown` the test that stops
 fails at its own deadline, since the stop then waits for the parked goroutine. A name no hook of
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
-test, or runs none because every one skipped, read off the jsonfile in the last attempt that ran
-each test (that package's `ok` line is printed as a `FAIL` line).
-`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` holds it to five of
-those refusals (a package whose tests all skip, a `-drop` name that is no point, an empty `-server`,
-an empty `-C`, a module that replaces nats-server), with the fixture package
-`internal/testnats/hooktest/skiponly`.
+test, or runs none because every one skipped. The script reads each package's verdict from its own
+events and replaces a skip-only package's `ok` with `FAIL`.
+
+`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks nine cases:
+five refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
+`-C`, and a module that replaces nats-server), verbose test output with no gotestsum summary, two
+passing packages with interleaved events, a skip-only package whose `ok` event follows another
+package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
+another package's output chunk with no newline.
 `ci.yaml`'s `envoy-go-race` job runs that test, then the script twice: with no `-server`, so on
 the version the workspace links, on `./internal/testnats/hooktest/` and `./cmd/listener/` (whose
 forced-order row holds `dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/`
@@ -813,6 +820,12 @@ skipped. Its
 `daemon-go` job runs it with `-C packages/daemon` and no `-server`. So when `go.mod` moves to a
 nats-server with no hooks, both unversioned steps fail until the hooks are ported. Each job counts
 the 10 minutes in its time budget.
+
+The log shows Go's verbose output, read from the run's events, which gotestsum writes, once the
+run ends: the script prints none of gotestsum's own log but go-test.sh's lines, since its summary
+repeats each failed test's output. CI keeps the events, every attempt's, in
+`$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`, with go-test.sh's rerun report beside them. A
+local run deletes the temporary events file on exit.
 
 ## store-live-check.sh
 

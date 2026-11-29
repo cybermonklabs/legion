@@ -18,9 +18,16 @@
 # `scripts/race-unit.sh compile` and to no race build of its own.
 #
 # It runs from the module whatever the caller's directory, takes exactly one argument, and exits
-# 2 on any other; it exits 1 when go list fails or keeps no package, and otherwise with go test's
-# own status, or go-test.sh's for a run. A run goes through go-test.sh so its tests run under
-# gotestsum as every Go test step's do, and a compile does not, since it runs no test.
+# 2 on any other; it exits 1 when go list fails or keeps no package. Compile exits with go test's
+# status. A run goes through go-test.sh so its tests run under gotestsum as every Go test step's
+# do, and a compile does not, since it runs no test. Run exits with go-test.sh's status, which is
+# gotestsum's where go-test.sh finds nothing else wrong: go test's own, 128+N if gotestsum
+# forwarded signal N to go test, 127 if a signal gotestsum did not forward ended go test, or 3 for
+# gotestsum's own fault (go-test.sh's header says what else it fails on). With no gotestsum on
+# PATH, run exits 127 before testing and prints the script's own
+# "race-unit.sh: gotestsum is not on PATH" message.
+# gotestsum keeps test2json events in $RUNNER_TEMP/go-test-events/race-unit-*.jsonl for the job's
+# artifact, with go-test.sh's rerun report beside it, or in a temporary file removed on exit.
 set -euo pipefail
 
 EXCLUDE='/internal/textcheck$'
@@ -30,8 +37,16 @@ if [ "$#" -ne 1 ]; then
 	exit 2
 fi
 case "$1" in
-run) flags=(-count=1) ;;
-compile) flags=(-c -o /dev/null) ;;
+run)
+	if ! command -v gotestsum >/dev/null; then
+		echo 'race-unit.sh: gotestsum is not on PATH. Use .github/actions/install-gotestsum in CI or install the release in the gotestsum row of .github/ci-tools.yaml.' >&2
+		exit 127
+	fi
+	flags=(-count=1)
+	;;
+compile)
+	flags=(-c -o /dev/null)
+	;;
 *)
 	echo "usage: $0 run|compile" >&2
 	exit 2
@@ -45,7 +60,15 @@ if [ "${#packages[@]}" -eq 0 ]; then
 	echo "race-unit.sh: go list ./... kept no package once EXCLUDE ($EXCLUDE) was taken out" >&2
 	exit 1
 fi
-if [ "$1" = run ]; then
-	exec ../../../.github/scripts/go-test.sh go test "${flags[@]}" -race "${packages[@]}"
+if [ "$1" = compile ]; then
+	exec go test "${flags[@]}" -race "${packages[@]}"
 fi
-exec go test "${flags[@]}" -race "${packages[@]}"
+
+if [ -n "${RUNNER_TEMP:-}" ]; then
+	mkdir -p "$RUNNER_TEMP/go-test-events"
+	events=$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/race-unit-XXXXXX")
+else
+	events=$(mktemp --suffix=.jsonl -t race-unit-XXXXXX)
+	trap 'rm -f "$events" "${events%.jsonl}.rerun-fails.txt"' EXIT
+fi
+GO_TEST_JSONFILE="$events" ../../../.github/scripts/go-test.sh go test "${flags[@]}" -race "${packages[@]}"

@@ -73,6 +73,9 @@ from typing import NamedTuple
 
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in
+# Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
+# run and this upload action for each such job. bun_test_record.py defines both paths.
+from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TEST_WRAPPER
 from ci_filter_sources import excluded, load_directives, load_gate_files
 from go_build_tags import compiled, go_skips_dir, tag_sets
 import go_legs
@@ -354,6 +357,27 @@ def bun_job(job, workflow=""):
     )
 
 
+# The module that defines the record and checks whether a run's record is whole.
+BUN_TEST_RECORD = ".github/scripts/bun_test_record.py"
+
+
+def bun_test_step(job, step, workflow=""):
+    """What `step`, a bun test step of `job`, reads to run its bun test: the wrapper and the
+    record's module it imports."""
+    return reads(
+        (BUN_TEST_WRAPPER, f"{at(job, step, workflow)} runs its bun test under it, which writes the report"),
+        (BUN_TEST_RECORD, f"{BUN_TEST_WRAPPER} imports the record's names and its rule from it"),
+    )
+
+
+def bun_test_run(job, step, workflow=""):
+    """bun_test_step for one of the job's bun test steps (the rest run the same two files), and
+    the job's upload of what they write."""
+    return bun_test_step(job, step, workflow) + reads(
+        (f"{UPLOAD_ACTION_DIR}/**", at(job, UPLOAD_ACTION, workflow)),
+    )
+
+
 def biome(where):
     return reads(
         ("biome.json", f"{where}: Biome reads the root config"),
@@ -384,26 +408,35 @@ def install_omp(job, workflow=""):
     )
 
 
-def go_test_runner(job, workflow=""):
-    """What a job reads to run its go test commands under .github/scripts/go-test.sh: the install
-    of the gotestsum it runs, the runner and the jsonfile reader it includes, and the upload of
-    the job's reports. race_memory.py is read where a step passes --race-memory, by that job's
-    gate."""
+def setup_go(job, gomod, workflow=""):
+    return reads((gomod, f"{at(job, 'actions/setup-go', workflow)} go-version-file"))
+
+
+def install_gotestsum(job, workflow=""):
     return reads(
-        (".github/actions/install-gotestsum/**", at(job, "./.github/actions/install-gotestsum", workflow)),
-        (".github/ci-tools.yaml", "`.github/actions/install-gotestsum/action.yml#ci_tools_fetch` installs the "
-                                  "tarball of the gotestsum row, or of gotestsum-aarch64 on an arm64 runner"),
+        (".github/actions/install-gotestsum/**", at(job, "Install gotestsum", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-gotestsum/action.yml#ci_tools_fetch` fetches the tarball "
+                                  "of the gotestsum row, or gotestsum-aarch64 on an arm64 runner"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-gotestsum/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
-                                        "sources it: ci_tools_fetch reads the row's sources and checks the digest"),
-        (".github/scripts/go-test.sh", f"{at(job, './.github/actions/install-gotestsum', workflow)}: the job's go test "
-                                       "commands run under it"),
-        (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
-        (".github/actions/go-test-upload/**", at(job, "./.github/actions/go-test-upload", workflow)),
+                                        "sources it, and ci_tools_fetch reads that row's two sources"),
     )
 
 
-def setup_go(job, gomod, workflow=""):
-    return reads((gomod, f"{at(job, 'actions/setup-go', workflow)} go-version-file"))
+def go_test_events(job, workflow=""):
+    return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
+
+
+def go_test_runner(job, workflow=""):
+    """What a job reads to run its go test commands under .github/scripts/go-test.sh: the install
+    of the gotestsum it runs (install_gotestsum), the runner and the jsonfile reader it includes,
+    and the upload of the job's go test events (go_test_events), which carries each run's jsonfile
+    and its rerun report. race_memory.py is read where a step passes --race-memory, by that job's
+    gate."""
+    return install_gotestsum(job, workflow) + go_test_events(job, workflow) + reads(
+        (".github/scripts/go-test.sh", f"{at(job, 'Install gotestsum', workflow)}: the job's go test "
+                                       "commands run under it"),
+        (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
+    )
 
 
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
@@ -459,11 +492,12 @@ BROKER_CLIENT_SRC = "packages/cipher-client/**"
 # The shared test fixtures every other Bun package's tests import.
 TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 
-# The test job's run of the live proofs' libraries, cited by its whole run: text: the root
-# package.json's test:e2e-lib (bun test --timeout 200000 scripts/e2e/lib), which every runner uses.
-# It leaves out scripts/e2e/lib/nats-image.test.ts, whose one run is lint's (no filter gates lint),
-# so the natsfloor build that file starts is no read of this job.
-E2E_LIB_TESTS = "bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts"
+# The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
+# test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
+# uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
+# scripts/e2e/lib/nats-image.test.ts, whose one run is lint's (no filter gates lint), so the
+# natsfloor build that file starts is no read of this job.
+E2E_LIB_TESTS = "e2e-lib-tests"
 
 
 def dispatch_api_types(step):
@@ -878,9 +912,10 @@ def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
 # runs under .github/scripts/go-test.sh, which the job's go_test_runner reads declare.
 FORCED_ORDER = f"{ENVOY}/scripts/forced-order.sh"
 FORCED_ORDER_HOOKS = f"{ENVOY}/internal/testnats/testdata/hooked/**"
-FORCED_ORDER_GO_TEST = ('"${go_env[@]}" "GO_TEST_JSONFILE=$jsonfile" "$scripts/go-test.sh" go test "${flags[@]}" '
-                        '-count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" '
-                        "-run '^TestForcedOrder' \"$@\"")
+FORCED_ORDER_GO_TEST = (
+    '"${go_env[@]}" "GO_TEST_JSONFILE=$jsonfile" "$scripts/go-test.sh" go test "${flags[@]}" '
+    '-count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" '
+    "-run '^TestForcedOrder' \"$@\"")
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
 # step), and one on 2.10.29. cmd/listener's forced-order row holds a point v2.10.29 has not
@@ -893,10 +928,10 @@ ENVOY_FORCED_ORDER_PKGS = {
 }
 DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
 DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
-# The script's own test, envoy-go-race's step before the two above: packages/envoy/scripts/
-# forced-order.test.sh runs forced-order.sh in five cases, and the one run that gets as far as a
-# go test is over its fixture package, hooktest/skiponly, on the linked version; the other four
-# are refused before anything is built.
+# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
+# case, and three interleaved streams. The summary case runs go test -race in a temporary module
+# against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
+# The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
 FORCED_ORDER_TEST = f"{ENVOY}/scripts/forced-order.test.sh"
 ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
@@ -2714,7 +2749,7 @@ TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
-TOOL_NOWHERE_STEP = "Check all eight installs with nowhere to go failed, and failed in their own time"
+TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
 TOOL_FINAL_STEP = "Print what every tool answers now"
 TOOL_STAGE_STEP = "Stage the correct bytes of every row a case serves, before the fault"
@@ -2786,6 +2821,7 @@ PRIVATE_NAMES_PORT_BUILD = script_run(
 # filter selects the job for the same change.
 GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
+) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
     ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),

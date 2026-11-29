@@ -35,18 +35,19 @@
 #                    on a compile error instead. Repeatable.
 #
 # The forced-order run goes through .github/scripts/go-test.sh, as every Go test step's does: it
-# runs under gotestsum, whose log names each test's result, its jsonfile is kept for the job's
-# upload (`<GITHUB_JOB>-forced-order-<pid>.json` under go-test.sh's reports directory), and in a
-# merge group a failed test runs once more (go-test.sh's header says when).
+# runs under gotestsum, and in a merge group a failed test runs once more (go-test.sh's header says
+# when).
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
-# runs none (every one it declares skipped, read off the jsonfile in the last attempt that ran
-# each test), so a step that names a package whose tests were renamed, moved or skipped goes red
-# rather than green with nothing held; such a package's `ok` line is printed as a FAIL line.
-# GO_TEST_TIMEOUT replaces go test's 10-minute -timeout, which the CI jobs that run this script
-# count in their time budgets. The copies of go.mod and go.sum, or of go.work and go.work.sum, may
-# gain the checksums the build needs; the repository's own files are never written.
-# scripts/forced-order.test.sh holds it to these refusals.
+# runs none (every one it declares skipped), so a step that names a package whose tests were
+# renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
+# line is printed as a FAIL line. GO_TEST_TIMEOUT replaces go test's 10-minute -timeout, which the
+# CI jobs that run this script count in their time budgets. The copies of go.mod and go.sum, or of
+# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
+# never written. scripts/forced-order.test.sh holds it to these refusals.
+# The log shows Go's verbose output. gotestsum keeps the events of go test -json, every attempt's,
+# in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, with go-test.sh's
+# rerun report beside it, or in the script's temporary directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -241,38 +242,73 @@ empty="$(awk '
 ' "$work/list")"
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
-# Every package named must also run one. go-test.sh prints gotestsum's log as the tests run, and
-# gotestsum prints each package's own `ok` or `FAIL` line, in no order this script can tie to the
-# package's tests, so the `ok` lines are held back until the run ends and the jsonfile says which
-# packages ran a forced-order test: a package whose every forced-order test skipped ends in `ok`,
-# its line is printed as a FAIL line instead, and the run fails. The go command stays a line of its
-# own, the text .github/scripts/ci_job_reads.py pins.
-jsonfile="${GITHUB_JOB:-local}-forced-order-$$.json"
-report="$("$scripts/go-test.sh" --path "$jsonfile")"
+# Every package named must also run one. A package whose forced-order tests all skip would end
+# in `ok`: the script prints a FAIL line instead and fails the run.
+events_dir="$work"
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  events_dir="$RUNNER_TEMP/go-test-events"
+  mkdir -p "$events_dir"
+fi
+jsonfile=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
+  # Keep the command on one line for ci_job_reads.py's FORCED_ORDER_GO_TEST pin.
   "${go_env[@]}" "GO_TEST_JSONFILE=$jsonfile" "$scripts/go-test.sh" go test "${flags[@]}" -count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
-status=0
-run_forced_order_tests "$@" 2>&1 | awk -v held="$work/ok" '
-  /^ok[ \t]+[^ \t]/ { print >held; next }
-  { print; fflush() }
-' || status=$?
-# go-test.sh has said why a run left no jsonfile.
-[ -s "$report" ] || exit "$((status == 0 ? 1 : status))"
-# The packages that passed with no top-level forced-order test that passed or failed, each test
-# read in the last attempt that ran it.
-skipped="$(jq -n -r -L "$scripts" 'include "go-test"; [last_attempt_results(inputs)]
-  | (map(select(.Test != null and (.Test | test("^TestForcedOrder[^/]*$")) and (.Action == "pass" or .Action == "fail"))
-         | .Package) | unique) as $ran
-  | .[] | select(.Test == null and .Action == "pass" and (.Package as $p | $ran | index($p) | not)) | .Package' "$report")" ||
-  die "jq could not read the jsonfile $report"
-[ ! -e "$work/ok" ] || awk -v skipped="$skipped" '
-  BEGIN { n = split(skipped, names, "\n"); for (i = 1; i <= n; i++) none[names[i]] = 1 }
-  ($2 in none) { print "FAIL\t" $2 "\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)"; next }
-  { print }
-' "$work/ok"
-if [ -n "$skipped" ]; then
-  echo "forced-order.sh: no TestForcedOrder test ran in: $(paste -sd ' ' <<<"$skipped")"
-  exit 1
-fi
-exit "$status"
+
+# gotestsum writes each event to the events file as go test prints it, and the log of the tests is
+# read from that file once the run ends. gotestsum's own log is dropped but for go-test.sh's own
+# lines, since its summary prints each failed test's output a second time; go test's and
+# gotestsum's standard error reach the log as they come. Follow each package's events
+# independently: another package's output may interrupt a line. Merge stderr into the log outside
+# the pipeline so it never enters the events file.
+{
+  status=0
+  run_forced_order_tests "$@" | awk '/^go-test\.sh: / { print; fflush() }' || status=$?
+  rendered=0
+  # go-test.sh has said why a run left no events file.
+  [ ! -s "$jsonfile" ] ||
+    jq -nRj '
+      def start_line: if .open_source == null then "" else "\n" end;
+
+      # The output of a package (source "" for an event with no Package) can leave a line open, and
+      # text from another source then starts a new line. A non-JSON line (source false) and the
+      # verdict this script writes (source null) always end their line.
+      def emit($text; $source):
+        if $text == "" then .text = ""
+        else
+          .text = (if .open_source == $source then $text else start_line + $text end)
+          | .open_source = (if $text | endswith("\n") then null else $source end)
+        end;
+
+      # Raw inputs are strings. Null marks the end of the stream.
+      foreach (inputs, null) as $line (
+        {ran: {}, refused: [], text: "", open_source: null};
+        if $line == null then .
+        else
+          ($line | fromjson? // null) as $event
+          | if ($event | type) != "object" then emit($line + "\n"; false)
+            else
+              ($event.Package // "") as $package
+              | ($event.Output // "") as $output
+              | if $package == "" then emit($output; $package)
+                elif ($event.Action == "pass" or $event.Action == "fail")
+                  and ($event.Test // "" | test("^TestForcedOrder[^/]*$")) then
+                  .ran[$package] = true | emit($output; $package)
+                elif $event.Action == "output" and $event.Test == null
+                  and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
+                  .refused += [$package]
+                  | emit("FAIL\t\($package)\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)\n"; null)
+                else emit($output; $package) end
+            end
+        end;
+        if $line != null then .text
+        elif .refused != [] then
+          (start_line + "forced-order.sh: no TestForcedOrder test ran in: \(.refused | join(" "))\n"),
+          ("" | halt_error(1))
+        else empty end
+      )
+    ' "$jsonfile" || rendered=$?
+  # Keep the first failure: go-test.sh's, then the renderer's verdict.
+  [ "$status" -eq 0 ] || exit "$status"
+  [ "$rendered" -eq 0 ] || exit "$rendered"
+} 2>&1

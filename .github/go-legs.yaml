@@ -405,6 +405,7 @@ packages/envoy:
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
       - internal/legionagents
+      - internal/legionrole
       - natsversion
       - internal/oidc/oidctest
       - internal/contracts
@@ -478,6 +479,7 @@ packages/envoy:
       - subjectforms
       - testnatsimages
       - testnatsinprocess
+      - testnatscallout
       - internal/alonetest
       - internal/clock
       - internal/clock/clocktest

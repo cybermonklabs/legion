@@ -163,7 +163,8 @@ jobs:
           token: ''
           cache: false
       # Every go test of the legs runs under .github/scripts/go-test.sh, forced-order.sh's too.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -346,11 +347,13 @@ jobs:
         if: matrix.leg == 2
         run: bash scripts/e2e/stage1-skeleton.sh
 
-      - name: Upload this leg's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: daemon-go-legs-${{ matrix.leg }}
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -470,7 +473,8 @@ jobs:
           token: ''
           cache: false
       # The race step's go test runs under .github/scripts/go-test.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -608,11 +612,13 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      - name: Upload this leg's gotestsum reports
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: daemon-go-race-legs-${{ matrix.leg }}
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

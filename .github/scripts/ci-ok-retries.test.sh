@@ -35,33 +35,33 @@ run_reporter() {
 
 echo "case: the three runs' files, downloaded into one directory as ci-ok downloads them"
 mkdir -p "$work/merged"
-cp "$captures"/*.json "$captures"/*.rerun-fails.txt "$work/merged/"
+cp "$captures"/*.jsonl "$captures"/*.rerun-fails.txt "$work/merged/"
 run_reporter "$work/merged"
 check "exits 0" "$(is "$status" 0)"
 check "says how much it read" "$(contains "$written" '^Read 3 jsonfiles and 3 rerun reports\.$')"
 check "names the test that failed once and then passed as passing only on its retry" \
-  "$(contains "$written" "^- \`$fixture/once\.TestFailsOnceThenPasses\`: 2 runs, 1 failures, in once\.json\$")"
+  "$(contains "$written" "^- \`$fixture/once\.TestFailsOnceThenPasses\`: 2 runs, 1 failures, in once\.jsonl\$")"
 check "does not name the test that failed twice" "$(is "$(contains "$written" 'TestFailsEveryAttempt')" false)"
 check "does not name a test that passed the first time" "$(is "$(contains "$written" 'TestPassesEveryTime')" false)"
 check "names the TestMain package that failed with no test failing, by its attempt" \
-  "$(contains "$written" "^- \`$fixture/testmain\`, in attempt 1, in testmain\.json\$")"
+  "$(contains "$written" "^- \`$fixture/testmain\`, in attempt 1, in testmain\.jsonl\$")"
 check "does not name the package whose test failed twice" "$(is "$(contains "$written" "$fixture/twice\`")" false)"
 check "prints the summary on stdout too" "$(contains "$out" "$fixture/once\.TestFailsOnceThenPasses")"
 
 echo "case: a pull request's run, which writes no rerun report, names no flake"
 mkdir -p "$work/pull-request"
-cp "$captures/once.json" "$work/pull-request/"
+cp "$captures/once.jsonl" "$work/pull-request/"
 run_reporter "$work/pull-request"
 check "exits 0" "$(is "$status" 0)"
 check "reads one jsonfile and no rerun report" "$(contains "$written" '^Read 1 jsonfiles and 0 rerun reports\.$')"
 check "names no flake" "$(contains "$written" '^No Go test passed only on its retry\.$')"
 
 echo "case: each artifact in a directory of its own, as a download without merge-multiple lays them"
-mkdir -p "$work/nested/go-test-envoy-go-unit"
-cp "$captures/once.json" "$captures/once.rerun-fails.txt" "$work/nested/go-test-envoy-go-unit/"
+mkdir -p "$work/nested/go-test-events-140807599920"
+cp "$captures/once.jsonl" "$captures/once.rerun-fails.txt" "$work/nested/go-test-events-140807599920/"
 run_reporter "$work/nested"
 check "finds the file below the directory and names it by its path there" \
-  "$(contains "$written" "TestFailsOnceThenPasses\`: 2 runs, 1 failures, in go-test-envoy-go-unit/once\.json\$")"
+  "$(contains "$written" "TestFailsOnceThenPasses\`: 2 runs, 1 failures, in go-test-events-140807599920/once\.jsonl\$")"
 
 echo "case: no jsonfile at all, which is a run whose Go jobs were all skipped"
 mkdir -p "$work/empty"
@@ -71,12 +71,12 @@ check "says no Go step uploaded a jsonfile" "$(contains "$written" '^No Go step 
 
 echo "case: a jsonfile jq cannot read is named, and the rest is still read"
 mkdir -p "$work/broken"
-cp "$captures/once.json" "$captures/once.rerun-fails.txt" "$work/broken/"
-printf '{"Action":"start","Package":"cut off' >"$work/broken/cut.json"
+cp "$captures/once.jsonl" "$captures/once.rerun-fails.txt" "$work/broken/"
+printf '{"Action":"start","Package":"cut off' >"$work/broken/cut.jsonl"
 run_reporter "$work/broken"
 check "exits 0" "$(is "$status" 0)"
-check "names the file it could not read" "$(contains "$written" '^- cut\.json: ')"
-check "warns about it in the log" "$(contains "$out" '^::warning::ci-ok-retries.sh: could not read cut\.json: ')"
+check "names the file it could not read" "$(contains "$written" '^- cut\.jsonl: ')"
+check "warns about it in the log" "$(contains "$out" '^::warning::ci-ok-retries.sh: could not read cut\.jsonl: ')"
 check "still names the flake of the file it read" "$(contains "$written" 'TestFailsOnceThenPasses')"
 
 echo "case: a missing directory is a usage error"

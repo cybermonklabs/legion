@@ -36,6 +36,9 @@ standard output carries its own format and no `go test -json` stream: a command 
 refused. The command's stdout is passed through line by line, between the sample lines, and its
 stderr is not touched and goes straight to this script's. The exit is the command's own where
 that failed, else 1 where the peak passed the limit although every test passed, else 0.
+The command's jsonfile is the run's test2json events: go-test.sh names it in
+$RUNNER_TEMP/go-test-events for the job's artifact, and this script only reads it, keeping no
+copy of its own, so each event is in the artifact once.
 """
 
 import json

@@ -330,9 +330,9 @@ export function pathKeepsBytesOf(name: string): boolean {
 
 const artifactOwner = documentOwnerValidation(false);
 
-/** What dispatch_spec_form says of root beside any argument that names a document. */
+/** What dispatch_spec_form says of root beside any argument of a read of one document. */
 const SPEC_FORM_ROOT_RULE =
-  "root walks every issue under that root: name no issue, project, artifact, version or ref with it.";
+  "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
 
 /**
  * What dispatch_spec_form says of a version that no argument names the document of: a version
@@ -342,8 +342,15 @@ const SPEC_FORM_ROOT_RULE =
 const SPEC_FORM_VERSION_RULE =
   "A version number belongs to one document, and an issue has several: with version, name the document with artifact (--artifact).";
 
-/** The arguments that name one document, which a walk of a root takes none of. */
-const SPEC_FORM_DOCUMENT_ARGUMENTS = ["issue", "project", "artifact", "version", "ref"] as const;
+/** The arguments of a read of one document, which a walk of a root takes none of. */
+const SPEC_FORM_DOCUMENT_ARGUMENTS = [
+  "issue",
+  "project",
+  "artifact",
+  "version",
+  "ref",
+  "terms",
+] as const;
 
 const specFormDocumentOwner = documentOwnerValidation(true);
 
@@ -353,8 +360,8 @@ const specFormDocumentOwner = documentOwnerValidation(true);
  * under the document-owner rule, and a version only of a document that artifact names. The check
  * of a call reads the arguments after a ref has named its owner and its document, so a ref of a
  * document gives artifact, and a ref of an issue gives none. With root, it walks the issues under
- * that root, which names them all, so no argument that names a document goes beside it. The
- * schema hands each callback the parsed arguments object.
+ * that root, which names them all, so no argument of a read of one document (terms among them)
+ * goes beside it. The schema hands each callback the parsed arguments object.
  */
 function specFormRefusal(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>>;
@@ -899,12 +906,45 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as a decision block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_edit_comment and dispatch_delete_comment each name the
- *  comment they act on, written once so the three say it the same way. */
+/** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
+ *  dispatch_follow and dispatch_unfollow each name the comment they act on, written once so the
+ *  five say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+/** The rule of dispatch_follow and dispatch_unfollow: each acts on one ask or one comment
+ *  thread. */
+const FOLLOW_TARGET_RULE =
+  "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
+
+/** The arguments dispatch_follow and dispatch_unfollow both take: the ask or the comment thread
+ *  they act on. */
+function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolArgumentsShape {
+  return {
+    ask: z
+      .string()
+      .describe(
+        "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
+      )
+      .optional(),
+    comment: z
+      .string()
+      .describe(
+        `Any comment of the thread, its first or a reply. ${COMMENT_ARGUMENT} A bare 8+ hex prefix of its id works too, and the result names the comment's full id.`
+      )
+      .optional(),
+  };
+}
+
+const followTargetValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => {
+    const input = value as { readonly ask?: unknown; readonly comment?: unknown };
+    return (input.ask === undefined) !== (input.comment === undefined);
+  },
+  message: FOLLOW_TARGET_RULE,
+};
 
 /** How dispatch_edit_message and dispatch_delete_message each name the message they act on. Both
  *  act on an issue message alone, which is the one kind a dispatch:// reference addresses. */
@@ -1933,20 +1973,36 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_follow",
-    example: { ask: "01234567-0000-4000-8000-000000000001", action: "follow" },
+    example: { ask: "01234567-0000-4000-8000-000000000001" },
     description:
-      "Follow or unfollow an ask. Every session that opens or replies to an ask follows it: its answer, " +
-      "edits, resolution, and replies reach that session directly. Unfollow to stop; follow to rejoin or " +
-      "to hear an ask you never wrote to. Whole-issue subscription is separate: envoy_subscribe " +
-      "notifications.dispatch.issue.<KEY>.>",
-    arguments: (z) => ({
-      ask: z
-        .string()
-        .describe(
-          "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
-        ),
-      action: z.enum(["follow", "unfollow"]).describe("follow | unfollow"),
-    }),
+      "Follow an ask or a comment thread, so what is written in it reaches this session directly. " +
+      "Every session that opens or replies to an ask follows it: its answer, edits, resolution and replies reach that session. " +
+      "Every session that writes a comment in a thread follows that thread: its later replies, and their edits and deletes, " +
+      "reach that session; the thread's resolution and reopening reach the author of its first comment, and a person's also reach " +
+      "the issue's claim holder and the session the issue is routed to, as every comment event a person writes does. " +
+      "Follow to rejoin an ask or a thread this session left with dispatch unfollow, or to hear one it never wrote in. " +
+      "A comment in an ask's thread is refused with 409 ASK_THREAD: follow that ask instead, naming it with ask. " +
+      `${FOLLOW_TARGET_RULE} Whole-issue subscription is separate: envoy_subscribe notifications.dispatch.issue.<KEY>.>`,
+    arguments: followTargetArguments,
+    validation: followTargetValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_unfollow",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Unfollow an ask, or leave a comment thread. " +
+      "Leaving a comment thread stops its later replies, their edits and deletes, and its resolution and reopening from reaching this session, " +
+      "including what reached it as a writer of the thread's document or of the issue's spec. " +
+      "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it. " +
+      "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, " +
+      "until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it. " +
+      "Unfollowing an ask stops what reached this session as the ask's follower; the issue's claim holder and the session the issue is routed to " +
+      "still get a person's answer and replies on it, and so does a writer of the issue's spec on an issue nobody routes or claims. " +
+      "A comment in an ask's thread is refused with 409 ASK_THREAD: unfollow that ask instead, naming it with ask. " +
+      `${FOLLOW_TARGET_RULE} dispatch follow rejoins either.`,
+    arguments: followTargetArguments,
+    validation: followTargetValidation,
     strict: true,
   },
   {
@@ -2402,7 +2458,8 @@ export const dispatchToolSpecs = [
       "It lists each statement, check, component purpose and term that breaks the form, with its rule. " +
       "It writes nothing. " +
       "It says whether the document is under a root of The Spec, and how many texts it read. " +
-      "With root, it lists each issue under that root and the form of each document that the root covers.",
+      "With root, it lists each issue under that root and the form of each document that the root covers. " +
+      "With terms, it lists the terms of the document's root in place of the findings, each with its definition and the document that defines it.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -2425,6 +2482,12 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       ref: z.string().describe("Optional dispatch:// document reference.").optional(),
+      terms: z
+        .boolean()
+        .describe(
+          "List the terms of the document's root, each with its definition and the document that defines it, in place of the findings."
+        )
+        .optional(),
     }),
     validation: specFormValidation,
   },
@@ -3365,6 +3428,8 @@ export const dispatchToolSpecs = [
       "mentions of it, messages to it and replies to its messages. Each item names its time, its writer, what it is, its " +
       "dispatch:// reference and its issue or document, an answer's question and choices, and the words, never cut. " +
       "Run it when the list of people's answers on a model request says it left older items out. " +
+      "dispatch unfollow --comment <id> leaves a comment thread: its later replies stop reaching this session, except a reply that mentions it, " +
+      "every reply until this session releases the issue's claim if it holds it (dispatch claim --release), and every reply while the issue's route names it. " +
       "It reads this session's id from CLAUDE_CODE_SESSION_ID under Claude Code and DISPATCH_SESSION_ID elsewhere, so a subagent reads its parent's.",
     arguments: (z) => ({
       as_of: asOfArgument(

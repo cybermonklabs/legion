@@ -2198,7 +2198,8 @@ That wait can outlive the usual shutdown reserve only while `Client.Close` waits
 ### The Legion state intake
 
 The Legion state intake (`legion.Intake`, `internal/dispatch/legion/intake.go`) takes every Legion daemon's state events from the durable `legion-state-events` on `notifications.legion.*.state`, under a hold as the GitHub intake's is (`delivery.NewHeldDurable`), and runs whenever the process has NATS, with or without the GitHub App.
-A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot or wait, a role's claim, the admission block, or its boot.
+A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot, wait or step role, a role's claim, the admission block, or its boot.
+An issue's step role (`stepRole`) is the role of the deployment whose step the issue runs or is held from, so a move from one step of the deployment to another, which moves no phase, publishes a message that names the step role.
 Each message names the store its sequence is counted in (`stateId`, which the state route serves as `daemon.stateId`), and the intake applies no message of another store than the one its starting point read, and no message at all while no good whole read has given the project's cursor a store.
 A write of the project's Legion setting that names another daemon, and a delete of the setting, record the store the cursor held as the store of the daemon the setting named before, with the URL the cursor followed (`legion_event_cursors.previous_state_id`, `previous_state_url`).
 The intake finishes each message of that store unapplied while the cursor holds no store or another store, and logs `legion intake: a state message of the daemon the project's Legion setting named before is dropped` at INFO, at most once an hour for each project.
@@ -3503,6 +3504,11 @@ A row of a step of an option also holds, in `moved`, what that step changed, whi
 The head of the call's recovery point stays in `request_keys.recovery`, and a row goes with its key through the foreign key's cascade.
 Each step adds one row, where the step would otherwise rewrite a growing value in the key's row.
 A new table: the foreign key holds `request_keys` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a keyed request's claim waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
+
+Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionrole.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
+The check is dropped without `cascade` and added back `not valid`, so no stored row is read: each was written under the narrower check.
+It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
+Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
 
 Migration `20261117190118_events_owed_keys` adds `events.owed_keys`, nullable `text[]` with no default: what an event still owes once the outbox's last record of it was written (`recordBatch`, `owedKeys`).
 It holds the key of each destination of the event's list that no batch has reached, the owner's topic family spelled `topic-family`, a session's own subject and a role's topic by their subjects, and `any-session` beside them when the event's recipient read failed;
@@ -5272,7 +5278,7 @@ Where the answer's status already went out, the server sends no more of the body
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
 
-- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
+- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
 
 - `GET /api/v1/issues`, whose answer without a page is an array and whose page holds the issues under `issues`: `/*/route_status`, `/*/route_holder`, `/*/route_status_reason`, `/*/components/ids`, `/*/components/unknown`, `/issues/*/route_status`, `/issues/*/route_holder`, `/issues/*/route_status_reason`, `/issues/*/components/ids`, `/issues/*/components/unknown`.
 
@@ -5321,6 +5327,8 @@ The reasons, which `asof.AbsentFields` gives for each member:
 - The component model keeps no history, so the members of an explicit component attachment are left out.
 
 - No event records the field: the design gates, the snoozes, a block's token, embedding and place, the id of an untyped block of a version that `document_indexed_versions` does not hold, the ids of a table's rows and cells, a document version's token where Dispatch stored none (all before 2026-11-03), and the state of a delivery attempt that no receipt or reply event dates.
+
+- `pull_request_heads` keeps only the present state of each pull request, so an issue read at a cut leaves out its pull request.
 
 - No event dates the orphaning of a comment's anchor that an accept or a reject of a suggestion recorded before its `409 ANCHOR_ORPHANED` appended a `comment.anchor_refreshed` of its own, or that a delete of the suggestion recorded: only an anchor refresh event dates an orphaning (`asof.CommentAnchorsOrphanedNotGivenStatement`).
   So whether the anchor's mark was gone is left out at a cut where the comment's newest event gives the anchor as not orphaned and the record shows it orphaned before the comment's next event, with no refresh that dates it.
@@ -5927,7 +5935,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/legion/board` (GET; cookie, trusted header, or bearer)
 
   The Legion board of the project its path names, from what Dispatch recorded of that project's daemon (the Legion state intake, Background loops above); the `/ws/live` `legion` view carries the same body and pushes each change, and no page draws it.
-  Twelve columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `accepting`, `retro`, `merging`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds, the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, its tree root and the children of its tree that have not started; and a header with the slots in use, the slot cap, the queue's length and the last read of the daemon with its failure.
+  Thirteen columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `step`, `accepting`, `retro`, `merging`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds, the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, its tree root and the children of its tree that have not started; and a header with the slots in use, the slot cap, the queue's length and the last read of the daemon with its failure.
+  The `step` column holds an issue at a step of a role the Legion deployment defines.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
@@ -7018,8 +7027,8 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (PUT; cookie, trusted header, or bearer; with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session)
 
-  Publish the session that holds each Legion role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
-  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`.
+  Publish the session that holds each role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
+  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionrole.IsRole`).
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
   The write replaces the stored set, so a session that the body does not name holds no role of the issue.
@@ -7037,16 +7046,19 @@ Each item below names a path with its method and identity, then its purpose.
   Each publication sets the mark on every pair it stores or keeps, regardless of either setting.
   Only a marked pair identifies an architect who can write a Legion issue's status under the status guard.
   The answer does not carry the mark.
-  A body without `holders`, a role that is not one of the six, a session that is not a session id or is longer than 256 bytes, a role or a session named twice and an empty session are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
+
+- `/api/v1/issues/{key}/role-holders` (PUT: its refusals, the project's mark and its answer)
+
+  A body without `holders`, a role that is no name of that grammar or is `controller`, a session that is not a session id or is longer than 256 bytes, a role or a session named twice and an empty session are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
   An issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
   The write takes a closed issue and notifies nobody.
   Each publication the route takes marks the issue's project (`project_role_holder_marks`) in the transaction that writes the set, an empty set included, and a refused one marks nothing.
   The mark puts the issues of the project that Legion runs under the check of who writes their spec and Verification document (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
-  The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, in workflow order.
+  The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
 
   - **The change event.**
     A write that changes the set appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
-    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in workflow order and each pair `{role, session, recorded_at}`.
+    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
     The event's actor and `created_at` are the write's actor, the daemon's session, and the time of the write.
     `GET /api/v1/issues/{key}/events` serves it, so the issue's log says which session held each role at a past time; the log holds no change made before the release that writes the event.
     A write that stores the set already stored, as the daemon's publication at each boot does, appends nothing.
@@ -7074,7 +7086,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The set that the daemon last published: `{issue, holders}` in workflow order, and `[]` when no session holds a role.
+  The set that the daemon last published: `{issue, holders}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)
@@ -7238,7 +7250,9 @@ Each item below names a path with its method and identity, then its purpose.
       A component is a heading of a component or an interface with the paragraph under it.
       It is also a row of the components table, by its Name and Purpose cells.
       A term is a term line under a heading `Terms`.
-      Dispatch judges no other prose of a document, such as a paragraph outside a block, another heading, another table or the title of a callout.
+      Dispatch also judges three texts that a reader can take for a part of a list of terms (How the rules read a term line, below).
+      These are each other paragraph, list item or table row under a heading `Terms`, a heading whose text reads as `Terms` in another form, and a line of the term-line form outside `Terms`.
+      Dispatch judges no other prose of a document, such as another paragraph outside a block, another heading, another table or the title of a callout.
       R49 leaves that prose to the reviewer of R25.
 
     - How Dispatch reads a document: it reads the blocks as each other reader does, also in a block quote, a list item or a callout.
@@ -7294,7 +7308,7 @@ Each item below names a path with its method and identity, then its purpose.
       And `Check the file.[^1]` with the footnote `Then verify it.` gives one finding, of that text.
       A definition can stand wholly in its footnote, as in `- **lease**: [^1]`.
 
-    - How the rules count sentences: a sentence holds a word with a letter, so a statement such as `42`, `...` or `12:30.` has no sentence.
+    - How the rules count sentences: a sentence holds a word with a letter, so a statement or a definition such as `42`, `...` or `12:30.` has no sentence.
       A sentence ends at a `.`, `!` or `?` that white space or the end of the text follows, after any closing quotes or brackets.
       So `"Start." Then` holds two sentences, and so does `(a year.) Then`.
       A letter or a digit right after a stop ends no sentence, so `1.5` and `terms.md` are one word each.
@@ -7402,13 +7416,49 @@ Each item below names a path with its method and identity, then its purpose.
       Each name that either reading finds is a finding, and the finding quotes the name with its format characters.
       So `Ada Lovelace` with a soft hyphen inside `Lovelace`, `Ada` and `Lovelace` joined by a word joiner, and `ACME-12` after a letter and a zero-width space each give a finding.
 
-    - How the rules read a term line: a term line is `- **<term>**: <definition>` under a heading `Terms`.
+    - How the rules read a definition: a definition of a term has one sentence, and a term has one definition.
+      A footnote of a definition is part of it, so the sentences of the footnote count.
+      The finding of such a definition names the footnote.
+      It tells the writer to put what the footnote says in the one sentence, or to remove the footnote.
+      When Dispatch stops the count of the footnotes of a definition, the finding says `at least`.
+      An abbreviation with a stop before a space, such as `vs.`, `approx.` or `etc.`, ends a sentence.
+      So a definition that holds one has two sentences and breaks the form: write the word out, such as `against` for `vs.`.
+
+    - How the rules read a term line: a term line is `- **<term>**: <definition>` under a heading `Terms`, at any level.
+      The list of terms holds these definitions, and no approval adds a second definition of a listed term.
       Each other paragraph, list item or table row under that heading breaks the form (rule `term-line`).
       So a decision block under that heading breaks the form at its question line.
       A decision block stands above the heading `Terms`, and after the person's answer, the chosen definition goes under the heading as a term line.
       The finding names the line by its text, and its detail says where the other lines go.
       A line that defines no term, such as an example or a note, moves out from under the heading `Terms`.
       A decision block goes above the heading.
+      A heading whose text reads as `Terms` in another form breaks the form too (rule `terms-heading`), and its lines are no part of the terms.
+      Such a heading reads as `terms` in another case or with a last colon, such as `## TERMS` or `## Terms:`.
+      Emphasis and code font are no part of the text that a person reads, so ``## **Terms**`` and ``## `Terms` `` are the heading `Terms`.
+      A line of the term-line form in another place is no definition, and it adds no term to the list.
+      That is a list item under another heading or under none, also in a block quote, a list item, a callout or a decision block.
+      A list item in a footnote is one too, because a footnote stands in no part of `Terms`.
+      A line in a code block or in a table cell is no such line.
+      A reader takes such a line for a second definition when it names a defined term.
+      So it breaks the form (rule `term-second-definition`, kind `term_line`) when a definition defines its name.
+      That definition is a term of the list, or a term line under `Terms` of any document of the request, its own document included.
+      The order of the documents in a request changes no answer.
+      Its finding names the definition.
+      It tells the writer to change the form of the line.
+      If the line is a definition, it tells the writer to use the definition there or to change it.
+      Two such lines of one name that no definition defines are prose, and they break nothing.
+      This refusal helps an honest writer, and it has a limit.
+      Dispatch refuses no such line while no definition defines its name, and it cannot see a later request.
+      So a later definition of that name under `Terms` is approved, and the document with the line is refused at its next request.
+      No program refuses a definition in prose, so the reviewer reads each statement for a term that it uses with another meaning.
+
+    - How the rules read the name of a term: the name of a term is its bold text as the page shows it, so code font makes no second name: `` `lease` `` and `lease` are one term.
+      After NFKC_Casefold, the name of a term holds only the letters a to z, the digits 0 to 9, spaces and hyphens.
+      It holds at least one letter or digit.
+      A name with another character, or with no letter and no digit, breaks the form (rule `term-name`).
+      The finding names each such character with its code point.
+      So Dispatch refuses `İnbox`, a name with a Cyrillic `а`, `<statement>`, `limit's wait` and an empty name.
+      A full-width letter or a ligature folds to its plain letters.
 
     - When Dispatch cannot read a version: a browser edit through the socket of a document can store a version that today's parser refuses.
       An earlier release can store one too.
@@ -7416,12 +7466,64 @@ Each item below names a path with its method and identity, then its purpose.
       An example is a footnote that the editor moves into a callout in a list item.
       A judgment that names such a version refuses it with one finding of kind `document` and rule `unreadable`, which names the document and its version.
       So the agent's request, the person's Approve on the page and `dispatch spec-form` each show that finding.
-      Another approved document under the root whose approved version Dispatch cannot read refuses nothing, and each answer names it in `unread`, one line for each.
+      Another approved document under the root whose latest approved version Dispatch cannot read refuses nothing.
+      Each answer names it in `unread`, one line for each, also an answer about that document itself.
+      A document that holds a definition is the exception, because no rule can compare the definition with the terms of that version.
+      Dispatch refuses its request with one finding of kind `document` and rule `unreadable` that names that approved document and its version.
+      No rule compares the texts of that version, so its component names are no nouns of the system.
+      Its terms are no part of the list either, and its line in `unread` says that the list can lack them.
+      The way out of both is a new version of that document, and for the approved document its approval.
       Under a root, Dispatch refuses the approval of such a version.
       So such an approved version comes from an approval outside a root or from an earlier release.
       The page shows the `unread` lines only in a refusal, because the header and the cards of a request do not read the form.
-      No rule compares the texts of that version, so its component names are no nouns of the system.
-      The way out of both is a new version of that document, and for the approved document its approval.
+      When two such approved documents hold definitions, each one refuses the new version of the other that holds a definition.
+      So write the new version of one of them first with no definition, and the finding says so.
+      When the list orders the definitions of a term, an older approved version that Dispatch cannot read holds no term.
+      So the definition of another document can govern the term then, and no person approved that change.
+      Then Dispatch refuses a new version of that document with its definition, until the person approves a version of the other document without the term.
+      The list reads no older version, so such a version refuses no request, and a new version changes nothing of it.
+      Each answer names that version in `unread`, with a line that says that it changes the order alone.
+
+    - The list of terms of a root: it holds the term lines of each covered document under the root, the root's `terms.md` among them.
+      Dispatch reads the latest version of each that a person approved.
+      Each answer gives the whole list.
+      Dispatch compares the names of terms in the caseless form that Unicode defines for identifiers (NFKC_Casefold), with each run of spaces as one space.
+      That form removes the characters that show nothing, such as a zero-width space or a soft hyphen.
+      The list holds one definition of each term.
+      The root's `terms.md` comes first.
+      Of the definitions of one term in other documents, the list holds the one that joined it first, and each definition has its own time.
+      A definition joins the list at the later of two events.
+      The first is the move that last brought its issue under the root.
+      The second is the first approval of the earliest approved version of its document from which each later approved version holds the term.
+      So a term that a later version adds joins at the approval of that version.
+      A definition that a later version changes keeps its time.
+      Dispatch reads that move from the events of the issues, which each release of Dispatch writes for each move.
+      So the release that made a move changes no order, and a rollback to an earlier release changes none.
+      The setting decides which issues are roots at each move, also at a move from before the setting named that root.
+      Dispatch orders these by its events.
+      Two definitions that joined at one move come in the order of their approvals.
+      So a move into the root or inside it changes no definition that the list holds.
+      An approval from before the setting named the root changes none either.
+      The read of the other document names the definition that the list holds as a finding.
+      When the document that the list keeps a term from leaves the root, the list holds the definition that joined next.
+      A move changes no text.
+      A person's approval takes the lock of the root's list before it reads the list.
+      A move into the root takes that lock before it writes its event.
+      So two approvals under one root take turns, and the second one that defines a term of the first gets `409 SPEC_FORM`.
+      While an earlier release serves beside this one, its move takes no lock.
+      So its move and an approval at one time can join the list in either order.
+      An earlier release also judges no approval, so an approval that it takes during a roll can put a second definition under the root.
+
+    - What a judgment compares a definition with: a definition of a term of the list also breaks the form, unless its own document holds the definition that the judgment compares it with.
+      It is the first approved definition of the term in join order whose document the request does not name, or names at a version that still defines the term.
+      Where the request names that document, the judgment reads the definition of the version that the request names.
+      Join order is the order of the approved definitions of one term in the list of terms of a root, above: the root's `terms.md` first, then the time at which each joined.
+      So a request that drops a listed definition in one document and adds the term in another is compared with the definition that joined next.
+      A request of the root's `terms.md` that adds a term that another approved document defines is compared with the definition of that document, so it breaks the form too.
+      The judgment compares with approved definitions only, so the place of `terms.md` at the start of join order makes no exception for a term that it adds.
+      A term that no such definition holds is compared with the first definition in the request, so a second definition of a term in the documents of one request breaks the form too.
+      The finding names the term and the document that defines it.
+      To change a definition, change the document that defines it, and request approval of that document.
 
     - What a refusal holds: a request that holds a text that breaks the form is `409 SPEC_FORM` with nothing written, `{code, error, refusal, next_step, findings, findings_total}`, each finding `{document, artifact_id, version, node, kind, where, rule, detail, excerpt}`.
       A finding is its rule and its `detail`, the rule's words at its place.
@@ -7433,9 +7535,9 @@ Each item below names a path with its method and identity, then its purpose.
       These are `POST /api/v1/artifacts/{id}/reviews`, `POST /api/v1/artifacts/{id}/versions/{number}/reviews` and `POST /api/v1/asks/{id}/answer`.
       That refusal also carries `changes_reason`, the text that a request for changes sends to the author.
       A request for changes is never refused.
-      When the document that a request names is covered, the answer carries `spec_form`, `{root, texts, unread}`.
+      When the document that a request names is covered, the answer carries `spec_form`, `{root, texts, terms, unread}`.
       `texts` counts each kind of text that Dispatch read in the documents it judged, and `unread` is `{document, artifact_id, issue, version, line}`.
-      It counts no terms: Dispatch reads no list of terms until form slice 2 reads it.
+      `terms` counts the terms of the root's list.
       A refusal writes each `unread` line in `refusal`, after the findings.
 
     A reopen and the repair pass judge a withdrawn request at the versions that it names when they end (`PATCH /api/v1/issues/{key}`, above).
@@ -7448,6 +7550,7 @@ Each item below names a path with its method and identity, then its purpose.
     `backfill-block-ids` and `backfill-anchor-blocks` read `DISPATCH_SPEC_ROOTS` and the server's origins (`DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`) as the server does (`api.NewSpecForm`).
     So a carry in a settlement that they run passes the same gate.
     An approval given outside a root was never judged, and it stays when its issue moves under the root.
+    `GET /api/v1/artifacts/{id}/spec-form` shows the findings and the list of terms with no side effect.
 
 - `/api/v1/artifacts/{id}/spec-form?version=` (GET; cookie, trusted header, or bearer)
 
@@ -7465,7 +7568,9 @@ Each item below names a path with its method and identity, then its purpose.
   When `refuses_approval` is true, the first line counts the texts that break the form, as the head of a refusal counts them.
   Each finding then has the line that a refusal writes for it, and when `findings` holds fewer than `findings_total`, a last line says how many it lists.
   The route judges a document whatever the setting names, and it stops when the caller hangs up.
-  `terms` is empty: Dispatch does not read the list of terms yet.
+  `terms` is the list of terms of the root, sorted by term, each `{term, definition, document, version, issue}`.
+  It is empty when no root holds the document.
+  `unread` is each approved version under the root that Dispatch could not read as it made the list, also a version of this document (When Dispatch cannot read a version, above).
   A version that the document does not have is `404 VERSION_NOT_FOUND`.
   A `version` that is not a whole number of 1 or more is `400 INVALID_QUERY`.
   Without `version`, a document with no settled version is `409 NO_VERSION`.

@@ -92,7 +92,8 @@ jobs:
           token: ''
           cache: false
       # Every go test below runs under .github/scripts/go-test.sh.
-      - uses: ./.github/actions/install-gotestsum
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       - name: Check the text packages/envoy pins
         run: ../../.github/scripts/go-test.sh go test -count=1 ./internal/textcheck/
         working-directory: packages/envoy
@@ -132,11 +133,14 @@ jobs:
       - name: Test the supervise table's two pure pins (no database)
         run: ../../.github/scripts/go-test.sh go test -count=1 -run '^(TestNoTwoEventTypesShareAKind|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$' ./internal/supervise/
         working-directory: packages/daemon
-      - name: Upload this job's gotestsum reports
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
         if: always()
-        uses: ./.github/actions/go-test-upload
+        uses: ./.github/actions/go-test-events-upload
         with:
-          name: text-checks
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
