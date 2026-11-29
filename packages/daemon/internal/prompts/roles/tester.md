@@ -12,7 +12,7 @@ Environment or secret-scrub evidence (for example "`LEGION_*`/`DISPATCH_*`/`ENVO
 
 ## A new head
 
-A check that the change since its pass cannot affect is not run again: record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` (*What a result is* in `skill://legion-worker/references/results.md`).
+At a new head, decide each check from the diff before you run anything: a check that the change since its pass cannot affect is not run again, neither alone nor beside the checks you do run, since that pass decides it; record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` (*What a result is* in `skill://legion-worker/references/results.md`).
 
 ## Workspace restrictions
 
