@@ -191,7 +191,10 @@ const (
 	// registration, or, at the edge, a role claim.
 	relayEnded relayOutcome = iota
 	// relayRetry: a consumer call or the pull failed; the relay restarts at the ack floor after a
-	// wait while it is still this listener's.
+	// wait while it is still this listener's. A run whose pull itself failed (pullEnded) keeps
+	// that pull, detached, and its frames, as one whose pull ended with relayReconnected does
+	// (relayRun.lost); a relayRetry for any other reason forgets the frames and stops the pull
+	// (relayNATS).
 	relayRetry
 	// relayReconnected: the pull's request was lost with its connection
 	// (bus.ErrSessionPullReconnected), or a consumer call of the restart before it was
@@ -200,7 +203,8 @@ const (
 	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
 	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
 	// keeps that pull, detached, and its frames until a restart starts its next pull or the run
-	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over.
+	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over; a
+	// pull that failed (relayRetry) is kept the same way.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -581,11 +585,12 @@ type relayRun struct {
 	// sessionRelays.framesMu.
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
-	// lost is the pull a connection event ended (relayReconnected), detached and kept with the
-	// run's frames until the run's next restart starts a pull, which forgets those frames and
-	// stops it (relayNATS), or until the run returns, which hands them over when the run lost its
-	// session (sessionRelays.relay, sessionRelays.handOver); nil otherwise. Only the run's own
-	// goroutine reads or writes it.
+	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
+	// its connection (relayReconnected) or failed (relayRetry): detached and kept with the run's
+	// frames until the run's next restart starts a pull, which forgets those frames and stops it
+	// (relayNATS), or until the run returns, which hands them over when the run lost its session
+	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. Only the run's own goroutine
+	// reads or writes it.
 	lost *bus.SessionPull
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
@@ -1132,11 +1137,12 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // consumer. Without that, a run that had met a handful of failures would cost its session
 // relayRetryMax, 30 s, at every later reconnect.
 //
-// A run that returns holding the pull a connection event ended, with its frames (relayRun.lost),
-// hands them over when it lost its session, as a run that loses its session while it pulls does
-// (relayNATS, handOver): it was cancelled, or it found the session no longer this listener's. Any
-// other return forgets the frames and stops the pull, which leaves their messages to their ack
-// wait, as a pull that ends for a reason of its own does (forget).
+// A run that returns holding a pull that itself ended, lost with its connection or failed, with
+// its frames (relayRun.lost), hands them over when it lost its session, as a run that loses its
+// session while it pulls does (relayNATS, handOver): it was cancelled, or it found the session no
+// longer this listener's. Any other return forgets the frames and stops the pull, which leaves
+// their messages to their ack wait, as a pull that ends for a reason of the run's own does
+// (forget).
 //
 // The pause is logged once an episode: the line is written for the first pause since the session
 // last answered a frame, not for each probe that found it silent again. A pause a registration
@@ -1598,11 +1604,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) (outcome r
 	if pull == nil {
 		return outcome
 	}
-	// A pull a connection event ended (relayRun.lost) is given up once a restart has started
-	// this one: this pull has published nothing yet, so every frame the run holds is the lost
-	// pull's, and the restart at the ack floor delivers their messages again. A restart that
-	// failed, and the retry wait after it, kept them, so a run that lost its session meanwhile
-	// handed them over (sessionRelays.relay).
+	// A pull that itself ended (relayRun.lost) is given up once a restart has started this one:
+	// this pull has published nothing yet, so every frame the run holds is the ended pull's, and
+	// the restart at the ack floor delivers their messages again. A restart that failed, and the
+	// retry wait after it, kept them, so a run that lost its session meanwhile handed them over
+	// (sessionRelays.relay).
 	if run.lost != nil {
 		m.forget(run)
 		run.lost.Stop()
@@ -1611,20 +1617,23 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) (outcome r
 	// A run whose context was cancelled lost its session: the session was deregistered or
 	// reaped, it moved to another listener, the machine's receive term ended, the listener is
 	// stopping, or a new epoch replaced the run. Such a run returns everything it holds
-	// (handOver). One whose pull a connection event ended keeps the pull and its frames, since
-	// the run can still lose its session before its next restart starts a pull (relayRun.lost,
-	// sessionRelays.relay); one that ended for any other reason of its own leaves them where they
-	// are.
+	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
+	// keeps the pull and its frames, since the run can still lose its session before its next
+	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
+	// reason of its own - the stream's identity unread, a frame it could not publish, a message
+	// too large to relay that it could not acknowledge - leaves them where they are.
+	endedByPull := false
 	defer func() {
 		if ctx.Err() == nil {
-			if outcome == relayReconnected {
+			if endedByPull {
 				// The kept pull is detached at once (bus.SessionPull.Detach), which takes its
 				// interest away as Stop would and keeps what nats.go held unread for a
-				// hand-over. A reconnect in place subscribes the pull's inbox again on the new
-				// connection, so a pull request of this pull the server still holds could
-				// otherwise take a message stored while the restart keeps the consumer, and
-				// that message would wait out its ack wait once the restart stops this pull.
-				// The detach's error is not read here: a hand-over's Release answers it.
+				// hand-over. A pull request of this pull the server still holds could otherwise
+				// take a message stored while the restart keeps the consumer, and that message
+				// would wait out its ack wait once the restart stops this pull: a reconnect in
+				// place subscribes the pull's inbox again on the new connection, and a pull that
+				// stalled can still have its request standing at the server. The detach's error
+				// is not read here: a hand-over's Release answers it.
 				_ = pull.Detach()
 				run.lost = pull
 				return
@@ -1690,11 +1699,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) (outcome r
 				}
 				m.logger.Info("session relay starts again at the ack floor with a new pull: the term its pull was held to ended, and this task serves a term again",
 					slog.String("session_id", sessionID))
+				endedByPull = true
 				return relayReconnected
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				continue
 			}
+			endedByPull = true
 			return m.pullEnded(sessionID, err)
 		}
 		// At the edge a GitHub event reaches the session only while a fresh answer of its
@@ -1777,8 +1788,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) (outcome r
 // handOver gives back to the server every message run holds, the frames it published and what
 // pull holds that it had not read, once run lost its session for reason, and writes the run's one
 // hand-over line, which names reason and says whether every message reached the server
-// (relayHandOverLines). pull is the run's current pull (relayNATS) or the one a connection event
-// ended (relayRun.lost). A run the term's end stopped settles its frames first and hands back
+// (relayHandOverLines). pull is the run's current pull (relayNATS) or the one that itself ended
+// (relayRun.lost). A run the term's end stopped settles its frames first and hands back
 // what the settle leaves unanswered (endFrames, settleStoppedFrames); any other loss returns them
 // at once.
 func (m *sessionRelays) handOver(ctx context.Context, run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
@@ -1810,10 +1821,10 @@ func (m *sessionRelays) handOver(ctx context.Context, run *relayRun, pull *bus.S
 	// The run writes its hand-over line itself rather than the loop that cancels it: only once
 	// the run's goroutine has given the messages back is it true that this listener relays the
 	// session no more, so a reader, and a test waiting for the hand-over, can order on it. One
-	// line per run that lost its session while it held a pull, the one it pulled or one a
-	// connection event ended (relayRun.lost), so a listener that stops writes one for each
-	// session it held a pull for; a run that lost its session before its first pull opened, or
-	// while it waited out a pause, or a retry with no lost pull, held nothing and writes none.
+	// line per run that lost its session while it held a pull, the one it pulled or one that
+	// itself ended (relayRun.lost), so a listener that stops writes one for each session it held a
+	// pull for; a run that lost its session before its first pull opened, or while it waited out
+	// a pause, or a retry with no ended pull, held nothing and writes none.
 	//
 	// The logger stamps every line with the machine id of the process it runs in; the
 	// relay_machine_id field is the relay set's own, which a test rig names apart from its logger,
@@ -2021,6 +2032,8 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 // pull lost with its connection starts again at the ack floor at once (relayReconnected), since
 // the failures before the reconnect say nothing about the pull the new connection makes, and any
 // other end is retried after the relay's backoff (relayRetry). It logs the line that matches.
+// Either way the run keeps the pull and its frames until its next restart starts a pull or the
+// run returns (relayNATS, relayRun.lost).
 func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 	if errors.Is(err, bus.ErrSessionPullReconnected) {
 		m.logger.Info("session relay pull lost with its connection; restarting at the ack floor at once", slog.String("session_id", sessionID))
@@ -2142,7 +2155,8 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 // ignored from here on. It answers nothing to the server, so each dropped frame's message is
 // delivered again only once its ack wait has passed, or at the next restart at the ack floor.
 // That is right for a pull that ended for a reason of the run's own (relayNATS), for the frames
-// of a pull a connection event ended once a restart has started the next pull, or once the run
+// of a pull that itself ended, lost with its connection or failed, once a restart has started
+// the next pull, or once the run
 // returns still holding the session (relayRun.lost, sessionRelays.relay), and wrong for a run
 // that lost its session, which hands its frames over instead (handOver): it returns them to the
 // server, a term's end settling them first (release, settleStoppedFrames).
