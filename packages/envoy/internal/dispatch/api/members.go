@@ -145,6 +145,14 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "MEMBER_INPUT", http.StatusBadRequest, err.Error())
 		return
 	}
+	var owned *access.MemberOwns
+	if errors.As(err, &owned) {
+		viewer, ok := store.ViewerFrom(ctx)
+		writeError(w, "MEMBER_OWNS", http.StatusConflict, owned.Message(func(key string) bool {
+			return ok && (viewer.All || slices.Contains(viewer.Sees, key))
+		}))
+		return
+	}
 	if err != nil {
 		s.writeAccessError(w, err)
 		return

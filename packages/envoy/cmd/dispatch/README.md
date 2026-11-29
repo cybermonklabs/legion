@@ -3915,7 +3915,8 @@ envoy-dispatch member-kind <email> <full|limited>
 ```
 
 The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
-It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments, and 1 on a database or write failure.
+It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database or write failure.
+To make an owner limited, first give each project and group the command names to another full member.
 An email that has never signed in can be pre-registered as either kind.
 Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
 Pre-registration neither grants a sign-in nor puts the person in the assignee picker.
@@ -5921,6 +5922,7 @@ Each item below names a path with its method and identity, then its purpose.
   Create a project from `key`, `name` and an optional `default_assignee`, for a person or an agent session alike.
   Every project names a default assignee, the last step of the chain that decides who a question reaches, so the create takes the login `default_assignee` names, else the person creating the project, else the person its credential acts for.
   A call that can name none — a credential that acts for no person and names no `default_assignee` — is `400 INVALID_PROJECT` naming the field, and a login nobody has signed in with, whether the call names it or it is the person the credential acts for (a broker-issued token's owner comes from the broker, not from `people`), is `400 ASSIGNEE_NOT_ALLOWED`.
+  The default assignee becomes the new project's owner, so a limited default assignee is `400 OWNER_NOT_ALLOWED`.
   The answer is the project plus the `default_assignee` it took; the `project.created` event carries the project alone.
   It also rejects a key that is not a project key, an empty name, a name holding a control character or a bidi embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), and a name with no visible character (a letter, number, punctuation or symbol other than the blank fillers U+115F, U+1160, U+3164, U+FFA0 and U+2800, or a code point Go's Unicode tables leave unassigned, such as an emoji newer than them, other than a noncharacter (U+FDD0-U+FDEF and each code point ending in FFFE or FFFF) or a reserved default-ignorable (U+2065, U+FFF0-U+FFF8, U+E0000-U+E0FFF);
   combining marks, format characters, private-use characters and whitespace don't count) with `400 INVALID_PROJECT`, a name over 80 characters (`contracts.ProjectNameMax`, UTF-16 units after the trim) with `400 CAP_EXCEEDED`, and a duplicate key with `409 PROJECT_EXISTS`.
@@ -6168,6 +6170,9 @@ Each item below names a path with its method and identity, then its purpose.
   As an administrator, set `{member_kind: "full"}` or `{member_kind: "limited"}` and return the member record.
   Dispatch registers an unknown email without signing that person in.
   An invalid email, kind or malformed JSON body is `400 MEMBER_INPUT`.
+  A request to make a project or group owner limited is `409 MEMBER_OWNS`.
+  The refusal names the groups and visible projects and counts projects the caller cannot see.
+  Give each project and group to another full member before changing the member to limited.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
 
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
@@ -6177,20 +6182,44 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/whoami` (GET; cookie, trusted header, bearer, or a broker-issued DPoP token)
 
-  Who the server takes the caller for: `{kind: "user", login, scopes, admin, member_kind}` for a person (`login` is their lowercase email), or `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}` for every other credential (`owner` is a personal token's owner or a broker-issued token's person, by lowercase email, null for the shared token and for a broker-issued token that names a service;
-  `service` is a verified service-account token's Kubernetes subject, or the service a broker-issued token naming no person names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account an exchange entry lists (an exchange entry's account token), or a job's identity as its job entry lists it (a pod's `system:serviceaccount:<namespace>:<name>`, a workflow's `<repository>/<workflow path>@<ref>`, or a Google account's address), null for every other credential;
-  `session` is the session the credential itself proved, which only a broker-issued token does, null otherwise;
-  `project` is the project key that credential's token names, null where it names none: a job's token whose entry names one project answers that project, and a job's token whose entry names `public`, which names no one project, answers null;
-  `project_scope` is a broker-issued token's project scope (`model.Credential.ProjectScope`), left out for every other credential: `named` for a token an operator's or a job's entry mapped to its project, and for an exchange entry's account token, `public` for a job's token, `person` for a person's own token and for a machine's, and `none` for a read entry's token, while a token narrowed to reading answers the word it narrows;
-  `cut` is the past time a read-only credential reads at, an RFC 3339 time in UTC, null for a credential with no cut;
-  `sign_in_required` is true where Dispatch refuses every write of the credential `403 SIGN_IN_REQUIRED` until a person signs in on its machine, which is a machine's broker-issued token, and false for every other credential, a job's token and an exchange entry's account token and every read-only credential among them; it is the decision the sign-in check makes, and an older Dispatch omits it).
-  Only the `user` response has `admin`, which reports whether the person is in `DISPATCH_ADMINS`, and `member_kind`, which is `full` or `limited`.
-  A token that names a project also writes other projects' objects, as a credential that names none does, except in a private project it does not name.
-  `scopes` is the OAuth scopes the credential holds, `[]` for one that holds none, with `read` after them for a read-only credential, and every caller is answered it.
-  A person at a browser is answered `["person", "approve", "p0"]`, a personal token the set its row names, a broker-issued token acting for its person `["person"]`, a Dispatch sign-in's token the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`), and the shared token, a service-account token and every other broker-issued token `[]`.
-  A read-only token that carries a cut is answered here.
-  A route that answers `as_of` answers such a token as of its cut, and every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
-  A Legion daemon's own broker token answers `["legion-status"]`: with `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential make the three writes of a Legion issue that `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST) refuse to any other, but for the owning architect's status write (`/api/v1/issues/{key}` (PATCH), below).
+  For a person at a browser, the answer is `{kind: "user", login, scopes, admin, member_kind}`.
+  `login` is the person's lowercase email, `admin` reports whether the person is in `DISPATCH_ADMINS`, and `member_kind` is `full` or `limited`.
+  For every other credential, the answer is `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}`.
+
+  - `owner` is the personal token's owner or the broker-issued token's person, by lowercase email.
+    It is null for the shared token and for a broker-issued token that names a service.
+
+  - `service` is the Kubernetes subject of a verified service-account token, or the service named by a broker-issued token that acts for no person.
+    The broker can name a fleet for a machine nobody has signed in on, the service from a read entry, or the Kubernetes account from an exchange entry.
+    A job entry can name a pod's `system:serviceaccount:<namespace>:<name>`, a workflow's `<repository>/<workflow path>@<ref>`, or a Google account's address.
+    For every other credential, `service` is null.
+
+  - `session` is the session the credential itself proved, which only a broker-issued token does, and is null otherwise.
+
+  - `project` is the project key the credential's token names, and is null when it names none.
+    A job's token whose entry names one project answers that project, while an entry that names `public` answers null.
+    A token can also write to other projects, except to a private project it does not name.
+
+  - `project_scope` is a broker-issued token's project scope (`model.Credential.ProjectScope`), omitted for every other credential.
+    It is `named` for a token an operator's or job's entry mapped to its project or for an exchange entry's account token.
+    It is `public` for a job's token, `person` for a person's own token or a machine's, and `none` for a read entry's token.
+    A token narrowed to reading answers the scope it narrows.
+
+  - `cut` is the past time a read-only credential reads at, an RFC 3339 time in UTC, or null for a credential with no cut.
+    A route that answers `as_of` answers such a token as of its cut.
+    Every other read except whoami refuses it with `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
+
+  - `sign_in_required` is true when a machine's broker-issued token receives `403 SIGN_IN_REQUIRED` for every write until a person signs in on its machine.
+    It is false for every other credential, including a job's token, an exchange entry's account token, and every read-only credential.
+    An older Dispatch omits it.
+
+  - `scopes` is the list of OAuth scopes the credential holds, `[]` for a credential with none, with `read` after the other scopes for a read-only credential.
+    A person at a browser receives `["person", "approve", "p0"]`, a personal token receives the scopes its row names, and a broker-issued token acting for a person receives `["person"]`.
+    A Dispatch sign-in's token receives the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`).
+    The shared token, a service-account token and every other broker-issued token receive `[]`, except for a Legion daemon's own broker token, which receives `["legion-status"]`.
+    With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
+    The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
+
   Either shape carries `origins` too, the list `GET /auth/whoami` names (`hostOrigins`), absent where the server has neither list.
   The `dispatch` command reads it: a link at any of those addresses is the reference its path names, whatever address the command is configured with.
   A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.

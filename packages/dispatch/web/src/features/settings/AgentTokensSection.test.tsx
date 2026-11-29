@@ -63,13 +63,18 @@ function answerProjects(): void {
   );
 }
 
-test("mints a token with the selected private projects", async () => {
+test("mints a token with the selected projects", async () => {
   answerProjects();
   const user = userEvent.setup();
   const create = answerMints();
   const restore = renderMintForm();
   try {
-    const picker = screen.getByRole("button", { name: /Private projects for new token/ });
+    expect(
+      screen.getByText(
+        "A token reaches every public project. List a project so that the token still reaches it when the project is private."
+      )
+    ).toBeInTheDocument();
+    const picker = screen.getByRole("button", { name: /^Projects for new token/ });
     await waitFor(() => expect(picker).toBeEnabled());
     await user.click(picker);
     await user.click(screen.getByRole("option", { name: "CORE" }));
@@ -104,7 +109,7 @@ test("warns about hidden projects and replaces a read-only token's projects with
     await waitFor(() => expect(edit).toBeEnabled());
     await user.click(edit);
     expect(screen.getByText(/Saving replaces the whole list/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Private projects for architect/ }));
+    await user.click(screen.getByRole("button", { name: /^Projects for architect/ }));
     await user.click(screen.getByRole("option", { name: "CORE" }));
     await user.click(screen.getByRole("option", { name: "OPS" }));
     await user.keyboard("{Escape}");
@@ -133,7 +138,7 @@ test("shows the server's project-list refusal on mint and edit", async () => {
     const edit = screen.getByRole("button", { name: "Edit projects for architect" });
     await waitFor(() => expect(edit).toBeEnabled());
     await user.click(edit);
-    await user.click(screen.getByRole("button", { name: /Private projects for architect/ }));
+    await user.click(screen.getByRole("button", { name: /^Projects for architect/ }));
     await user.click(screen.getByRole("option", { name: "CORE" }));
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Save projects" }));

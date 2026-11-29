@@ -197,6 +197,7 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
           Member emails (separate with commas or lines)
           <textarea
             className={inputClass}
+            data-access-group-create-members=""
             disabled={create.isPending}
             onChange={(event) => {
               setMembers(event.target.value);
@@ -300,6 +301,7 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
                     Member emails for {group.name}
                     <textarea
                       className={inputClass}
+                      data-access-group-edit-members=""
                       disabled={write.isPending}
                       onChange={(event) => {
                         setDraft(event.target.value);

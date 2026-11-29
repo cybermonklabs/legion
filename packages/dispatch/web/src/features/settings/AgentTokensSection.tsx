@@ -237,14 +237,14 @@ function TokenProjectPicker({
     <MultiSelect
       disabled={disabled}
       emptyMessage="No visible project matches."
-      label="Private projects"
+      label="Projects"
       onChange={onChange}
       onOpenChange={setOpen}
       open={open}
       options={options}
       searchLabel="Search projects"
       selected={selected}
-      triggerAriaLabel={`Private projects for ${subject} (${selected.length} selected)`}
+      triggerAriaLabel={`Projects for ${subject} (${selected.length} selected)`}
     />
   );
 }
@@ -419,7 +419,7 @@ export function AgentTokensSection(): ReactNode {
   const setTokenProjects = useKeyedWrite({
     inline: true,
     label: (input: { id: string; name: string; projects: string[] }) =>
-      `Private projects for agent token ${input.name}`,
+      `Projects for agent token ${input.name}`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenProjects(input.id, input.projects, bounds),
     onSuccess: (updated, input) => {
@@ -535,7 +535,7 @@ export function AgentTokensSection(): ReactNode {
                   What it may do
                 </th>
                 <th className="px-4 py-3 font-semibold" scope="col">
-                  Private projects
+                  Projects
                 </th>
                 <th className="px-4 py-3" scope="col">
                   <span className="sr-only">Actions</span>
@@ -624,7 +624,7 @@ export function AgentTokensSection(): ReactNode {
           <QueryError
             message={
               stoppedNote(setTokenProjects, "the token's project list", "saved") ??
-              apiErrorMessage(setTokenProjects.error, "Couldn't save the token's private projects.")
+              apiErrorMessage(setTokenProjects.error, "Couldn't save the token's projects.")
             }
             onRetry={setTokenProjects.retry}
             retrying={setTokenProjects.isPending}
@@ -699,8 +699,8 @@ export function AgentTokensSection(): ReactNode {
             onChange={setNewProjects}
           />
           <p className={`mt-1 text-xs ${textSecondaryOnCanvas}`}>
-            Only listed private projects can be used with this token. Your access to public projects
-            is unchanged.
+            A token reaches every public project. List a project so that the token still reaches it
+            when the project is private.
           </p>
           {projects.isError ? (
             <QueryError

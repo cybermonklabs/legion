@@ -2,10 +2,13 @@ package access
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,5 +73,91 @@ func TestMemberKindAnnouncesOnlyCommittedChanges(t *testing.T) {
 	marker()
 	if kind, err := MemberKind(ctx, database.Pool, email); err != nil || kind != model.MemberRestricted {
 		t.Fatalf("after rollback: kind %q (%v), want restricted", kind, err)
+	}
+}
+
+// TestOwnerGrantAndMemberDowngradeSerialize checks both orders. The private project is not in
+// the downgrade's initial lock set, so the wait and refusal have to come from the people row.
+func TestOwnerGrantAndMemberDowngradeSerialize(t *testing.T) {
+	for _, name := range []string{"project grant first", "group grant first", "downgrade first"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			database := seedAccess(t)
+			broker := events.NewBroker()
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			waiter, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := func(tx pgx.Tx) error {
+				if name == "group grant first" {
+					_, _, err := PutGroup(ctx, tx, broker, "new-crew", alice, nil, cookie(alice))
+					return err
+				}
+				_, _, err := SetOwner(ctx, tx, broker, "PRIV", alice, cookie(olga))
+				return err
+			}
+			downgrade := func(tx pgx.Tx) error {
+				_, _, err := SetMemberKind(ctx, tx, alice, model.MemberRestricted)
+				return err
+			}
+			first, second := grant, downgrade
+			if name == "downgrade first" {
+				first, second = downgrade, grant
+			}
+			if err := first(holder); err != nil {
+				_ = waiter.Rollback(ctx)
+				t.Fatal(err)
+			}
+			pid := waiter.Conn().PgConn().PID()
+			answered := make(chan error, 1)
+			go func() {
+				err := second(waiter)
+				if err == nil {
+					err = waiter.Commit(ctx)
+				} else {
+					_ = waiter.Rollback(ctx)
+				}
+				answered <- err
+			}()
+			if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+				t.Fatalf("the second write answered before waiting on the first: %v", err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err = testwait.Receive(t, "the second write's refusal", answered)
+			wantKind := model.MemberFull
+			if name == "downgrade first" {
+				wantKind = model.MemberRestricted
+				if !errors.Is(err, ErrOwnerNotAllowed) {
+					t.Fatalf("grant after downgrade: %v, want ErrOwnerNotAllowed", err)
+				}
+				if _, _, owner := ownerChanges(t, database, "PRIV"); owner != olga {
+					t.Fatalf("project owner = %q, want %q", owner, olga)
+				}
+			} else {
+				var owned *MemberOwns
+				if !errors.As(err, &owned) {
+					t.Fatalf("downgrade after grant: %v, want a MemberOwns error", err)
+				}
+				var projects, groups []string
+				if name == "group grant first" {
+					groups = []string{"new-crew"}
+				} else {
+					projects = []string{"PRIV"}
+				}
+				if !slices.Equal(owned.Projects, projects) || !slices.Equal(owned.Groups, groups) {
+					t.Fatalf("ownership refusal = %+v, want projects %v and groups %v", owned, projects, groups)
+				}
+			}
+			if kind, err := MemberKind(ctx, database.Pool, alice); err != nil || kind != wantKind {
+				t.Fatalf("member kind = %q (%v), want %q", kind, err, wantKind)
+			}
+		})
 	}
 }

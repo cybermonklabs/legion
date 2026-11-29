@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -44,6 +45,9 @@ func setMemberKind(ctx context.Context, args []string, databaseURL string, stdou
 		return err
 	}); err != nil {
 		fmt.Fprintf(stderr, "member-kind: %v\n", err)
+		if errors.Is(err, access.ErrMemberOwns) {
+			return 2
+		}
 		return 1
 	}
 	if !changed {

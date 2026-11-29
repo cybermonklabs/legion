@@ -38,6 +38,33 @@ A comment's editor keeps what the person wrote the same way when its host takes 
 
 Every draft store keeps the person's unsent drafts in the tab's `sessionStorage` (`draft-store.ts`), beside the unconfirmed writes (`write-storage.ts`), so a browser that restores or duplicates a tab restores or copies both with it. A duplicated tab takes the copied writes up again, as the first tab does, which is safe: a `PUT` or a `DELETE` makes the same change again, and Dispatch answers a `POST` or a `PATCH` under its kept key with what the first one did. A draft sent from one of the two tabs stays in the other, where sending it is a second message.
 
-Settings → **Agent tokens** (`features/settings/AgentTokensSection.tsx`) mints a personal token with four choices: "Act as you" (`person`), "Approve and control credentials" (`approve`), "Set P0" (`p0`) and "Read only" (`read`). Set P0 is drawn, on the mint form and on the row of each token that writes, only once `GET /api/v1/whoami` names `p0` for the person at the browser (`AgentTokensSection` reads it through the query `["whoami-scopes"]`, since `/auth/whoami` names no scopes): while that read has not answered, has failed, or was answered by a Dispatch of the build before `p0`, no Set P0 box is drawn and the form still mints, and a row's change still sends each scope its token holds that the row does not draw, so a change never drops `p0` in silence. A new token starts with Act as you and Approve ticked and Set P0 clear. Ticking Read only clears Approve and Set P0, and ticking Approve or Set P0 clears Read only; Approve ticks Act as you, and clearing Act as you clears Approve and leaves Set P0. A token's row shows its scopes. A read-only token's row has no box to change, and a writing token's row offers no `read` box, since Dispatch changes no token to or from `read`.
+Settings → **Agent tokens** (`features/settings/AgentTokensSection.tsx`) mints personal tokens with scope choices and a Projects picker.
+The scope choices are "Act as you" (`person`), "Approve and control credentials" (`approve`), "Set P0" (`p0`), and "Read only" (`read`).
+The mint form and each writing token row show Set P0 only when `GET /api/v1/whoami` names `p0` for the person at the browser.
+The section reads that route through `whoAmIDetailsQuery`, since `/auth/whoami` names no scopes.
+The form still mints without that answer, and a scope change keeps the existing scopes that the row does not show.
+A new token starts with Act as you and Approve ticked.
+Ticking Read only clears Approve and Set P0, and ticking either clears Read only.
+Ticking Approve also ticks Act as you, and clearing Act as you clears Approve but leaves Set P0.
+A read-only token's row shows its scopes as text, and a writing token's row does not offer Read only.
+Dispatch does not change a token to or from `read`.
+
+The Projects picker offers every project the person sees.
+Listing a project lets the token still reach it when the project is private.
+Every token row shows its listed projects, including read-only and revoked rows.
+Every live token row, including a read-only row, lets the person replace its project list without changing its scopes.
+If Dispatch omits any listed projects, the row says some listed projects are hidden without naming them.
+When the person edits such a row, it warns that saving replaces the entire list and removes the hidden projects.
+
+The project's **Access** tab (`features/project/ProjectAccessPanel.tsx`) shows the owner, visibility, and the people and groups on the access list.
+Only the owner can change those lists, transfer the project to another signed-in full member, and list or revoke personal tokens that name it.
+Other viewers read the tab without those controls.
+The visibility switch is disabled until private projects are enabled.
+
+Settings → **Groups** (`features/settings/GroupsSection.tsx`) lists access groups for full members.
+A full member can create a group, and its owner can change its member list, transfer it to another signed-in full member, or delete it.
+Settings → **Members** (`features/settings/MembersSection.tsx`) lets administrators pre-register an email or change a member's kind.
+When an administrator tries to make an owner limited, the server returns `409 MEMBER_OWNS` and the page displays the refusal without changing the kind.
+The refusal names the groups and visible projects to transfer and counts projects the administrator cannot see.
 
 Its path `packages/dispatch` also holds `e2e/read-token-live.ts`, the live proof that drives read-only tokens from `packages/envoy/scripts/dev-broker.sh` against a `bun run dispatch:local` Dispatch: the read entry's token, the example entry's token traded with `scope=read`, and a machine login's token traded with `scope=read`, with and without a cut. It expects `200` on an issue read, `403 READ_ONLY_TOKEN` on a comment and on `GET /ws/live`, and each token's introspection as `ciphertoken/testdata/narrowed-answers.json` gives it. For the cut token it expects the cut in `GET /api/v1/whoami`, `404` on the issue read, since the script makes the issue after the cut, and `403 AS_OF_TOKEN_NOT_SERVED` on the issue's references and on `GET /ws/live`. Beside it is `e2e/job-token-live.ts`, the live proof that drives that rig's two job entries through this checkout's `dispatch api` against the same kind of Dispatch: the job pod (`AGENT_SECRETS_MACHINE_IDENTITY=kubernetes`) creates an issue in its one project, recorded under its session with its account as the service and no owner, and its issue in another project gets the answer that the rig's entry naming a person and the same project, the control, gets there (both create it, since that project is public); the job workflow's run (`github-actions`, against `dev-oidc-issuer`'s stand-in for GitHub's token request) comments on that issue; and whoami answers each with no owner, while the control answers that person.

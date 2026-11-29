@@ -14,11 +14,12 @@ import (
 type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 
 // SignedInFullMember reports whether email names a full member who has signed in.
+// A grant reads it in its transaction, which holds the share lock until it ends.
 func SignedInFullMember(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, email string) (bool, error) {
 	var full bool
-	err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null)`, email).Scan(&full)
+	err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null for share)`, email).Scan(&full)
 	return full, err
 }
 
