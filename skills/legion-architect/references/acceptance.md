@@ -91,10 +91,9 @@ and a check the base's newer code breaks is the merger's to fix in that merge to
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-Where the task's reviewer step already ran, the daemon asks the reviewer to read the merge and approve the new head by its SHA, or request changes; the merger merges the new head only once that approval is on the pull request.
-In `accepting`, wait for that approval before `sign_off`, and send the issue back with `request_backward_move` when the reviewer requests changes.
+A forward merge after the reviewer's approval asks no new review.
+In `accepting`, read the head that the forward merge left and sign it off, with no wait for a new approval; the merger merges it once the checks that the repository requires pass.
 A reviewer step after yours reviews the new head when it runs.
-A task with no reviewer step has no review to await.
 
 ## A review thread GitHub will not resolve
 

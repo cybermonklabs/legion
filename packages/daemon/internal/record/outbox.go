@@ -2545,8 +2545,8 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
-// writes where the merger's ask ends the implementer's, and the two the landing of a new head
-// writes.
+// writes where the merger's ask ends the implementer's, the landed the landing of a new head
+// writes, and the review a release before this one wrote, which nothing writes now.
 type MergeForwardStep string
 
 const (
@@ -2559,8 +2559,16 @@ const (
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
-	// MergeForwardReview asks the reviewer to read the merge that landed on an issue whose task's
-	// reviewer step already ran, and to approve the new head or request changes.
+	// MergeForwardReview is written by nothing. It asked the reviewer to read a merge that landed
+	// after the reviewer step of the issue's task ran, and to approve the new head; a forward merge
+	// after the reviewer's approval needs no new review now (dispatch://INFRA-6533 R6).
+	//
+	// It is kept for one release because the outbox decodes and validates each row it runs
+	// (DecodeOutboxPayload, validateOutboxPayload), and a review row the release before this one
+	// queued may still be in the table when this one deploys: a payload the decode refuses is a row
+	// that retries for ever. Such a row is delivered as that release wrote it (Message), because a
+	// merger task that release composed in the same landing waits for that review's approval. The
+	// release after this one may delete it.
 	MergeForwardReview MergeForwardStep = "review"
 	// MergeForwardWithdrawn tells the implementer that the merge forward it was asked for is no
 	// longer its work: the merger is asked for the same head (workflow's mergeForward), and one
@@ -2573,9 +2581,9 @@ const (
 // the merger); the hold to a worker of the phase the issue stays in that is neither the role
 // asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
 // worker of that phase, the merger included, which in merging made the merge and learns from it
-// to merge only once the reviewer approved the new head, where its task has a reviewer step; the
-// review to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
-// hold and the landed go to each role that works the head in the
+// to merge the new head once the checks the repository requires pass; the review a release before
+// this one queued to the reviewer; and the withdrawal to the implementer, whose ask the merger's
+// ends. The hold and the landed go to each role that works the head in the
 // workspace every role of the issue shares: the planner, whose step may follow the implementer's,
 // the tester, the reviewer, and the merger, which is held in merging while another role's merge
 // forward of the head stands (MergeForwardHolds, which names the worker a hold told to wait).
@@ -2615,7 +2623,7 @@ func MergeForwardWorker(step MergeForwardStep, at phase.Phase) (claim.Role, bool
 // Two checks of the state stand apart, on purpose, since neither reads the record's ask: the
 // workflow's mergeForward guards the writing of a new ask, so a closed pull request is asked
 // nothing, and its leftMergeForwardAt ends every queued row of a pull request that is not open,
-// the landed and the review among them.
+// the landed among them.
 func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 	asked := pr.MergeForward
 	if pr.State != PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
@@ -2703,9 +2711,9 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 // Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the phase the
 // issue stays in, where that is another role, to stop writing that workspace while the merge runs
 // (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded), and asks
-// the reviewer to read the merge where the reviewer step of the issue's task already ran
-// (MergeForwardReview). Where the merger is asked for a head the implementer was asked to merge
-// forward, it tells the implementer that the merge is no longer its work (MergeForwardWithdrawn).
+// the reviewer for no new review (dispatch://INFRA-6533 R6). Where the merger is asked for a head
+// the implementer was asked to merge forward, it tells the implementer that the merge is no longer
+// its work (MergeForwardWithdrawn).
 //
 // Role is the recipient, and Step the message (mergeForwardRoles says which role each step goes
 // to). Head is the head that conflicted, Landed the head the merge left ("" before it lands), Base
@@ -2757,11 +2765,10 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 }
 
 // Message is what the runner publishes for issue to Role, where pr is the pull request as the
-// record holds it when the row is delivered: the repository it is held under (PullRequest.Repo),
-// and its merge forward (PullRequest.MergeForward), whose ReviewAsked says whether the landing
-// asked the reviewer to read the merge. It starts with the issue key, as every message of this
-// lane does, and names the pull request as `owner/name#n`. The sentences are short and plain, one
-// instruction to a sentence, because an agent reads them (ASD-STE100).
+// record holds it when the row is delivered, for the repository it is held under
+// (PullRequest.Repo). It starts with the issue key, as every message of this lane does, and names
+// the pull request as `owner/name#n`. The sentences are short and plain, one instruction to a
+// sentence, because an agent reads them (ASD-STE100).
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the implementer, or in merging the merger) to merge
@@ -2769,10 +2776,9 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // the worker skill's conflicts reference says, and to push the issue branch, with no handoff and
 // no completion for the merge. In implementing it also says that the implementer's own
 // assignment and its completion stand: the act starts no phase entry there. To the merger it also
-// says that the merge is its own to resolve and that, where its task has a reviewer step, the
-// reviewer is asked to approve the head it pushes (cybermonklabs/legion#4979); the ask is written
-// before the landing reads the task, so it names the condition, and the landed, which comes when
-// that matters, is what holds its merge to that approval (MergeForward.ReviewAsked).
+// says that the merge is its own to resolve (cybermonklabs/legion#4979) and that, once it lands,
+// the new head needs no new review and merges once the checks the repository requires pass
+// (dispatch://INFRA-6533 R6).
 //
 // The hold gives why the daemon acted, and tells the worker that the implementer is asked to merge
 // the head forward in the workspace they share and that the issue stays in its phase, to stop
@@ -2785,17 +2791,15 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
 // the merge's first parent for the files the base brought in, and for any other new head `git
 // diff` from the old head to the new. Then the worker goes on at the new head. To the merger in
-// merging, where the landing asked the reviewer to read the merge (MergeForward.ReviewAsked), it
-// also says to merge the pull request or put it in the merge queue at the new head only once the
-// reviewer's approval of that head is on the pull request, and the merger's task says the same
-// (workflow's task). A landing on a task with no reviewer step asks no review, so its merger is
-// told to go on at the new head as every other worker is, with no approval to wait for. The review
-// names both heads and the phase,
-// tells the reviewer to read the merge the same way and to approve the new head by its SHA, with
-// its review's Legion footer naming that head, or to request changes, with no handoff and no
-// completion, and then to tell what it decided, on their role topics, to the architect and to the
-// worker of the phase the issue stands in (phase.RoleFor: the planner in planning, the tester in
-// testing, the implementer in retro, the merger in merging; the architect alone in accepting).
+// merging it also says to merge the pull request or put it in the merge queue at the new head once
+// the checks the repository requires pass, with no new review (dispatch://INFRA-6533 R6), and the
+// merger's task says the same (workflow's task).
+//
+// The review, a row the release before this one queued (MergeForwardReview), names both heads and
+// the phase, tells the reviewer to read the merge the same way and to approve the new head by its
+// SHA, with its review's Legion footer naming that head, or to request changes, with no handoff and
+// no completion, and then to tell what it decided, on their role topics, to the architect and to
+// the worker of the phase the issue stands in (Tells).
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the
 // implementer that the merge forward it was asked for is no longer its work - the merger is asked
@@ -2812,7 +2816,7 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 			own = " Your own assignment in implementing stands, and so does its completion."
 		case p.Role == claim.RoleMerger:
 			own = " The merge and its conflict are yours to resolve, as your role says." +
-				" When your merge lands, the daemon asks the reviewer to read it and approve the new head, where your task has a reviewer step."
+				" When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass."
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
@@ -2834,8 +2838,8 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base), p.Base, p.Phase, merger, p.Head, p.Head, p.Head)
 	case MergeForwardLanded:
 		merge := ""
-		if p.Role == claim.RoleMerger && p.Phase == phase.Merging && pr.MergeForward != nil && pr.MergeForward.ReviewAsked {
-			merge = fmt.Sprintf(" Merge the pull request or put it in the merge queue at head %s only once the reviewer's approval of that head is on the pull request.", p.Landed)
+		if p.Role == claim.RoleMerger && p.Phase == phase.Merging {
+			merge = fmt.Sprintf(" Merge the pull request or put it in the merge queue at head %s once the checks that the repository requires pass. It needs no new review.", p.Landed)
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s. The old head is %s, and the new head is %s."+
 			" The issue stays in %s. Read what changed since the old head: %s Then go on with your work at the new head.%s",
@@ -2875,9 +2879,9 @@ func (p MergeForwardMessage) Tells() claim.Role {
 
 // readMerge is how the landed and the review tell their role to read what a landed merge forward
 // changed (Message): for a merge of the base, `git show --remerge-diff` for how the merge resolved
-// the conflict, which is what the reviewer reads (cybermonklabs/legion#4979), and `git diff --stat`
-// against the merge's first parent for the files the base brought in; for any other new head,
-// `git diff` from the old head to the new, whose diff holds the base's own changes too.
+// the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
+// for the files the base brought in; for any other new head, `git diff` from the old head to the
+// new, whose diff holds the base's own changes too.
 func (p MergeForwardMessage) readMerge() string {
 	return fmt.Sprintf("for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict,"+
 		" and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.",

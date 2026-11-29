@@ -181,42 +181,54 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging holds its merge to the reviewer's approval of the new head only
-	// where the landing asked the reviewer for it, which the record keeps (record.MergeForward
-	// .ReviewAsked) and the attempt reads: a landing on a task with no reviewer step asks no review,
-	// and its merger is told to go on at the new head. The control is the same row over a record
-	// whose landing asked the review.
-	for _, tc := range []struct {
-		name        string
-		reviewAsked bool
-	}{
-		{name: "a landed to the merger of a task with no reviewer step holds nothing", reviewAsked: false},
-		{name: "control: a landed to the merger whose landing asked the review waits for it", reviewAsked: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			publisher := &holderPublisher{}
-			asked := *landed
-			asked.Phase, asked.ReviewAsked = phase.Merging, tc.reviewAsked
-			// The issue stands in merging, since a message to the merger once the issue left merging
-			// ends with nothing published (cybermonklabs/legion#4979).
-			runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, &asked)
-			launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-			told := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-				Base: "main", Phase: phase.Merging, PullRequest: 86}
-			merger := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
-			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", told, time.Now().Add(-time.Minute)))
+	// A review the release before this one queued is still delivered as that release wrote it:
+	// a merger task that release composed in the same landing waits for that review's approval,
+	// though this release queues no review (record.MergeForwardReview).
+	t.Run("a review the release before queued is told to the reviewer", func(t *testing.T) {
+		publisher := &holderPublisher{}
+		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
+		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
+		review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "sha-1", Landed: "sha-2",
+			Base: "main", Phase: phase.Testing, PullRequest: 86}
+		reviewer := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer))
+		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", review, time.Now().Add(-time.Minute)))
 
-			drainAt(t, runner, 0, "the row's attempt")
-			_, delivered := publisher.snapshot()
-			if len(delivered) != 1 || delivered[0].topic != merger {
-				t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
-			}
-			const wait = "only once the reviewer's approval of that head is on the pull request"
-			if waits := strings.Contains(delivered[0].message, wait); waits != tc.reviewAsked {
-				t.Fatalf("the merger was told %q; want the wait for the reviewer's approval: %t", delivered[0].message, tc.reviewAsked)
-			}
-		})
-	}
+		drainAt(t, runner, 0, "the row's attempt")
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
+			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
+		}
+		if left := outboxRows(t, pool); left != 0 {
+			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
+		}
+	})
+
+	// The merger's landed in merging tells it to merge the new head once the checks the repository
+	// requires pass, and to wait for no approval: a forward merge after the reviewer's approval needs
+	// no new review (dispatch://INFRA-6533 R6).
+	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
+		publisher := &holderPublisher{}
+		asked := *landed
+		asked.Phase = phase.Merging
+		// The issue stands in merging, since a message to the merger once the issue left merging
+		// ends with nothing published (cybermonklabs/legion#4979).
+		runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, &asked)
+		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+		told := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+			Base: "main", Phase: phase.Merging, PullRequest: 86}
+		merger := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
+		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", told, time.Now().Add(-time.Minute)))
+
+		drainAt(t, runner, 0, "the row's attempt")
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 1 || delivered[0].topic != merger {
+			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
+		}
+		const merge = "at head sha-2 once the checks that the repository requires pass. It needs no new review."
+		if said := delivered[0].message; !strings.Contains(said, merge) || strings.Contains(said, "approval") {
+			t.Fatalf("the merger was told %q, want it to merge %s with no wait for an approval", said, merge)
+		}
+	})
 
 	t.Run("a retired implementer is not told", func(t *testing.T) {
 		publisher := &holderPublisher{}

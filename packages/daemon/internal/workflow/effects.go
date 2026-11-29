@@ -1308,14 +1308,13 @@ const (
 // phase completion and starts nobody), so the line names the tester: the reviewer it starts on a
 // pass reads it as the tester's report, never as a field of its own completion.
 //
-// A merger started in merging at the head a merge forward landed on where the task's reviewer step
-// already ran (mergeForwardLanded), while the
-// review that landing asked of the reviewer stands for that head (mergeForwardReviewOwed), is told
-// to merge that head only once the reviewer's approval of it is on the pull request: the daemon
-// records no decision outside reviewing, so the approval is the merger's to read on GitHub. The
-// merger's task is built at retro's completion, the one move into merging, and at the retry of a
-// held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
-// the record holds.
+// A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
+// this head is the one it merges once the checks the repository requires pass, with no new review:
+// a forward merge after the reviewer's approval needs none (dispatch://INFRA-6533 R6). It is also
+// told that it sends the issue back only for a conflict it cannot resolve or a required check the
+// change itself fails. The merger's task is built at retro's completion, the one move into
+// merging, and at the retry of a held merging (retryPhase); each reads the pull request in its own
+// transaction, so pr says what the record holds.
 //
 // The retro of an issue whose pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
@@ -1351,8 +1350,9 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 			text += findingsClause(topic)
 		}
 	}
-	if issue.Phase == phase.Merging && pr != nil && mergeForwardReviewOwed(*pr) {
-		text += fmt.Sprintf(" Head %s is the merge of %s forward that landed after the review, and the reviewer is asked to read it: merge head %s only once the reviewer's approval of it is on the pull request.",
+	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
+		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass."+
+			" Send the issue back only for a conflict that you cannot resolve, or for a check that the repository requires and that the change itself fails.",
 			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
 	}
 	if reason != "" {
