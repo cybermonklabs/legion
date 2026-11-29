@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -5218,33 +5219,116 @@ func endInterestWatcherWhileConnected(t *testing.T, client *bus.Client, registry
 	}
 }
 
+// watcherWaits stands in for time.AfterFunc in a KV watcher (kvwatch.WithAfterFunc): it keeps
+// every wait the watcher arms, with its delay, and fires none, so a wait runs only when the test
+// fires it (fire).
+type watcherWaits struct {
+	mu   sync.Mutex
+	kept []*watcherWait
+}
+
+// watcherWait is one wait a watcherWaits kept, and the watcher's Timer for it.
+type watcherWait struct {
+	delay   time.Duration
+	run     func()
+	stopped atomic.Bool
+}
+
+// Stop is kvwatch.Timer's: it reports whether the wait was still armed.
+func (w *watcherWait) Stop() bool { return !w.stopped.Swap(true) }
+
+// after is the AfterFunc the watcher arms its waits through.
+func (h *watcherWaits) after(d time.Duration, f func()) kvwatch.Timer {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	wait := &watcherWait{delay: d, run: f}
+	h.kept = append(h.kept, wait)
+	return wait
+}
+
+// fire waits until the watcher has armed a wait of delay d that it has not stopped, and runs the
+// last such wait on the caller's goroutine, as its timer would have. The wait runs outside mu: its
+// callback arms the watcher's next waits through after.
+func (h *watcherWaits) fire(t *testing.T, d time.Duration) {
+	t.Helper()
+	var armed *watcherWait
+	testwait.Until(t, fmt.Sprintf("the watcher to arm a wait of %s", d), func() (string, bool) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		armed = nil
+		for _, wait := range h.kept {
+			if wait.delay == d && !wait.stopped.Load() {
+				armed = wait
+			}
+		}
+		return fmt.Sprintf("%d waits kept", len(h.kept)), armed != nil
+	})
+	armed.run()
+}
+
 // An interest watcher that ends while NATS stays connected is rebuilt by self-health, with the
 // listener's own predicate and rebuild, and the cache then follows new interests. Without
 // the interest cache in isUnrecoverableSelfHealthFailure the failed probe reads as transient,
 // nothing is rebuilt, and the cache stays frozen behind the dead watcher.
+//
+// The watcher ends on its bucket deleted and created again under it, on the client's own
+// connection: the Check in Registry.Ping finds a stream other than the one the watcher reads,
+// records that as the watcher's terminal error and answers nil, so Ping reports the end only
+// through WatchErr. The watcher's own stream probe finds a recreate too, and reads the new bucket
+// itself with no error recorded; with its waits held (watcherWaits), the probe runs only when the
+// row fires it, and the re-read it arms never runs. Fired once the bucket is back, the probe leaves
+// that re-read due, which keeps the copy out of NeedsRead, so the self-health probe fails only on
+// the end Ping returns through WatchErr.
 func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T) {
 	t.Parallel()
+	// The watcher's default probe interval, given so the row finds the probe's wait by its delay.
+	const probeEvery = 2 * time.Second
 	client := setupTestNATS(t)
-	registry, conn := openInterestRegistryAlone(t, client)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
+	waits := &watcherWaits{}
+	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV,
+		kvwatch.WithStreamProbeInterval(probeEvery), kvwatch.WithAfterFunc(waits.after))
+	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	caches := []listenerCache{{name: "interest", cache: registry}}
-	endInterestWatcherWhileConnected(t, client, registry, conn)
-	// The probe of a watcher that ended with NATS up, its bucket deleted under it say, fails with
-	// the watcher's own end alone, which names no closed connection and no missing stream: only the
-	// interest cache's place in isUnrecoverableSelfHealthFailure reads it as a fault a rebuild
-	// repairs. The monitor's probe below may fail on the registry's closed connection first, which
-	// reads terminal by itself, so the watcher's end is judged here as checkSelfHealth carries it.
-	if watcherEnd := fmt.Errorf("interest kv: %w", registry.WatchErr()); !isUnrecoverableSelfHealthFailure(watcherEnd, client, caches) {
-		t.Fatalf("the monitor reads the interest watcher's end (%v) as transient with NATS connected, want a rebuild", watcherEnd)
+
+	js := client.JS()
+	if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
+		t.Fatalf("delete the interest bucket: %v", err)
+	}
+	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	waits.fire(t, probeEvery)
+	if registry.NeedsRead() {
+		t.Fatal("with its probe's re-read of the recreated bucket due, the interest copy reads as needing a read, which the self-health probe reports without the watcher's end")
+	}
+	probe := func() error { return checkSelfHealth(caches, nil, nil) }
+	// The end names no closed connection and no missing stream: only the interest cache's place in
+	// isUnrecoverableSelfHealthFailure reads it as a fault a rebuild repairs.
+	err = probe()
+	if err == nil {
+		t.Fatal("the self-health probe passed with the interest bucket recreated under its watcher, want the watcher's end")
+	}
+	if !isUnrecoverableSelfHealthFailure(err, client, caches) {
+		t.Fatalf("the monitor reads the interest watcher's end (%v) as transient with NATS connected, want a rebuild", err)
 	}
 
+	var rebuilds atomic.Int32
 	monitorUntilRecovered(t, "the interest watcher",
-		func() error { return checkSelfHealth(caches, nil, nil) },
+		probe,
 		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 		client.Connected,
 		func() error {
+			rebuilds.Add(1)
 			return rebuildListenerDependencies(context.Background(), client, caches, nil, "", nil, nil)
 		},
 	)
+	if rebuilds.Load() == 0 {
+		t.Fatal("the monitor recovered the interest watcher without rebuilding it")
+	}
 
 	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
 	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
