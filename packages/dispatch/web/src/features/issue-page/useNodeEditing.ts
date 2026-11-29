@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 
 import type { Artifact, DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../lib/input-method-key";
+import { abortOnReaderAct } from "../../lib/reader-acts";
 import { focusOnDocument } from "../shell/roving";
 import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode, type NodeDocument } from "./issue-artifacts";
