@@ -164,11 +164,16 @@ func (f *Fake) Create(ctx context.Context, item onepassword.Item) (onepassword.I
 }
 
 // Put writes item's title, credential and cipher fields onto the item of its ID, which keeps its
-// state, and moves its Version and UpdatedAt. It accepts any Version: whether 1Password refuses a
-// Put of an item whose Version is older than the vault's is not measured.
+// state, and moves its Version and UpdatedAt. An item no Get or Create answered, which carries no
+// CreatedAt, is onepassword.ErrUnreadPut before any call, as both real clients refuse it. It accepts
+// any Version: whether 1Password refuses a Put of an item whose Version is older than the vault's
+// is not measured.
 func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if item.CreatedAt.IsZero() {
+		return onepassword.Item{}, fmt.Errorf("the fake vault was given item %s with no reading of it: %w", item.ID, onepassword.ErrUnreadPut)
+	}
 	if err := f.begin(ctx, CallPut); err != nil {
 		return onepassword.Item{}, err
 	}

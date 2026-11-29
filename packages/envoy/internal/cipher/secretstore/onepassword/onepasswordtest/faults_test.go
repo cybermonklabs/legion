@@ -10,11 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// TestALossReachesTheClientAndThrowsItsAnswerAway: a loss is not a refusal before the call. The
-// call is made, the vault holds what it asked for, and only the answer is thrown away, which is
-// what a dropped connection does and what the writer contract's lost-answer cases judge. It fires
-// once, on a call the client carries out: a call the client fails keeps its own error and leaves
-// the loss armed.
+// TestALossReachesTheClientAndThrowsItsAnswerAway: the call is made and the vault holds what it
+// asked for, with only its answer lost. It fires once, on a call the client carries out: a call
+// the client fails keeps its own error and leaves the loss armed.
 func TestALossReachesTheClientAndThrowsItsAnswerAway(t *testing.T) {
 	ctx := context.Background()
 	fake := &onepasswordtest.Fake{}
@@ -57,9 +55,8 @@ func TestALossReachesTheClientAndThrowsItsAnswerAway(t *testing.T) {
 	}
 }
 
-// TestADenialIsRefusedBeforeTheCallReachesTheClient: a denial is not a skip. The armed call is
-// refused as access denied, carrying the given words, and it never reaches the client, so on a
-// real vault nothing is written by a call the case expects to be refused. It refuses once.
+// TestADenialIsRefusedBeforeTheCallReachesTheClient: the armed call is refused as access denied,
+// carrying the given words, and never reaches the client. It refuses once.
 func TestADenialIsRefusedBeforeTheCallReachesTheClient(t *testing.T) {
 	ctx := context.Background()
 	fake := &onepasswordtest.Fake{}

@@ -268,10 +268,7 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 }
 
 // onePasswordWriterRig is the 1Password writer over its fake vault, signed in through op as a
-// person, with the contract's faults between the writer and the fake (onepasswordtest.Faults), the
-// same faults and the same rig the live run arms over a real vault. Restore has no call on
-// 1Password, so its loss never fires: the contract's restore case meets secretstore.ErrNoRestore,
-// which keeps the archived item.
+// person, on the rig the live run gives a real vault (onepasswordtest.Faults.WriterRig).
 func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const prefix = "cipher-"
 	fake := &onepasswordtest.Fake{}

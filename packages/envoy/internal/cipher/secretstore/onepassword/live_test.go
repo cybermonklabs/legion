@@ -8,8 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,60 +110,22 @@ func liveClient(t *testing.T, vault string) (onepassword.Client, func(id string)
 	return client, func(id string) { made[id] = true }
 }
 
-// TestOnePasswordLiveRunsTheStoreContract runs the store contract against the vault: each fixture
-// is an API Credential item this run makes, its value the credential and its tags the cipher
-// section's fields, an archived item for one scheduled for deletion.
+// TestOnePasswordLiveRunsTheStoreContract runs the store contract against the vault, on the rig
+// the registry runs over the fake on every push (onepasswordtest.StoreRig); the live rig sleeps out
+// the read lag the store documents, which the fake's clock skips.
 func TestOnePasswordLiveRunsTheStoreContract(t *testing.T) {
 	secretstoretest.StoreContract(t, "onepassword", func(t *testing.T) secretstoretest.StoreRig {
 		vault := liveVault(t)
 		client, keep := liveClient(t, vault)
-		prefix := livePrefix(t)
-		ids := map[string]string{}
-		return secretstoretest.StoreRig{
-			Store:   onepassword.New(client, vault, onepassword.Unlimited, time.Now),
-			Prefix:  prefix,
-			ReadLag: onepassword.ReadLag,
-			// A live rig sleeps out the lag the store documents, which the fake's clock skips.
-			Pass: func(t *testing.T, d time.Duration) { t.Helper(); time.Sleep(d) },
-			Put: func(t *testing.T, f secretstoretest.Fixture) {
-				t.Helper()
-				title := prefix + f.Slug
-				if f.Outside {
-					title = "x" + title
-				}
-				item := onepassword.Item{ID: ids[f.Slug], Title: title, State: onepassword.StateActive, Credential: f.Value, Cipher: maps.Clone(f.Tags)}
-				held, err := put(t, client, item)
-				if err != nil {
-					t.Fatalf("put %s: %v", title, err)
-				}
-				ids[f.Slug] = held.ID
-				keep(held.ID)
-				if f.Deleted {
-					if err := client.Archive(context.Background(), held.ID); err != nil {
-						t.Fatalf("archive %s: %v", title, err)
-					}
-				}
-			},
-			Remove: func(t *testing.T, slug string) {
-				t.Helper()
-				if err := client.Archive(context.Background(), ids[slug]); err != nil {
-					t.Fatalf("archive %s: %v", slug, err)
-				}
-			},
-		}
+		return onepasswordtest.StoreRig(client, vault, livePrefix(t), time.Now,
+			func(t *testing.T, d time.Duration) { t.Helper(); time.Sleep(d) }, keep)
 	})
 }
 
 // TestOnePasswordLiveRunsTheWriterContract runs the writer contract against the vault, the writer
-// signed in as the service account token says, as `agent-secrets secret` signs in there. Its rig
-// is the one the registry runs over the fake on every run (onepasswordtest.Faults.WriterRig), with
-// the faults in front of the SDK client: a loss is the real call, made against the vault, with its
-// answer thrown away, as a connection that drops after 1Password acted; and a denial is refused at
-// the client's edge before the call, since a real vault cannot be asked to refuse one call of a
-// token that may write, and the writer cannot tell that refusal from the service's. So every
-// case runs and none skips. The contract's restore case meets secretstore.ErrNoRestore: 1Password
-// has no call that restores an archived item, and the item stays in the vault's Archive for a
-// person to deal with.
+// signed in as the service account token says, as `agent-secrets secret` signs in there, on the
+// rig the registry runs over the fake (onepasswordtest.Faults), so every case runs and none skips.
+// Every item the run made under its prefix is archived when the test ends.
 func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
 		vault := liveVault(t)
@@ -190,15 +152,25 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = w.Close() })
 		other, _ := liveClient(t, vault)
+		t.Cleanup(func() { archiveUnder(t, other, prefix) })
 		return faults.WriterRig(w, prefix, other)
 	})
 }
 
-// put makes the item where it has no id, and writes it where it has one.
-func put(t *testing.T, client onepassword.Client, item onepassword.Item) (onepassword.Item, error) {
+// archiveUnder archives every active item of the vault titled under prefix, as client lists them:
+// the writer contract makes its items itself, so the run's own sweep is what leaves none active.
+func archiveUnder(t *testing.T, client onepassword.Client, prefix string) {
 	t.Helper()
-	if item.ID == "" {
-		return client.Create(context.Background(), item)
+	overviews, err := client.List(context.Background())
+	if err != nil {
+		t.Errorf("list the vault to archive this run's items: %v (archive the items titled %s* by hand)", err, prefix)
+		return
 	}
-	return client.Put(context.Background(), item)
+	for _, o := range overviews {
+		if o.State == onepassword.StateActive && strings.HasPrefix(o.Title, prefix) {
+			if err := client.Archive(context.Background(), o.ID); err != nil {
+				t.Errorf("archive %s: %v (archive it by hand in the 1Password app)", o.Title, err)
+			}
+		}
+	}
 }
