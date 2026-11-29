@@ -104,8 +104,7 @@ var clientTransport atomic.Pointer[http.RoundTripper]
 // (cmd/cipher's recordTLSTimeouts), and `legion` sets it the same way, through the public
 // forwarder, in its two processes that trade at the broker, the daemon and `legion controller
 // start` (packages/daemon's daemon.RecordBrokerTLSTimeouts); every other process keeps the
-// default, and a test that sets it restores it with SetTransport(nil). It is safe for concurrent
-// use: HTTPClient reads it once for each client it makes.
+// default. It is safe for concurrent use: HTTPClient reads it once for each client it makes.
 func SetTransport(rt http.RoundTripper) {
 	if rt == nil {
 		clientTransport.Store(nil)

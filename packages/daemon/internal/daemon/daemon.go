@@ -1241,8 +1241,7 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 // so a caller calls it before it reads its identity. The two processes of legion that trade at the
 // broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with tlsTimeouts),
 // and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker); every other process of legion keeps cipherclient's default. A test
-// that calls it gives the default back with cipherclient.SetTransport(nil).
+// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }
