@@ -384,7 +384,8 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 // live tree's, which a hash in its version row does not change.
 func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	t.Parallel()
-	handler, database := uploadBaseHandler(t)
+	// The document service runs on a fake clock nothing moves, so no settlement runs beside the test.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	before := readDocumentPrecondition(t, handler, artifactID)
@@ -408,7 +409,7 @@ func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 // another issue's: the same citation from the file's own issue lists no member.
 func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	file := uploadedFiles[0]
 	c := fileUpload{handler: handler, file: file, owner: uploadOwners[0], issue: issue}
@@ -443,7 +444,7 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 // of the version it replaces and nothing else.
 func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, _ := uploadBaseHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createArtifactIssue(t, handler)
 	file := uploadedFiles[0]
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
