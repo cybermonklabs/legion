@@ -682,11 +682,8 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 		return nil
 	}
 	if held == "" {
-		project, err := claim.ProjectToken(check.Project)
-		if err != nil {
-			return err
-		}
-		if held, err = record.ReadWorkerClaim(ctx, e.store, tx, project, check.Issue, check.Role); err != nil {
+		var err error
+		if held, err = workerClaimOf(ctx, e.store, tx, record.Issue{Key: check.Issue, Project: check.Project}, check.Role); err != nil {
 			return err
 		}
 	}

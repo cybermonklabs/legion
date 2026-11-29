@@ -826,14 +826,15 @@ type Issue struct {
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`
-	// StartWaitsForPod are the starts that wait because the issue's live pod lacks the slot of the
-	// start's claim or the role of its step, the pod having been built before the deployment
-	// defined or the issue's plan named that name, such as the slot `implementer-2` of a second
-	// agent of one role: each named by its role and the token of the claim it starts
-	// (StartWaitView), in the order the starts were queued (record.Store.StartsWaitingForPod). A
-	// start that creates its claim has none to show yet, and only the pod's update round or its
-	// release lets it start. Absent where none waits. A caller below shaping.go's
-	// startWaitTokenContract is served the role of each start, each role once
+	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod lacks the slot of
+	// the start's claim or the role of its step, built before the deployment defined or the issue's
+	// plan named that name, such as the slot `implementer-2` of a second agent of one role; the
+	// start gives its claim another role in a slot whose launcher was built before the credential
+	// wait; or the pod refused the launch of the start's claim. Each is named by its role and the
+	// token of the claim it starts (StartWaitView), in the order the starts were queued
+	// (record.Store.StartsWaitingForPod). A start that creates its claim has none to show yet, and
+	// only the pod's update round or its release lets it start. Absent where none waits. A caller
+	// below shaping.go's startWaitTokenContract is served the role of each start, each role once
 	// (withoutStartWaitTokens).
 	StartWaitsForPod []StartWaitView `json:"startWaitsForPod,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch

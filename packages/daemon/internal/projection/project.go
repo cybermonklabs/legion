@@ -147,10 +147,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// The starts that wait because their issue's pod lacks the slot of the start's claim or the
-	// role of its step, by issue, each with its role and the claim its row names: a start waiting
-	// on its backoff, which may have no claim to show yet. Each issue's view names them below,
-	// once its phases rows are read.
+	// The starts that wait for their issue's pod, by issue (pods.WaitingStart: the pod lacks the
+	// slot of the start's claim or the role of its step, the start re-roles its claim in a slot whose
+	// launcher was built before the credential wait, or the pod refused the launch of the start's
+	// claim), each with its role and the claim its row names: a start waiting on its backoff, which
+	// may have no claim to show yet. Each issue's view names them below, once its phases rows are
+	// read.
 	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
