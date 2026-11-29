@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -298,13 +299,19 @@ type hubClock interface {
 
 type hubTimer interface{ Stop() bool }
 
-// deliveryHubClock is the real clock.
-type deliveryHubClock struct{}
+// hubClockOf is a clock.Clock as the hub's clock: Now in UTC, where the hub counts its days and
+// their midnights, and At an AfterFunc for the wait from the clock's present to at, which fires at
+// once when the clock has already reached at. Register builds the server's hub on the server's
+// clock through it (Deps.Clock): clock.Real() in production, and in a test the clocktest fake the
+// server runs on, which the test moves to a recompute it has seen armed. A clock that moves
+// between At's read of it and the arm moves the timer on by as much, so a test moves its fake only
+// once the timer is armed.
+type hubClockOf struct{ clock clock.Clock }
 
-func (deliveryHubClock) Now() time.Time { return time.Now().UTC() }
+func (c hubClockOf) Now() time.Time { return c.clock.Now().UTC() }
 
-func (deliveryHubClock) At(at time.Time, f func()) hubTimer {
-	return time.AfterFunc(time.Until(at), f)
+func (c hubClockOf) At(at time.Time, f func()) hubTimer {
+	return c.clock.AfterFunc(at.Sub(c.clock.Now()), f)
 }
 
 // deliveryView is one view the open pages show, shared by every sub that names it.
