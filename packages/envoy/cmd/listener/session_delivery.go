@@ -203,10 +203,12 @@ type sessionDelivery struct {
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
 	now func() time.Time
-	// clock is what a registration's consumer calls are bounded on (sessionConsumerCallTimeout in
-	// consumerFor). It is nil in production and clk reads it as clock.Real then; a test that holds
-	// the registration route's own bounds on a clocktest.Fake (listenerDeps.clock) hands the same
-	// fake here, so how long a loaded machine takes over those calls is not what answers it.
+	// clock is what this delivery's own consumer calls are bounded on: a registration's
+	// (registrationCallBudgetOr in consumerFor), a session's delete (deleteConsumer) and a fenced
+	// filter write (storedFilterWrite), each sessionConsumerCallTimeout unless a test set a
+	// registration's. It is nil in production and clk reads it as clock.Real then; a test hands a
+	// clocktest.Fake here (holdRigDeliveryBounds, or a row's own), so how long a loaded machine
+	// takes over those calls is not what answers them.
 	clock clock.Clock
 	// beforeRegister runs at the top of each register call, before the session's lock is taken and
 	// the consumer's filter set; nil unless a test sets it. The window between a registration's
@@ -412,8 +414,8 @@ func (m *sessionDelivery) close() {
 	}
 }
 
-// clk is the clock a registration's consumer calls are bounded on: the one a test gave m, and
-// clock.Real otherwise, which every production listener is.
+// clk is the clock this delivery's own consumer calls are bounded on (the clock field says which):
+// the one a test gave m, and clock.Real otherwise, which every production listener is.
 func (m *sessionDelivery) clk() clock.Clock {
 	if m.clock == nil {
 		return clock.Real()
@@ -909,7 +911,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if m.grantRefused() {
 		return sessionDeliveryOutcome{}, noGrantRefusal(body.SessionID), noUnlock
 	}
-	ctx, cancel := m.clk().WithTimeout(ctx, m.registrationCallBudgetOr())
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
 	streamID, err := m.consumers.StreamID(ctx)
 	if err != nil {

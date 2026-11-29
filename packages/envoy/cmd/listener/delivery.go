@@ -232,8 +232,7 @@ type listenerDeliveryHandlerConfig struct {
 }
 
 // clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
-// clock.Real for a configuration built without one, which main.go's and every test's that does
-// not drive time is.
+// clock.Real for a configuration built without one, which main.go's is.
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 	if cfg.clock == nil {
 		return clock.Real()

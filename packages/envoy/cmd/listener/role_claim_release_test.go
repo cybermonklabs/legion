@@ -42,7 +42,7 @@ func newRoleClaimReleaseRig(t *testing.T, sessionID, role, instance string) *rol
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	registerInstance(t, sessions, sessionID, holdingProcess)
-	if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{releaseKeptTopic}); err != nil {
+	if _, err := registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{releaseKeptTopic}); err != nil {
 		t.Fatalf("register %s's interests: %v", sessionID, err)
 	}
 	claim := store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", ClientInstanceID: instance, Role: role}

@@ -634,11 +634,11 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 // (listenerDeps.clock), and a registration's consumer calls with them (sessionDelivery.clock), as
 // knownSessionRig.stillClock does, so no budget or read bound those routes arm on it ends by
 // itself: a row's request is answered by the bus and the code under test, never by a bound a
-// loaded machine outlasted (INFRA-3149 R4 and R5). None of the routes waits on that clock for
-// anything but a bound - no pause, retry or liveness reads it - and Held reads the wall clock, so
-// the moments the routes stamp from it (a warning's minute) are the machine's, as on the real
-// clock. A row that asserts one of the bounds puts a fake of its own there and moves it. It is
-// called before the rig's first request, and returns d.
+// loaded machine outlasted. None of the routes waits on that clock for anything but a bound - no
+// pause, retry or liveness reads it - and Held reads the wall clock, so the moments the routes
+// stamp from it (a warning's minute) are the machine's, as on the real clock. A row that asserts
+// one of the bounds puts a fake of its own there and moves it. It is called before the rig's first
+// request, and returns d.
 func holdRouteBounds(d *listenerDeps) *listenerDeps {
 	held := clocktest.Held()
 	d.clock = held
@@ -663,12 +663,12 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (roleForwardTimeout, the forward holdDeliveryBounds builds on this clock). A takeover pass, a
 // handover's resolution, a keep and a forward are answered by the bus and the code under test,
 // however long a loaded machine takes over them, and never by one of those bounds that machine
-// outlasted. That is INFRA-3149 R4: each product timer a test depends on reads the test's clock.
-// Two bounds read no clock of the configuration: a kept-lane walk's and lane read's window
-// (roleKeepDrainWindow), which runs on the machine's clock as its claim's hold does (its doc says
-// why), and the session relay's receipt wait (relayReceiptWait), the relays' own, whose clock
-// comes with INFRA-6371. Held reads the wall clock, as the real clock does, so every moment the
-// code stamps or judges from Now is the machine's.
+// outlasted: each product timer a row depends on reads the row's clock. Two bounds read no clock
+// of the configuration: a kept-lane walk's and lane read's window (roleKeepDrainWindow), which
+// runs on the machine's clock as its claim's hold does (its doc says why), and the session relay's
+// receipt wait (relayReceiptWait), the relays' own, which session_relay.go arms on the machine's
+// clock. Held reads the wall clock, as the real clock does, so every moment the code stamps or
+// judges from Now is the machine's.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream

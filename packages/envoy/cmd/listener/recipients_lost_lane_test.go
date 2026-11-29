@@ -42,8 +42,12 @@ func newLostLaneRig(t *testing.T) *relayRig {
 	// newRelayRig started the relays over a copy of the configuration before this clock was set.
 	// A relay reads its copy only as it judges a frame of a session it relays
 	// (sessionRelays.takeOverFrame), and none is relayed before the rig's first registration, so
-	// the clock is set on that copy here.
-	rig.relays.cfg.clock = holdRigDeliveryBounds(t, rig.sessionConsumerRig)
+	// that copy is given here the clock, the forward held on it and the forwarder wired with it,
+	// as the routes' copy is: a handover the relay starts forwards through its own copy.
+	held := holdRigDeliveryBounds(t, rig.sessionConsumerRig)
+	rig.relays.cfg.clock = held
+	rig.relays.cfg.forwardRole = rig.harness.config.forwardRole
+	rig.relays.cfg.roleForwards = rig.harness.config.roleForwards
 	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
@@ -367,9 +371,6 @@ func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			rig := newLostLaneRig(t)
-			// The claim's budget on the real clock is this row's verdict (dispatch://INFRA-985's
-			// to move), so its routes keep the real clock.
-			rig.deps.clock, rig.deps.consumers.clock = nil, nil
 			const former, next = "ses_takeover_said_former", "ses_takeover_said_next"
 			rig.subscribe(t, consumerRegistration(former, "epoch-1"))
 			claimThroughRoute(t, rig, former, lostLaneRole)
@@ -391,6 +392,10 @@ func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
 			release := func() { once.Do(unlock) }
 			timer := time.AfterFunc(sendRequestBudget+2*time.Second, release)
 			defer timer.Stop()
+			// The claim's budget on the real clock is this row's verdict, a bound on a production
+			// budget, so this claim's routes run on the real clock; every call before it ran on
+			// the rig's held clock.
+			rig.deps.clock, rig.deps.consumers.clock = nil, nil
 			started := time.Now()
 			claimThroughRoute(t, rig, next, lostLaneRole)
 			took := time.Since(started)

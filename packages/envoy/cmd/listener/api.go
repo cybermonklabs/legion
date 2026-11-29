@@ -641,9 +641,8 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 // cache hit makes no read, a sender with no row is answered nats.ErrKeyNotFound, and an interest
 // read's answer about the record (interestReadAnswered) is no failed read either, so the line is
 // never one a healthy bus writes per message; a record that does not decode is left to the
-// registry's own line. The window runs on clk, the route's clock (listenerDeps.clk): the real
-// clock in production.
-func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
+// registry's own line. The window runs on clk; each caller says which clock it gives.
+func senderStamp(ctx context.Context, clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
 	if sourceSession == "" {
 		return nil
 	}
@@ -1630,7 +1629,7 @@ const sessionInterestReadTimeout = 1 * time.Second
 // session's info, its topics the empty list, so the caller can still show the session and name
 // what the read answered. Every other error is a read that did not answer and is returned alone:
 // a caller answers it as the bus-unavailable 503 and never as a row.
-func sessionInfoFor(ctx context.Context, clk clock.Clock, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
+func sessionInfoFor(ctx context.Context, clk clock.Timeouts, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
 	held, err := registry.RolesHeldBy(entry.SessionID)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
@@ -2133,9 +2132,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // narrowed: reading another session's record is what those are for. The edge listener is the
 // exception (edgeInterestReadRefusal): a session there reads its own record alone, with the topics
 // of its token's projects alone (edgeShownTopics, through repositories, the edge's repository
-// reader, nil on every other listener). Its GET and DELETE budgets run on clk, the routes' clock
-// (listenerDeps.clk): the real clock in production.
-func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
+// reader, nil on every other listener). Its GET and DELETE budgets run on clk, which
+// registerV1Routes gives as the routes' clock (listenerDeps.clk): the real clock in production.
+func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -3658,7 +3657,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (sendRequestBudget, which says why it is shorter than the client's attempt, or a test's
 		// registrationBudget).
 		budgetEnds := d.clk().Now().Add(d.registrationBudgetOr())
-		ctx, cancel := d.clk().WithDeadline(r.Context(), budgetEnds)
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetEnds)
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
@@ -4074,7 +4075,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteTimeout)
+	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteTimeout)
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {

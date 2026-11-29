@@ -121,7 +121,7 @@ func (rig *recipientRig) publish(t *testing.T, topic, key string) *httptest.Resp
 // state it read last).
 func (rig *recipientRig) storeSessionEntryOf(t *testing.T, sessionID, topic string, heartbeat time.Time, want session.State) {
 	t.Helper()
-	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}); err != nil {
 		t.Fatalf("register %s's interest: %v", sessionID, err)
 	}
 	storeSessionHeartbeat(t, rig.harness.client, sessionID, heartbeat)

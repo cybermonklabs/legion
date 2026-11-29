@@ -511,7 +511,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	t.Run("case: a registration as another principal cleared the replaced session's record", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_g")
 		registerAs(t, known, "service:example-fleet", "ses_gate_unit_cleared")
-		if _, err := known.AdmitRegistration(t.Context(), "ses_gate_unit_cleared", "service:another-fleet"); err != nil {
+		if _, err := known.AdmitRegistration(testwait.Context(t), "ses_gate_unit_cleared", "service:another-fleet"); err != nil {
 			t.Fatalf("admit ses_gate_unit_cleared's registration as another principal: %v", err)
 		}
 		refused(t, known, "ses_gate_unit_cleared", "ses_gate_unit_claimant_g", unrecorded("ses_gate_unit_cleared"))
@@ -869,7 +869,7 @@ func TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503(t *testing
 			if entry, err := rig.harness.sessions.Get(sessionID); err != nil || entry.Title != wantTitle {
 				t.Errorf("the session's entry after the registration = %+v, %v; want the title %q", entry, err, wantTitle)
 			}
-			record, found, err := rig.deps.known.Read(t.Context(), sessionID)
+			record, found, err := rig.deps.known.Read(testwait.Context(t), sessionID)
 			if err != nil || !found {
 				t.Fatalf("read %s's record from the bucket's leader: found %t, %v", sessionID, found, err)
 			}
@@ -910,7 +910,7 @@ func TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal
 		t.Errorf("the first registration through a bucket that takes no write answered %d (Retry-After %q) %s; want the store's own refusal, 413 with no Retry-After",
 			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 	}
-	if _, found, err := rig.deps.known.Read(t.Context(), sessionID); err != nil || found {
+	if _, found, err := rig.deps.known.Read(testwait.Context(t), sessionID); err != nil || found {
 		t.Errorf("read %s's record from the bucket's leader: found %t, %v; want no record and no error", sessionID, found, err)
 	}
 }
@@ -977,7 +977,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 	knownBucketNotOpenWarnings.mu.Lock()
 	knownBucketNotOpenWarnings.last, knownBucketNotOpenWarnings.held = time.Time{}, 0
 	knownBucketNotOpenWarnings.mu.Unlock()
-	before, found, err := open.Read(t.Context(), gateClaimant)
+	before, found, err := open.Read(testwait.Context(t), gateClaimant)
 	if err != nil || !found || before.Principal != "person:"+gatePerson {
 		t.Fatalf("%s's record before the registrations = %+v, found %t, %v; the case needs it naming person:%s", gateClaimant, before, found, err, gatePerson)
 	}
@@ -1011,7 +1011,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 	t.Run("case: each registration is admitted with the warning, and writes no record", func(t *testing.T) {
 		registerWarned(t, "registered with the bucket shut")
 		registerWarned(t, "a heartbeat with the bucket shut")
-		after, found, err := open.Read(t.Context(), gateClaimant)
+		after, found, err := open.Read(testwait.Context(t), gateClaimant)
 		if err != nil || !found || after.Principal != before.Principal || after.LastSeen != before.LastSeen || after.Title != before.Title {
 			t.Errorf("%s's record after the registrations = %+v, found %t, %v; want it as it was, %+v", gateClaimant, after, found, err, before)
 		}
@@ -1042,7 +1042,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), "is not recorded, since this listener's known-session bucket") {
 			t.Fatalf("the registration answered %d %s; want 200 with no warning of a shut bucket", recorder.Code, recorder.Body.String())
 		}
-		after, found, err := open.Read(t.Context(), gateClaimant)
+		after, found, err := open.Read(testwait.Context(t), gateClaimant)
 		if err != nil || !found || after.Title != "registered with the bucket open" || after.Principal != "person:"+gatePerson || !after.PrincipalRecorded {
 			t.Errorf("%s's record after the registration = %+v, found %t, %v; want it written, naming person:%s", gateClaimant, after, found, err, gatePerson)
 		}
@@ -1066,7 +1066,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &registered) != nil || !slices.Contains(registered.Warnings, knownBucketNotOpenWarning) {
 			t.Fatalf("%s's registration with the bucket shut answered %d %s; want 200 with the warning %q", shut, recorder.Code, recorder.Body.String(), knownBucketNotOpenWarning)
 		}
-		if record, found, err := open.Read(t.Context(), shut); err != nil || found {
+		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || found {
 			t.Fatalf("%s's record after its registration with the bucket shut = %+v, found %t, %v; the case needs none", shut, record, found, err)
 		}
 
@@ -1078,7 +1078,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if recorder := rig.postOn(t, shutToken, "/v1/interests/unsubscribe", string(change)); recorder.Code != http.StatusOK {
 			t.Fatalf("%s's interest change answered %d %s; want 200", shut, recorder.Code, recorder.Body.String())
 		}
-		record, found, err := open.Read(t.Context(), shut)
+		record, found, err := open.Read(testwait.Context(t), shut)
 		if err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
 			t.Fatalf("%s's record after its interest change = %+v, found %t, %v; the case needs one the change created, naming no principal", shut, record, found, err)
 		}

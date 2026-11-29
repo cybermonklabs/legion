@@ -50,7 +50,7 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // error names bus.ErrReconnecting. A drain that holds a forward after its publish fails it on its
 // flush or its acknowledgement, with no mark, and is counted. What this cannot see is a shutdown
 // path that holds a forward before its publish, behind a lock say: that forward would carry the
-// mark. A change to the shutdown path or to bus.Client.StartRequestStoredTo is read against this
+// mark. A change to the shutdown path or to bus.Client.StartRequestStoredWithin is read against this
 // test for that case.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()

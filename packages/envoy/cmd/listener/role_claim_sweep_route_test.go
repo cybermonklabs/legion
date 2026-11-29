@@ -326,7 +326,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(testCase.method, testCase.path, strings.NewReader(testCase.body))
 			// The elapsed time is the verdict below on the route's production budget
-			// (sendRequestBudget), dispatch://INFRA-985's to move, kept as it is.
+			// (sendRequestBudget), kept as it is.
 			started := time.Now()
 			mux.ServeHTTP(recorder, request)
 			elapsed := time.Since(started)

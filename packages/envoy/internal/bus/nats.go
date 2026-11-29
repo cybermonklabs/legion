@@ -2116,7 +2116,7 @@ func (c *Client) Close() {
 // drain cannot keep a process alive. It stops the client first, so neither the drain's close nor a
 // recovery already under way reconnects or re-subscribes a process that is shutting down. It then
 // drains the delivery subscriptions while the connection still accepts new ones: a handler
-// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredTo), which a
+// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredWithin), which a
 // draining connection refuses. Next it runs the drain hooks (AddDrainHook), which end the KV
 // watchers with requests of their own while the connection still carries them, even when the
 // deliveries ran out their share of the timeout (drainHookReserve) or failed to drain. Only then
@@ -3176,7 +3176,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // JetStream send stamp an envelope that earns a MsgId with it
 // (publishJetStream, window.sendJetStream), so each topic one upstream event
 // is published on keeps its own copy, and a forward passes it to
-// StartRequestStoredTo as the forward's Nats-Msg-Id. A stream that captures
+// StartRequestStoredWithin as the forward's Nats-Msg-Id. A stream that captures
 // subject stores a forward sent again to the same subject once, within its
 // duplicate window, and one sent to another subject again, as a message of its
 // own there.
@@ -3225,7 +3225,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // timeout); every returned forward must be waited for, which releases its reply subscription.
 //
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
-// package that call it; cmd/listener's role forward calls StartRequestStoredWithin.
+// package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -3240,10 +3240,10 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 // StartRequestStoredWithin is StartRequestStoredTo with the forward's window given as ctx, the
 // caller's own bound, rather than as a duration: the publish and its confirmation end when ctx
 // does, and so does Wait's read of the stream's acknowledgement (NextMsgWithContext), on whichever
-// clock made ctx. cmd/listener's role forward makes it on its delivery configuration's clock: the
-// real clock in production, and a clock a test holds. The publish's confirmation is a flush, which
-// nats.go refuses on a context that reports no deadline (clock.WithShownDeadline shows one). ctx
-// must stay live until Wait returns.
+// clock made ctx. ctx must report a deadline: the publish's confirmation reads ctx.Deadline() and
+// takes a context that reports none as a window already spent (publishConfirmed, windowSpent),
+// so a context a fake made, which keeps its deadline to itself, is passed shown one
+// (clock.WithShownDeadline). ctx must stay live until Wait returns.
 func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
 	forward, err := c.startStoredForward(ctx, subject, item, msgID)
 	if err != nil {

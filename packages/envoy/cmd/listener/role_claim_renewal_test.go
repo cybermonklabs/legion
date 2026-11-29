@@ -127,7 +127,7 @@ func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.Rol
 	if _, err := r.roleKV.Put(role, record); err != nil {
 		r.t.Fatalf("store %s's claim: %v", role, err)
 	}
-	if _, err := r.registry.Upsert(store.Interest{SessionID: claim.HolderSessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := r.registry.UpsertWithin(testwait.Context(r.t), store.Interest{SessionID: claim.HolderSessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
 		r.t.Fatalf("register %s's interest in %s's lane: %v", claim.HolderSessionID, role, err)
 	}
 	testwait.Until(r.t, fmt.Sprintf("%s's claim to reach the role claim view", role), func() (string, bool) {

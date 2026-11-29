@@ -160,8 +160,7 @@ const roleKeepPublishWindow = 2 * time.Second
 // age against the time the server stored the lane's cursor. That is why it runs on the machine's
 // clock (context.WithTimeout) and not on the listener's clock (listenerDeliveryHandlerConfig.clock):
 // a walk window a test's clock held could outlive its own claim, and one a test's clock moved past
-// a lane-busy pause, which is the same span, would end a walk mid-forward. INFRA-3149's R4 allows
-// it there (dispatch://INFRA-3149/comment/9756c7e1-d0d3-44a2-bf02-9980096b40cf).
+// a lane-busy pause, which is the same span, would end a walk mid-forward.
 const roleKeepDrainWindow = bus.KeptRoleClaimWindow
 
 // roleKeepDrainRetryPause is how long a handover waits before its next walk when the one before it

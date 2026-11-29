@@ -88,8 +88,14 @@ func (o sendOutcome) deliveryStatus() string {
 	}
 }
 
-// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it:
-// roleForwardTimeout, or what is left of the send when that is less.
+// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it, read
+// from ctx, the send's window on the routes' clock as publishHandler shows it
+// (clock.WithShownDeadline). On the real clock ctx reports the send's deadline, so the window is
+// roleForwardTimeout, or what is left of the send when that is less. A fake's window context keeps
+// its deadline to itself and is shown one that bounds nothing, so the window is
+// roleForwardTimeout, and the send ends when ctx does: when a test moves the routes' clock past
+// the send's window. What is left of a send on a fake is never measured against the machine's
+// clock, which a fake's Now follows between a test's moves.
 func forwardWindow(ctx context.Context) time.Duration {
 	deadline, _ := ctx.Deadline()
 	return min(roleForwardTimeout, time.Until(deadline))
