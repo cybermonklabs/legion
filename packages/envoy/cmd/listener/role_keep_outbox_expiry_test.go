@@ -298,6 +298,11 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 					close(stopped)
 				})
 			})
+			// One pass of the first listener's loop while its guard is held and the copy is inside
+			// its hour: it passes the lane over, and the pass that takes the claim over below is a
+			// later pass of the same loop (hourListener.sweep), which must still walk the lane from
+			// where this one left the walk's start (keptRoleSweep.from).
+			sweepPassEnded(rig.ctx, rig.listeners[0].cfg, rig.listeners[0].sweep)
 			before := rig.now()
 			rig.moveClock(time.Hour + time.Minute)
 			stoppedPass = make(chan struct{})
