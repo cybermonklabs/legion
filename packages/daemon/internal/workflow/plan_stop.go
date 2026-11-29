@@ -127,12 +127,22 @@ func worksAt(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue,
 	return slices.Contains(roles, role), err
 }
 
-// heldStepRole is the role of the step issue's hold keeps at its phase from: the first of the roles
-// that work issue there (rolesAt: its running step held there, or the step its stopped task's stop
-// ended), and where no step stands there, the role of that phase (RoleFor). It is the role a held
-// issue's notice names (HeldNotice) and a retry of its hold starts again (retryOrEscalate,
-// retryPhase).
+// heldStepRole is the role of the step issue's hold keeps at its phase from: of a copy of the issue
+// read for one task (record.Issue.ViewTask), that task's running step held there, else the first of
+// the roles that work issue there (rolesAt: its running step held there, or the step its stopped
+// task's stop ended), and where no step stands there, the role of that phase (RoleFor). Every step
+// of a plan of one task is its one task's, so its copy reads the first of them, as the issue
+// itself does. It is the role a held issue's notice names (HeldNotice) and a retry of its hold
+// starts again (retryOrEscalate, retryPhase), which of a plan of several tasks is the role of the
+// held task's own step, whatever other task works a step of the same phase.
 func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue, from phase.Phase) (claim.Role, error) {
+	if issue.ViewTask != "" {
+		for _, step := range issue.RunningAt(from) {
+			if step.Task == issue.ViewTask {
+				return step.Role, nil
+			}
+		}
+	}
 	roles, err := rolesAt(ctx, s, tx, issue, from)
 	if err != nil || len(roles) == 0 {
 		return RoleFor(from), err

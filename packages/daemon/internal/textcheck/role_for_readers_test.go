@@ -174,11 +174,13 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role of the step the stop ended, and of the phase where no step of the task ran.
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
-	// The role of the held step, read at the phase the hold is from: the held notice's (HeldNotice)
-	// and a retry's that names a claim (Engine.retryOrEscalate).
-	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
+	// The role of the held step, read at the phase the hold is from: of a copy read for one task,
+	// that task's own step there (RunningAt), else the first role that works the phase, and the
+	// phase's own where none does: the held notice's (HeldNotice) and a retry's (Engine.retryHold,
+	// Engine.retryPhase).
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 2, tests: []string{
 		"TestACarriedRootResumesFromTheApprovedHeadAndTheHold", "TestAHeldStepOfTheDeploymentNamesItsRole",
-		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks", "TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn"}},
 	// The roles of the steps at a phase, a failed claim's (Engine.claimFailed), a late report's
 	// (Engine.leftItsPhase) and an operator's restart's (Engine.restartPhase) through worksAt.
 	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}: {calls: 1, tests: []string{
@@ -220,6 +222,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	// the task into (Walk.RoleAt of step 1), never admitted.
 	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {calls: 1, tests: []string{
 		"TestEachTaskStartsWhenItsNeedsAreDone", "TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt"}},
+	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
+	// CI settlement wakes the owning architect for (Engine.settlementWaker); never admitted.
+	{file: "internal/workflow/wake.go", fn: "ownersAcceptance"}: {calls: 1, tests: []string{
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
 	// The role of a held claim's start that meets its phase waiting on it, read with the issue, so
 	// at step it is the role of the running step.
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{

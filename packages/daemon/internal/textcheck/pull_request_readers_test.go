@@ -46,6 +46,10 @@ const (
 	// itsFact is the row of the pull request number a fact names, among the rows of each task of the
 	// issue (record.Store.TaskPullRequests).
 	itsFact pullRequestClass = "the number its fact names, among each task's"
+	// itsScope is the pull request of the task a step handler's scope is read for
+	// (record.Store.PullRequestOfTask): the held task a retry releases, the task whose step a
+	// promotion starts; the issue's own for a plan of one task and a run with no plan rows.
+	itsScope pullRequestClass = "the task its scope is read for"
 )
 
 // pullRequestReads are the reads of the record whose call the list counts: the two reads of the
@@ -86,8 +90,6 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestARepositoryCorrectionMovesEachTasksPullRequest"},
 	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
 		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingSamePhaseStart"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
-		test: "TestParentWaitsHoldsEveryPhaseStart"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestParentWaitsHoldsEveryPhaseStart"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
@@ -146,6 +148,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/workflow/run_end.go", fn: "Engine.mergeCanLand"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
+	{file: "internal/workflow/scope.go", fn: "Engine.scopePullRequest"}: {reads: []string{"PullRequestOfTask"}, class: itsScope, part: "P4",
+		test: "TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn"},
 }
 
 // The reader list is complete, each reader reads what its row pins,

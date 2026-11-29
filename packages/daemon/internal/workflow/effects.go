@@ -678,8 +678,9 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
 //
-// The retry names the claim of the step's agent (startRequest), as the start of that step did, so
-// it reaches the agent whose step it releases. s is the scope of the held task the retry releases.
+// The retry names the claim of the step's agent (startRequest, startClaim), as the start of that
+// step did, so it reaches the agent whose step it releases, whichever task's step of the role the
+// role's phases row names now (stepWorker). s is the scope of the held task the retry releases.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, told func(Standing) string, freshSession bool) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil

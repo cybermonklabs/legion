@@ -281,15 +281,17 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 	return e.childrenOpen(ctx, tx, issue, nil)
 }
 
-// childrenHoldingSamePhaseStart is R9's guard on a start of the phase issue stands in, which a
-// retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
-// (holdPromotedStart) each make: the open Dispatch children of issue that hold it
+// childrenHoldingSamePhaseStart is R9's guard on a start of the phase the issue of s stands in,
+// which a retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase
+// worker (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
 // (childrenHoldingStart, which holds no start once the pull request has merged), none where the
-// phase's role stands on an entry R9 exempts (samePhaseExempt). It answers the pull request it
-// read too, which the retry composes its task from and reads its review round on, whether or not
-// children hold the start.
-func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, *record.PullRequest, error) {
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+// phase's role stands on an entry R9 exempts (samePhaseExempt). The pull request is that of s's
+// task (scopePullRequest), read whole, which it answers too: the retry composes its task from it,
+// reads its review round on it and hands it to the move a settled round makes (settleRound,
+// transition), whether or not children hold the start.
+func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
+	issue := s.issue
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -553,7 +555,7 @@ func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, nil
 	}
 	issue := s.issue
-	open, _, err := e.childrenHoldingSamePhaseStart(ctx, tx, issue)
+	open, _, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
 	if err != nil || len(open) == 0 {
 		return false, err
 	}
