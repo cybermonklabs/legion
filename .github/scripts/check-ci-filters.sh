@@ -32,8 +32,10 @@
 # Those globs are expanded over the repository's files (tracked, and untracked ones git does not
 # ignore, so an uncommitted new file counts and a build output does not), and the filter is
 # written from the files (ci_filter_coverage.compute_filters): `<dir>/**`, `<dir>/*` or the path,
-# and `!` patterns keeping it off the Go test files those select and the job does not compile,
-# read under dorny/paths-filter v4.0.3's `some-with-excludes` (workflow_paths.PathsFilter). Each
+# and `!` patterns keeping it off the Go test files those select and the job does not compile, and
+# off each file of a module with a workspace of its own that a hand glob as written selects and no
+# read names (ci_filter_coverage.verbatim_globs), read under dorny/paths-filter v4.0.3's
+# `some-with-excludes` (workflow_paths.PathsFilter). Each
 # filter is checked against its read set before it is written: it must select exactly those
 # files. For a Bun gate the TypeScript half of its reads is listed by the tools that compile it:
 # where a filter names a tree file by file (.github/scripts/ci_ts_programs.py, LISTED), the
