@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An identity token signed by a key the listener's cached key set does not hold is now judged by
+  the key set the listener holds when it decides, where a key-set read that landed between the
+  token's lookup and that decision left the token refused 401 by the older set, although the new
+  set held its key. The listener's identity budget (4 s), its discovery retry spacing (5 s) and
+  every other production duration are unchanged.
+time: 2026-11-29T01:29:47Z
+custom:
+    Issue: INFRA-6376
