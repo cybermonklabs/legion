@@ -1787,12 +1787,37 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return counts.BackwardMoves, nil
 }
 
-// recordRound counts task one more review round, which a review that requested changes ends, as
-// the fail of a step of the type review whose agent is not the owner does, and tells the architect
-// once for each value review_round_cap holds. The counts are the
-// task's, where recordPass keeps them. The move's own pair and the deployment's hooks are counted
-// where every backward move passes (recordPass), so a round and a move are counted apart: this
-// one is the cap's, and everything it writes it writes in the move's own transaction.
+// taskLabel is what a notice or a prompt about the returns of w's task puts before its reason:
+// `task <id>: ` for a run with plan rows, which can hold more than one task, so its owner reads
+// whose returns they were, and "" for a run with none, which has no task to name and reads as it
+// did before plans.
+func taskLabel(w Walk) string {
+	if !w.Stored {
+		return ""
+	}
+	return "task " + w.Task + ": "
+}
+
+// taskSentence is what a message on the issue about the returns of w's task ends with: ` Task:
+// <id>.`, the sentence a step's task names its task by (standingText), for a run with plan rows,
+// which can hold more than one task, and "" for a run with none, which reads as it did before
+// plans. The message keeps its fixed start, which a reader of a fleet greps the cap's messages and
+// the hooks' firings out by, where a notice or a prompt puts the task before its reason (taskLabel).
+func taskSentence(w Walk) string {
+	if !w.Stored {
+		return ""
+	}
+	return fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
+}
+
+// recordRound counts w's task one more review round, which a review that requested changes ends,
+// as the fail of a step of the type review whose agent is not the owner does, and tells the
+// architect once for each value review_round_cap holds, its notice naming the task before its
+// reason (taskLabel). The counts are the task's, where recordPass keeps them. The move's own pair
+// and the deployment's hooks are counted where every backward move passes (recordPass), so a round
+// and a move are counted apart: this one is the cap's, and everything it writes it writes in the
+// move's own transaction. The cap's message on the issue keeps its fixed start, which a reader of
+// a fleet counts the cap by, and ends naming the task (taskSentence).
 //
 // What the cap reads is Rounds less the rounds a conflict with the base caused
 // (classify.ConflictRound, record.ReturnCounts.ConflictRounds). A round opened while the record
@@ -1821,9 +1846,10 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
 // waiting on those children rather than as started.
-func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pr *record.PullRequest,
+func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest,
 	waitingOn []record.OpenChild,
 ) error {
+	task := w.Task
 	counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task)
 	if err != nil {
 		return err
@@ -1850,10 +1876,10 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message}); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: message}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message}); err != nil {
 			return err
 		}
 	}

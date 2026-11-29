@@ -3708,7 +3708,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// The fail of a step of the type review that runs as step and whose agent is not the owner
 	// counts a review round too (Walk.reviewFails).
 	if trigger == TriggerReviewRejected || trigger == TriggerStepFailed && w.reviewFails() {
-		if err := e.recordRound(ctx, tx, issue, w.Task, pr, open); err != nil {
+		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}
 	}
@@ -3809,9 +3809,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	}
 	// The deployment's hooks that stand on a move back fire once its start has written the agent of
 	// the round the move opened on its role's row, so each prompt names the claim of the agent that
-	// works its role's step in that round (fireHook).
+	// works its role's step in that round (fireHook), and each prompt and the firing's message name
+	// the task whose returns fired it (taskLabel, taskSentence).
 	if backwardMoves != nil {
-		if err := e.fireWorkBackHooks(ctx, tx, issue, from, row.To, backwardMoves, pr); err != nil {
+		if err := e.fireWorkBackHooks(ctx, tx, s, from, row.To, backwardMoves, pr); err != nil {
 			return err
 		}
 	}

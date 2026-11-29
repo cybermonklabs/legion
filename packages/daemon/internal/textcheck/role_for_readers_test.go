@@ -162,6 +162,12 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
 		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
+	// The first place of a task's line whose work a hook's role does, whose agent a work-back hook
+	// that a task of a plan of several fired prompts (hookWorker). It reads only the places of a
+	// task's steps, its retro and its merge, which admitted never is, and a hook names no architect
+	// (config's readHookRoles), so the architect it answers at accepting matches no role a hook names.
+	{file: "internal/workflow/hooks.go", fn: "taskPlaceOf"}: {calls: 1, tests: []string{
+		"TestTwoTasksOfOneIssueKeepTheirOwnCounts", "TestTheIssuesMessagesOfATasksCountsNameTheTask"}},
 	// The retro's role, the merge's, and the role a step's role runs as.
 	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}: {calls: 3, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
 	// The role whose step a move ends (Engine.transition, Engine.arrive, Engine.holdBeforeRetro and
