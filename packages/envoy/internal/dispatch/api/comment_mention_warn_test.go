@@ -131,10 +131,10 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	second.comment = model.Comment{ID: "a-second", IssueKey: new("A-1")}
 	sender.enqueue(context.Background(), first)
 	sender.enqueue(context.Background(), second)
-	// The park's 50 ms is under the threshold; the retry is then in flight 300 ms more.
+	// The park's 50 ms is under the threshold; the retry is then in flight 1475 ms more, past it.
 	fake.Set(fake.AwaitArmed(t, "the timer of a-first's park behind event 42", 1)[0])
 	testwait.Receive(t, "a-first's retry in flight", retrying)
-	fake.Advance(300 * time.Millisecond)
+	fake.Advance(1475 * time.Millisecond)
 
 	// A WARN is logged only by a park or as a send leaves its held lane (park, reportLate), each on
 	// the goroutine serving that lane, which is in a-first's retry, held: both sends are still held
@@ -152,7 +152,10 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	if got := strings.Count(logs.String(), marker); got != 0 {
 		t.Fatalf("%d WARN lines before either send's wait ended, want none: no park saw the threshold pass", got)
 	}
-	// Both sends were stamped as the fake stood when they were queued, and neither moves it again.
+	// Both sends were stamped as the fake stood when they were queued, and neither moves it again:
+	// 1525 ms since then, which the WARN rounds to the second (warnHeld) as 2 s, where a stamp at
+	// a-first's retry would give 1 s (1475 ms) and a stamp as a send leaves 0 s, under the threshold,
+	// which logs no WARN at all.
 	want := fake.Now().Sub(queuedAt).Round(time.Second)
 	letRetryGo()
 	waitUntil(t, "A-1's two sends gone", func() bool {
@@ -341,10 +344,10 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 	}
 	for park := 1; park <= 3; park++ {
 		fire := testwait.Receive(t, fmt.Sprintf("the timer of park %d started", park), timers)
-		testwait.Eventually(t, fmt.Sprintf("no goroutine serving a lane before park %d's timer runs", park), func() bool {
+		testwait.Until(t, fmt.Sprintf("no goroutine serving a lane before park %d's timer runs", park), func() (string, bool) {
 			sender.mu.Lock()
 			defer sender.mu.Unlock()
-			return sender.serving == 0
+			return fmt.Sprintf("%d goroutines serving lanes", sender.serving), sender.serving == 0
 		})
 		fire()
 	}

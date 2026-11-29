@@ -59,10 +59,13 @@ type mentionListener struct {
 	// place it in one order with copies that reach the recipient some other way.
 	landed  func(mentionListenerSend)
 	arrived chan string
-	// lookups counts the lookups the listener is holding (holdLookups), for a test whose server
-	// runs on a fake clock: it moves that clock to the bound of the lookups the listener holds only
-	// once each of them has reached it (awaitLookupsHeldAtTheirBound).
-	lookups listenerCalls
+	// lookups counts the lookups the listener is holding (holdLookups), and lookupsAnswered the
+	// lookups it has answered - every GET it wrote an answer to, a held one once released - for a
+	// test whose server runs on a fake clock: it moves that clock to the bound of the lookups the
+	// listener holds only once each of them has reached it and every other lookup the comment
+	// started has been answered (awaitLookupsHeldAtTheirBound).
+	lookups         listenerCalls
+	lookupsAnswered int
 }
 
 // mentionStall is one held-back send: reached is closed when that send arrives at the listener,
@@ -115,6 +118,12 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				}
 				heldDone()
 			}
+			// Counted once the switch below has written the lookup's answer.
+			defer func() {
+				state.mu.Lock()
+				defer state.mu.Unlock()
+				state.lookupsAnswered++
+			}()
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
@@ -300,29 +309,44 @@ func listenerLookupPath(target string) string {
 	return "/v1/registry/" + strings.TrimPrefix(target, "session:")
 }
 
-// awaitLookupsHeldAtTheirBound waits until the listener holds held lookups and the deadlines
-// pending on fake, the server's clock, at bound - the moment every lookup started while the fake
-// stood still is bounded at (mentionLookupTimeout) - are theirs alone: every other lookup a
-// comment started has been answered and its answer taken, which stopped its bound. A lookup arms
-// its bound, then the listener client's window, before its request leaves, so a lookup the
-// listener holds has its bound armed; a move of fake to bound once this returns ends the held
-// lookups and no other. Its one bound is the test binary's deadline (testwait.Until), and its
-// failure prints what it last read.
-func awaitLookupsHeldAtTheirBound(t *testing.T, fake *clocktest.Fake, state *mentionListener, bound time.Time, held int) {
+// answeredLookups is how many lookups the listener has answered so far.
+func (l *mentionListener) answeredLookups() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lookupsAnswered
+}
+
+// awaitLookupsHeldAtTheirBound waits until the listener holds held lookups and has answered
+// answered in all, and the deadlines pending on fake, the server's clock, at bound - the moment
+// every lookup started while the fake stood still is bounded at (mentionLookupTimeout) - are the
+// held lookups' alone: every other lookup a comment started has been answered and its answer
+// taken, which stopped its bound. A lookup arms its bound, then the listener client's window,
+// before its request leaves, so a lookup the listener holds or has answered has its bound armed.
+// One it has neither held nor answered may not have started, its bound not armed yet, which the
+// deadlines alone cannot tell from one whose answer was taken: the count of answered lookups
+// does. answered is the listener's count once the comment's lookups it does not hold are answered:
+// its count before the comment was posted (answeredLookups) and one for each such lookup. The
+// count is read before the deadlines, so a lookup answered by that read has its bound pending
+// in the later one until its answer is taken. A move of fake to bound once this returns ends the
+// held lookups and no other. Its one bound is the test binary's deadline (testwait.Until), and
+// its failure prints what it last read.
+func awaitLookupsHeldAtTheirBound(t *testing.T, fake *clocktest.Fake, state *mentionListener, bound time.Time, held, answered int) {
 	t.Helper()
-	what := fmt.Sprintf("the listener to hold %d lookups, no other lookup's bound pending at %s",
-		held, bound.Format(time.RFC3339Nano))
+	what := fmt.Sprintf("the listener to hold %d lookups and to have answered %d, no other lookup's bound pending at %s",
+		held, answered, bound.Format(time.RFC3339Nano))
 	testwait.Until(t, what, func() (string, bool) {
-		armed := fake.Armed()
+		took := state.answeredLookups()
 		_, holding := state.lookups.counts()
+		armed := fake.Armed()
 		atBound := 0
 		for _, at := range armed {
 			if at.Equal(bound) {
 				atBound++
 			}
 		}
-		return fmt.Sprintf("the listener holds %d lookups; %d deadlines pending at the bound, of %v", holding, atBound, armed),
-			holding == held && atBound == held
+		reading := fmt.Sprintf("the listener holds %d lookups and has answered %d; %d deadlines pending at the bound, of %v",
+			holding, took, atBound, armed)
+		return reading, holding == held && took == answered && atBound == held
 	})
 }
 
@@ -665,11 +689,11 @@ type unansweredLookup struct {
 // The server runs on a fake clock that stands still until the row moves it, so every lookup of
 // the comment arms production's bound for one moment, mentionLookupTimeout past the fake's, and
 // the listener client's window (envoy.CallWindow) further off. The row moves the fake to that
-// bound, and no further, once the listener holds the comment's lookups of lookup.hungPath and no
-// other lookup's bound is pending, each answered and taken (awaitLookupsHeldAtTheirBound): the
-// move ends the held lookups alone. So a lookup the listener answers always counts as answered,
-// whether the mention is pinned is never the machine's speed, and a comment that waited for the
-// held lookup instead of its bound would not answer at all.
+// bound, and no further, once the listener holds the comment's lookups of lookup.hungPath and has
+// answered its other lookups, no bound of theirs pending, each answer taken
+// (awaitLookupsHeldAtTheirBound): the move ends the held lookups alone. So a lookup the listener
+// answers always counts as answered, whether the mention is pinned is never the machine's speed,
+// and a comment that waited for the held lookup instead of its bound would not answer at all.
 func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansweredLookupComment {
 	t.Helper()
 	clock := clocktest.New(time.Now())
@@ -694,7 +718,8 @@ func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansw
 	}
 
 	// The comment looks its mention up, and its route when the route is not that mention, all at
-	// once (resolveCommentDeliveries); held is how many of those lookups the listener holds.
+	// once (resolveCommentDeliveries); held is how many of those lookups the listener holds, and
+	// lookupsAnswered its count of answered lookups once it has answered the others.
 	targets := []string{lookup.mention}
 	if lookup.route != "" && lookup.route != lookup.mention {
 		targets = append(targets, lookup.route)
@@ -709,8 +734,9 @@ func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansw
 		t.Fatalf("none of the comment's lookups %v is of %s, the path the listener holds", targets, lookup.hungPath)
 	}
 	bound := clock.Now().Add(mentionLookupTimeout)
+	lookupsAnswered := state.answeredLookups() + len(targets) - held
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, input)
-	awaitLookupsHeldAtTheirBound(t, clock, state, bound, held)
+	awaitLookupsHeldAtTheirBound(t, clock, state, bound, held, lookupsAnswered)
 	clock.Set(bound)
 	created := decodeMentionedComment(t, testwait.Receive(t,
 		"the comment to answer once the bound of its lookup of "+lookup.hungPath+" ran out, the listener still holding it", answered))
@@ -907,10 +933,12 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 	}
 
 	bound := clock.Now().Add(mentionLookupTimeout)
+	// The listener holds both of the comment's lookups and answers neither.
+	lookupsAnswered := state.answeredLookups()
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "Is anyone there?", "mentions": []map[string]any{{"target": "session:s1"}},
 	})
-	awaitLookupsHeldAtTheirBound(t, clock, state, bound, 2)
+	awaitLookupsHeldAtTheirBound(t, clock, state, bound, 2, lookupsAnswered)
 	clock.Set(bound)
 	created := decodeMentionedComment(t, testwait.Receive(t,
 		"the comment to answer once the one bound its mention's and its route's held lookups share ran out", answered))

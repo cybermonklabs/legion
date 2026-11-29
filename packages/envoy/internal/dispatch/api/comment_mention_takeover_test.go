@@ -261,12 +261,12 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	// rather than answered "no live session". So the clock stays where it is until the comment's
 	// attempts are committed, its lookups done; every wait of the request after that is one the
 	// move takes it through.
-	testwait.Eventually(t, "the comment's attempts committed", func() bool {
+	testwait.Until(t, "the comment's attempts committed", func() (string, bool) {
 		var committed int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from comment_deliveries`).Scan(&committed); err != nil {
 			t.Fatalf("count the comment's attempts: %v", err)
 		}
-		return committed >= len(ended)
+		return fmt.Sprintf("%d attempts committed, of the %d mentions", committed, len(ended)), committed >= len(ended)
 	})
 	response := answerWhileCallsAreHeld(t, clock, &calls, responses)
 	created := decodeMentionedComment(t, response)
