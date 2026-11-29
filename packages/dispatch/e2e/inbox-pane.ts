@@ -111,7 +111,14 @@ export async function headControls(page: Page): Promise<Locator> {
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
   if ((await expandedState("the reading view's More", more)) === "shut") {
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    if ((await strip.getAttribute("data-inbox-strip-hidden")) !== null) {
+    const place = await settledState("the reading view's strip", [
+      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
+      [
+        "shown",
+        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
+      ],
+    ]);
+    if (place === "away") {
       await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
       await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     }
