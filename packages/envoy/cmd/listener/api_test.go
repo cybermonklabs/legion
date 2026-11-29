@@ -859,7 +859,16 @@ func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, obse
 // (clocktest.Fake.AwaitArmedAt) and moves it past the pause then.
 func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
-	client := setupPublishTestClient(t)
+	return trailingListenersOnClient(t, sessionClock, nil, stores...)
+}
+
+// trailingListenersOnClient is trailingListenersOn with clientOptions on the one bus client both
+// listeners open their stores over and publish on (setupPublishTestClient), for a rig that opens
+// that client its own way: stillRouteListeners, the one caller, puts its acknowledgement wait on
+// a fake nothing moves.
+func trailingListenersOnClient(t *testing.T, sessionClock *clocktest.Fake, clientOptions []bus.ConnectOption, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
+	t.Helper()
+	client := setupPublishTestClient(t, clientOptions...)
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()

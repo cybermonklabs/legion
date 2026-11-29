@@ -174,10 +174,22 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // sendRequestBudget among them) runs as it does in production. A row that asserts one of the
 // bounds on the fake gives the listener a fake of its own and moves it (rigClock.cold);
 // trailingListeners leaves the routes on the real clock.
+//
+// The bus client both listeners share (trailingListenersOnClient) waits for the stream's
+// acknowledgement of each stored publish on a clocktest.Fake of its own that nothing moves
+// (bus.WithPublishAcknowledgementClock), in place of the wall clock's publishBound, so a stored
+// publish on it - either listener's, the delivery's startListenerDelivery runs over the warm one,
+// and the publisher's of the Dispatch a rig builds over it - ends when the stream answers or its
+// caller's own bound ends, and never because the machine is slow. The agent delivery's wake report
+// is what needs it (storeAgentWake): its one attempt is bounded on the delivery configuration's
+// still fake (trailingListenersOn), so with this wait it ends by no clock, and an acknowledgement
+// the stream sends late is waited for rather than sending the copy back to be reported again
+// (TestDispatchQueuesATargetedMessageForASessionNoStoreHolds).
 func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *clocktest.Fake) {
 	t.Helper()
 	sessionClock = clocktest.New(time.Now())
-	warm, cold = trailingListenersOn(t, sessionClock)
+	acknowledgements := clocktest.New(time.Now())
+	warm, cold = trailingListenersOnClient(t, sessionClock, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(acknowledgements)})
 	onStillClock(warm, sessionClock)
 	onStillClock(cold, sessionClock)
 	return warm, cold, sessionClock
@@ -1029,6 +1041,12 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("want one INFO wake line for the queued copy %s on %s, got %#v:\n%s", queued.EventID, subject, reports, logs)
 		}
 		requireEventLines(t, "the listener's delivery log", logs, queued.EventID, aloneEventLines...)
+		// One report is the count however late the stream acknowledges it: the delivery's one
+		// attempt (storeAgentWake) is bounded on its configuration's still fake (trailingListenersOn)
+		// and the bus's wait for the acknowledgement on the client's own still fake
+		// (stillRouteListeners), so the two end by no clock, and a late acknowledgement is waited for
+		// and stores one report. A bound on the wall clock would end the attempt although the stream
+		// stored the report, send the copy back, and store a second report at its next delivery.
 		wakes := rig.agentWakesStored(t, tc.session)
 		if len(wakes) != 1 {
 			t.Fatalf("%d agent wake reports for %s, want one:\n%s", len(wakes), tc.session, logs)
