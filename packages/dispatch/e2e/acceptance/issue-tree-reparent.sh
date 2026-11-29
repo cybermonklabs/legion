@@ -22,9 +22,9 @@
 #            INVALID_POINTER by the store's rule.
 #   constraint A constraint moves only under an issue node: under R1 400 INVALID_POINTER, under the
 #            child issue's node 200, and the child's constraints list it then.
-#   ask      The route moves no ask: 400 NODE_NOT_MOVABLE, its part_of still the spec's, and the store
-#            census, run whatever the move answered, reads no ask_parent difference and no tree
-#            mismatch.
+#   ask      The route moves no ask: 400 NODE_NOT_MOVABLE, its part_of still the node of the issue's
+#            room, which holds the spec's text and the ask's block, and the store census, run
+#            whatever the move answered, reads no ask_parent difference and no tree mismatch.
 #   child    A block under the child issue's node is 400 INVALID_POINTER, a comment is 400
 #            NODE_NOT_MOVABLE and stays listed under the issue, both trees read whatever the move
 #            answered, and L3 moves under the child.
@@ -628,6 +628,16 @@ readonly ask="ask/$answer"
 rp_parents "$section" "$ask"
 ask_parent="$rp_parent"
 [[ -n "$ask_parent" ]] || fail "$section" "the ask stands under the spec" "it holds no part_of"
+# The spec's text, and so the ask's block, stands in the issue's room, `<key>/tree`: the ask's row
+# names that room as the document holding its block (asks.block_artifact_id), and the ask's node's
+# part_of names the room's node (graphstore.AskPlaces).
+with_vars "$section" "read the document the row of $ask names as holding its block" \
+  "select coalesce((select d.ref_key from asks k join artifacts d on d.id = k.block_artifact_id where k.id = :'ask'::uuid), '')" \
+  ask="${ask#ask/}"
+[[ "$answer" == "$key/tree" && "$ask_parent" == "artifact/$key/tree" ]] ||
+  fail "$section" "the ask stands under the node of the room that holds the spec's text" \
+    "the row of $ask names '$answer' as the document holding its block and its part_of names $ask_parent, want $key/tree and artifact/$key/tree"
+pass "$section" "the row of $ask names $key/tree as the document holding its block, and its part_of names artifact/$key/tree"
 rp_refusal "$section" person "$key" "$ask" "$k2" 400 NODE_NOT_MOVABLE "${ask#ask/}"
 problems="$rp_problem"
 rp_parents "$section" "$ask"
@@ -750,6 +760,13 @@ want_value "$section" "V's node is live and no artifacts row stands at its addre
   "select (select state from graph_nodes where kind = 'artifact' and id = '$v_ref') || '|' || (select count(*) from artifacts where ref_key = '$v_ref')"
 # With no row, the loader names V's node by the address the move gave, and V by its ref_key.
 rp_refused "$section" person "$key" "$r9" "$v_node" 409 PARENT_DOCUMENT_REMOVABLE "$r9" requirement "$v_ref"
+# The refusal names V's node by the address the move gave, since with no row the loader has no other
+# name for it, and V by its ref_key apart from that address.
+jq -e --arg n "$v_node" --arg d "$(rp_named "$v_node")" --arg r "$v_ref" \
+  '.error | (contains($n) or contains($d)) and (split($n) | join(" ") | split($d) | join(" ") | contains($r))' "$work/body" >/dev/null ||
+  fail "$section" "the refusal of the move of $r9 under $v_node names V's node and V" \
+    "the refusal of the move of $r9 under $v_node names no $v_node, V's node, or no $v_ref, V, apart from it: $(body)"
+pass "$section" "the refusal of the move of $r9 under $v_node names V's node $v_node and V $v_ref"
 give_index_lease "$section"
 
 # --- state: a dead branch stops counting as open ------------------------------------------------------
@@ -1018,6 +1035,19 @@ p3_parent="$(jq -r --arg n "$p3" '.nodes[] | select(.id == $n) | .parent.id // "
 [[ -n "$p3_parent" ]] || fail "$section" "P3 stands in the tree read after P2's removal" "P3 is missing from the tree read after P2's deletion"
 tree_node_value "$section" "$p3" placement
 [[ "$answer" == text ]] || fail "$section" "P3 takes the placement text" "it holds '$answer' under $p3_parent"
+# P3 stands where the room's text places it: under the block whose text holds it, the block its
+# document_blocks row names as its parent_block_id, else under the issue.
+with_vars "$section" "read where the room's text places P3" \
+  "select coalesce((select case when d.parent_block_id is null then 'issue/' || :'key' else 'block/' || coalesce(p.node_id, d.parent_block_id) end
+     from document_blocks d left join document_blocks p on p.artifact_id = d.artifact_id and p.block_id = d.parent_block_id
+     where d.artifact_id = coalesce((select room from document_rooms where artifact_id = :'doc'::uuid), :'doc'::uuid)
+       and d.node_id = :'node'), '')" \
+  key="$key" doc="$tree_doc" node="$p3"
+p3_want="$answer"
+p3_got="$(jq -r --arg n "$p3" '.nodes[] | select(.id == $n) | "\(.parent.kind)/\(.parent.id)"' "$work/tree.json")"
+[[ -n "$p3_want" && "$p3_got" == "$p3_want" ]] ||
+  fail "$section" "P3 stands under the block whose text holds it, or under the issue" \
+    "P3 stands under $p3_got after P2's deletion, want ${p3_want:-the node of a document_blocks row of the room, which holds none of it}"
 pass "$section" "P3 stands under $p3_parent with the placement text"
 
 # --- own-text: a typed block's own text is no node of the read and no node a delete counts ----------
