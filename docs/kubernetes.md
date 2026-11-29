@@ -3915,7 +3915,9 @@ Kept in place, the tables would read the time the earlier release ran as kept wi
 The header of each of these seven migration files in `packages/daemon/internal/store/migrations` ends with its way back, one transaction in its last paragraph (`migrations.WayBack` reads it), which this section names rather than copies.
 Run each of them, its comment markers taken off, with every daemon of the database stopped and before the earlier image is pinned, through `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, one after another, newest first:
 
-1. `20261126190955_outbox_kinds_with_the_queue_timeline_read`, the newest, which deletes its version row alone and so re-arms the last list of the kind check: a rollback that goes on past the release that runs a closed issue's retro after its close runs the way back of `20261126164240_run_retros` too, whose list names no `queue_timeline_read`, and the roll forward then applies this list again after that one, rather than skip it and leave that list refusing every `queue_timeline_read` row, and every merge-queue fact that queues one with it. Until then its list stays in the kind check, since it names every kind the earlier release writes, and step 6 deletes the queued rows of its kind;
+1. `20261126190955_outbox_kinds_with_the_queue_timeline_read`, the newest, which deletes its version row alone and so re-arms the last list of the kind check:
+   a rollback that goes on past the release that runs a closed issue's retro after its close runs the way back of `20261126164240_run_retros` too, whose list names no `queue_timeline_read`, and the roll forward then applies this list again after that one, rather than skip it and leave that list refusing every `queue_timeline_read` row, and every merge-queue fact that queues one with it.
+   Until then its list stays in the kind check, since it names every kind the earlier release writes, and step 6 deletes the queued rows of its kind;
 
 2. `20261126072843_signal_settings`, whose drops cost each project's settings, which a person sets again, and its record of changes, which starts again from id 1;
 
