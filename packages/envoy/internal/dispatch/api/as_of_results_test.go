@@ -21,14 +21,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pastResultsGitHub is the GitHub of TestPastTimeResultsWriteNothingAndAskGitHubNothing. The App
@@ -131,6 +135,7 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 // pull_request_heads, branch_commits or events, and the counts of those rows do not move. ?at=
 // with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
+	t.Parallel()
 	statements := &markedStatements{}
 	handler, github, served := newPastResultsRig(t, statements)
 	database := served.deps.Store
@@ -254,6 +259,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 // write. So does the read at the cut after the respelling once the block index holds the
 // rewording's version.
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
+	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	issue := issueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
@@ -343,6 +349,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 // the read then gave, no version while the document is owed its index, the digest the re-index
 // moved, and a later version.
 func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
+	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	issue := issueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
@@ -431,6 +438,7 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 // moved, and names each in Dispatch-As-Of-Absent, before the reconciliation and after it: it gives
 // no value from the index that the reconciliation wrote after the cut.
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
+	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
@@ -548,13 +556,50 @@ func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut,
 	}
 }
 
-// settledResultsCut waits for the database's document and background writes to settle, reads a cut
-// from the database and pauses past it so a later write stands strictly after the cut.
+// settlePendingDocuments triggers every settlement the database still owes through the document
+// service's SettleNow hook and waits until doc_settlements_pending holds no row.
+func settlePendingDocuments(t *testing.T, database *store.Store, served *server) {
+	t.Helper()
+	documents, ok := served.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("document service is %T, want *docs.Service", served.deps.Docs)
+	}
+	owed := pendingSettlementIDs(t, database)
+	for _, id := range owed {
+		documents.SettleNow(id)
+	}
+	if len(owed) == 0 {
+		return
+	}
+	testwait.Until(t, "pending document settlements to commit (artifact ids still owed)", func() ([]string, bool) {
+		remaining := pendingSettlementIDs(t, database)
+		return remaining, len(remaining) == 0
+	})
+}
+
+// pendingSettlementIDs returns the artifact ids currently listed in doc_settlements_pending.
+func pendingSettlementIDs(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select artifact_id::text from doc_settlements_pending order by artifact_id`)
+	if err != nil {
+		t.Fatalf("read pending document settlements: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect pending document settlements: %v", err)
+	}
+	return ids
+}
+
+// settledResultsCut triggers any pending document settlements and waits for them to commit, waits
+// for the server's detached work and the event horizon (settleServed), reads a cut from the
+// database and waits until the database's clock has passed it so a later write stands strictly
+// after the cut.
 func settledResultsCut(t *testing.T, database *store.Store, served *server) asof.Cut {
 	t.Helper()
-	awaitSettledDocuments(t, database)
+	settlePendingDocuments(t, database, served)
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	return cut
 }
