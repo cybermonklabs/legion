@@ -50,9 +50,8 @@ import (
 // never moves (clocktest.Held), which holds every client timer. So a refused publish ends at its
 // own context, which has ended, and the row waits for it through the shared wait
 // (testwait.Returns), which names one that does not return; the control ends at the shared wait's
-// end (testwait.Context) or at its answer. The stream's reads (StreamInfo, GetLastMsg) keep the
-// request wait of the client's JetStream context (10 s, nats.go's MaxWait), since each must be
-// answered and a shorter wait would end a request the row needs answered.
+// end (testwait.Context) or at its answer. The client's JetStream requests wait to the test's
+// give-up (answered), since each must be answered.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -68,7 +67,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			held := clocktest.Held()
-			client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{uri}, WithClock(held), WithPublishAcknowledgementClock(held))
+			client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{uri}, answered(t, WithClock(held), WithPublishAcknowledgementClock(held))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -192,7 +191,7 @@ func eventOf(t *testing.T, data []byte) string {
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{testnats.URL(t)}, WithClock(fake))
+	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{testnats.URL(t)}, answered(t, WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

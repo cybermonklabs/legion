@@ -158,10 +158,11 @@ func sharedRetryingClient(t *testing.T, options ...ConnectOption) *Client {
 }
 
 // retryingServerClient is a client (Connect through ConnectLettingRetries) of the server at uri,
-// named after the row and closed when it ends, with options.
+// named after the row and closed when it ends, with options, whose JetStream requests wait to the
+// test's give-up (answered) unless options set a wait of their own.
 func retryingServerClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := ConnectLettingRetries(t, Connect, []string{uri}, append([]ConnectOption{WithName(t.Name())}, options...)...)
+	client, err := ConnectLettingRetries(t, Connect, []string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -179,11 +180,12 @@ func retryingServerClient(t *testing.T, uri string, options ...ConnectOption) *C
 // and a Probe's flush are each ended by nothing but the answer the row waits for; they make each
 // first send of such a window through firstSend, or on a goroutine of its own whose answer they
 // Receive, so a pin that never comes fails the row naming it. It connects through
-// ConnectLettingRetries.
+// ConnectLettingRetries, and its client's JetStream requests wait to the test's give-up (answered)
+// unless options set a wait of their own.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{hold.URL()}, options...)
+	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{hold.URL()}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}

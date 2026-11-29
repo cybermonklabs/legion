@@ -38,10 +38,8 @@ import (
 // publish once the server is back at the shared wait's end (testwait.Context) alone; and the
 // bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
 // that fake too. The row waits for the open and for the deadline publish through the shared wait
-// (testwait.Returns), which names a call that does not return. The bucket's requests and the KV
-// write sent once the server is back keep the request wait of the client's JetStream context
-// (10 s, nats.go's MaxWait), since each must be answered and a shorter wait would end a request
-// the row needs answered.
+// (testwait.Returns), which names a call that does not return. The client's JetStream requests
+// wait to the test's give-up (bus.Answered), since each must be answered.
 //
 // The controls: a send on the client's own connection during the outage fails with nats.go's
 // refusal, whose text the two writes' errors must not hold; and once the server is back, the same
@@ -69,7 +67,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
 	held := clocktest.Held()
-	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(shortReconnectWait))
+	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

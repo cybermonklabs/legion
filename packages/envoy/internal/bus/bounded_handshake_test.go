@@ -414,9 +414,8 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // off every client timer, so no bound of the bus's ends the open however long the server takes, and
 // the row waits for it to return through the shared wait (testwait.Returns), which names an open
 // that does not.
-// The open's requests keep the request wait of the client's JetStream context (10 s, nats.go's
-// MaxWait), since each must be answered and a shorter wait would end a request the row needs
-// answered. The calls under the ended ctx and the leader read under testnats.Context carry a
+// The open's requests wait to the test's give-up (heldHandshakeClient, answered), since each must
+// be answered. The calls under the ended ctx and the leader read under testnats.Context carry a
 // deadline of their own, so none arms RequestTimeout.
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()

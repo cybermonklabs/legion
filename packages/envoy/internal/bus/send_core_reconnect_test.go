@@ -44,7 +44,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 	refusing := testnats.SubscribeGrantConfig(public, "_INBOX.>")
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, refusing, []string{"-DV", "-js"}, false)
-	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)), WithReconnectWait(shortReconnectWait))
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 	environment := testnats.SeedOnly(seed)
 	var conn *nats.Conn
 	hooked := false
-	client, err := Connect([]string{uri}, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
 		hooked = true
 		reconnects := conn.Stats().Reconnects
 		server.Restart(t, granting)
@@ -187,7 +187,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
 	}
-	client, err := Connect([]string{uri}, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
 		restartAndReconnect("the connection to reconnect inside the send")
 		publisher, err := Dial("send-core-publisher", []string{uri}, environment)
 		if err != nil {
@@ -280,7 +280,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	environment := testnats.SeedOnly(seed)
 	var conn *nats.Conn
-	client, err := Connect([]string{uri}, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(environment), WithReconnectWait(shortReconnectWait), WithBeforeCoreSendFlush(func() {
 		reconnects := conn.Stats().Reconnects
 		server.Restart(t, granting)
 		testwait.Until(t, "the connection to reconnect inside the send", func() (nats.Status, bool) {
@@ -386,7 +386,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -493,14 +493,14 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	var conn *nats.Conn
 	hooked := false
-	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)), WithReconnectWait(heldReconnectWait), WithAfterCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithReconnectWait(heldReconnectWait), WithAfterCoreSendFlush(func() {
 		hooked = true
 		server.Stop(t)
 		testwait.Until(t, "the connection to read the stop", func() (nats.Status, bool) {
 			status := conn.Status()
 			return status, status == nats.RECONNECTING
 		})
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

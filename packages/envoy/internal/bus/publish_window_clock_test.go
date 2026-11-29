@@ -106,7 +106,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 		const subject = "publish-window.clock.ahead"
 		uri := testnats.URL(t)
 		fake := clocktest.New(time.Now().Add(2 * time.Hour))
-		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.WithClock(fake))
+		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(fake))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -138,13 +138,13 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 		held := clocktest.Held()
 		waiting, letGo := make(chan struct{}, 1), make(chan struct{})
 		release := sync.OnceFunc(func() { close(letGo) })
-		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.WithClock(held), bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {
+		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {
 			select {
 			case waiting <- struct{}{}:
 			default:
 			}
 			<-letGo
-		}))
+		}))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -191,13 +191,14 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 }
 
 // frozenClockClient is a client (Connect, through ConnectLettingRetries) of a server of the row's
-// own, its clock fake (WithClock), closed when the row ends. The server's traffic is frozen
-// (testnats.Server.Freeze) until the row's cleanup thaws it, before the client closes: the client's
-// connection stays up, and nothing the client sends is answered.
+// own, its clock fake (WithClock), closed when the row ends, whose JetStream requests wait to the
+// test's give-up (bus.Answered). The server's traffic is frozen (testnats.Server.Freeze) until the
+// row's cleanup thaws it, before the client closes: the client's connection stays up, and nothing
+// the client sends is answered.
 func frozenClockClient(t *testing.T, fake *clocktest.Fake) *bus.Client {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.WithClock(fake))
+	client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
