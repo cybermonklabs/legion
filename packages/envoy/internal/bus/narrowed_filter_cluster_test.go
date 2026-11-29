@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,8 +22,14 @@ import (
 //
 // The update's control is the filter main built while narrowed, the session's agent subject alone:
 // with it the consumer delivers neither notifications.team.t nor notifications.team.u after the
-// restore, and the delivery step fails.
+// restore, and the delivery step fails. That it delivers nothing more after them, no second
+// delivery among it, is shown by a marker on the session's agent subject handed over next
+// (requireMarkerNext).
+//
+// It runs in parallel with the package's other tests: it starts a cluster of its own and touches
+// nothing the process shares.
 func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	ctx := context.Background()
 	const session = "ses_a"
@@ -148,5 +153,5 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		t.Fatalf("the consumer delivered [%s] at %v, want [%s] at %v",
 			strings.Join(got, ", "), gotSequences, strings.Join(want, ", "), wantSequences)
 	}
-	requireNoMessage(t, pull, 500*time.Millisecond)
+	requireMarkerNext(t, owner, pull, agent)
 }

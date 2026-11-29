@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -14,6 +13,9 @@ import (
 // its new form under any project, and each message published in either form is delivered once. A
 // message on another session's agent subject, in either form, is not. So the rename can move a
 // producer to the new form without one session missing a message, whichever form it registered.
+// The once is shown by order and by count: a marker on the session's agent subject, stored after
+// the five, is handed over next (requireMarkerNext), and the consumer then reports six deliveries,
+// the marker's included, and no message delivered again (requireDeliveredOnce).
 func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -55,7 +57,8 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 			t.Fatalf("delivered %d on %s, want %d", msg.StreamSeq, msg.Subject, seq)
 		}
 	}
-	requireNoMessage(t, pull, time.Second)
+	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
+	requireDeliveredOnce(t, consumers, session, uint64(len(delivered))+1)
 }
 
 // A topic registered in the new form takes the old form too, while the old form is read: a
