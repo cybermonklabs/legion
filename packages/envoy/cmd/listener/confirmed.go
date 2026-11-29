@@ -759,10 +759,11 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 //     that the stream stored late and that could not be withdrawn (answeredLateForward). The
 //     route's record holds no forward for the send (confirm), so the retry is judged as a first
 //     send.
-//   - A duplicate of a frame the stream stored late, whose withdrawal could not be settled
-//     (standing, errLateFrameUnsettled), answered under lateFrameUnsettledPrefix and recorded
-//     late_frame_unsettled. Its error names the role and the kept lane, never the holder's agent
-//     subject, so it is answered whole at the edge too, and the retry asks the stream again.
+//   - A duplicate of a frame the stream stored late, or of one older than a kept copy's hour,
+//     whose standing could not be settled (standing, errLateFrameUnsettled), answered under
+//     lateFrameUnsettledPrefix and recorded forward_unsettled. Its error names the role and the
+//     kept lane, never the holder's agent subject, so it is answered whole at the edge too, and
+//     the retry asks again.
 func (s *roleSend) maybeStored(err error) {
 	s.record.holder = s.holder
 	s.record.refuseBusUnavailable(s.w, err)

@@ -1139,23 +1139,27 @@ func frameRole(frame contracts.Envelope, fallback string) string {
 }
 
 // errLateFrameUnsettled is wrapped by the error of a forward the stream answered a duplicate of a
-// frame it stored late (frameStoredLate) when the listener could not settle whether a withdrawal
-// mark stands for that frame (lateFrameWithdrawn): the takeover copy that asks the stream was not
-// answered, or the read of what its duplicate verdict names failed, or the listener is an edge
-// listener, which stores nothing on a kept lane. Its cause is named in the text and not wrapped,
-// as errStoredCopyUnread's is, so writeBusUnavailable answers it 503 with Retry-After: 1 and
-// listenerwire.CodeMaybeStored under lateFrameUnsettledPrefix whatever the cause: the frame may
-// still reach its holder or reach no session, and the sender's retry asks the stream again. Every
-// error wrapping it is written "<its text>: <reason>".
-var errLateFrameUnsettled = errors.New("whether a late frame stands was not settled")
+// frame when the listener could not settle whether that frame still stands for its holder
+// (lateFrameWithdrawn): for a frame it stored late, the takeover copy that asks the stream was not
+// answered, the read of what its duplicate verdict names failed, or the listener is an edge
+// listener, which stores nothing on a kept lane; for a frame older than its copy's hour, the read
+// of the kept lane for that copy failed (oldFrameCopyEnded). Its cause is named in the text and
+// not wrapped, as errStoredCopyUnread's is, so writeBusUnavailable answers it 503 with
+// Retry-After: 1 and listenerwire.CodeMaybeStored under lateFrameUnsettledPrefix whatever the
+// cause: the frame may still reach its holder or reach no session, and the sender's retry asks
+// again. Every error wrapping it is written "<its text>: <reason>".
+var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
-// lateFrameWithdrawn reports whether a withdrawal mark (withdrawLateForward) stands for frame, the
-// role forward the stream holds at seq on a holder's agent subject, stored there at storedAt
-// (readStoredFrame), for a forward the stream answered a duplicate of it: the publish route's
-// (sendToRole) and the kept lane drain's (walkKeptRole). role is the role of the send or the lane
-// that met it, which names the frame's role where its topic names none (frameRole). A mark stands
-// only for a frame the stream stored late (frameStoredLate), so every other frame is not
-// withdrawn, with no read.
+// lateFrameWithdrawn reports whether frame, the role forward the stream holds at seq on a holder's
+// agent subject, stored there at storedAt (readStoredFrame), no longer stands for its holder - a
+// withdrawal mark (withdrawLateForward), or a kept copy whose hour has ended, stands in its place -
+// for a forward the stream answered a duplicate of it: the publish route's (sendToRole) and the
+// kept lane drain's (walkKeptRole). role is the role of the send or the lane that met it, which
+// names the frame's role where its topic names none (frameRole). A mark stands only for a frame
+// the stream stored late (frameStoredLate). Any other frame stands, with no read, while it is
+// younger than a kept copy's hour (keptCopyEnded of its own store time), since a copy of it,
+// stored after it, cannot have ended before then; an older one stands unless its copy on the
+// kept lane has ended (oldFrameCopyEnded).
 //
 // For a late frame it publishes the frame's takeover copy (keepTakenRoleFrame) to the kept lane of
 // the frame's role, under the message id that the frame's mark, the session relay's copy and a
@@ -1180,7 +1184,10 @@ var errLateFrameUnsettled = errors.New("whether a late frame stands was not sett
 // roleForwardTimeout each, as the send's window may be ending.
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
-		return false, nil
+		if !keptCopyEnded(cfg.now(), storedAt) {
+			return false, nil
+		}
+		return oldFrameCopyEnded(ctx, cfg, frame, seq, frameRole(frame, role))
 	}
 	role = frameRole(frame, role)
 	if cfg.edge != nil {
@@ -1235,6 +1242,49 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		slog.Bool("copy_ended", ended),
 		slog.Bool("withdrawn", withdrawn))
 	return withdrawn, nil
+}
+
+// oldFrameCopyEnded reports whether the copy of frame, a frame the stream stored in time at seq on
+// a holder's agent subject more than a kept copy's hour ago, has ended on role's kept lane: the
+// session relay copies a frame there once another session, or none, holds the role
+// (takeOverFrame), and acknowledges the frame, so a copy whose hour ended with no holder taking it
+// leaves the frame read by no session, its sender told by the copy's dead letter. A copy whose
+// hour has ended by the listener's clock (keptCopyEnded, as the walk judges it), and a withdrawal
+// mark, are answered true: the frame is forwarded past it as past a mark, and a holder the copy
+// reached inside its hour is handed the message once more, under the frame's event id. A copy
+// inside its hour, and no copy at all, are answered false: the frame stands. The copy and every
+// mark go to the lane under the frame's copy id (takenFrameMsgID), each stored after the frame, so
+// the read walks the lane from seq to the first message under that id, or to the lane's end: one
+// stored-message read for each message on the lane after the frame, which only a duplicate of a
+// frame this old pays, within roleForwardTimeout. A read that fails is errLateFrameUnsettled.
+func oldFrameCopyEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, role string) (bool, error) {
+	readCtx, cancel := context.WithTimeout(ctx, roleForwardTimeout)
+	defer cancel()
+	msgID := takenFrameMsgID(strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
+	subject := bus.KeptRoleSubject(role)
+	for next := seq; ; {
+		stored, err := cfg.client.NextStoredMessage(readCtx, subject, next)
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("%w: the frame at sequence %d was stored more than a kept copy's hour ago, and role %s's kept lane could not be read from sequence %d for its copy: %v",
+				errLateFrameUnsettled, seq, role, next, err)
+		case stored.MsgID == msgID:
+			copied, err := readRoleFrame(stored.Data)
+			mark := err != nil || isWithdrawnFrame(copied.envelope(), stored.MsgID, role)
+			ended := !mark && keptCopyEnded(cfg.now(), stored.Time)
+			cfg.logger.Info("listener read the kept copy of an old role forward a duplicate met",
+				slog.String("role", role),
+				slog.String("event_id", frame.EventID),
+				slog.Uint64("forward_sequence", seq),
+				slog.Uint64("kept_sequence", stored.Sequence),
+				slog.Bool("mark", mark),
+				slog.Bool("copy_ended", ended))
+			return mark || ended, nil
+		}
+		next = stored.Sequence + 1
+	}
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and

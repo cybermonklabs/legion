@@ -372,7 +372,7 @@ answer carries. `outcome` is one of `accepted`, `invalid_request`, `too_large`,
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
 and `role_unclaimed`, `role_lapsed`, `role_no_source_session`, `role_claim_unreadable`,
-`late_frame_unsettled` and a role send's one 504 reason, `delivery_failed`, for publish, where a
+`forward_unsettled` and a role send's one 504 reason, `delivery_failed`, for publish, where a
 role send whose window ends with its forward in process is `earlier_attempt_in_process`. A role
 send whose message the listener kept is `accepted`, because its 202 is an answer and not a
 refusal, so `role_unclaimed` and `role_lapsed` name a send that kept nothing, and
@@ -614,32 +614,38 @@ A forward the stream answers as a duplicate of a frame another send stored, a re
 same key among them, withdraws nothing: it reads that frame back with the time the stream stored
 it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
 copy) or that the stream stored less than the fence and the budget, less one minute, after its
-own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
-holds, with no read of the kept lane. For a later one the route asks the stream: it publishes the
-frame's takeover copy to the kept lane of the role the frame's topic names, under the
-`Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the lane hands it to
-the role's holder, and the send is answered `200` for the frame. A duplicate is read back at the
-sequence the stream names. A copy inside its hour is answered `200` the same way. A mark, or a
+own `issued_at` can carry no withdrawal mark. While it is younger than a kept copy's hour (one
+hour, `roleKeepWindow`) it is answered at once as the forward the stream holds, with no read of
+the kept lane: a copy of it, stored after it, cannot have ended yet. An older one is answered so
+only once the route has read the kept lane of the frame's role from the frame's sequence for the
+first message under the frame's copy id (`oldFrameCopyEnded`): the session relay's copy of a
+frame it acknowledged while another session, or none, held the role. When that copy's hour has
+ended, the frame left the lane with no further forward, and the route forwards it past the copy as
+past a mark (below); a copy inside its hour, or no copy, leaves the frame standing. That read is
+one stored-message read for each message on the lane after the frame, within 2 s, paid only by a
+duplicate of a frame more than an hour old. For a frame stored late the route asks the stream: it
+publishes the frame's takeover copy to the kept lane of the role the frame's topic names, under
+the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the lane hands it
+to the role's holder, and the send is answered `200` for the frame. A duplicate is read back at
+the sequence the stream names. A copy inside its hour is answered `200` the same way. A mark, or a
 copy whose hour has ended, means no copy of the frame stands on the lane, so the route forwards
 the frame again, under its own event id and the id `<forward id>:past-withdrawn:<sequence>`,
 which every listener derives alike, so the retries that meet the frame store one forward past it
 on that holder's subject, and answers `200` for that forward. That is one publish and at most one
-read of the lane. When the copy or the read fails, or on an edge listener, whose grant publishes
-no kept lane, the send is answered `503` with `code: "maybe_stored"`, `Retry-After: 1` and the
-error `envoy: the stream holds this message's forward, stored late, and whether it was withdrawn
-could not be settled: <reason>`, recorded `late_frame_unsettled`, never `200`. The kept lane's
-drain settles its forward of a kept copy that the stream answers as a duplicate the same way
-(`forwardPastLateFrame`). The `200` for a frame of another role, which a key reused for a second
-role meets, names no holder.
+read of the lane. When the copy or a read fails, or for a late frame on an edge listener, whose
+grant publishes no kept lane, the send is answered `503` with `code: "maybe_stored"`,
+`Retry-After: 1` and the error `envoy: the stream holds this message's forward, and whether it
+still stands for its holder could not be settled: <reason>`, recorded `forward_unsettled`, never
+`200`. The kept lane's drain settles its forward of a kept copy that the stream answers as a
+duplicate the same way (`forwardPastLateFrame`). The `200` for a frame of another role, which a
+key reused for a second role meets, names no holder.
 
 A holder can be handed one message more than once under one event id, which its host shows once:
 a holder whose own consumer still holds a frame whose takeover copy stands; a holder that a copy
 reached inside its hour, whose frame a later duplicate forwards past once the hour has ended; and
-a holder of a forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later
-duplicate of it is judged late and its takeover copy stands too. A duplicate of a frame stored in
-time is answered `200` at once even when the session relay copied that frame to the kept lane and
-the copy's hour ended with no holder: the sender got the copy's dead letter, and the retry
-reaches no session. Nothing is deleted: the forward stays on the holder's subject and the mark on
+a holder of a forward past a withdrawn frame or an ended copy, which keeps the frame's
+`issued_at`, so a later duplicate of it is judged late and its takeover copy stands too. Nothing
+is deleted: the forward stays on the holder's subject and the mark on
 the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
 last attempt ended while the stream still refused its forward as in process is answered instead
 `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of

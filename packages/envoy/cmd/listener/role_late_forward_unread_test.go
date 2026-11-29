@@ -22,7 +22,7 @@ import (
 // (lateCopyPublish), or the read of the message the copy's duplicate verdict names fails
 // (lateMarkRead). The route cannot tell whether any session will read the frame, so it answers
 // 503 with code maybe_stored and Retry-After 1 under lateFrameUnsettledPrefix, recorded
-// late_frame_unsettled, never 200, and forwards nothing past the frame, so A receives nothing. The
+// forward_unsettled, never 200, and forwards nothing past the frame, so A receives nothing. The
 // control is the same retry once both answer: it is answered 200 naming A, and A receives the
 // message once. A route that answered 200 when either failed fails its case.
 func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
