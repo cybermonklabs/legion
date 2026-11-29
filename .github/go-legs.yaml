@@ -263,11 +263,11 @@ packages/envoy:
       - internal/holdrecord/holdrecordtest
     # Dispatch's commands and the lighter half of its packages.
     3:
-      - internal/dispatch/evals                 # 625 s
       - internal/dispatch/legion                # 617 s (run 46059758378, its read-rule seeds beside each other)
       - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 83 s
+      - internal/dispatch/evals                 # 32 s (envoy-go leg 3 job 141258428198, #6225 at 0542a572)
       - internal/dispatch/duty                  # 31 s
       - internal/dispatch/architecture          # 31 s
       - internal/dispatch/githubapp             # 27 s
