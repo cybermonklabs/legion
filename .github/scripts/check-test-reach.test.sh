@@ -2235,10 +2235,8 @@ check "go-cross-package-helper: names that call's line and the variable" \
   "$(contains "$out" '^check-test-reach: variable: packages/envoy/a/a_test.go:15: FIXTURE_CROSS: TestOpensThroughB gates on it and no row')"
 
 # A script a test file names in its skip message, in a package a required step builds under the
-# file's tag while its -run leaves the file's test out, as ci-job-plugin-pack.yaml's
-# step-models-chain builds packages/daemon/internal/daemon's retro_after_close_live_test.go, whose
-# skip names scripts/e2e/retro-after-close.sh: the file runs nothing there, so the script is
-# reached by no step. Once the step's -run takes the test in, the file runs, and so does the
+# file's tag while its -run leaves the file's test out: the file runs nothing there, so the script
+# is reached by no step. Once the step's -run takes the test in, the file runs, and so does the
 # script it names, as this search reads a mention.
 echo "case: 4 - a script named by a test file whose test no required step's -run takes in"
 root=$(fixture script-named-by-unrun-test)

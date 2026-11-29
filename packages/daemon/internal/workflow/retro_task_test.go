@@ -26,6 +26,18 @@ func architectTopic(t *testing.T, issue string) string {
 	return notify.RoleTopicPrefix + treeRoleToken(t, issue, claim.RoleArchitect)
 }
 
+// retroClosedClause and the clauses after it are what R2 of dispatch://INFRA-5602 has the task of
+// a retro after a close say (retroAfterCloseTask): the issue is closed, the retro moves it nowhere,
+// the retro skill's steps that move work back do not apply, and where a finding goes
+// (retroFindingsClauses, findingsClause's). The retro task of an open issue whose pull request
+// merged says where a finding goes, and never that the issue is closed.
+const retroClosedClause = "This issue is closed"
+
+var (
+	retroFindingsClauses   = []string{"goes to the tree's root architect", "another open child of the same parent carries is pending and goes to no one"}
+	retroAfterCloseClauses = append([]string{retroClosedClause, "the retro moves it nowhere", "steps that move work back do not apply"}, retroFindingsClauses...)
+)
+
 // taskTree runs the tree these tests read a retro task in: the root LEGION-208, its child
 // LEGION-209 in implementing, and the grandchild LEGION-210 under LEGION-209, with its pull request
 // numbered pr (none for 0), started and in implementing. LEGION-209's architect owns the grandchild,
@@ -50,10 +62,10 @@ func taskTree(t *testing.T, r *retroRig, pr int) string {
 }
 
 // The task of a retro after a close (P11) opens as every retro task does, carries the task's steps
-// as every task of its run does, names the pull request only where the issue has one, and sends a
-// finding to the tree's root architect: it names the role topic of LEGION-208's architect, the
-// root's, and never that of LEGION-209's, which owns the grandchild that closed. The start that
-// carries it names no phase.
+// as every task of its run does, names the pull request only where the issue has one, says each
+// clause of R2 (retroAfterCloseClauses), and sends a finding to the tree's root architect: it names
+// the role topic of LEGION-208's architect, the root's, and never that of LEGION-209's, which owns
+// the grandchild that closed. The start that carries it names no phase.
 func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -77,6 +89,11 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			if owner := architectTopic(t, "LEGION-209"); strings.Contains(start.Task, owner) {
 				t.Fatalf("the retro task after the close names %s, the owning architect's topic, want the root's alone:\n%s", owner, start.Task)
 			}
+			for _, clause := range retroAfterCloseClauses {
+				if !strings.Contains(start.Task, clause) {
+					t.Fatalf("the retro task after the close lacks R2's %q:\n%s", clause, start.Task)
+				}
+			}
 			if !strings.Contains(start.Task, steps) {
 				t.Fatalf("the retro task after the close lacks the run's steps %q:\n%s", steps, start.Task)
 			}
@@ -94,7 +111,8 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 // The retro task of an issue still in the workflow whose pull request merged before its retro
 // sends a finding to the tree's root architect too (R2): it names the root architect's role topic
 // and never the owning architect's, beside the retro's first line, the run's steps and the pull
-// request. The control is the same issue whose pull request is open: its retro is the ordinary
+// request, and it says where a finding goes (retroFindingsClauses) but never that the issue is
+// closed. The control is the same issue whose pull request is open: its retro is the ordinary
 // one, and its task names no architect's topic.
 func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t *testing.T) {
 	t.Parallel()
@@ -136,6 +154,16 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 			root := architectTopic(t, "LEGION-208")
 			if tc.merged && !strings.Contains(task, root) {
 				t.Fatalf("the retro task of an open issue whose pull request merged names no %s, the root architect's topic:\n%s", root, task)
+			}
+			if tc.merged {
+				for _, clause := range retroFindingsClauses {
+					if !strings.Contains(task, clause) {
+						t.Fatalf("the retro task of an open issue whose pull request merged lacks R2's %q:\n%s", clause, task)
+					}
+				}
+				if strings.Contains(task, retroClosedClause) {
+					t.Fatalf("the retro task of an open issue whose pull request merged says %q:\n%s", retroClosedClause, task)
+				}
 			}
 			if !tc.merged && strings.Contains(task, root) {
 				t.Fatalf("the retro task of an open issue whose pull request is open names %s, want the ordinary retro task:\n%s", root, task)
