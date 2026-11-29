@@ -492,6 +492,33 @@ type DispatchArgs struct {
 	// so is allowed only beside existingCluster: the component's own cluster runs on that
 	// subnetwork, and false without existingCluster is refused rather than leaving it none.
 	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
+	// CallerOwnsNetworkAdmissionAndSeedIam, false by default, leaves out what admits the
+	// component's network to the internet and to Google's services, and the NATS seed secret's IAM,
+	// for a deployment whose other program owns them: the Cloud Router and its Cloud NAT, Router and
+	// RouterNat <hostname>; the private services peering, Connection <hostname>-services; and the
+	// NATS seed's four grants, SecretIamMember <hostname>-nats-seed-accessor and
+	// <hostname>-listener-nats-seed-accessor by name and <hostname>-nats-seed-uid-accessor and
+	// <hostname>-listener-nats-seed-uid-accessor by uid, whatever natsSeedGrantsByUid says. Every
+	// other resource registers as it does without it, less any dependency on the seven, the
+	// peering's reserved range, GlobalAddress <hostname>-services, among them: its own Cloud SQL
+	// instance waits for no peering, and no Deployment waits for a seed grant. It is for a stack
+	// whose Network <hostname>-network exists, which Pulumi names with a random suffix, so the
+	// other program can put the Router and the peering on it: a new deployment applies once
+	// without it. The other program then holds the seven before the component needs them: the
+	// peering before the component creates its own instance, and the grants by name before a pod
+	// mounts the seed. The grants by uid follow at its next apply, by serviceAccountUid and
+	// listenerServiceAccountUid, which resolve only after the Deployments' readiness waits. On a
+	// stack that has applied, turning it on removes the seven from the program, and the next update
+	// deletes each one the stack does not keep (retainOnDelete) for the other program.
+	CallerOwnsNetworkAdmissionAndSeedIam bool `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
+	// NatsSeedGrantsByUid, true when unset, registers the NATS seed's grants by uid,
+	// <hostname>-nats-seed-uid-accessor and <hostname>-listener-nats-seed-uid-accessor, beside its
+	// grants by name. False registers neither, and each Deployment that mounts the seed waits for its
+	// account's grant by name alone, as before the grants by uid existed; every other resource
+	// registers as it does with it true, less its dependency on those grants. It changes nothing
+	// with natsAudience, where no seed is granted, nor beside callerOwnsNetworkAdmissionAndSeedIam,
+	// which leaves out all four grants.
+	NatsSeedGrantsByUid *bool `pulumi:"natsSeedGrantsByUid,optional"`
 
 	// ClusterOnly builds the cluster alone: the VPC, its subnetwork, the router, Cloud NAT and an
 	// Autopilot cluster of the component's own, and nothing else. No Cloud SQL instance, database
@@ -503,7 +530,8 @@ type DispatchArgs struct {
 	// regionalNetwork shapes the network half both modes build, and since this mode always makes
 	// its own cluster on that subnetwork, true (or unset) changes nothing and false is refused.
 	// clusterName, kubeconfig and serviceAccountIssuer carry the cluster's own values and url,
-	// databaseInstance, principal, agentToken, serviceAccountSubject and serviceAccountUid are "".
+	// databaseInstance, principal, agentToken, serviceAccountSubject, serviceAccountUid and
+	// listenerServiceAccountUid are "".
 	// A stack already running Dispatch cannot turn it on: such a stack sets the inputs this mode
 	// refuses, so the update is refused before anything is deleted.
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
@@ -859,6 +887,15 @@ type Dispatch struct {
 	// creates the account it is the uid the API server's dry run answers, which the create
 	// replaces, or unknown where no dry run can be made (dispatchServiceAccountUID).
 	ServiceAccountUid pulumi.StringOutput `pulumi:"serviceAccountUid"`
+	// ListenerServiceAccountUid is the metadata.uid of the listener's ServiceAccount
+	// <hostname>-listener, read as serviceAccountUid is, where the listener's pods mount the NATS
+	// seed: a consumer that grants the seed itself (callerOwnsNetworkAdmissionAndSeedIam) names the
+	// listener's pods by it, as the component's own grant by uid does. Like serviceAccountUid it
+	// resolves only once every child has registered, the Deployments' readiness waits included,
+	// which need the seed's grants by name in place already, so a deployment that starts from
+	// nothing grants by name first. It is "" with natsAudience, where no pod mounts the seed, and
+	// under clusterOnly.
+	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
 }
 
 // dispatchSettings are the plain inputs, validated, with the defaults applied, so they are known at
@@ -903,6 +940,13 @@ type Dispatch struct {
 // beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
+// callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
+// no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
+// seed's grants, once, for the database half and the pods' credential alike: by name where the
+// pods mount the seed (no natsAudience) and the caller's other program does not grant it
+// (callerOwnsNetworkAdmissionAndSeedIam), and by uid where they are by name and natsSeedGrantsByUid
+// is not false. All three are false under clusterOnly, which builds no seed grant and keeps its
+// Router and RouterNat.
 type dispatchSettings struct {
 	clusterOnly                                 bool
 	frontDoor, signInOn                         bool
@@ -944,6 +988,8 @@ type dispatchSettings struct {
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	regionalNetwork                             bool
+	callerOwnsNetworkAdmissionAndSeedIam        bool
+	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
 
 // socks5Proxy is the address of the front door's SOCKS5 proxy, the one the app and the listener
@@ -1336,6 +1382,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"chatTokenSecret", args.ChatTokenSecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
 		{"replaceUnderHold", args.ReplaceUnderHold},
+		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
+		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
 	})
 }
 
@@ -2268,6 +2316,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.natsAudience = args.NatsAudience
+	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
 	s.projectOwnerFallback = args.ProjectOwnerFallback
@@ -2847,25 +2898,27 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Kubeconfig = cloud.kubeconfig
 	comp.ServiceAccountIssuer = cloud.issuer
 	if s.clusterOnly {
-		// The six outputs Dispatch would decide are an explicit empty string: an output field
+		// The seven outputs Dispatch would decide are an explicit empty string: an output field
 		// left unset awaits as unknown, which is one value in preview and another in update,
 		// while "" is the same in both and is what a consumer already reads as "not applied".
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
+		comp.ListenerServiceAccountUid = empty
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
 	if err != nil {
 		return nil, err
 	}
-	appUID, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
 	if err != nil {
 		return nil, err
 	}
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
-	comp.ServiceAccountUid = appUID
+	comp.ServiceAccountUid = uids.app
+	comp.ListenerServiceAccountUid = uids.listener
 	comp.AgentToken = database.agentToken.Result
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account

@@ -324,7 +324,11 @@
 #      here would say so. The one other reference an output may carry is the every-job term's
 #      `steps.scope.outputs.every_job`, written by the job's scope step, which
 #      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
-#      verdict: an output that reads it alone is true only on a run that selects every job. Also
+#      verdict: an output that reads it alone is true only on a run that selects every job. Its
+#      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
+#      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
+#      right after the every-job term: read elsewhere it would select another job on a dispatch that
+#      runs that job alone. Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
 #      with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch
