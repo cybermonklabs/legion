@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"maps"
+	"strings"
+	"testing"
+)
+
+// ghOwnStderr is what a gh writes to standard error of its own, beside its GH_DEBUG lines, in the
+// shapes ghDebugFilter must pass on byte for byte: whole lines, a line that starts with `*`, `[`
+// or `lookup` and is no debug line, a partial line a debug line is glued onto (gh's spinner, a
+// progress text), a line of git's, and the bytes of a final line with no newline.
+var ghOwnStderrParts = []string{
+	"! Warning: a note of gh's own\n",
+	"* a bullet gh prints itself\n",
+	"[a bracketed note]\n",
+	"Downloading", // a partial line, which a debug line follows
+	" done\n",
+	"error connecting to api.github.com\n",
+	"check your internet connection or https://githubstatus.com\n",
+	"lookup is a word a line of gh's own may start with\n",
+	"no newline at the end",
+}
+
+// ghDebugStream interleaves gh's own stderr with the GH_DEBUG=1 lines of gh 2.98.0 (httpretty
+// v0.1.4's printer under go-gh v2.13.0, one write per line, and internal/run's printArgs for each
+// git gh runs), and is ghOwnStderrParts joined once those lines are taken out. Its requests: two
+// REST reads of acme/widgets (one with a query), one GraphQL request, one request to another host
+// whose round trip failed, and one answered within a microsecond, which is gh's on-disk cache. gh's
+// own line that starts with `* ` comes while a request is open, where the error line of a failed
+// round trip comes, and is no debug line because the line after it is no `took` line.
+func ghDebugStream() (stream, own string) {
+	at := "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0.108311120\n"
+	parts := []string{
+		"[git remote -v]\n",
+		"[git config --get-regexp ^remote\\..*\\.gh-resolved$]\n",
+		at, "* Request to https://api.github.com/repos/acme/widgets/pulls/12?per_page=100\n", "* Request took 196.520363ms\n",
+		ghOwnStderrParts[0],
+		at, "* Request to \x1b[34mhttps://api.github.com/graphql\x1b[0m\n",
+		ghOwnStderrParts[1],
+		ghOwnStderrParts[2],
+		"* Request took 1.2s\n",
+		ghOwnStderrParts[3],
+		at, // glued onto gh's own partial line
+		"* Request to https://api.github.com/repos/acme/widgets/commits/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567/check-runs\n",
+		"* Request took 850µs\n",
+		ghOwnStderrParts[4],
+		at, "* Request to https://uploads.github.com/repos/acme/widgets/releases/1/assets\n",
+		"* \x1b[31munexpected EOF\x1b[0m\n",
+		"* Request took 3ms\n",
+		ghOwnStderrParts[5],
+		"lookup api.github.com on 10.0.0.10:53: no such host\n",
+		ghOwnStderrParts[6],
+		ghOwnStderrParts[7],
+		ghOwnStderrParts[8],
+	}
+	return strings.Join(parts, ""), strings.Join(ghOwnStderrParts, "")
+}
+
+// The filter `legion gh` reads gh's standard error through passes every byte that is not a
+// GH_DEBUG line on, unchanged and in order, however the reads cut the stream (one byte at a time,
+// a few, all of it at once), takes out every debug line gh 2.98.0 writes — a request's three lines
+// (its colour too), the error line of a failed round trip, a git command gh ran, and the lookup line
+// it adds under a DNS error — and counts each request: REST by its path after the repository, ids
+// as *, GraphQL, other hosts, and the ones gh's cache answered.
+func TestGhDebugFilterPassesGhsOwnBytesAndCountsItsRequests(t *testing.T) {
+	t.Parallel()
+	stream, own := ghDebugStream()
+	for _, size := range []int{1, 2, 7, 64, len(stream)} {
+		var out bytes.Buffer
+		record := &ghCallRecord{}
+		filter := &ghDebugFilter{out: &out, record: record}
+		for chunk := range slicesOf(stream, size) {
+			filter.feed([]byte(chunk))
+		}
+		filter.finish()
+		if out.String() != own {
+			t.Errorf("reads of %d bytes: the caller read\n%q\nwant gh's own bytes alone\n%q", size, out.String(), own)
+		}
+		got := record.gh
+		wantREST := map[string]int{"pulls/*": 1, "commits/*/check-runs": 1}
+		if !maps.Equal(got.rest, wantREST) || got.graphql != 1 || got.other != 1 || got.cached != 1 {
+			t.Errorf("reads of %d bytes: counted REST %v, GraphQL %d, other hosts %d, cached %d; want REST %v, GraphQL 1, other hosts 1, cached 1",
+				size, got.rest, got.graphql, got.other, got.cached, wantREST)
+		}
+	}
+}
+
+// slicesOf cuts s into pieces of size bytes, the last shorter.
+func slicesOf(s string, size int) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for len(s) > 0 {
+			n := min(size, len(s))
+			if !yield(s[:n]) {
+				return
+			}
+			s = s[n:]
+		}
+	}
+}
+
+// A REST request is counted by its path after the repository, up to four segments, each segment
+// that holds a digit (an id, a number, a commit) written *, and a request outside a repository by
+// its first two segments after a slash.
+func TestGhRESTKeyNamesThePathAfterTheRepository(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]string{
+		"/repos/acme/widgets":                                 "repo",
+		"/repos/acme/widgets/pulls":                           "pulls",
+		"/repos/acme/widgets/pulls/12/files":                  "pulls/*/files",
+		"/repos/acme/widgets/actions/runs/123/jobs":           "actions/runs/*/jobs",
+		"/repos/acme/widgets/actions/runs/123/attempts/2/log": "actions/runs/*/attempts",
+		"/repos/acme/widgets/commits/main/check-runs":         "commits/main/check-runs",
+		"/search/issues":                                      "/search/issues",
+		"/rate_limit":                                         "/rate_limit",
+		"/repositories/123456/pulls":                          "/repositories/*",
+	} {
+		if got := ghRESTKey(path); got != want {
+			t.Errorf("ghRESTKey(%q) = %q, want %q", path, got, want)
+		}
+	}
+}

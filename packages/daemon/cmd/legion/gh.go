@@ -134,10 +134,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	env := processEnvironment()
 	repo, commandPath, visibilitySource := "", "", ""
 	logCall := true
+	// The call's line on the container's log (ghCallRecord): written while it runs and once it
+	// ends, with the requests gh made and the guard's own reads.
+	call := newGhCallRecord(env)
 	defer func() {
 		if logCall {
 			appendGhCallLog(env, repo, commandPath, visibilitySource, status)
 		}
+		call.end(status)
 	}()
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
@@ -150,7 +154,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 	}
 	if len(args) >= 2 && args[0] == "auth" && args[1] == "git-credential" {
+		// git's credential protocol makes no request of GitHub, and runs at every fetch and push
+		// of gh's git: it writes no line on the container's log.
 		commandPath = "auth git-credential"
+		call.set(func(c *ghCallRecord) { c.off = true })
 		return runGitCredential(ctx, args[2:], stdout, stderr)
 	}
 	// Everything this command starts from here until gh runs under beforeGh, which a SIGHUP
@@ -161,8 +168,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	defer stopHangup()
 	if read, ok := sharedCheckVisibilityRead(args, env); ok {
 		// The shared check's own read, which this command answers by the guard's rule. Like the
-		// guard's own reads, it is not logged as a wrapped call.
+		// guard's own reads, it is not logged as a wrapped call; the gh reads it makes count
+		// themselves (ghGuardCountsVar).
 		logCall = false
+		call.set(func(c *ghCallRecord) { c.off = true })
 		return answerVisibilityRead(beforeGh, read, stdout, stderr)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
@@ -212,8 +221,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		target.Command = []string{"api"}
 	case isVisibilityRead:
 		// The guard's own request. Its enclosing user call records the source of that request, so
-		// logging it again would count one wrapped call twice.
+		// logging it again would count one wrapped call twice; its requests go to that call's line
+		// (ghGuardCountsVar).
 		logCall = false
+		call.set(func(c *ghCallRecord) { c.visibilityRead = true })
 		target.Command = []string{"api"}
 		// Its token is that of the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, which
 		// ghVisibilityRead matched to the read's exact argv, routed by the one rule
@@ -268,6 +279,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if target.Owner != "" && target.Repo != "" {
 		repo = target.Owner + "/" + target.Repo
 	}
+	call.set(func(c *ghCallRecord) {
+		c.command, c.repository, c.owner = commandPath, repo, ghCallOwner(env, ghCallDir(env, target), target.Owner)
+	})
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
 	// own gh-guard reads full argv, and a private name is refusable wherever it stands. The call's
@@ -325,15 +339,27 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	switch mode {
 	case ghRateLimitCall:
 		// This read has no repository or body for the guard to inspect.
+		call.set(func(c *ghCallRecord) { c.guard = ghGuardNone })
 	case ghVisibilityCall:
 		// This read is the guard's own, which the switch above routed: checking it would call
 		// the guard again.
+		call.set(func(c *ghCallRecord) { c.guard = ghGuardNone })
 	case ghReadCall, ghGuardedCall:
+		// The guard's own visibility reads, each a `legion gh` of its own, hand their counts to
+		// this call's line through the file its children are told of (ghGuardCountsVar); a read
+		// through curl is no `legion gh`, so the one that answered is counted here.
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: func(source leakguard.VisibilitySource) {
 				visibilitySource = string(source)
+				call.set(func(c *ghCallRecord) {
+					c.guardSource = string(source)
+					if source == leakguard.VisibilityFromCurl {
+						c.guardReads.addREST("repo", 1)
+					}
+				})
 			},
 			Curl: leakguardCurl,
+			Env:  call.openGuardFile(),
 		})
 		answer, err := guard.GhCall(beforeGh, leakguard.GhRequest{
 			Args:          args,
@@ -343,14 +369,17 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			WritesNothing: mode == ghReadCall,
 			ProvenCheck:   ghProvenCheckSHA256,
 		})
+		call.readGuardFile()
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
 		if err != nil {
+			call.set(func(c *ghCallRecord) { c.guard = ghGuardRefused })
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
 		buffered, read = answer.Stdin, answer.Read
+		call.set(func(c *ghCallRecord) { c.guard = ghGuardName(read) })
 		switch read {
 		case leakguard.GhReadCheckedOnly:
 			visibilitySource = ghCheckedOnlyVisibility
@@ -406,7 +435,15 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			fmt.Fprintln(stderr, ghRunWatchNotice)
 		}
 	}
-	return runGhChild(ctx, gh, args, childEnv, buffered, stderr)
+	// gh logs each request it makes to its standard error under GH_DEBUG, which runGhChild reads
+	// out of that stream and counts (ghDebugFilter), where the caller's standard error is no
+	// terminal (ghCountable).
+	counts := call
+	if counted, uncounted := ghCountable(target.Command); !counted {
+		call.set(func(c *ghCallRecord) { c.uncounted = uncounted })
+		counts = nil
+	}
+	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, counts)
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -608,7 +645,11 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // signal it was, forwarded here or from the terminal, and gh ends on it and answers with its
 // own status, where the cancellation would kill gh outright, mid-clone, and answer with a
 // status nobody sent.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer) int {
+//
+// Where counts is not nil gh runs under GH_DEBUG, and its standard error is a pipe this process
+// reads through ghDebugFilter (ghStderrCopy), which counts gh's requests into counts and passes
+// every other byte on to this process's own standard error.
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, counts *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.Stdin = os.Stdin
@@ -653,12 +694,27 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		return 1
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	var copied *ghStderrCopy
+	if counts != nil {
+		// GH_DEBUG goes to gh only with the pipe that takes its lines out, so a pipe that cannot
+		// be made leaves the caller reading gh's own output alone.
+		var err error
+		if copied, err = newGhStderrCopy(counts); err != nil {
+			counts.set(func(c *ghCallRecord) { c.uncounted = "gh's standard error could not be read: " + err.Error() })
+		} else {
+			child.Env = append(slices.Clone(env), "GH_DEBUG="+ghDebugValue)
+			child.Stderr = copied.write
+		}
+	}
 	if err := child.Start(); err != nil {
+		copied.abort()
 		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
 		return 1
 	}
+	copied.started()
 	defer forwardTo(child.Process, signals)()
 	err := child.Wait()
+	copied.wait()
 	if err == nil {
 		return 0
 	}
