@@ -226,19 +226,7 @@ const NAMED_COLORS: ReadonlySet<string> = new Set([
   "yellowgreen",
 ]);
 
-/**
- * A property name: `color`, `-webkit-anything`, or a custom property.
- *
- * A custom property's name is whatever follows `--`, and the pin counts every one of them as a
- * colour declaration, so this takes them all: `--_bg` and `--1x` are names a stylesheet may
- * write and a pattern that insisted on a letter first read neither as a declaration, which left
- * `--_bg: #abc` unpinned.
- *
- * Whatever follows `--` includes a space: a CSS escape of a digit ends at one, so `--\31 x` is
- * the name `--1x` written the other way, and a pattern of non-space characters dropped the
- * whole declaration. The text is already trimmed where it reaches here, so `.+` ends at the
- * declaration's own end.
- */
+/** A decoded property name. Custom property names may start with `--_` or `--1`. */
 const PROPERTY_NAME_PATTERN = /^(?:--.+|-?[a-z][a-z0-9-]*)$/;
 
 /** The annotation a pinned literal carries, read from just past the declaration's `;`: a
@@ -296,8 +284,11 @@ export function findColors(css: string): readonly ColorUse[] {
     const { colors, urls } = readValue(value);
     const found: { color: FoundColor; annotated: boolean }[] = [];
 
-    if (COLOR_PROPERTY_PATTERN.test(property) || property.startsWith("--")) {
-      for (const color of colors) {
+    const colorProperty = COLOR_PROPERTY_PATTERN.test(property) || property.startsWith("--");
+    for (const color of colors) {
+      // The old pin checked these two notations in every declaration, even outside the
+      // named-colour property list, for example in a gradient or scrollbar colour.
+      if (colorProperty || color.notation === "hex6" || color.notation === "rgb") {
         found.push({ color, annotated: value.slice(color.end).trim() === "" });
       }
     }
@@ -351,6 +342,12 @@ function readDeclarations(css: string): Declaration[] {
 
   while (index < css.length) {
     const char = css[index];
+
+    if (char === "\\") {
+      append(css.slice(index, index + 2), index);
+      index += 2;
+      continue;
+    }
 
     // A comment opener inside an unquoted URL is part of the address, not a CSS comment.
     if (
@@ -428,15 +425,17 @@ function toDeclaration(
   offset: number,
   afterSemicolon: number
 ): Declaration | null {
-  const colon = text.indexOf(":");
-  if (colon === -1) {
-    return null;
-  }
-  const property = text.slice(0, colon).trim().toLowerCase();
+  const declaration = text.trimStart();
+  VALUE_TOKEN_PATTERN.lastIndex = 0;
+  const token = VALUE_TOKEN_PATTERN.exec(declaration)?.[0];
+  if (token === undefined) return null;
+  const operand = declaration.slice(token.length).trimStart();
+  if (!operand.startsWith(":")) return null;
+  const property = identifierName(token);
   if (!PROPERTY_NAME_PATTERN.test(property)) {
     return null;
   }
-  const value = text.slice(colon + 1).trim();
+  const value = operand.slice(1).trim();
   if (value === "") {
     return null;
   }
@@ -526,13 +525,15 @@ function readSvgPaints(url: string): string[] {
   if (data === null) return [];
   let svg: string;
   try {
-    // Preserve `%23` so the pin can report the escaped hex notation as written.
-    const payload = decodeURIComponent(data[2].replace(/%23/g, "%2523"));
+    // Preserve the written `%23` notation and literal percentages such as SVG widths.
+    const payload = decodeURIComponent(
+      data[2].replace(/%(?![0-9a-fA-F]{2})/g, "%25").replace(/%23/g, "%2523")
+    );
     svg = data[1].toLowerCase().endsWith(";base64")
       ? new TextDecoder().decode(Uint8Array.fromBase64(payload))
       : payload;
   } catch {
-    // Invalid URL escapes or base64 do not produce an SVG.
+    // A payload that cannot be decoded as UTF-8 SVG has no paint attributes to read.
     return [];
   }
   const document = new DOMParser().parseFromString(svg, "image/svg+xml");

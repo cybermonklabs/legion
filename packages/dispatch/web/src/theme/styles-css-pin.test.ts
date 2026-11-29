@@ -131,6 +131,16 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     found: [{ literal: "%230f172b", notation: "escaped-hex" }],
   },
   {
+    name: "an SVG paint next to a literal percentage in a data URI",
+    css: `a { background-image: ${dataUri("width='100%' fill='red'")}; }`,
+    found: [{ literal: "red", notation: "named" }],
+  },
+  {
+    name: "an SVG stroke in a base64 data URI",
+    css: `a { background-image: url("data:image/svg+xml;base64,${btoa("<svg><path stroke='red'/></svg>")}"); }`,
+    found: [{ literal: "red", notation: "named" }],
+  },
+  {
     // The pin counts every custom property as a colour declaration, including names that
     // start with an underscore or a digit.
     name: "a custom property whose name starts with an underscore",
@@ -160,6 +170,32 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     name: "a colour after an unquoted URL containing a comment opener",
     css: "a { background: url(img/*.png); color: #aabbcc; }",
     found: [{ literal: "#aabbcc", notation: "hex6" }],
+  },
+  {
+    name: "a six-digit gradient stop in background-image",
+    css: "a { background-image: linear-gradient(#aabbcc, #ddeeff); }",
+    found: [
+      { literal: "#aabbcc", notation: "hex6" },
+      { literal: "#ddeeff", notation: "hex6" },
+    ],
+  },
+  {
+    name: "a legacy pin notation outside the named-colour property list",
+    css: "a { scrollbar-color: rgb(15 23 43) #aabbcc; }",
+    found: [
+      { literal: "rgb(15 23 43)", notation: "rgb" },
+      { literal: "#aabbcc", notation: "hex6" },
+    ],
+  },
+  {
+    name: "a colour after an escaped quote outside a string",
+    css: "a { --note: it\\'s; color: red; }",
+    found: [{ literal: "red", notation: "named" }],
+  },
+  {
+    name: "a colour in an escaped property",
+    css: "a { \\63 olor: red; }",
+    found: [{ literal: "red", notation: "named" }],
   },
 ];
 
