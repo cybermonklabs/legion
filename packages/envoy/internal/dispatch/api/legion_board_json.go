@@ -154,7 +154,7 @@ func (w *entryJSON) hours(hours map[string]float64) {
 		w.out = append(w.out, "null"...)
 		return
 	}
-	// The board has twelve columns, so the ids sort on the stack.
+	// The board has thirteen columns, so the ids sort on the stack.
 	var held [16]string
 	columns := held[:0]
 	for column := range hours {
