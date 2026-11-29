@@ -92,7 +92,11 @@
 #                          runtime class (none: the machine's own), which the SHAPE line names
 #   EVALBENCH_ONE_PROJECT (0), EVALBENCH_BASE_TIMELINE (EVALBENCH_WORK/base-timeline.json): the
 #                          one-project fixture and k22's capture, at head and base
-#   EVALBENCH_CHROMIUM     tab: a Chromium to drive in place of the one Playwright installs
+#   EVALBENCH_CHROMIUM     tab: a Chromium to drive; with none, Chrome for Testing at
+#                          EVALBENCH_CHROME_VERSION (159.0.8154.33) of EVALBENCH_CHROME_CHANNEL (beta),
+#                          the build k4 and k19 name (Verification v27: the first that holds the fix
+#                          for Chromium issue 547300514, so a module script consumes its code cache),
+#                          downloaded from Chrome for Testing's public bucket
 #   run.sh's EVALBENCH_PORT, EVALBENCH_CATCHUP, EVALBENCH_QUIET, EVALBENCH_CATALOG,
 #   EVALBENCH_PAINT_RUNS, EVALBENCH_TAB_QUIET, EVALBENCH_TAB_CATALOG, EVALBENCH_RECOMPUTE_ARGS,
 #   EVALBENCH_SPLIT, EVALBENCH_FRESH_PROFILE and EVALBENCH_BOTH_WAYS pass through.
@@ -333,13 +337,21 @@ if [ "$mode" = tab ]; then
   }
   export EVALBENCH_WEB_DIST=$source_dir/packages/dispatch/web/dist EVALBENCH_DISPATCH_DIR=$source_dir/packages/dispatch
   export EVALBENCH_TAB=$here/tab PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$work/ms-playwright}
+  # k4 and k19 run on the Chrome for Testing build they name, pinned by version: Playwright's own
+  # Chromium (156) lacks the fix for Chromium issue 547300514, so its module scripts never consume
+  # their code cache and no timed load is hot (Verification v27). A build that does not download is
+  # no reason to drive another: the tab is not measured.
   if [ -z "${EVALBENCH_CHROMIUM:-}" ]; then
-    if ! (cd "$source_dir/packages/dispatch" && bunx playwright install chromium >"$work/playwright-install.log" 2>&1); then
-      tail -n 20 "$work/playwright-install.log"
-      EVALBENCH_CHROMIUM=$(command -v chromium || true)
-      mark "Playwright's Chromium did not install; driving ${EVALBENCH_CHROMIUM:-no Chromium}"
-      export EVALBENCH_CHROMIUM
+    export EVALBENCH_CHROME_VERSION=${EVALBENCH_CHROME_VERSION:-159.0.8154.33}
+    export EVALBENCH_CHROME_CHANNEL=${EVALBENCH_CHROME_CHANNEL:-beta}
+    chrome_url="https://storage.googleapis.com/chrome-for-testing-public/$EVALBENCH_CHROME_VERSION/linux64/chrome-linux64.zip"
+    if ! (curl -fsSL --retry 3 -o "$work/chrome-linux64.zip" "$chrome_url" && unzip -q -o "$work/chrome-linux64.zip" -d "$work/chrome-for-testing") >"$work/chrome-install.log" 2>&1; then
+      tail -n 20 "$work/chrome-install.log"
+      echo "FAIL job.sh: Chrome for Testing $EVALBENCH_CHROME_VERSION did not download from $chrome_url, so the tab is not measured"
+      exit 1
     fi
+    export EVALBENCH_CHROMIUM=$work/chrome-for-testing/chrome-linux64/chrome
+    mark "Chrome for Testing $EVALBENCH_CHROME_VERSION ($EVALBENCH_CHROME_CHANNEL) at $EVALBENCH_CHROMIUM"
   fi
   if ! bun build --target=bun --outdir "$work/tab-read" "$here/tab/paint.ts" "$here/tab/recompute.ts" >"$work/tab-read.log" 2>&1; then
     cat "$work/tab-read.log"

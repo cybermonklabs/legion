@@ -76,24 +76,29 @@
 # slowest writes state.
 #
 # The tab's browser times are judged by INFRA-979's ruling on the first screen and the machine
-# (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its ruling of 2026-11-29
-# above amends it; k4 and k19 of the Verification document's v24; tab/lib.ts's header): every
-# page is 1440×900 at device scale 1, at the top of the page; the first paint ends at the first
-# screen, within 0.4 s, and every section is drawn within 2 s, with no scroll, each box at one size
-# from when it is shown to when its section draws. Each paint case first measures the host's
-# Lighthouse BenchmarkIndex in its own Chromium; every load runs with no CPU throttling, whatever the
-# index, and each time is judged as its waits plus its main-thread time × index ÷ 1500, from a trace
-# of the load (with category v8). The timed load's trace must hold a compile that ran on code V8 had
-# stored (`hot_compiles` above 0), or the case fails. The server's time (the waits, the database
-# time, the payload, the narrowed read and the recompute) counts as measured, so the drive is not
-# scaled. Each case's lines carry the index, the scale, the node (EVALBENCH_NODE) and its machine
-# type (EVALBENCH_INSTANCE_TYPE, `unread` where job.sh read none, whose type the run's reader
-# records from outside). At ten times the stated rate the first paint's database time counts inside
-# the judged 0.4 s and over 150 or 60 ms prints a RECORD line. EVALBENCH_FRESH_PROFILE=1 is the
-# checks' negative control: each load gets a fresh profile, so the timed load runs no stored code
-# and its FAIL line shows. EVALBENCH_BOTH_WAYS=1, which judges nothing, adds to each case a fourth
-# load after the timed one, after one more restart, with the CPU throttled at index ÷ 1500 on a
-# host above 1500, and a RECORD line that sets its times beside the timed load's scaled ones.
+# (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its rulings of 2026-11-29
+# amend it, the one above and dispatch://INFRA-2918/comment/28ffdd9c-b789-44a7-b9dc-8d5d8054f35c;
+# k4 and k19 of the Verification document's v28; tab/lib.ts's header): every page is 1440×900 at
+# device scale 1, at the top of the page; the first paint ends at the first screen, within 0.4 s,
+# and every section is drawn within 2 s, with no scroll, each box at one size from when it is shown
+# to when its section draws. Each paint case first measures the host's Lighthouse BenchmarkIndex in
+# its own Chromium and reads the node's CPU model from /proc/cpuinfo; every load runs with no CPU
+# throttling, whatever the index, and each time is judged as the larger of its scaled time (its
+# waits plus its main-thread time × index ÷ 1500) and its raw time, from a trace of the load
+# (tab/lib.ts's TRACE_CATEGORIES), which also splits the main thread's time before the first paint
+# by part (`first_paint_busy_parts`). A judged time that does not follow that rule fails. The timed
+# load's trace must hold a compile that ran on code V8 had stored (`hot_compiles` above 0), or the
+# case fails. The server's time (the waits, the database time, the payload, the narrowed read and
+# the recompute) counts as measured, so the drive is not scaled. Each case's lines carry the index,
+# the scale, the node (EVALBENCH_NODE), its machine type (EVALBENCH_INSTANCE_TYPE, `unread` where
+# job.sh read none, whose type the run's reader records from outside) and its CPU model
+# (`cpu_model`, a JSON string) with its logical CPUs: heads are compared only between runs on one
+# CPU model. At ten times the stated rate the first paint's database time counts inside the judged
+# 0.4 s and over 150 or 60 ms prints a RECORD line. EVALBENCH_FRESH_PROFILE=1 is the checks'
+# negative control: each load gets a fresh profile, so the timed load runs no stored code and its
+# FAIL line shows. EVALBENCH_BOTH_WAYS=1, which judges nothing, adds to each case a fourth load
+# after the timed one, after one more restart, with the CPU throttled at index ÷ 1500 on a host
+# above 1500, and a RECORD line that sets its times beside the timed load's scaled and judged ones.
 #
 # capture-base is k22's capture at the base head (legion/INFRA-978 82380570f8) over the
 # one-project fixture: once the consumers have caught up, GET /api/v1/delivery/timeline for the 84

@@ -1,21 +1,29 @@
 // The split run's reading of Chromium's trace (lib.ts's mainThreadTasks and busyIn), over a trace
-// written by hand in Chromium's JSON form; the compiles of a load and the code cache they consumed
-// (codeCacheOf); and the rule each time is judged by (INFRA-979's ruling,
-// dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its ruling of 2026-11-29
-// amends it, dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6): the host's speed
-// and each moment's judged time (speedOf, judge), the first screen (inFirstScreen, screenPaint) and
-// a section box's size (boxChange).
+// written by hand in Chromium's JSON form, and its split by part on a line (partsText); the
+// compiles of a load and the code cache they consumed (codeCacheOf); the node's CPU (cpuOf,
+// speedFields); and the rule each time is judged by (INFRA-979's ruling,
+// dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its rulings of 2026-11-29
+// amend it, dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6 and
+// dispatch://INFRA-2918/comment/28ffdd9c-b789-44a7-b9dc-8d5d8054f35c): the host's speed and each
+// moment's judged time (speedOf, judge, judgedByRule), the first screen (inFirstScreen,
+// screenPaint) and a section box's size (boxChange).
 import { describe, expect, test } from "bun:test";
 
 import {
   boxChange,
   busyIn,
+  chromiumAtLeast,
   codeCacheOf,
+  cpuOf,
   inFirstScreen,
   judge,
+  judgedByRule,
+  MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
+  partsText,
   type SectionPaint,
   screenPaint,
+  speedFields,
   speedOf,
 } from "./lib";
 
@@ -182,23 +190,65 @@ describe("codeCacheOf", () => {
   });
 });
 
+describe("chromiumAtLeast", () => {
+  test("a build at or past the module-cache fix passes, an older one or a malformed one does not", () => {
+    expect(chromiumAtLeast("159.0.8154.33", MODULE_CACHE_CHROMIUM)).toBe(true);
+    expect(chromiumAtLeast("159.0.8148.0", MODULE_CACHE_CHROMIUM)).toBe(true);
+    expect(chromiumAtLeast("160.0.8000.0", MODULE_CACHE_CHROMIUM)).toBe(true);
+    expect(chromiumAtLeast("159.0.8147.99", MODULE_CACHE_CHROMIUM)).toBe(false);
+    expect(chromiumAtLeast("156.0.8078.4", MODULE_CACHE_CHROMIUM)).toBe(false);
+    expect(chromiumAtLeast("158.0.8127.88", MODULE_CACHE_CHROMIUM)).toBe(false);
+    expect(chromiumAtLeast("159.0", MODULE_CACHE_CHROMIUM)).toBe(false);
+    expect(chromiumAtLeast("HeadlessChrome/159.0.8154.33", MODULE_CACHE_CHROMIUM)).toBe(false);
+  });
+});
+
 describe("speedOf and judge", () => {
-  test("on every host each time is its waits plus its main-thread time × index ÷ 1500", () => {
-    // A host above 1500 is scaled, not throttled.
+  test("a host above 1500 is judged at its scaled time, which is larger than its raw time", () => {
     const fast = speedOf(2400);
     expect(fast).toEqual({ index: 2400, scale: 1.6 });
-    expect(judge(500, 300, fast, null)).toEqual({ raw: 500, judged: 680, waits: 200, main: 300 });
+    if (fast === null) throw new Error("no speed");
+    // 200 ms of waits + 300 ms of main thread × 2400 ÷ 1500.
+    const judged = judge(500, 300, fast, null);
+    expect(judged).toEqual({ raw: 500, scaled: 680, judged: 680, waits: 200, main: 300 });
+    if (judged === null) throw new Error("not judged");
+    expect(judgedByRule(judged, fast)).toBe(true);
+  });
+
+  test("a host below 1500 is judged at its raw time, given no credit for a slower CPU", () => {
     const slow = speedOf(1200);
     expect(slow).toEqual({ index: 1200, scale: 0.8 });
+    if (slow === null) throw new Error("no speed");
     const judged = judge(500, 300, slow, null);
-    expect(judged).toEqual({ raw: 500, judged: 440, waits: 200, main: 300 });
-    // Not the main-thread time × 1500 ÷ index, the checks' negative control: 200 + 375, and above
-    // 1500 200 + 187.5.
-    expect(judged?.judged).not.toBe(575);
-    expect(judge(500, 300, fast, null)?.judged).not.toBe(387.5);
-    // The reference is judged as measured.
+    expect(judged).toEqual({ raw: 500, scaled: 440, judged: 500, waits: 200, main: 300 });
+    if (judged === null) throw new Error("not judged");
+    expect(judgedByRule(judged, slow)).toBe(true);
+    // The reference: scaled, raw and judged are one time.
     expect(speedOf(1500)).toEqual({ index: 1500, scale: 1 });
-    expect(judge(500, 300, speedOf(1500), null)?.judged).toBe(500);
+    expect(judge(500, 300, speedOf(1500), null)).toEqual({
+      raw: 500,
+      scaled: 500,
+      judged: 500,
+      waits: 200,
+      main: 300,
+    });
+  });
+
+  test("the checks' controls: a run judged by another rule fails the check", () => {
+    const slow = speedOf(1200);
+    const fast = speedOf(2400);
+    if (slow === null || fast === null) throw new Error("no speed");
+    const below = judge(500, 300, slow, null);
+    if (below === null) throw new Error("not judged");
+    // Below 1500, judged by the scaled time alone: 440, not the larger 500.
+    expect(judgedByRule({ ...below, judged: below.scaled }, slow)).toBe(false);
+    // Scaled by 1500 ÷ index: 200 + 375 below 1500, 200 + 187.5 above it.
+    expect(judgedByRule({ ...below, scaled: 575, judged: 575 }, slow)).toBe(false);
+    const above = judge(500, 300, fast, null);
+    if (above === null) throw new Error("not judged");
+    expect(judgedByRule({ ...above, scaled: 387.5, judged: 500 }, fast)).toBe(false);
+    // Parts that do not add up to the raw time.
+    expect(judgedByRule({ ...above, waits: 150 }, fast)).toBe(false);
   });
 
   test("a page run under CPU throttling has no judged time", () => {
@@ -208,10 +258,12 @@ describe("speedOf and judge", () => {
 
   test("a moment's main-thread time is the trace's busy time before it", () => {
     const tasks = mainThreadTasks(trace, PATH)?.tasks ?? [];
-    // 35 ms busy of the first 55 (busyIn above), at index 750: 20 + 35 × 0.5.
+    // 35 ms busy of the first 55 (busyIn above), at index 750: scaled 20 + 35 × 0.5, judged the
+    // raw 55.
     expect(judge(55, busyIn(tasks, 0, 55).ms, speedOf(750), null)).toEqual({
       raw: 55,
-      judged: 37.5,
+      scaled: 37.5,
+      judged: 55,
       waits: 20,
       main: 35,
     });
@@ -225,6 +277,58 @@ describe("speedOf and judge", () => {
     expect(judge(null, 300, speedOf(1200), null)).toBeNull();
     expect(judge(500, null, speedOf(1200), null)).toBeNull();
     expect(judge(500, null, speedOf(2400), null)).toBeNull();
+  });
+});
+
+describe("partsText", () => {
+  test("the main thread's time by part, in order, or none", () => {
+    const tasks = mainThreadTasks(trace, PATH)?.tasks ?? [];
+    expect(partsText(busyIn(tasks, 0, 55).parts)).toBe(
+      "script:14.0,style_layout:5.5,paint:2.0,gc:2.0,parse:0.0,other:11.5"
+    );
+    expect(partsText(null)).toBe("none");
+  });
+});
+
+describe("cpuOf and the machine's fields", () => {
+  const x86 = [
+    "processor\t: 0",
+    "vendor_id\t: AuthenticAMD",
+    "model name\t: AMD EPYC 7B13",
+    "flags\t\t: fpu vme",
+    "",
+    "processor\t: 1",
+    "vendor_id\t: AuthenticAMD",
+    "model name\t: AMD EPYC 7B13 (a later line is not read)",
+    "",
+  ].join("\n");
+
+  test("the first model name and every logical CPU", () => {
+    expect(cpuOf(x86)).toEqual({ model: "AMD EPYC 7B13", logical: 2 });
+    // An Arm node's cpuinfo names no model; an empty or unread one names nothing.
+    expect(
+      cpuOf("processor\t: 0\nCPU part\t: 0xd0c\n\nprocessor\t: 1\nCPU part\t: 0xd0c\n")
+    ).toEqual({
+      model: null,
+      logical: 2,
+    });
+    expect(cpuOf("")).toEqual({ model: null, logical: 0 });
+    expect(cpuOf("processor\t: 0\nmodel name\t:   \n")).toEqual({ model: null, logical: 1 });
+  });
+
+  test("the CPU model a JSON string beside the index and the machine type, or unread", () => {
+    const fields = speedFields(speedOf(2400), "node-a", "e2-standard-32", {
+      model: 'Intel(R) Xeon(R) CPU @ 2.20GHz "B"',
+      logical: 32,
+    });
+    expect(fields).toBe(
+      "index=2400 reference_index=1500 scale=1.6 node=node-a instance_type=e2-standard-32 " +
+        'cpu_model="Intel(R) Xeon(R) CPU @ 2.20GHz \\"B\\"" logical_cpus=32'
+    );
+    expect(speedFields(null, "", "", { model: null, logical: 0 })).toBe(
+      "index=none reference_index=1500 scale=none node=unnamed instance_type=unread " +
+        "cpu_model=unread logical_cpus=unread"
+    );
   });
 });
 

@@ -11,19 +11,22 @@
 // architect's ruling on T33's split, dispatch://INFRA-2918/comment/b286546b-9d3c-4361-a987-dc1b3fdc4018).
 //
 // The rule the times are judged by is INFRA-979's ruling on the first screen and the machine
-// (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0) as its ruling of 2026-11-29
-// amends it (dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6), as k4 and k19 of
-// the Verification document (v24) state it. Every page is 1440×900 at device scale 1, at the top of
+// (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0) as its rulings of 2026-11-29
+// amend it (dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6 and
+// dispatch://INFRA-2918/comment/28ffdd9c-b789-44a7-b9dc-8d5d8054f35c), as k4 and k19 of the
+// Verification document (v28) state it. Every page is 1440×900 at device scale 1, at the top of
 // the page (VIEWPORT), and the first paint ends at its first screen (screenPaint): each section
 // with any part in the viewport has drawn its numbers and charts, each other section its header and
 // its box. The browser's work is judged at the speed of a reader's computer, a Lighthouse
 // BenchmarkIndex of 1500 (REFERENCE_INDEX), and the server's time as measured: each run measures
 // the host's index in the same Chromium (benchmarkIndex), runs every page with no CPU throttling,
-// whatever the index, and judges each time as its waits plus its main-thread time × index ÷ 1500
-// (speedOf, judge), the main-thread time read from a trace of the load (mainThreadTasks, busyIn). The
-// reader's Chromium keeps one profile on disk (launchReader), so a load after two others of the
-// tab runs the code V8 stored for the app's scripts, which the load's trace shows (codeCacheOf).
-// Only the both-ways run, which judges nothing, slows a page's CPU (throttle).
+// whatever the index, and judges each time as the larger of its scaled time, its waits plus its
+// main-thread time × index ÷ 1500, and its raw time (speedOf, judge, judgedByRule), the main-thread
+// time read from a trace of the load (mainThreadTasks, busyIn), which also splits it by part. Each
+// run records the node's CPU model (readCpu), the key heads are compared on. The reader's Chromium
+// keeps one profile on disk (launchReader), so a load after two others of the tab runs the code V8
+// stored for the app's scripts, which the load's trace shows (codeCacheOf). Only the both-ways run,
+// which judges nothing, slows a page's CPU (throttle).
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -262,6 +265,24 @@ export async function launchReader(
   return { browser, context };
 }
 
+/** The first Chromium whose module scripts consume their V8 code cache on the BackgroundResourceFetch
+ *  path: the fix for issue 547300514 (commit 98f6e331) first landed in 159.0.8148.0, so k4's and
+ *  k19's hot timed load needs this build or a later one (Verification v27). */
+export const MODULE_CACHE_CHROMIUM = "159.0.8148.0";
+
+/** Whether the Chromium version `version` (`major.minor.build.patch`, as `Browser.version()`
+ *  answers it) is `least` or later, part by part; a version that is not four numbers is not. */
+export function chromiumAtLeast(version: string, least: string): boolean {
+  const parts = (text: string) => text.split(".").map(Number);
+  const have = parts(version);
+  const want = parts(least);
+  if (have.length !== 4 || have.some((part) => !Number.isInteger(part))) return false;
+  for (let at = 0; at < 4; at++) {
+    if (have[at] !== want[at]) return (have[at] ?? 0) > (want[at] ?? 0);
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The machine (INFRA-979's ruling, part B: the header)
 
@@ -336,9 +357,9 @@ export async function benchmarkIndex(browser: Browser): Promise<number | null> {
   }
 }
 
-/** How a host's times are judged at the reference's speed (the ruling of 2026-11-29, its point 2):
- *  on every host the page runs with no CPU throttling, and each time's main-thread part is judged
- *  at `scale`, index ÷ 1500. */
+/** How a host's times are judged at the reference's speed (the ruling of 2026-11-29, its point 2,
+ *  as its ruling of 08:14Z amends it): on every host the page runs with no CPU throttling, and each
+ *  time's main-thread part is scaled at `scale`, index ÷ 1500. */
 export interface Speed {
   index: number;
   scale: number;
@@ -350,11 +371,15 @@ export function speedOf(index: number | null): Speed | null {
   return { index, scale: index / REFERENCE_INDEX };
 }
 
-/** One moment's time from the navigation, in milliseconds: as measured (`raw`) and as judged, and
- *  the two parts it is judged from: its waits (the raw time less the main thread's busy time
- *  before the moment) and its main-thread time. */
+/** One moment's time from the navigation, in milliseconds: as measured (`raw`); its two parts, its
+ *  waits (the raw time less the main thread's busy time before the moment) and its main-thread
+ *  time; scaled (`scaled`: the waits plus the main-thread time × index ÷ 1500); and as judged, the
+ *  larger of the scaled and the raw time (`judged`, the ruling of
+ *  dispatch://INFRA-2918/comment/28ffdd9c-b789-44a7-b9dc-8d5d8054f35c: no host is given credit for
+ *  a slower CPU than the reference's). */
 export interface Judged {
   raw: number;
+  scaled: number;
   judged: number;
   waits: number;
   main: number;
@@ -362,9 +387,10 @@ export interface Judged {
 
 /** Judges a moment `raw` ms after the navigation whose main thread was busy `main` ms before it, on
  *  a host of `speed`, in a page whose CPU ran throttled at `throttled` (null where it ran with
- *  none): its waits plus its main-thread time × index ÷ 1500. Null where the moment, the speed or
- *  the main-thread time is unread, and where the page ran under CPU throttling, whose main-thread
- *  time is not the host's own: a load run so has no judged time. */
+ *  none): the larger of its scaled time (its waits plus its main-thread time × index ÷ 1500) and
+ *  its raw time, on every host. Null where the moment, the speed or the main-thread time is
+ *  unread, and where the page ran under CPU throttling, whose main-thread time is not the host's
+ *  own: a load run so has no judged time. */
 export function judge(
   raw: number | null,
   main: number | null,
@@ -374,24 +400,82 @@ export function judge(
   if (raw === null || !Number.isFinite(raw) || speed === null || throttled !== null) return null;
   if (main === null || !Number.isFinite(main)) return null;
   const waits = raw - main;
-  return { raw, judged: waits + main * speed.scale, waits, main };
+  const scaled = waits + main * speed.scale;
+  return { raw, scaled, judged: Math.max(scaled, raw), waits, main };
 }
 
-/** A moment's fields on a RESULT line, each named `<name>_<part>_ms`: its raw time, its judged
- *  time, its waits and its main-thread time (each `none` where the moment was not judged). */
+/** Whether `moment` was judged by the rule on a host of `speed` (the check of k4 and k19): its
+ *  parts add up to its raw time, its scaled time is its waits plus its main-thread time × index ÷
+ *  1500, and its judged time is the larger of the scaled and the raw time, each to within a
+ *  microsecond. A moment judged by its scaled time alone on a host below 1500 fails it. */
+export function judgedByRule(moment: Judged, speed: Speed): boolean {
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.001;
+  return (
+    near(moment.waits + moment.main, moment.raw) &&
+    near(moment.scaled, moment.waits + (moment.main * speed.index) / REFERENCE_INDEX) &&
+    near(moment.judged, Math.max(moment.scaled, moment.raw))
+  );
+}
+
+/** A moment's fields on a RESULT line, each named `<name>_<part>_ms`: its raw, scaled and judged
+ *  times side by side, then its waits and its main-thread time (each but the raw `none` where the
+ *  moment was not judged). */
 export function judgedFields(name: string, raw: number | null, moment: Judged | null): string {
   return (
-    `${name}_raw_ms=${ms(raw)} ${name}_judged_ms=${ms(moment?.judged)} ` +
+    `${name}_raw_ms=${ms(raw)} ${name}_scaled_ms=${ms(moment?.scaled)} ${name}_judged_ms=${ms(moment?.judged)} ` +
     `${name}_waits_ms=${ms(moment?.waits)} ${name}_main_ms=${ms(moment?.main)}`
   );
 }
 
-/** The speed's fields on a RESULT line: the index and the scale, each in full so index ÷ 1500 can
- *  be checked, and the node with its machine type (job.sh), `unread` where the run read none. */
-export function speedFields(speed: Speed | null, node: string, instanceType: string): string {
+/** The node's CPU platform, from /proc/cpuinfo: the first `model name` (null where it names none,
+ *  as on an Arm node) and how many logical CPUs it lists (its `processor` entries, the machine's
+ *  whole count however few of them the container may use). Heads are compared only between runs on
+ *  one CPU model (the ruling of 08:14Z). */
+export interface Cpu {
+  model: string | null;
+  logical: number;
+}
+
+/** The Cpu that the text of /proc/cpuinfo states. */
+export function cpuOf(cpuinfo: string): Cpu {
+  let model: string | null = null;
+  let logical = 0;
+  for (const line of cpuinfo.split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const key = line.slice(0, colon).trim();
+    if (key === "processor") logical++;
+    else if (key === "model name" && model === null) model = line.slice(colon + 1).trim() || null;
+  }
+  return { model, logical };
+}
+
+/** The Cpu of the node the step runs on (cpuOf over /proc/cpuinfo); none where the file cannot be
+ *  read. */
+export function readCpu(): Cpu {
+  try {
+    return cpuOf(readFileSync("/proc/cpuinfo", "utf8"));
+  } catch {
+    return { model: null, logical: 0 };
+  }
+}
+
+/** The machine's fields on a RESULT line: the index and the scale, each in full so index ÷ 1500 can
+ *  be checked, the node with its machine type (job.sh), and its CPU model and logical CPUs (`unread`
+ *  where the run read none). The CPU model is a JSON string, in double quotes with any quote or
+ *  backslash escaped, as slog's text lines quote a value with a space (Logged reads that form):
+ *  `cpu_model="AMD EPYC 7B13"`. */
+export function speedFields(
+  speed: Speed | null,
+  node: string,
+  instanceType: string,
+  cpu: Cpu
+): string {
   return (
     `index=${speed?.index ?? "none"} reference_index=${REFERENCE_INDEX} scale=${speed?.scale ?? "none"} ` +
-    `node=${node === "" ? "unnamed" : node} instance_type=${instanceType === "" ? "unread" : instanceType}`
+    `node=${node === "" ? "unnamed" : node} instance_type=${instanceType === "" ? "unread" : instanceType} ` +
+    `cpu_model=${cpu.model === null ? "unread" : JSON.stringify(cpu.model)} ` +
+    `logical_cpus=${cpu.logical === 0 ? "unread" : cpu.logical}`
   );
 }
 
@@ -751,31 +835,26 @@ export function busyWithin(record: Instrumented, from: number, to: number): numb
  *  that the timed load is hot). */
 export const V8_CATEGORY = "v8";
 
-/** What a split run traces: every task each thread runs (`toplevel`), what each task ran, as
- *  DevTools' Performance panel draws it (`devtools.timeline` and its detail: script, style and
- *  layout, paint and garbage collection), the user timing marks, among them the navigation's
- *  start, and V8's events (V8_CATEGORY). */
+/** What every load traces, in a plain run and a split run alike: every task each thread runs
+ *  (`toplevel`), which mainThreadTasks and busyIn read; the user timing marks, among them the
+ *  navigation's start; V8's events (V8_CATEGORY), which codeCacheOf reads; and what each task ran,
+ *  as DevTools' Performance panel draws it, which partsWithin splits a task's time by (PART_OF).
+ *  `devtools.timeline` holds the events of script (EventDispatch, FunctionCall, EvaluateScript,
+ *  the timers' and animation frames' callbacks), of style and layout (UpdateLayoutTree, Layout), of
+ *  paint (PrePaint, Paint, Layerize) and of the parse (ParseHTML, ParseAuthorStyleSheet); V8's
+ *  `devtools.timeline,v8` holds the garbage collections (MinorGC, MajorGC) and its
+ *  `v8,devtools.timeline` the compiles. Only `disabled-by-default-devtools.timeline` holds cc's
+ *  main-thread Commit, which takes in the update of the layers (UpdateLayer, cc/base's
+ *  devtools_instrumentation.h, ProxyMain::BeginMainFrame) and counts as paint: without it that time
+ *  is `other`. So the main thread's time is split by part in every load (busyIn's parts), not in a
+ *  split run alone, and the trace holds each call's detail: every load of a case pays that cost
+ *  alike, and its judged time holds it. The DevTools `Performance` domain's task durations would
+ *  cost less, but they are a running total read when asked, which cannot tell the time before a
+ *  moment from the time after it. */
 export const TRACE_CATEGORIES: readonly string[] = [
   "toplevel",
   "devtools.timeline",
   "disabled-by-default-devtools.timeline",
-  "blink.user_timing",
-  V8_CATEGORY,
-];
-
-/** What a plain run traces in every timed load, on every host, so that each moment's main-thread
- *  time can be judged (judge) and the load's compiles read (codeCacheOf): the tasks each thread
- *  runs (`toplevel`) and the user timing marks, among them the navigation's start, which is all
- *  mainThreadTasks and busyIn read, and V8's events (V8_CATEGORY), which codeCacheOf reads. The
- *  DevTools `Performance` domain's task durations would cost less still, but they are a running
- *  total read when asked, which cannot tell the time before a moment from the time after it. This
- *  trace costs the page little beside the split's: Chromium writes the events of a task as the
- *  task begins and ends, into a buffer of the thread that runs it, and of what the task ran only
- *  V8's own events (each compile and each call the page makes into V8), none of style, layout or
- *  paint, so the split's per-call detail, its costly part, is left out. Every load of a case pays
- *  that cost alike, and its judged time holds it. */
-export const LIGHT_TRACE_CATEGORIES: readonly string[] = [
-  "toplevel",
   "blink.user_timing",
   V8_CATEGORY,
 ];
@@ -1019,6 +1098,13 @@ export function busyIn(
     for (const part of TASK_PARTS) parts[part] += task.parts[part] * share;
   }
   return { ms: busy, parts };
+}
+
+/** A split of the main thread's time by part on a RESULT line (busyIn's parts), each in
+ *  milliseconds in TASK_PARTS' order (`script:12.0,style_layout:3.5,…,other:1.0`), or `none` where
+ *  it was not read. */
+export function partsText(parts: Record<TaskPart, number> | null): string {
+  return parts === null ? "none" : TASK_PARTS.map((part) => `${part}:${ms(parts[part])}`).join(",");
 }
 
 /** The names Chromium gives the compile of a script in its `v8` category, by the kind of script:
