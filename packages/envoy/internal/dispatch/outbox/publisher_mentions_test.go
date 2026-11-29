@@ -992,6 +992,84 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 	}
 }
 
+// TestAMentionASenderHoldsIsNotSettledAsAbandoned: a mention attempt created past
+// model.MentionSweepWindow that a sender claimed within model.DeliveryClaimLapse is that sender's
+// send, not an abandoned one: model.MentionAbandonedSQL reads a claim as free only once the lapse
+// has passed. The outbox leaves the attempt pending with no receipt, publishes the event without
+// the mentioned session's copy, and holds that copy as a fallback row for the sender's send to
+// decide. The claim is dated from the database's now() just before the publish, the clock the
+// lapse is read on, so it stands a whole lapse inside it when the outbox reads it, and the test
+// waits nothing out.
+func TestAMentionASenderHoldsIsNotSettledAsAbandoned(t *testing.T) {
+	t.Parallel()
+	const (
+		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
+		routeTopic = "notifications.agent.s1"
+	)
+	ctx := store.WithTransactionTracking(context.Background())
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	commentID := "00000000-0000-0000-0003-000000000002"
+	seedMentionDelivery(t, database, commentID, "s1", "abandoned")
+	if _, err := database.Pool.Exec(context.Background(), `
+		update comment_deliveries set claimed_at = now() where comment_id = $1
+	`, commentID); err != nil {
+		t.Fatalf("claim the attempt: %v", err)
+	}
+	event := model.Event{
+		ID: 105, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{
+			"id":                          commentID,
+			"mentions":                    mentionsOf("s1"),
+			"suppress_route":              true,
+			"suppressed_route":            "session:s1",
+			"suppressed_route_session_id": "s1",
+		},
+		Notify: true, CreatedAt: fixtureTime,
+	}
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	if err := publish(ctx, deps, event, "", routing{route: new("session:s1")}, map[string]struct{}{}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	var state, failure string
+	if err := database.Pool.QueryRow(ctx, `
+		select state, coalesce(error, '') from comment_deliveries where comment_id = $1
+	`, commentID).Scan(&state, &failure); err != nil {
+		t.Fatalf("read the attempt: %v", err)
+	}
+	if state != "pending" || failure != "" {
+		t.Fatalf("the attempt of comment %s to session:s1 that a sender claimed within the lapse reads %q (error %q), want pending with no error: the outbox read the sender's claim as free and settled the attempt as abandoned",
+			commentID, state, failure)
+	}
+	var receipts int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1
+	`, commentID).Scan(&receipts); err != nil {
+		t.Fatalf("read the attempt's receipts: %v", err)
+	}
+	if receipts != 0 {
+		t.Fatalf("the attempt a sender holds has %d comment.delivery receipts, want none: its sender owns its outcome", receipts)
+	}
+	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, []string{issueTopic}) {
+		t.Fatalf("published topics = %#v, want %#v: the session's copy waits on the send its sender holds", got, []string{issueTopic})
+	}
+	heldRows, err := database.Pool.Query(ctx, `
+		select destination from comment_fallback_copies where comment_id = $1 order by destination
+	`, commentID)
+	if err != nil {
+		t.Fatalf("read the fallback copies: %v", err)
+	}
+	held, err := pgx.CollectRows(heldRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("decode the fallback copies: %v", err)
+	}
+	if !slices.Equal(held, []string{routeTopic}) {
+		t.Fatalf("the fallback copies hold %#v, want %#v", held, []string{routeTopic})
+	}
+}
+
 // TestAResumedMentionsHeldCopyFollowsItsResend: a comment.created whose mention the delivery sweep
 // resends is published without that session's copy and marked published like any other event.
 // When the resend fails, the event's own publish still never sends the copy, and the fallback
