@@ -16,8 +16,9 @@ import (
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
 // (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
 // lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`)
-// and its own durable, then each bucket in turn, the listener state bucket's reads and writes only
-// of the machine's own lease, hand-back entries and ledger, the last-seen bucket's reads and
+// and its own durable, then each bucket in turn, then the listener state bucket's stream info,
+// create and update and its reads and writes of the machine's own lease, hand-back marks and
+// ledger alone, then the last-seen bucket's stream info, create and update and its reads and
 // writes of every session's last-seen record, then the interest bucket's purge and the
 // known-session bucket's. HostPermissions and DispatchPermissions are built on it, so neither
 // holds a session consumer's call; the edge set (EdgePermissions) and the auth service's edge

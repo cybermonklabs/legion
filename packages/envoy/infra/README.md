@@ -4482,7 +4482,10 @@ It publishes to:
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
   stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
   opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function
-  behind each call), where `<u>` is `listener-<m>`.
+  behind each call), where `<u>` is `listener-<m>` as the bucket's keys spell it
+  (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
+  of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
+  durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
   No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
   dispatch://INFRA-6344 will, and the grant is shaped to its calls:
   - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
@@ -4553,9 +4556,10 @@ It publishes to:
 
 Each bucket in the entries above is granted to every user built on this set: the listener's own,
 the host user a host's sessions share (`HostPermissions`) and Dispatch's.
-So every session on a host can write another session's record in any of the first entry's
-buckets, its session entry in `envoy_sessions` and its known-session record in
-`envoy_known_sessions` among them, and any session's last-seen record in `envoy_last_seen`.
+So every session on a host can write another session's record in any of the seven key-value
+buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
+its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
+in `envoy_last_seen`.
 In `envoy_listener` it can write the keys of the machine its host user names, and no other
 machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow

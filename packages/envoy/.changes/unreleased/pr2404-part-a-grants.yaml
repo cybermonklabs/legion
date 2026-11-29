@@ -7,8 +7,9 @@ body: |-
   listeners of one machine will share. Its grant is the bucket's stream info, create and update
   and, for each of the machine's own keys alone, a direct get and a write:
   `lease.listener-<machine id>`, `handback.listener-<machine id>.*` and
-  `delivery.listener-<machine id>.*.*` (`natsgrant.ListenerState`), so one machine's user cannot
-  write another machine's keys by a key write, nor request a read of them by a direct get.
+  `delivery.listener-<machine id>.*.*` (`natsgrant.ListenerState`), the machine id spelled as in
+  the bucket's keys (`bus.ListenerLeaseKey`), so one machine's user cannot write another machine's
+  keys by a key write, nor request a read of them by a direct get.
   `envoy_last_seen` (`bus.LastSeenBucket`) is for every session's last-seen record. Its grant is
   the bucket's stream info, create and update and a direct get and a write of `seen.*`, the same
   for every machine (`natsgrant.LastSeen`), since a record will be read across machines. Neither

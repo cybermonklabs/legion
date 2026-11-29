@@ -439,8 +439,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // (LastSeen), which the edge's grant never holds. In subscribe: its own machine's inbox prefix in
 // place of every reply inbox, every session's relay subject and its own machine's relay receipts,
 // and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
-// reaches Edge, and
-// the golden above says that it did.
+// reaches Edge, and the golden above says that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
