@@ -138,6 +138,7 @@ type questionRow struct{ block, ask, ref string }
 // and the ask's address, with the document beside the page, whatever the asks' states; a source on
 // no document is 404 NOT_FOUND in both.
 func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice := tourPerson("alice")
 	issue := tour.issue(t)
@@ -220,6 +221,7 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 // no actor for its author, which no read the write makes before its answer decodes, as the
 // /api/v1 create, which reads nothing back, shows.
 func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -279,6 +281,7 @@ func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 // fail: once an ask's row is updated it leaves its options no option, which no read the transition
 // makes before its answer decodes, as the /api/v1 resolve, which reads nothing back, shows.
 func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -345,6 +348,7 @@ func TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing(t *testing.T) {
 // makes the read fail: it leaves each new ask's options no option, which no read the request makes
 // before its answer decodes, as the /api/v1 request, which reads nothing back, shows.
 func TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "APPRF", "Request the spec's approval", "A spec the human approves.")
 	control := createInteractionIssue(t, handler, "APPRC", "Request the control's approval", "A spec the control asks about.")
