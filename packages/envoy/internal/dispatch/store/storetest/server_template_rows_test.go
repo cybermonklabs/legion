@@ -401,12 +401,16 @@ func TestATemplateNoProcessHoldsIsSweptByTheNextBuild(t *testing.T) {
 }
 
 // TestAnUnfinishedBuildIsSweptUnderTheLock: under the build lock, before it builds, a maker drops
-// each build of its login (D5). Such a build did not finish: its process stopped during it, or one
-// of its steps failed and the process went on. Under the build lock no other process is building,
-// so none of them is still being built. Another login's builds are that login's to drop. The row
-// makes by hand a database named like a build of its login (buildPrefix) and one named like a
-// build of another login's key, both owned by its login; the next build must drop the first and
-// leave the second.
+// each build of its login (D5). Such a build is one whose maker no longer holds the build lock: its
+// process stopped during it; one of its steps failed and the maker gave the build up while the
+// process went on; or the maker lost its template connection, and the build lock with it, while its
+// migrate, on a connection of its own, may still be writing the build. No maker can still finish
+// such a build: one whose step failed gave it up, and the steps that end a build (endSessionsOn,
+// the close to connections and the rename) run on the maker's template connection, which a stopped
+// or disconnected maker no longer has, so the drop ends no build that could still finish. Another
+// login's builds are that login's to drop. The row makes by hand a database named like a build of
+// its login (buildPrefix) and one named like a build of another login's key, both owned by its
+// login; the next build must drop the first and leave the second.
 func TestAnUnfinishedBuildIsSweptUnderTheLock(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)

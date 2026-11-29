@@ -217,12 +217,17 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // in a transaction and the hold must outlast any) and looks again, since another process may have
 // made it meanwhile. Where the template is still missing it drops the database of its name that a
 // drop left invalid, where there is one: running processes may still keep the hold on it, but none
-// can clone it. It drops its login's unfinished builds too: each is a build that did not finish,
-// since its process stopped during it or one of its steps failed, and under the build lock no
-// other process is building. It then creates a build named s.buildPrefix and 16 random hex, a file
-// copy of template1 with JIT off, has migrate bring it to the schema through a connection string
-// bounded by end (testdb.WithConnectEnd), ends any session still on it, closes it to connections,
-// renames it to the template's name and releases the build lock.
+// can clone it. It drops its login's unfinished builds too, each a build whose maker no longer
+// holds the build lock: its process stopped during it; one of its steps failed and the maker gave
+// the build up; or the maker lost its template connection, and the build lock with it, while its
+// migrate, on a connection of its own, may still be writing the build. No maker can still finish
+// such a build: one whose step failed gave it up, and the steps that end a build (endSessionsOn,
+// the close to connections and the rename) run on the maker's template connection, which a stopped
+// or disconnected maker no longer has, so the drop ends no build that could still finish. It then
+// creates a build named s.buildPrefix and 16 random hex, a file copy of template1 with JIT off,
+// has migrate bring it to the schema through a connection string bounded by end
+// (testdb.WithConnectEnd), ends any session still on it, closes it to connections, renames it to
+// the template's name and releases the build lock.
 //
 // A maker that built then sweeps, outside the build lock, since each drop forces a checkpoint and
 // waits on every backend's barrier, which no waiting builder should pay: it drops each of s's
@@ -410,11 +415,17 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 const lockTimeoutMax = 2147483647 * time.Millisecond
 
 // dropUnfinishedBuilds drops each database of c's login whose name begins with s.buildPrefix for
-// that login. Each is a build that did not finish: its process stopped during it, or one of its
-// steps failed, and buildUnderLock returned that error and left the build while the process went
-// on. Under the build lock no other process is building, so none of them is still being built. Only
-// the login's own are read (datdba), since only a database's owner or a superuser may drop it, and
-// another login's builds are that login's to drop when it next builds.
+// that login. Each is a build whose maker no longer holds the build lock: its process stopped
+// during it; one of its steps failed, and buildUnderLock returned that error and left the build
+// while the process went on; or the maker lost its template connection, and the build lock with
+// it, while its migrate, on a connection of its own (testdb.WithConnectEnd), may still be writing
+// the build. No maker can still finish one: a maker whose step failed gave it up, and the steps
+// that end a build (endSessionsOn, the close to connections and the rename) run on the maker's
+// template connection, which a stopped or disconnected maker no longer has; the connection
+// reconnectWhereLost opens in its place serves only a later build, under a new random suffix. So
+// the drop ends no build that could still finish. Only the login's own are read (datdba), since
+// only a database's owner or a superuser may drop it, and another login's builds are that login's
+// to drop when it next builds.
 func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {
 	ctx := context.Background()
 	rows, err := c.conn.Query(ctx, `select datname from pg_database

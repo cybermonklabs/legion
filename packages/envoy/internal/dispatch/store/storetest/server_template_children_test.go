@@ -210,10 +210,11 @@ func TestACopyOpensOneStoreChild(t *testing.T) {
 // copy B, and waits until B's template connection queues on the build lock; then it writes the
 // gate. Afterwards the row's scheme must hold exactly one database, every name under its prefix
 // counted (templates and builds), the template; A must have printed made and B found for it; and
-// each copy's test must have cloned it. Without the look under the build lock, B builds again once
-// it has the build lock, its rename fails on the name A made, B prints "could not be made", and
-// the row fails naming both databases of the set, the template and the build B's failed rename
-// left: each failure names every database under the prefix.
+// each copy's test must have cloned it. Without the look under the build lock, B takes the template
+// A made, and still holds, for one that a drop left invalid: it drops it, builds the template again
+// and prints made. A template that A may still clone is then gone, which R1 forbids, and the row
+// fails, at the latest on B's line for Open's template, which says made where it must say found.
+// Each failure names every database under the prefix.
 //
 // It does not take t.Parallel: it acts between its copies' events rather than only waiting on
 // them.
