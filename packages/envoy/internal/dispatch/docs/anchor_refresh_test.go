@@ -258,28 +258,11 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 // update per table and one batch of events, the round trips the lock is held for do not grow with
 // the number of anchors that changed: two changed anchors, the ask and a comment, so both tables
 // are written, cost what twenty do. And what the version leaves - the rows, the events, their
-// order among the issue's events - is what it was. The two versions are of two documents, each on
-// a database of its own, so they are written at once.
+// order among the issue's events - is what it was.
 func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *testing.T) {
 	t.Parallel()
-	var two, all int
-	t.Run("versions", func(t *testing.T) {
-		t.Run("two changed anchors", func(t *testing.T) {
-			t.Parallel()
-			two = versionAnchorRefreshTrips(t, 2)
-		})
-		t.Run("every anchor changed", func(t *testing.T) {
-			t.Parallel()
-			all = versionAnchorRefreshTrips(t, anchorRefreshMarks)
-		})
-	})
-	// A count of 0 leaves nothing to compare: a half that ended in t.Fatalf never assigned its
-	// count, a half a -run filter left out never ran, and a half that returned saw at least the
-	// round trip of its commit (versionAnchorRefreshTrips fails one that saw none). A half that
-	// failed through t.Errorf still returns its count, so the comparison runs then too.
-	if two == 0 || all == 0 {
-		return
-	}
+	two := versionAnchorRefreshTrips(t, 2)
+	all := versionAnchorRefreshTrips(t, anchorRefreshMarks)
 	t.Logf("a version holding its owner's row lock: %d round trips with 2 changed anchors, %d with %d", two, all, anchorRefreshMarks)
 	if all > two {
 		t.Errorf("a version with %d changed anchors made %d round trips holding its owner's row lock, against %d with two changed anchors: want no more",
