@@ -250,6 +250,34 @@ func TestTheNextRetryDropsTheBackoffOfADocumentThatOwesNothing(t *testing.T) {
 	}
 }
 
+// NextExcerptRetry, the form the reconciliation reads in production (docs'
+// reconcileReferenceExcerpts), counts no backoff row of a version older than the document's
+// latest: that document is listed now, so it sets no retry. NextExcerptRetryAt holds the same
+// rule in a copy of the query of its own, so each form is held to it. No clock decides the
+// verdict: the row is the document's own until version 2 is written, and an older version's after.
+func TestTheNextRetryCountsNoBackoffOfAnOlderVersion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := owedDocument(t, database, "design")
+	if err := DeferExcerptsAt(ctx, database.Pool, document, 1, time.Hour, 6*time.Hour, nil); err != nil {
+		t.Fatalf("defer version 1: %v", err)
+	}
+	var due time.Time
+	if err := database.Pool.QueryRow(ctx, `select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&due); err != nil {
+		t.Fatalf("read the deferral's next attempt: %v", err)
+	}
+	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.Equal(due) {
+		t.Fatalf("next retry with version 1's own backoff = %v, %v; want its %v", next, err, due)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'v2', '[]')`, document); err != nil {
+		t.Fatalf("write version 2: %v", err)
+	}
+	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.IsZero() {
+		t.Fatalf("next retry with only an older version's row = %v, %v; want none", next, err)
+	}
+}
+
 // owedChannel is the channel a mention left owed an excerpt announces itself on, written out here
 // rather than read from internal/dispatch/docs's ExcerptsOwedChannel: the name is the contract
 // between migration 0153's trigger and every reader of it, and a test that took it from one reader
