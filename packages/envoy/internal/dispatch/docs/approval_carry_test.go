@@ -541,17 +541,16 @@ func TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted(t *testing.T) {
 }
 
 // forgedAnsweredAsk appends to the document an ask block carrying the attributes only settlement
-// writes - answered, by login, at a moment - as a peer on the document socket can write them,
+// writes - answered, by login, at answeredAt - as a peer on the document socket can write them,
 // holding body.
-func forgedAnsweredAsk(id, login string, body ...*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
-	// The forgery's moment is data no check reads, so it is a fixed one rather than a clock's.
-	answeredAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+func forgedAnsweredAsk(id, login string, answeredAt time.Time, body ...*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
+	answered := answeredAt.UTC().Format(time.RFC3339Nano)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append(tree.Children, &pmdoc.Node{
 			Type: "ask",
 			Attrs: pmdoc.Attrs{
 				pmdoc.BlockIDAttr: id, "urgency": "high", "multiple": false,
-				"state": "answered", "answered_by": login, "answered_at": answeredAt,
+				"state": "answered", "answered_by": login, "answered_at": answered,
 			},
 			Children: body,
 		})
@@ -603,8 +602,16 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	})
 	seedServiceText(t, service, artifactID, "Context\n")
 	approveStoredVersion(t, database, artifactID, 1, "alice")
+	// The forgery's moment must come after alice's approval: that is the moment that would make
+	// the forgery carry if the carry trusted the block rather than the rows. It is read on the
+	// database's clock, the clock that stamps the approval's created_at, so it is after the
+	// approval whatever the test process's clock reads.
+	var answeredAt time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&answeredAt); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
 
-	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}}))
+	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}}))
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false" state="answered" answered_by="alice" answered_at="`) {
@@ -687,8 +694,11 @@ const regionSpec = "Context\n\n:::ask{#region urgency=\"low\" multiple=\"false\"
 // stagedAhead is a settle window, or a staged state such as a room's idle timeout or an issue's
 // close moment, that a test sets so that nothing it stages passes during the run: a day, longer
 // than any `go test -timeout` a CI job gives this package (60 minutes in envoy-go-race-docs,
-// .github/workflows/ci-job-envoy-go-race-docs.yaml), however slow the machine. A service built
-// with it as its settle window settles only when the test asks (SettleNow).
+// .github/workflows/ci-job-envoy-go-race-docs.yaml), however slow the machine. No settlement armed
+// on the settle timer at this window (scheduleSettle), as a write or the resumption arms one, runs
+// before the test's cleanup. A settlement the service runs at once still runs - when a room's last
+// browser leaves (settleLastPeer), when an issue closes (SettleIssueDocuments), in Shutdown's
+// drain - and so does one the test runs itself (SettleNow, settleRoom).
 const stagedAhead = 24 * time.Hour
 
 // seededRegionDocument creates regionSpec as a document, starts a service that settles only when
