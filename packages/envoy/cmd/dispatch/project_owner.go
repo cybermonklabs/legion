@@ -28,9 +28,9 @@ var projectOwnerFallbackActor = model.Actor{Kind: "system", ID: "DISPATCH_PROJEC
 // it still has no owner, with the project.access_changed event and project_access_changes record
 // `envoy-dispatch project-owner` writes, under projectOwnerFallbackActor (access.GiveOwnerless), on
 // a savepoint of the boot's transaction that writes bucket as every access write does
-// (access.WriteWithBucket). The boot runs before its bus is connected, so a closing or private
-// project, whose key the grant writes, is given only when that write succeeds; otherwise the grant
-// is logged and left for the next boot, and the boot's owner check names the project.
+// (access.WriteWithBucket). The boot may run before its bus connects, so a closing or private
+// project, whose key the grant writes, is given only when the bucket takes that write; otherwise
+// the grant is logged and left for the next boot, and the boot's owner check names the project.
 func giveOwnerlessProject(bucket *access.Bucket) store.OwnerGiver {
 	return func(ctx context.Context, tx pgx.Tx, key, owner string) error {
 		err := access.WriteWithBucket(ctx, tx.Begin, bucket, func(tx pgx.Tx, write *access.BucketWrite) error {

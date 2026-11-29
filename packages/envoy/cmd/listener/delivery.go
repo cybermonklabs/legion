@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -134,19 +135,21 @@ type listenerDeliveryHandlerConfig struct {
 	// answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
 	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
-	// whose kept copy a walk dropped, in the form of the copy's role's project (roleForm) - under
-	// the Nats-Msg-Id msgID, and returns the stream's refusal or failure; a duplicate the stream
-	// drops is no error (endKeptCopyWithDeadLetter). main.go sets it to client.PublishStoredAs, and
-	// so does every test that builds a config, while a test that must fail a dead letter's publish
-	// alone, with the cursor's writes going through, replaces it on its copy.
+	// whose kept copy a walk dropped, in the form of the project the copy's stored subject names,
+	// else of the copy's role's project (copyForm) - under the Nats-Msg-Id msgID, and returns the
+	// stream's refusal or failure; a duplicate the stream drops is no error
+	// (endKeptCopyWithDeadLetter). main.go sets it to client.PublishStoredAs, and so does every test
+	// that builds a config, while a test that must fail a dead letter's publish alone, with the
+	// cursor's writes going through, replaces it on its copy.
 	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on subject, its
-	// role's expiry subject in the form of the role's project (roleForm), under the copy's own
-	// message id, and returns the stream's refusal or failure; a duplicate the stream drops is no
-	// error (endKeptCopyWithExpiryNotice). main.go sets it to client.PublishKeptCopyExpiry, and so
-	// does every test that builds a config, while a test that stops a walk at the notice - before
-	// it, or after it and before the confirm - replaces it on its copy.
+	// role's expiry subject in the form of the project the copy's stored subject names, else of
+	// the role's project (copyForm), under the copy's own message id, and returns the stream's
+	// refusal or failure; a duplicate the stream drops is no error (endKeptCopyWithExpiryNotice).
+	// main.go sets it to client.PublishKeptCopyExpiry, and so does every test that builds a
+	// config, while a test that stops a walk at the notice - before it, or after it and before the
+	// confirm - replaces it on its copy.
 	publishExpiryNotice func(ctx context.Context, subject string, notice bus.KeptCopyExpiry) error
 	// unplaceableRetryWindow is the one wait a message on the agent subject of a session with no
 	// record takes before this listener decides it (noRecordAgentDelivery,
@@ -239,13 +242,16 @@ func (cfg listenerDeliveryHandlerConfig) roleForm(role, subject string) string {
 // project - its forward to the holder, its kept copy, its dead letter, its expiry notice, its
 // takeover and handover copies, its hand-off and its exception report - takes that project's form
 // (inForm), whatever role it is for, a role of no project among them; one that named none takes
-// the form of role's own project (roleForm). What is the role's and not one message's - the kept
-// lane's cursor and the takeover record - always takes roleForm.
+// the form of role's own project (formProject). What is the role's and not one message's - the
+// kept lane's cursor and the takeover record - always takes roleForm.
 func (cfg listenerDeliveryHandlerConfig) copyForm(role, project, subject string) string {
-	if project == "" {
-		return cfg.roleForm(role, subject)
-	}
-	return inForm(cfg.privateProjects, project, subject)
+	return inForm(cfg.privateProjects, formProject(role, project), subject)
+}
+
+// formProject is the project whose form a message to role takes: project, the one the message
+// names ("" for none), else role's own (roleProject), "" for a role of no project too.
+func formProject(role, project string) string {
+	return cmp.Or(project, roleProject(role))
 }
 
 // privateProjectOf is the project subject names in its private form (contracts.SplitPrivate), and
@@ -737,11 +743,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // dispatch://INFRA-6179), so the message is kept for the role's next holder.
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, project string) (string, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry}, roleHolderSessions{cfg.sessions}, role)
-	formProject := project
-	if formProject == "" {
-		formProject = roleProject(role)
-	}
-	resolved = seeingHolder(cfg.privateProjects, formProject, resolved)
+	resolved = seeingHolder(cfg.privateProjects, formProject(role, project), resolved)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
 	// One that is not would still be a read that failed, so it is logged as the claim read with

@@ -86,10 +86,7 @@ func (s *server) queueForUnknownSession(
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}
-	subject := envelope.Topic
-	if private != "" {
-		subject = contracts.PrivateSubject(private, subject)
-	}
+	subject := contracts.InProjectForm(private, envelope.Topic)
 	ack, err := s.deps.AgentPublisher.PublishStoredAck(ctx, subject, envelope, bus.EnvelopeMsgID(envelope, subject))
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}
@@ -158,17 +155,6 @@ func (r *AgentPublishRecorder) PublishStoredAck(ctx context.Context, subject str
 	}
 	r.copies = append(r.copies, queuedCopy{subject: subject, envelope: envelope})
 	return bus.StoredAck{}, nil
-}
-
-// Published answers every envelope recorded so far, oldest first.
-func (r *AgentPublishRecorder) Published() []contracts.Envelope {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	envelopes := make([]contracts.Envelope, len(r.copies))
-	for index, stored := range r.copies {
-		envelopes[index] = stored.envelope
-	}
-	return envelopes
 }
 
 // recorded answers every copy recorded so far with the subject it was published on, oldest first.

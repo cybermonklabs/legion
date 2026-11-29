@@ -358,9 +358,10 @@ func entrySees(view *privateProjects, entry session.SessionEntry, project string
 
 // privateFilterProjects is the projects whose private form sessionID's consumer filters on (D7 of
 // dispatch://INFRA-6179): each project the session's admission on this replica lists that the view
-// reads as closing or private and whose value passes the admission's person (seesProject), none for
-// a session admitted with no broker token. A session this replica holds no admission of, as after
-// its restart until the session registers again, filters on every project's private form, "*", while
+// reads as closing or private and whose value passes the admission's person (passesPerson: the
+// admission lists each such project already, which is the rest of seesProject), none for a session
+// admitted with no broker token. A session this replica holds no admission of, as after its
+// restart until the session registers again, filters on every project's private form, "*", while
 // the view reads any project as closing or private, or is not current (it has had no answer yet, as
 // at a restart, or has failed closed), so cannot say none is: its consumer keeps every private
 // message on its topics that a filter set by an earlier admission holds, and its relay holds each of
@@ -378,7 +379,7 @@ func (m *sessionDelivery) privateFilterProjects(sessionID string) []string {
 	}
 	var projects []string
 	for _, project := range admission.projects {
-		if m.privateProjects.private(project) && seesProject(m.privateProjects, admission.projects, admission.person, project) {
+		if m.privateProjects.private(project) && m.privateProjects.passesPerson(admission.person, project) {
 			projects = append(projects, project)
 		}
 	}

@@ -834,9 +834,9 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string
 // the read serves c's store (stateID) and c's run (stateRun), and its stateSeq is below c's
 // lastSeq. A message of that store and run carried c past the snapshot after the read began - the
 // project's messages and the read ran on two runners, which happens for a moment around a switch
-// of the project's form, or on two processes holding one durable each (Intake.formLane) - so the
-// read's values are older than values already applied. The read rule then takes it as a read not
-// made: recordWhole records nothing of it (no observation, no legion_reads row, no change of the
+// of the project's form, or on two processes holding one durable each (Intake.durableOfForm) - so
+// the read's values are older than values already applied. The read rule then takes it as a read
+// not made: recordWhole records nothing of it (no observation, no legion_reads row, no change of the
 // cursor but the read's start, last_read_started_at, the later of the two kept), every reason c
 // owes stays owed, and readFor decides the next read as for any call, ReadRetryAfter after this
 // read began. Two reads are never past c, whatever their sequence. A read made for a boot that does

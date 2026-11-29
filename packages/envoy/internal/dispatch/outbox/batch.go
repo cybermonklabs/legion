@@ -716,22 +716,8 @@ func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
 }
 
-// inProjectForm is subject in the form of a message of the project private, private.<P>.<S>
-// (contracts.PrivateSubject, D8 of dispatch://INFRA-6179), where private names a project that is
-// closing or private (pendingEvent.private), and subject itself where private is "". It is the
-// subject every send of the outbox goes out on: a topic or session copy (publishInForm), a role
-// forward and a kept copy (roleForward.forward, roleForward.keep). What the outbox records of a
-// send stays S: published_destinations, which every reader of it reads, and the keys planChains
-// orders an owner's sends by.
-func inProjectForm(private, subject string) string {
-	if private == "" {
-		return subject
-	}
-	return contracts.PrivateSubject(private, subject)
-}
-
 // publishInForm sends item to its topic through sender in the form of private's project
-// (inProjectForm): a public project's event as a window publishes any envelope
+// (contracts.InProjectForm): a public project's event as a window publishes any envelope
 // (bus.Sender.PublishAsync), and a closing or private one's on the private form of its topic,
 // with the envelope's own topic left S, as a role forward and a kept copy keep theirs. The private
 // copy goes under the id a publish of it on that subject carries, bus.ForwardMsgID of its dedupe
@@ -742,7 +728,7 @@ func publishInForm(sender bus.Sender, item contracts.Envelope, private string) <
 	if private == "" {
 		return sender.PublishAsync(item)
 	}
-	subject := inProjectForm(private, item.Topic)
+	subject := contracts.PrivateSubject(private, item.Topic)
 	return sender.PublishStoredAsync(subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
 }
 

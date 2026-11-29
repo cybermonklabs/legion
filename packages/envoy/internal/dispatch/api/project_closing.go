@@ -70,7 +70,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	}
 	var state access.Closing
 	var committed []model.Event
-	err = access.WriteWithBucket(ctx, pool.Begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+	err = access.WriteWithBucket(ctx, pool.Begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		var err error
 		if state, err = readClosingForOwner(ctx, tx, key, by); err != nil {
 			return err
@@ -114,7 +114,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	}
 
 	var private model.ProjectAccess
-	err = access.WriteWithBucket(ctx, pool.Begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+	err = access.WriteWithBucket(ctx, pool.Begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		latest, err := readClosingForOwner(ctx, tx, key, by)
 		if err != nil {
 			return err

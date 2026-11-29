@@ -3977,7 +3977,7 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
-The boot runs before its bus connects, so it cannot write the bucket a closing or private project's grant writes: it leaves such a project with no owner, logs `dispatch: project <KEY> is closing or private and the bucket envoy_private_projects did not take its owner, so it is left with none for the next boot` at ERROR, and refuses to serve, naming it, as above.
+The boot may run before its bus connects: when the bucket does not take a closing or private project's grant, the boot leaves the project with no owner, logs `dispatch: project <KEY> is closing or private and the bucket envoy_private_projects did not take its owner, so it is left with none for the next boot` at ERROR, and refuses to serve, naming it, as above.
 Give such a project an owner with the command, which connects to the bus itself.
 
 ### Registering a member or changing their kind
@@ -4008,8 +4008,9 @@ Dispatch is its only writer (`internal/dispatch/access`).
 A project is closing or private while its `visibility` is `private` or its `closing_since` is set.
 The bucket holds one key for each such project, which names its Slack channels and the people who see it, and the key `limited-members`, which names each limited member with every project the person sees.
 
-An access write that changes what the bucket holds writes it before its transaction commits, and fails when that write fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change, a group write, and a change of a member's kind.
-A write that changes nothing the bucket holds reads and writes nothing of it and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
+An access write that reaches a closing or private project, names a limited member directly or through a group, changes a member's kind or registers a limited member reads and writes the bucket before its transaction commits, and fails when that fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change or a group write that reaches one, a change of a member's kind and a limited member's registration.
+It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` only when its value changes.
+Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
 Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
 A write that needs the bucket while the hub refuses it, does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
 A switch to private's closing state refuses a Slack channel that another closing or private project lists, `409 SLACK_CHANNEL_SHARED`.

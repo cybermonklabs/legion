@@ -71,7 +71,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var member model.Member
-	err = access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+	err = access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 			var err error
 			member, _, err = access.SetMemberKind(ctx, tx, bucket, r.PathValue("email"), kind)

@@ -200,11 +200,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	project := target.project
-	if project == "" && target.roleToken != "" {
-		project = roleProject(target.roleToken)
-	}
-	subject := inForm(h.privateProjects, project, listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID))
+	subject := inForm(h.privateProjects, formProject(target.roleToken, target.project), listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID))
 	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
 	ack, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
@@ -473,7 +469,7 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // refusal that outlives the window is a hand-off that failed, answered as any other is.
 //
 // The hand-off takes the form of the message's project, which the subject a durable delivery was
-// stored on names (contracts.SplitPrivate: a send that named a closing or private project, or
+// stored on names (privateProjectOf: a send that named a closing or private project, or
 // Dispatch's queued copy of one, private.<P>.notifications.agent.<session>); a core delivery and a
 // message stored in the public form name none.
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
@@ -481,7 +477,7 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	defer cancel()
 	var project string
 	if message.mode == durableDelivery {
-		project, _, _ = contracts.SplitPrivate(message.msg.Subject)
+		project = privateProjectOf(message.msg.Subject)
 	}
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, project: project})
 	switch {

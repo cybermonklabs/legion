@@ -23,7 +23,8 @@ import (
 
 // The projects of the rows: PRIV, whose key the bucket holds; PUB, which no key names; NEW, whose
 // key a row puts. Each session that must see PRIV holds a token listing PRIV for a person PRIV's
-// value names (privateFormPerson); the delivery gate is W10's, so no row asserts who is refused.
+// value names (privateFormPerson). Who is refused is the delivery gate's to assert
+// (TestListenerDeliversPrivatePrefixOnlyToAllowedTokens), so no row here asserts it.
 const (
 	privateFormPrivate = "PRIV"
 	privateFormPublic  = "PUB"
@@ -50,6 +51,11 @@ const (
 	privateFormOrphanDrainer = "ses_pf_orphan_drainer"
 	privateFormLeadRole      = "pf-lead"
 	privateFormOrphanRole    = "pf-orphan"
+	// privateFormOrphanPrevious holds privateFormOrphanTakenRole, a third role whose claim key
+	// gives no project, until privateFormOrphanTaker takes it over.
+	privateFormOrphanPrevious  = "ses_pf_orphan_taken_from"
+	privateFormOrphanTaker     = "ses_pf_orphan_taker"
+	privateFormOrphanTakenRole = "pf-orphan-taken"
 
 	privateFormHeldRole     = "legion-priv-priv-1-reviewer"
 	privateFormPubHeldRole  = "legion-pub-pub-1-reviewer"
@@ -79,7 +85,10 @@ const (
 //     sent it, and the stream holds no message on a private role lane;
 //   - takeover_of_private_role: a takeover of a role of PRIV writes its record in PRIV's form, and
 //     the previous holder's unread role message reaches the role's kept lane and the new holder
-//     in PRIV's form;
+//     in PRIV's form; a takeover of a role of no project copies the previous holder's unread
+//     message of PRIV to the role's kept lane in PRIV's form, and an exception about that copy
+//     names the message's own key (takenFrameOriginal), read from the copy's message id against
+//     the subject the copy is stored on;
 //   - handover_to_successor: a PRIV role message and a send naming PRIV, stored for a session that
 //     hands over to a successor of its person, are copied to private.PRIV.notifications.agent.
 //     <successor>, the handover record in PRIV's form;
@@ -99,7 +108,7 @@ const (
 //   - exception_report: the refusal exception of a PRIV role message travels on private.PRIV.
 //     notifications.envoy.exceptions.notifications.role.<role>, never on the public lane. It
 //     travels over core NATS, as its public lane does: no stream captures a role lane's exception
-//     lane in either form (bus.RoleLane), so "stored" in the plan's row reads as "published";
+//     lane in either form (bus.RoleLane), so "stored" for this row reads as "published";
 //   - handoff: the hand-off of a send naming PRIV to a stopped Legion agent is stored on private.
 //     PRIV.notifications.legion.priv.agents.<session>, and the listener's own durable acknowledges
 //     it unread and relays it to no session, as it does the public hand-off of a send naming none;
@@ -109,12 +118,13 @@ const (
 //     private_projects_unconfirmed, and a team publish is 200;
 //   - project_made_public: once PRIV's key is deleted, the next publish of PRIV is stored public;
 //   - bucket_created_with_key: on a hub with no bucket, a publish of NEW is stored public; once
-//     the bucket is created holding NEW's key, a publish of NEW made privatebucket.ProbeEvery
-//     later is stored private.
+//     the bucket is created holding NEW's key, the view applies the key within
+//     privatebucket.ProbeEvery of the creation (beyond the time this process was held up, and
+//     testwait.LateSlack for the view's read), and a publish of NEW made then is stored private.
 //
 // The negative control is the writers' one decision, inForm, made to keep every subject public:
-// every row but stream_carries_private_families (W2's stream) and watch_silent_fails_closed (W8's
-// view) fails.
+// every row but stream_carries_private_families (the stream's own subjects) and
+// watch_silent_fails_closed (the view's fail-closed answer) fails.
 func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true, knownSessions: true})
@@ -135,7 +145,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 
 	publish := func(t *testing.T, topic, message string, extra map[string]any) string {
 		t.Helper()
-		body := privateFormPublish(topic, message)
+		body := publishFields(privateFormSender, topic, message)
 		for field, value := range extra {
 			body[field] = value
 		}
@@ -238,6 +248,28 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			t.Fatalf("the kept copy is stored under message id %q, want %q, which names its private subject", kept.msgID, want)
 		}
 		requireForwardStored(t, rig, before, "the kept copy's forward to the new holder", event, agentIn(privateFormPrivate, privateFormTaker), contracts.RoleTopicPrefix+privateFormTakenRole)
+
+		// A role whose claim key gives no project takes the form of the message: the takeover
+		// copies a message of PRIV in PRIV's form, under a message id that names that subject, and
+		// an exception about the copy names the message by its own key.
+		orphanPreviousToken := rig.token(privateFormOrphanPrevious, privateFormPerson, privateFormPrivate)
+		rig.register(t, orphanPreviousToken, privateFormOrphanPrevious)
+		rig.claim(t, orphanPreviousToken, privateFormOrphanPrevious, privateFormOrphanTakenRole, "")
+		before = rig.lastSeq(t)
+		orphan := sendOnPrivateRoleLane(t, rig, privateFormOrphanTakenRole, "a message of PRIV to a role of no project its holder never reads")
+		orphanForward := requireForwardStored(t, rig, before, "the forward of a message of PRIV to a role of no project", orphan.EventID, agentIn(privateFormPrivate, privateFormOrphanPrevious), orphan.Topic)
+		orphanTakerToken := rig.token(privateFormOrphanTaker, privateFormPerson, privateFormPrivate)
+		rig.startSession(t, orphanTakerToken, privateFormOrphanTaker)
+		before = rig.lastSeq(t)
+		rig.claim(t, orphanTakerToken, privateFormOrphanTaker, privateFormOrphanTakenRole, "")
+		orphanKey, _ := roleOfLaneTopic(orphan.Topic)
+		orphanKept := requireStoredOn(t, rig, before, "the takeover copy of a message of PRIV to a role of no project", func(message privateRigStored) bool {
+			return message.item.EventID == orphan.EventID && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
+		}, contracts.PrivateSubject(privateFormPrivate, bus.KeptRoleSubject(orphanKey)))
+		original := strings.TrimPrefix(orphanForward.item.DedupeKey, contracts.RoleForwardDedupePrefix)
+		if got := takenFrameOriginal(orphanKept.item, orphanKept.msgID, orphanKept.subject); got.DedupeKey != original {
+			t.Fatalf("an exception about the takeover copy of a message of PRIV to a role of no project names key %q, want the message's own key %q", got.DedupeKey, original)
+		}
 	})
 
 	t.Run("handover_to_successor", func(t *testing.T) {
@@ -247,7 +279,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		before := rig.lastSeq(t)
 		roleEvent := publish(t, contracts.RoleTopicPrefix+privateFormHandedRole, "a role message of PRIV its holder never reads", nil)
 		requireForwardStored(t, rig, before, "the forward to the replaced session", roleEvent, agentIn(privateFormPrivate, privateFormReplaced), contracts.RoleTopicPrefix+privateFormHandedRole)
-		send := rig.post(t, senderToken, "/v1/messages/send", privateFormSend(privateFormReplaced, "a send naming PRIV its session never reads", privateFormPrivate))
+		send := rig.post(t, senderToken, "/v1/messages/send", sendFields(privateFormSender, privateFormReplaced, "a send naming PRIV its session never reads", privateFormPrivate))
 		requireStatus(t, send, http.StatusOK, "a send naming PRIV to "+privateFormReplaced)
 		directEvent := eventOf(t, send)
 		requireStoredOnce(t, rig, before, "the send naming PRIV", directEvent, agentIn(privateFormPrivate, privateFormReplaced))
@@ -285,7 +317,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			{"a send with no project field", "", contracts.LegacyAgentSubject(privateFormTarget)},
 		} {
 			before := rig.lastSeq(t)
-			answer := rig.post(t, senderToken, "/v1/messages/send", privateFormSend(privateFormTarget, send.what, send.project))
+			answer := rig.post(t, senderToken, "/v1/messages/send", sendFields(privateFormSender, privateFormTarget, send.what, send.project))
 			requireStatus(t, answer, http.StatusOK, send.what)
 			requireTopicStoredOnce(t, rig, before, send.what, eventOf(t, answer), send.stored, contracts.LegacyAgentSubject(privateFormTarget))
 		}
@@ -297,9 +329,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			{"a send naming no project from a token listing PRIV and PUB", privateFormSender, senderToken, contracts.LegacyAgentSubject(privateFormTarget)},
 		} {
 			before := rig.lastSeq(t)
-			body := privateFormSend(privateFormTarget, send.what, "")
-			body["source_session"] = send.sender
-			answer := rig.post(t, send.token, "/v1/messages/send", body)
+			answer := rig.post(t, send.token, "/v1/messages/send", sendFields(send.sender, privateFormTarget, send.what, ""))
 			requireStatus(t, answer, http.StatusOK, send.what)
 			requireTopicStoredOnce(t, rig, before, send.what, eventOf(t, answer), send.stored, contracts.LegacyAgentSubject(privateFormTarget))
 		}
@@ -307,12 +337,12 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 
 	t.Run("role_wake", func(t *testing.T) {
 		before := rig.lastSeq(t)
-		kept := rig.post(t, senderToken, "/v1/messages/publish", privateFormPublish(contracts.RoleTopicPrefix+privateFormWakeRole, "a role message of PRIV nobody holds"))
+		kept := rig.post(t, senderToken, "/v1/messages/publish", publishFields(privateFormSender, contracts.RoleTopicPrefix+privateFormWakeRole, "a role message of PRIV nobody holds"))
 		requireStatus(t, kept, http.StatusAccepted, "a role message to "+privateFormWakeRole+", which no session holds")
 		requireWakeStoredOnce(t, rig, before, "the wake of a role of PRIV", `"kind":"role_message","role":"`+privateFormWakeRole+`"`, contracts.PrivateSubject(privateFormPrivate, bus.LegionWakeTopic))
 
 		before = rig.lastSeq(t)
-		gone := rig.post(t, senderToken, "/v1/messages/send", privateFormSend(privateFormGone, "a send naming PRIV to a session with no record", privateFormPrivate))
+		gone := rig.post(t, senderToken, "/v1/messages/send", sendFields(privateFormSender, privateFormGone, "a send naming PRIV to a session with no record", privateFormPrivate))
 		requireStatus(t, gone, http.StatusNotFound, "a send naming PRIV to "+privateFormGone+", which has no record")
 		requireWakeStoredOnce(t, rig, before, "an agent wake", `"kind":"agent_message","session":"`+privateFormGone+`"`, bus.LegionWakeTopic)
 	})
@@ -321,7 +351,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		keptSubject := contracts.PrivateSubject(privateFormPrivate, bus.KeptRoleSubject(privateFormKeptRole))
 		cursorSubject := contracts.PrivateSubject(privateFormPrivate, bus.KeptRoleCursorSubject(privateFormKeptRole))
 		before := rig.lastSeq(t)
-		answer := rig.post(t, senderToken, "/v1/messages/publish", privateFormPublish(contracts.RoleTopicPrefix+privateFormKeptRole, "a role message of PRIV kept for its next holder"))
+		answer := rig.post(t, senderToken, "/v1/messages/publish", publishFields(privateFormSender, contracts.RoleTopicPrefix+privateFormKeptRole, "a role message of PRIV kept for its next holder"))
 		requireStatus(t, answer, http.StatusAccepted, "a role message to "+privateFormKeptRole+", which no session holds")
 		event := eventOf(t, answer)
 		kept := requireStoredOn(t, rig, before, "the kept copy", func(message privateRigStored) bool {
@@ -433,7 +463,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 				contracts.PrivateSubject(privateFormPrivate, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+privateFormRefusedRole)},
 			{"a role message of PUB nobody holds, not kept", privateFormPubRefused, bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + privateFormPubRefused},
 		} {
-			body := privateFormPublish(contracts.RoleTopicPrefix+refused.role, refused.what)
+			body := publishFields(privateFormSender, contracts.RoleTopicPrefix+refused.role, refused.what)
 			body["keep"] = false
 			answer := rig.post(t, senderToken, "/v1/messages/publish", body)
 			requireStatus(t, answer, http.StatusNotFound, refused.what)
@@ -471,7 +501,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			{"a send naming PRIV to a stopped Legion agent", privateFormPrivate, private},
 			{"a send naming no project to a stopped Legion agent", "", public},
 		} {
-			answer := rig.post(t, senderToken, "/v1/messages/send", privateFormSend(privateFormStopped, send.what, send.project))
+			answer := rig.post(t, senderToken, "/v1/messages/send", sendFields(privateFormSender, privateFormStopped, send.what, send.project))
 			requireStatus(t, answer, http.StatusOK, send.what)
 			event := eventOf(t, answer)
 			handed := requireStoredOn(t, rig, before, "the hand-off of "+send.what, func(message privateRigStored) bool {
@@ -514,9 +544,9 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			status int
 			code   string
 		}{
-			{"a publish of PRIV", "/v1/messages/publish", privateFormPublish("notifications.legion.priv.PRIV-1", "past the bound"), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
-			{"a send naming PRIV", "/v1/messages/send", privateFormSend(privateFormTarget, "past the bound", privateFormPrivate), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
-			{"a team publish", "/v1/messages/publish", privateFormPublish("notifications.team.pf-alpha", "past the bound"), http.StatusOK, ""},
+			{"a publish of PRIV", "/v1/messages/publish", publishFields(privateFormSender, "notifications.legion.priv.PRIV-1", "past the bound"), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
+			{"a send naming PRIV", "/v1/messages/send", sendFields(privateFormSender, privateFormTarget, "past the bound", privateFormPrivate), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
+			{"a team publish", "/v1/messages/publish", publishFields(privateFormSender, "notifications.team.pf-alpha", "past the bound"), http.StatusOK, ""},
 		} {
 			answer := rig.post(t, senderToken, request.path, request.body)
 			requireStatus(t, answer, request.status, request.what+" with the view failed closed")
@@ -548,37 +578,25 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		const notice = "notifications.legion.new.NEW-1"
 		freshPublish := func(message string) string {
 			t.Helper()
-			answer := fresh.post(t, freshToken, "/v1/messages/publish", privateFormPublish(notice, message))
+			answer := fresh.post(t, freshToken, "/v1/messages/publish", publishFields(privateFormSender, notice, message))
 			requireStatus(t, answer, http.StatusOK, "a publish of NEW")
 			return eventOf(t, answer)
 		}
 		before := fresh.lastSeq(t)
 		requireTopicStoredOnce(t, fresh, before, "a publish of NEW with no bucket", freshPublish("before the bucket"), notice, notice)
 
+		meter := testwait.StartStallMeter(t)
 		created := time.Now()
 		fresh.createBucket(t)
 		revision := fresh.putValue(t, privatebucket.NewProject(privateFormNew, nil, nil))
-		time.Sleep(privatebucket.ProbeEvery)
 		fresh.awaitApplied(t, revision)
-		t.Logf("the view applied NEW's key %s after the bucket was created", time.Since(created))
-		requireTopicStoredOnce(t, fresh, before, "a publish of NEW made "+privatebucket.ProbeEvery.String()+" after the bucket was created", freshPublish("after the bucket"),
+		// The view asks a missing bucket again every privatebucket.ProbeEvery, so it opens the new
+		// bucket within that, and its read of the bucket, from a hub in this process, takes far less
+		// than testwait.LateSlack.
+		testwait.OnTimeWithin(t, meter, "the view's apply of NEW's key after the bucket was created", created, privatebucket.ProbeEvery, testwait.LateSlack)
+		requireTopicStoredOnce(t, fresh, before, "a publish of NEW made once the view applied NEW's key", freshPublish("after the bucket"),
 			contracts.PrivateSubject(privateFormNew, notice), notice)
 	})
-}
-
-// privateFormPublish is the body of a publish of message to topic by the sender session.
-func privateFormPublish(topic, message string) map[string]any {
-	return map[string]any{"topic": topic, "source": "agent", "source_session": privateFormSender, "message": message}
-}
-
-// privateFormSend is the body of a send of message to target by the sender session, naming
-// project when it is not empty.
-func privateFormSend(target, message, project string) map[string]any {
-	body := map[string]any{"target_session": target, "source": "agent", "source_session": privateFormSender, "message": message}
-	if project != "" {
-		body["project"] = project
-	}
-	return body
 }
 
 // agentIn is session's agent subject in project's private form.

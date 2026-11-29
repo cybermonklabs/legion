@@ -21,8 +21,8 @@ import (
 // for its project exactly as it records one of the public lane; the public durable,
 // legion-state-events, keeps its one filter notifications.legion.*.state and reads a public state
 // as it always did (dispatch://INFRA-6179, D14). Neither durable is handed the other form. A
-// project's starting point runs on the lane of its form as the database holds it, and a whole read
-// whose snapshot a message applied on the other lane has passed records nothing.
+// project's starting point runs on the durable of its form as the database holds it, and a whole
+// read whose snapshot a message applied on the other durable has passed records nothing.
 func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {
 	t.Run("private_state_read", func(t *testing.T) {
 		rig := newIntakeRig(t)
@@ -98,7 +98,7 @@ func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {
 		rig.awaitWholeReads(2)
 		rig.clock.advance(ReadRetryAfter + time.Second)
 
-		// Each project's runner is held on the lane its form names, and each setting is written
+		// Each project's runner is held on the durable its form names, and each setting is written
 		// again, to a daemon at another URL, which owes each project a starting read.
 		privGate, pubGate := rig.holdRunner(rig.intake.private, "PRIV"), rig.holdRunner(rig.intake.public, "PUB")
 		for _, project := range []string{"PRIV", "PUB"} {
@@ -109,23 +109,23 @@ func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {
 		}
 		rig.wake <- struct{}{}
 
-		// PUB's starting read waits for its runner of the public lane, and PRIV's for its runner of
-		// the private lane: each begins only once the test lets that runner go. A starting point
-		// queued on the other lane would have begun at the wake, before either was let go.
+		// PUB's starting read waits for its runner of the public durable, and PRIV's for its runner
+		// of the private durable: each begins only once the test lets that runner go. A starting
+		// point queued on the other durable would have begun at the wake, before either was let go.
 		pubReleased := rig.clock.peek().UTC().Truncate(time.Microsecond)
 		close(pubGate)
 		rig.awaitReadsOf("PUB", 2)
 		if started := readStartedAt(t, rig.database, "PUB"); started.Before(pubReleased) {
-			t.Fatalf("PUB's starting read began at %s, before its runner of the public lane was let go at %s", started, pubReleased)
+			t.Fatalf("PUB's starting read began at %s, before its runner of the public durable was let go at %s", started, pubReleased)
 		}
 		if reads := wholeReadsOf(t, rig.database, "PRIV"); len(reads) != 1 {
-			t.Fatalf("PRIV's whole reads = %v while its runner of the private lane is held, want the take-over's alone", reads)
+			t.Fatalf("PRIV's whole reads = %v while its runner of the private durable is held, want the take-over's alone", reads)
 		}
 		privReleased := rig.clock.peek().UTC().Truncate(time.Microsecond)
 		close(privGate)
 		rig.awaitReadsOf("PRIV", 2)
 		if started := readStartedAt(t, rig.database, "PRIV"); started.Before(privReleased) {
-			t.Fatalf("PRIV's starting read began at %s, before its runner of the private lane was let go at %s", started, privReleased)
+			t.Fatalf("PRIV's starting read began at %s, before its runner of the private durable was let go at %s", started, privReleased)
 		}
 		requireLastSeq(t, rig.database, "PRIV", 20)
 		requireLastSeq(t, rig.database, "PUB", 20)
@@ -140,7 +140,7 @@ func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {
 		rig.awaitStartingRead("PRIV")
 
 		// The daemon now serves sequence 11 and holds its answers. A message in the public form
-		// past the next sequence calls for a gap read on the public lane, which waits on the daemon.
+		// past the next sequence calls for a gap read on the public durable, which waits on the daemon.
 		daemon.serves(daemonState("PRIV", 11, strings.Replace(planning("PRIV"), `"planning"`, `"implementing"`, 1)))
 		release := daemon.holds(t)
 		rig.publish("PRIV", change(15, "PRIV-1", moved("phase", "merging")))
@@ -148,7 +148,7 @@ func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {
 			return fmt.Sprintf("the daemon served %d reads, want the gap read's to have begun", daemon.served())
 		})
 
-		// Meanwhile the private lane applies 11 and 12, past the snapshot the read will answer.
+		// Meanwhile the private durable applies 11 and 12, past the snapshot the read will answer.
 		subject := contracts.PrivateSubject("PRIV", contracts.LegionStateSubject("priv"))
 		at := time.Now().UTC().Truncate(time.Microsecond)
 		rig.publishOn(subject, "PRIV", statePayload("PRIV", rig.run, rigStateID, at, false, change(11, "PRIV-1", moved("phase", "testing"))))
@@ -190,8 +190,9 @@ func makePrivate(t *testing.T, database *store.Store, project string) {
 	}
 }
 
-// holdRunner holds project's runner of lane on until the test closes the gate it answers, or ends.
-func (r *intakeRig) holdRunner(on *lane, project string) chan struct{} {
+// holdRunner holds project's runner of durable on until the test closes the gate it answers, or
+// ends.
+func (r *intakeRig) holdRunner(on *formDurable, project string) chan struct{} {
 	r.t.Helper()
 	gate := make(chan struct{})
 	held := make(chan struct{})

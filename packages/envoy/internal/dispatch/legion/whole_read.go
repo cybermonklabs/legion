@@ -345,7 +345,9 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 	if err != nil || !found {
 		return false, false, 0, err
 	}
-	if stale = current.holdsPast(owed, read); stateURL != read.stateURL || stale {
+	moved := stateURL != read.stateURL
+	stale = !moved && current.holdsPast(owed, read)
+	if moved || stale {
 		if _, err := tx.Exec(ctx, `
 			update legion_event_cursors set last_read_started_at = greatest(last_read_started_at, $2) where project = $1
 		`, project, read.started); err != nil {
@@ -354,7 +356,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		if err := tx.Commit(ctx); err != nil {
 			return false, false, 0, fmt.Errorf("commit the start of a whole read of %s that is not recorded: %w", project, err)
 		}
-		return false, stale && stateURL == read.stateURL, 0, nil
+		return false, stale, 0, nil
 	}
 	if written, err = recordRead(ctx, tx, project, owed.reason, read); err != nil {
 		return false, false, 0, err

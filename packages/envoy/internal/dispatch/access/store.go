@@ -30,7 +30,7 @@ var (
 	ErrSlackChannelInput  = errors.New("a Slack channel is named by its id, such as C0123456789")
 	ErrSlackChannelsFull  = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
 	ErrGroupsPerOwnerFull = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
-	ErrSlackChannelShared = errors.New("a Slack channel belongs to one private project")
+	ErrSlackChannelShared = errors.New("a Slack channel belongs to one closing or private project")
 )
 
 // The bounds of an access list and of a group.
@@ -580,8 +580,8 @@ func OwnerNotAllowed(login string) error {
 // it does not withdraw what sessions read while the project was public.
 //
 // It writes to bucket, before the transaction commits, the project's key on a switch to private,
-// and on a switch to public of a project that was closing or private records the key, which
-// bucket's Settle deletes once the transaction commits (D3, D4).
+// and on a switch to public of a project that was closing or private records the key, which the
+// settle of the transaction deletes once it commits (WriteWithBucket; D3, D4).
 func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -591,8 +591,8 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *even
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var closed bool
-	if err := tx.QueryRow(ctx, `select `+ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	closed, err := ProjectClosed(ctx, tx, key)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read whether project %s is closing or private: %w", key, err)
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null where key = $1`, visibility); err != nil {
@@ -659,8 +659,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *e
 	if err := lockSlackChannels(ctx, tx); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var closed bool
-	err := tx.QueryRow(ctx, `select `+ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed)
+	closed, err := ProjectClosed(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
@@ -723,15 +722,15 @@ func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string, channe
 	return refusal
 }
 
-// slackChannelShared is ErrSlackChannelShared for one channel: naming other, the private project
-// that lists it, or, with other empty, no project, as a caller who does not see it reads it.
+// slackChannelShared is ErrSlackChannelShared for one channel: naming other, the closing or private
+// project that lists it, or, with other empty, no project, as a caller who does not see it reads it.
 type slackChannelShared struct{ channel, other string }
 
 func (refusal slackChannelShared) Error() string {
 	if refusal.other == "" {
-		return refusal.channel + " is listed by a private project you cannot see"
+		return refusal.channel + " is listed by a closing or private project you cannot see"
 	}
-	return refusal.channel + " is listed by " + refusal.other + ", a private project; " + ErrSlackChannelShared.Error()
+	return refusal.channel + " is listed by " + refusal.other + ", a closing or private project; " + ErrSlackChannelShared.Error()
 }
 
 func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }

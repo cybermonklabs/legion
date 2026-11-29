@@ -208,10 +208,12 @@ func publishWithinBudget(budget context.Context, client *bus.Client, subject str
 	return err
 }
 
-// roleWakeSubject is the subject role's wake report is stored on: bus.LegionWakeTopic in the form
-// of role's project as view reads it (inForm, roleProject), so the wake of a role of a closing or
-// private project is stored on private.<P>.notifications.legion.wake (D8 of
-// dispatch://INFRA-6179), its envelope's topic still bus.LegionWakeTopic.
+// roleWakeSubject is the subject the routes' wake report of role is stored on (reportRoleWake):
+// bus.LegionWakeTopic in the form of role's project as view reads it (inForm, roleProject), so the
+// wake of a role of a closing or private project is stored on private.<P>.notifications.legion.wake
+// (D8 of dispatch://INFRA-6179), its envelope's topic still bus.LegionWakeTopic. It is
+// listenerDeliveryHandlerConfig.roleForm of that topic for a caller that holds the view alone; the
+// sweep, which holds the configuration, asks roleForm.
 func roleWakeSubject(view *privateProjects, role string) string {
 	return inForm(view, roleProject(role), bus.LegionWakeTopic)
 }
@@ -224,17 +226,18 @@ func sweptRoleWakeID(role string, now time.Time) string {
 }
 
 // publishSweptRoleWake publishes role's wake report from the sweep (raiseKeptRoleWake), dated now,
-// the listener's clock, on subject (roleWakeSubject): one attempt, bounded by wakeReportAttempt
-// and by lifetime, under the message id and the dedupe key of the interval now falls in
-// (sweptRoleWakeID), and an event id made from that key (keyedEventID), so the stream stores one
-// report for a role in each interval across every listener, whichever form each listener's view
-// stored it in. A listener whose report the stream already held logs it as already stored and not
-// as published, so a count of published lines is a count of stored reports. A report that did not
-// reach the stream is logged and not retried: the next sweep raises it again while no live session
-// holds the role and its kept lane still holds a copy that wakes it (raiseKeptRoleWake,
-// keptLaneWakesItsRole). A report the bus refuses before it sends anything, because the deployed
-// stream, as the listener's client last read its subjects, does not capture subject
-// (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a report.
+// the listener's clock, on subject (bus.LegionWakeTopic in the form of role's project, roleForm):
+// one attempt, bounded by wakeReportAttempt and by lifetime, under the message id and the dedupe
+// key of the interval now falls in (sweptRoleWakeID), and an event id made from that key
+// (keyedEventID), so the stream stores one report for a role in each interval across every
+// listener, whichever form each listener's view stored it in. A listener whose report the stream
+// already held logs it as already stored and not as published, so a count of published lines is a
+// count of stored reports. A report that did not reach the stream is logged and not retried: the
+// next sweep raises it again while no live session holds the role and its kept lane still holds a
+// copy that wakes it (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it
+// sends anything, because the deployed stream, as the listener's client last read its subjects,
+// does not capture subject (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a
+// report.
 func publishSweptRoleWake(lifetime context.Context, client *bus.Client, logger *logging.Logger, subject, role string, now time.Time) {
 	if client == nil {
 		return

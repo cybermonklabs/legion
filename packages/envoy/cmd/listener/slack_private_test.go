@@ -27,8 +27,8 @@ const (
 	slackLimitedPerson = "slack-limited@example.com"
 )
 
-// TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions holds every row of plan section 5
-// for R4 and W12 of dispatch://INFRA-6179.
+// TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions holds every row of the Slack
+// route's rule for a closing or private project's channel (R4 of dispatch://INFRA-6179).
 func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
@@ -186,9 +186,9 @@ func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T
 	})
 }
 
-// TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError holds W12's tie-breaker: a channel that
-// two bucket values name (which Dispatch's writes prevent) takes the first project by key and logs
-// at ERROR.
+// TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError holds the Slack route's tie-breaker: a
+// channel that two bucket values name (which Dispatch's writes prevent) takes the first project by
+// key and logs at ERROR.
 func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer

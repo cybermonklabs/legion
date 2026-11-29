@@ -492,6 +492,54 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		r.requireValue("PUB is public", "PUB", nil)
 	})
 
+	// A write whose limited-members value is the one the bucket holds puts nothing there: a new
+	// group naming lena, whom no list names, leaves every limited member's projects as they were, so
+	// the key keeps its revision. The key still counts as the write's own, so the same write rolled
+	// back is settled as one that put it: the settle writes the committed value again, at a new
+	// revision.
+	t.Run("unchanged_limited_members_not_put", func(t *testing.T) {
+		r := hub.rig(t)
+		r.reconcile()
+		revision := func() uint64 {
+			t.Helper()
+			kv, ok := r.hub.kv(t)
+			if !ok {
+				t.Fatal("the hub holds no bucket after the start's reconcile")
+			}
+			entry, err := kv.Get(privatebucket.LimitedMembersKey)
+			if err != nil {
+				t.Fatalf("read key %s as the observer: %v", privatebucket.LimitedMembersKey, err)
+			}
+			return entry.Revision()
+		}
+		stored, before := r.hub.value(t, privatebucket.LimitedMembersKey), revision()
+		group := func(name string) func(tx pgx.Tx, w *BucketWrite) error {
+			return func(tx pgx.Tx, w *BucketWrite) error {
+				_, _, err := PutGroup(r.ctx, tx, w, r.broker, name, olga, []string{lena}, r.by)
+				return err
+			}
+		}
+		if err := r.write(r.bucket, group("lenas")); err != nil {
+			t.Fatalf("make a group naming %s: %v", lena, err)
+		}
+		if got := revision(); got != before {
+			t.Fatalf("a write that leaves limited-members as it is moved the key from revision %d to %d: it put the value again", before, got)
+		}
+		r.requireValue("after the write", privatebucket.LimitedMembersKey, stored)
+		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
+			if err := group("lenas2")(tx, w); err != nil {
+				return err
+			}
+			return errRolledBack
+		}); !errors.Is(err, errRolledBack) {
+			t.Fatalf("the rolled-back write = %v, want the test's rollback", err)
+		}
+		if got := revision(); got == before {
+			t.Fatalf("the rolled-back write's settle left limited-members at revision %d: the write did not count the key it did not put as its own", got)
+		}
+		r.requireValue("after the rolled-back write's settle", privatebucket.LimitedMembersKey, stored)
+	})
+
 	t.Run("public_change_writes_nothing", func(t *testing.T) {
 		r := hub.rig(t)
 		r.exec(`insert into access_groups (name, owner) values ('pubcrew', 'olga@example.com');
@@ -618,7 +666,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			t.Fatalf("B's write: %v", err)
 		}
 		r.requireValue("after B's commit", "PRIV", later)
-		if err := writeA.Settle(r.ctx, r.database.Pool, false); err != nil {
+		if err := r.bucket.settle(r.ctx, writeA.settling(false)); err != nil {
 			t.Fatalf("settle A: %v", err)
 		}
 		r.requireValue("after A's settle", "PRIV", later)
@@ -743,8 +791,8 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 
 	// A rolled-back write whose put reached the bucket, and whose settle then finds the hub
 	// answering nothing (frozen), answers after one try of the settle, each bucket call bounded by
-	// privatebucket.WriteTimeout; once the hub answers again, the settle's retries in the background
-	// put the committed value back.
+	// privatebucket.WriteTimeout; once the hub answers again, the bucket's retrier in the background
+	// puts the committed value back.
 	t.Run("settle_does_not_hold_the_write", func(t *testing.T) {
 		r := hub.rig(t)
 		r.reconcile()
@@ -777,6 +825,64 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 			return string(got), bytes.Equal(got, priv)
 		})
 	})
+
+	// Two rolled-back writes whose settle the bucket's system pool refuses hand their keys to one
+	// retrier: while the retrier's first try waits on the pool, the second write's failed settle
+	// starts no try of its own; once the pool answers, the retrier puts both committed values back,
+	// the first write's key and then the second's.
+	t.Run("failed_settles_share_one_retrier", func(t *testing.T) {
+		r := hub.rig(t)
+		r.reconcile()
+		committed := map[string][]byte{"PRIV": r.hub.value(t, "PRIV"), "OTHER": r.hub.value(t, "OTHER")}
+		pool := &gatedPool{pool: r.database.Pool, begins: make(chan chan error)}
+		bucket := NewBucket(func(context.Context) (BusClient, error) { return hub.writer, nil }, 1, pool)
+		refused := errors.New("the test's pool refuses the settle")
+		rolledBack := func(project string) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				done <- r.write(bucket, func(tx pgx.Tx, w *BucketWrite) error {
+					if _, _, err := AddPrincipal(r.ctx, tx, w, r.broker, project, PrincipalPerson, erin, r.by); err != nil {
+						return err
+					}
+					return errRolledBack
+				})
+			}()
+			return done
+		}
+		answered := func(what string, done <-chan error) {
+			t.Helper()
+			if err := testwait.Receive(t, what, done); !errors.Is(err, errRolledBack) {
+				t.Fatalf("%s = %v, want the test's rollback", what, err)
+			}
+		}
+
+		first := rolledBack("PRIV")
+		testwait.Receive(t, "the first write's settle", pool.begins) <- refused
+		answered("the first write", first)
+		held := testwait.Receive(t, "the retrier's first try", pool.begins)
+		second := rolledBack("OTHER")
+		testwait.Receive(t, "the second write's settle", pool.begins) <- refused
+		answered("the second write", second)
+		if bytes.Equal(r.hub.value(t, "OTHER"), committed["OTHER"]) {
+			t.Fatal("OTHER holds its committed value before any settle reached the bucket: the second write's put did not reach it")
+		}
+		testwait.Quiet(t, "a try begun beside the retrier's held one", pool.begins, 4*settleFirstWait,
+			"a second retrier would begin its first try settleFirstWait after the second write's settle failed, and nothing the test reads shows a goroutine that has not begun one")
+
+		held <- nil
+		testwait.Receive(t, "the retrier's try of the second write's key", pool.begins) <- nil
+		for _, key := range []string{"PRIV", "OTHER"} {
+			testwait.Until(t, "the retrier to put "+key+"'s committed value back", func() (string, bool) {
+				got := r.hub.value(t, key)
+				return string(got), bytes.Equal(got, committed[key])
+			})
+		}
+		testwait.Eventually(t, "the retrier to stop with no key pending", func() bool {
+			bucket.mu.Lock()
+			defer bucket.mu.Unlock()
+			return !bucket.retrying && len(bucket.pending) == 0
+		})
+	})
 }
 
 // mustBegin is a transaction of r's database, rolled back when the test ends.
@@ -788,4 +894,20 @@ func mustBegin(t *testing.T, r *bucketRig) pgx.Tx {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	return tx
+}
+
+// gatedPool is a bucket's system pool each Begin of which waits for the test's answer on the
+// channel it sends on begins: an error refuses the transaction, and nil opens it on pool.
+type gatedPool struct {
+	pool   Beginner
+	begins chan chan error
+}
+
+func (p *gatedPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	answer := make(chan error)
+	p.begins <- answer
+	if err := <-answer; err != nil {
+		return nil, err
+	}
+	return p.pool.Begin(ctx)
 }

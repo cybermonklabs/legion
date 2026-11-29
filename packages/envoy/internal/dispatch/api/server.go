@@ -183,8 +183,8 @@ type Deps struct {
 	AgentPublisher AgentPublisher
 	// PrivateBucket is the bucket envoy_private_projects as each access write writes it
 	// (access.WriteWithBucket): the server's bus client's, or access.NoBucket where the deployment
-	// has no NATS. Nil is NoBucket too, which every test server of this package writes through
-	// unless a test gives one (privateBucket).
+	// has no NATS. Nil is NoBucket too, as access takes a nil *access.Bucket, which every test
+	// server of this package writes through unless a test gives one.
 	PrivateBucket *access.Bucket
 	// AgentSecrets relays the credential-request UI to the secrets broker; nil (the broker URL
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
@@ -2794,15 +2794,6 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
-}
-
-// privateBucket is the bucket every access write of the server writes through
-// (access.WriteWithBucket): Deps.PrivateBucket, or access.NoBucket for a server built with none.
-func (s *server) privateBucket() *access.Bucket {
-	if s.deps.PrivateBucket == nil {
-		return access.NoBucket()
-	}
-	return s.deps.PrivateBucket
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {

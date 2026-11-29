@@ -8,13 +8,14 @@
 // stream, and raises a role's wake report again while one of its copies waits, is in
 // role_keep_sweep.go.
 //
-// A role of a closing or private project keeps its lane in that project's private form (D8 of
-// dispatch://INFRA-6179): each write takes the form of the role's project as the listener's view
-// of envoy_private_projects reads it at that write (roleForm) - the kept copy, under bus.KeptMsgID
-// of its subject in that form, as Dispatch's outbox keeps the same message, the cursor
-// (roleKeepLaneCursor), the expiry notice, the dead letter and the forward to the role's holder -
-// and every read takes both forms, so a lane whose project changed form between two writes is
-// still read whole (bus.NextInEitherForm, bus.LastInEitherForm, bus.Client.ReadKeptRoleCursor).
+// A role's lane keeps a closing or private project's messages in that project's private form (D8
+// of dispatch://INFRA-6179), as the listener's view of envoy_private_projects reads it at each
+// write: each copy of one message - the kept copy, under bus.KeptMsgID of its subject in that form,
+// as Dispatch's outbox keeps the same message, its expiry notice, its dead letter and its forward to
+// the role's holder - takes the form of the message's project, else the role's (copyForm), and the
+// cursor (roleKeepLaneCursor), which is the role's and no one message's, the form of the role's
+// project (roleForm). Every read takes both forms, so a lane whose copies differ in form is still
+// read whole (bus.NextInEitherForm, bus.LastInEitherForm, bus.Client.ReadKeptRoleCursor).
 
 package main
 
@@ -586,13 +587,14 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role, project string, it
 
 // storeKeptRoleCopy is the keep itself, within ctx, through publish.
 //
-// It publishes on role's kept subject in the form of the role's project as cfg's view reads it now
-// (roleForm), under bus.KeptMsgID of that subject, the one id every listener that keeps this
-// message writes it under: each takes the same raw role publish on its own role-lane subscription,
-// so several may find the role undeliverable and keep it, and the stream's duplicate window
-// collapses their copies into the single stored one; Dispatch's outbox keeps under that subject
-// and id too. The envelope is stored as it is, so its topic stays the role topic it was published
-// on and the next holder is handed the message as its sender sent it.
+// It publishes on role's kept subject in the form of project, the message's ("" for none), else of
+// the role's project, as cfg's view reads it now (copyForm), under bus.KeptMsgID of that subject,
+// the one id every listener that keeps this message writes it under: each takes the same raw role
+// publish on its own role-lane subscription, so several may find the role undeliverable and keep
+// it, and the stream's duplicate window collapses their copies into the single stored one;
+// Dispatch's outbox keeps under that subject and id too. The envelope is stored as it is, so its
+// topic stays the role topic it was published on and the next holder is handed the message as its
+// sender sent it.
 //
 // The stream remembers a message id for 72 hours and a copy's hour is one, so a duplicate is read
 // before it is answered (heldKeptRoleCopy). A copy that is still on the lane and inside its hour is
@@ -755,23 +757,26 @@ func keepsNothing(cfg listenerDeliveryHandlerConfig, role string) error {
 	return nil
 }
 
-// keptLaneRefusal is the refusal that keepForNextHolder's publish of a copy for role would meet
-// before anything is sent: bus.Client.UndeployedRefusal of the role's kept lane in the form the
-// keep stores it in (bus.KeptRoleSubject, roleForm), the verdict bus.Client.PublishStoredAck
-// refuses by. It is an error wrapping bus.ErrSubjectNotDeployed while the deployed stream, as the
-// listener's client last read its subjects, does not capture that lane, as during a hub move's
-// quiesce, and nil otherwise, also for a keep that publishes nothing (keepsNothing). The two
-// give-up paths that answer a sender, the publish route's (roleSend.noHolder) and a role-marked
-// send's (handOffOrKeepRoleSend), ask it before they report the role's wake, and answer a refusal
-// with the not-sent 503 recorded subject_not_deployed (requestRecord.refuseBusUnavailable), with
-// no wake reported and no charge to the sender. A narrowing the client reads after this question
-// and before the keep's publish is refused by the publish itself, which each give-up answers with
-// the same 503 and no charge, though its wake has gone out.
-func keptLaneRefusal(cfg listenerDeliveryHandlerConfig, role string) error {
+// keptLaneRefusal is the refusal that keepForNextHolder's publish of a copy for role, of a message
+// that names project ("" for none), would meet before anything is sent:
+// bus.Client.UndeployedRefusal of the role's kept lane in the form the keep stores it in
+// (bus.KeptRoleSubject, copyForm: project's form, else the role's own project's), the verdict
+// bus.Client.PublishStoredAck refuses by. It is an error wrapping bus.ErrSubjectNotDeployed while
+// the deployed stream, as the listener's client last read its subjects, does not capture that
+// lane, as during a hub move's quiesce, and nil otherwise, also for a keep that publishes nothing
+// (keepsNothing). The two give-up paths that answer a sender, the publish route's
+// (roleSend.noHolder, whose keep names no project) and a role-marked send's
+// (handOffOrKeepRoleSend, whose keep names the send's project), ask it with the project their keep
+// names before they report the role's wake, and answer a refusal with the not-sent 503 recorded
+// subject_not_deployed (requestRecord.refuseBusUnavailable), with no wake reported and no charge
+// to the sender. A narrowing the client reads after this question and before the keep's publish is
+// refused by the publish itself, which each give-up answers with the same 503 and no charge,
+// though its wake has gone out.
+func keptLaneRefusal(cfg listenerDeliveryHandlerConfig, role, project string) error {
 	if keepsNothing(cfg, role) != nil {
 		return nil
 	}
-	return cfg.client.UndeployedRefusal(cfg.roleForm(role, bus.KeptRoleSubject(role)))
+	return cfg.client.UndeployedRefusal(cfg.copyForm(role, project, bus.KeptRoleSubject(role)))
 }
 
 // errRoleNotKeepable is keepForNextHolder's answer for a role no claim can be keyed by
@@ -1272,13 +1277,13 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (kep
 // A copy still inside roleKeepWindow that beforeForward allows is forwarded to the holder's agent
 // subject exactly as a live role send forwards it (roleForwardDedupePrefix,
 // contracts.LegacyAgentSubject, the old form every producer writes until slice C4), in the form of
-// the role's project as the view reads it when the walk opens (roleForm), as the walk's cursor is
-// written (openLaneCursor). A copy whose hour ended is dropped, and so is one whose delivery mode
-// the holder does not take; either is sent to its sender as a dead letter where it is owed one. A
-// copy no read can decode, and one beforeForward refuses as an echo or a repeat, is passed over. A
-// walk with no holder forwards nothing: it ends what needs no holder to end and stops at the first
-// copy it cannot end, which is inside its hour and waits for the role's next live holder
-// (roleKeepCopyWaits). No walk forwards a copy whose hour ended.
+// the project the subject the copy is stored on names, else of the role's project, as the view
+// reads it at that forward (copyForm). A copy whose hour ended is dropped, and so is one whose
+// delivery mode the holder does not take; either is sent to its sender as a dead letter where it
+// is owed one. A copy no read can decode, and one beforeForward refuses as an echo or a repeat, is
+// passed over. A walk with no holder forwards nothing: it ends what needs no holder to end and
+// stops at the first copy it cannot end, which is inside its hour and waits for the role's next
+// live holder (roleKeepCopyWaits). No walk forwards a copy whose hour ended.
 //
 // It bounds itself at roleKeepDrainWindow, taken when the walk starts rather than when the
 // handover around it was: the handover holds the role's guard, so no part of a walk's window is
@@ -1797,7 +1802,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	item := frame.envelope()
 	at := now()
-	if isWithdrawnFrame(item, stored.MsgID, role) {
+	if isWithdrawnFrame(item, stored.MsgID, stored.Subject) {
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.logger.Info("listener kept role lane holds a withdrawn forward; nothing is forwarded for it",
 				slog.String("role", role),
@@ -1859,7 +1864,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if project := privateProjectOf(stored.Subject); project != "" && !entrySees(cfg.privateProjects, entry, project) {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
 	}
-	verdict, report := keptRoleForwardAllowed(cfg, role, holder, entry, item, takenFrameOriginal(item, stored.MsgID, role), seen)
+	verdict, report := keptRoleForwardAllowed(cfg, role, holder, entry, item, takenFrameOriginal(item, stored.MsgID, stored.Subject), seen)
 	switch verdict.kind {
 	case forwardAllowed:
 		return keptCopyVerdict{step: keptCopyForward, item: item}
@@ -2135,10 +2140,11 @@ func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 // publish takes (endKeptCopyWithPublish): the claim, written with the drop's reason, qualified,
 // whichever reason it is, where the copy's forward may have reached the holder
 // (keptRoleDrop.claimReason); the dead letter, published through cfg.publishDeadLetter
-// (keptRoleDeadLetter) on the sender's agent subject in the form of the role's project as the
-// view reads it now (roleForm), since it names the message it reports, its envelope's topic still
-// the public agent subject; and the confirm. Its report is counted on
-// envoy_role_dead_letters_total. It reports what endKeptCopyWithPublish reports.
+// (keptRoleDeadLetter) on the sender's agent subject in the form of the project the copy's stored
+// subject names, else of the role's project, as the view reads it now (copyForm), since it names
+// the message it reports, its envelope's topic still the public agent subject; and the confirm.
+// Its report is counted on envoy_role_dead_letters_total. It reports what endKeptCopyWithPublish
+// reports.
 //
 // A refusal known before the publish (deadLetterRefusal) ends the copy in the one write {kept:
 // the copy's sequence}, since there is nothing to claim the copy for - a plain write, which no
@@ -2286,11 +2292,12 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 // (keptRoleDrop.claimReason), so a walk that takes it over (keptCopyClaimOf) sends the notice again
 // for the same reason and with the same qualifier, and a delivery mode refusal is not reported
 // again as an expired copy; the notice, stored on the role's expiry subject in the form of the
-// role's project as the view reads it now (roleForm) under the copy's own message id through
-// cfg.publishExpiryNotice (bus.Client.PublishKeptCopyExpiry, keptCopyExpiry),
-// naming the copy's source event id, the outbox's event or the delivery's post, and whether the
-// copy's forward may have reached a holder; and the confirm. Its report is counted on
-// envoy_role_kept_expiry_notices_total, and its line names who kept the copy (keptCopyKeptBy).
+// project the copy's stored subject names, else of the role's project, as the view reads it now
+// (copyForm) under the copy's own message id through cfg.publishExpiryNotice
+// (bus.Client.PublishKeptCopyExpiry, keptCopyExpiry), naming the copy's source event id, the
+// outbox's event or the delivery's post, and whether the copy's forward may have reached a holder;
+// and the confirm. Its report is counted on envoy_role_kept_expiry_notices_total, and its line
+// names who kept the copy (keptCopyKeptBy).
 // Dispatch's outbox reads the notice (internal/dispatch/outbox, readKeptExpiries): for an outbox
 // copy it keeps the event again, or records it undelivered once it has kept it its bound of times;
 // for a delivery's copy it settles that post's attempts the copy carried and nobody answered as

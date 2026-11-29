@@ -43,8 +43,8 @@ const bucketLockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-envoy-pri
 // for the bucket is privatebucket.ErrValueTooLarge instead, which no retry gets past.
 var ErrBucketUnavailable = errors.New("the bucket " + privatebucket.Bucket + " did not take the write")
 
-// settleFirstWait and settleLongestWait are the backoff of Settle between two of its tries: the
-// first wait, doubled after each try that fails, up to the longest.
+// settleFirstWait and settleLongestWait are the backoff of the bucket's retrier (settlePending)
+// between two of its tries: the first wait, doubled after each try that fails, up to the longest.
 const (
 	settleFirstWait   = 250 * time.Millisecond
 	settleLongestWait = 10 * time.Second
@@ -59,7 +59,7 @@ type BusClient interface {
 	Connected() bool
 }
 
-// Beginner opens a transaction: the system pool (*store.Pool) Settle's and the reconcile's
+// Beginner opens a transaction: the system pool (*store.Pool) the settles' and the reconcile's
 // transactions open on.
 type Beginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
@@ -76,6 +76,10 @@ type Bucket struct {
 	mu sync.Mutex
 	js nats.JetStreamContext
 	kv bus.KeyValue
+	// pending is each key whose settle after an access write failed, which the bucket's one
+	// retrier settles (retrySettles), and retrying is whether that retrier runs.
+	pending  map[string]struct{}
+	retrying bool
 }
 
 // NewBucket is the bucket written through the client connect answers, each time a write needs it:
@@ -88,12 +92,12 @@ func NewBucket(connect func(context.Context) (BusClient, error), replicas int, p
 
 // NoBucket is the bucket of a Dispatch that serves no bus a listener reads
 // (DISPATCH_NATS_DISABLED=1), and of this module's test servers unless a test gives one: every
-// write through it writes nothing, takes no lock and needs no bus.
+// write through it writes nothing, takes no lock and needs no bus. A nil *Bucket is NoBucket too.
 func NoBucket() *Bucket {
 	return &Bucket{}
 }
 
-// writes reports whether b writes the bucket, false for NoBucket.
+// writes reports whether b writes the bucket, false for NoBucket and a nil *Bucket.
 func (b *Bucket) writes() bool {
 	return b != nil && b.connect != nil
 }
@@ -182,19 +186,22 @@ func deleteKey(ctx context.Context, kv bus.KeyValue, key string) error {
 }
 
 // limitedMembersStand reports whether limited-members is absent or holds a record
-// privatebucket.Decode takes: an absent key names no limited member, while anything else stored
-// there, a JetStream answer a client had the server store on the key among them, is no record, and
-// the write that reads it replaces it with the tables' value.
-func limitedMembersStand(ctx context.Context, kv bus.KeyValue) (bool, error) {
+// privatebucket.Decode takes, and that record's bytes, held (nil for an absent key): an absent key
+// names no limited member, while anything else stored there, a JetStream answer a client had the
+// server store on the key among them, is no record, and the write that reads it replaces it with
+// the tables' value.
+func limitedMembersStand(ctx context.Context, kv bus.KeyValue) (held []byte, stands bool, err error) {
 	entry, _, err := call(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(privatebucket.LimitedMembersKey) })
 	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrKeyDeleted) {
-		return true, nil
+		return nil, true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: read key %q: %w", ErrBucketUnavailable, privatebucket.LimitedMembersKey, err)
+		return nil, false, fmt.Errorf("%w: read key %q: %w", ErrBucketUnavailable, privatebucket.LimitedMembersKey, err)
 	}
-	_, err = privatebucket.Decode(privatebucket.LimitedMembersKey, entry.Value())
-	return err == nil, nil
+	if _, err := privatebucket.Decode(privatebucket.LimitedMembersKey, entry.Value()); err != nil {
+		return nil, false, nil
+	}
+	return entry.Value(), true, nil
 }
 
 // closedProjectKeys is the key of each project of keys that is closing or private as q reads it
@@ -295,14 +302,14 @@ func lockBucket(ctx context.Context, tx pgx.Tx) error {
 }
 
 // BucketWrite is one transaction's writes of the bucket: each access write of D4's table takes it
-// and records on it the keys it wrote, and the transaction's end settles it (Settle). It is never
-// nil; WriteWithBucket makes it, and NoBucket's records nothing.
+// and records on it the keys it wrote, and the transaction's end settles it (WriteWithBucket). It
+// is never nil; WriteWithBucket makes it, and NoBucket's records nothing.
 type BucketWrite struct {
 	bucket *Bucket
 	// written is each key the transaction wrote that may have reached the bucket.
 	written map[string]struct{}
 	// left is each project the transaction took out of the closing or private state, whose key
-	// Settle deletes once the transaction has committed.
+	// the settle deletes once the transaction has committed (settling).
 	left map[string]struct{}
 }
 
@@ -318,7 +325,7 @@ type bucketChange struct {
 	// closing is the project whose closing state the write begins (StartClosing), whose key it
 	// writes whatever its state, before the closing state itself.
 	closing string
-	// left is the project the write took out of the closing or private state, whose key Settle
+	// left is the project the write took out of the closing or private state, whose key the settle
 	// deletes once the transaction commits: a delete before the commit would widen access before
 	// the database did.
 	left string
@@ -334,8 +341,9 @@ type bucketChange struct {
 // lock, reads under it which keys the change reaches, and puts each one's value computed from the
 // tables as tx reads them, as the owner (store.AsOwner), so a request's transaction running as
 // dispatch_app under its caller's viewer still reads every project and person. A write that
-// reaches the bucket also reads limited-members and replaces a value there that is no record. A
-// change that reaches no key reads and writes nothing of the bucket and needs no bus.
+// reaches the bucket also reads limited-members and replaces a value there that is no record, and
+// puts no limited-members value the bucket already holds (put). A change that reaches no key reads
+// and writes nothing of the bucket and needs no bus.
 func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChange) error {
 	if !w.bucket.writes() {
 		return nil
@@ -365,7 +373,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 		if err != nil {
 			return err
 		}
-		stands, err := limitedMembersStand(ctx, kv)
+		held, stands, err := limitedMembersStand(ctx, kv)
 		if err != nil {
 			return err
 		}
@@ -374,7 +382,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 			return err
 		}
 		for _, project := range projects {
-			if err := w.put(ctx, kv, project); err != nil {
+			if err := w.put(ctx, kv, project, nil); err != nil {
 				return err
 			}
 		}
@@ -383,7 +391,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 			if err != nil {
 				return err
 			}
-			if err := w.put(ctx, kv, privatebucket.NewLimitedMembers(members)); err != nil {
+			if err := w.put(ctx, kv, privatebucket.NewLimitedMembers(members), held); err != nil {
 				return err
 			}
 		}
@@ -394,51 +402,30 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 	})
 }
 
-// put writes value, recording its key as written when the write may have reached the bucket.
-func (w *BucketWrite) put(ctx context.Context, kv bus.KeyValue, value privatebucket.Value) error {
-	sent, err := put(ctx, kv, value)
+// put writes value, recording its key as written when the write may have reached the bucket. A
+// value whose bytes are held, the record the bucket holds at its key, is not put again, and its
+// key is recorded as written all the same, so a transaction that does not commit settles it as it
+// settles a put (settling).
+func (w *BucketWrite) put(ctx context.Context, kv bus.KeyValue, value privatebucket.Value, held []byte) error {
+	data, err := privatebucket.Encode(value, kv.Conn().MaxPayload())
+	if err != nil {
+		return err
+	}
+	sent := true
+	if held == nil || !bytes.Equal(data, held) {
+		sent, err = putData(ctx, kv, value.Key(), data)
+	}
 	if sent {
 		w.written[value.Key()] = struct{}{}
 	}
 	return err
 }
 
-// Settle settles the bucket after w's transaction ended, committed or not. Committed, it deletes the
-// key of each project the transaction took out of the closing or private state (a write before the
-// commit would have widened access before the database did). Not committed, it writes each key the
-// transaction may have written as the committed tables now hold it: the value of a closing or
-// private project, a delete for any other project, limited-members as the tables name them. It
-// never deletes a key only because the transaction wrote it, so a writer that committed in between
-// keeps its value. Each try is one transaction of pool under the bucket's lock that computes every
-// value from the tables; a try that fails is made again with backoff until one succeeds or ctx
-// ends, which is the error it answers then. The next start's reconcile repairs what a process that
-// stopped first left.
-func (w *BucketWrite) Settle(ctx context.Context, pool Beginner, committed bool) error {
-	settling := w.settling(committed)
-	if len(settling) == 0 {
-		return nil
-	}
-	wait := settleFirstWait
-	for {
-		err := w.bucket.settle(ctx, pool, settling)
-		if err == nil {
-			return nil
-		}
-		slog.Warn("dispatch: settle the bucket "+privatebucket.Bucket+" after an access write; trying again",
-			"keys", settling, "committed", committed, "retry_in", wait.String(), "error", err)
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fmt.Errorf("settle keys %v of the bucket %s: %w; the last try: %w", settling, privatebucket.Bucket, ctx.Err(), err)
-		case <-timer.C:
-		}
-		wait = min(2*wait, settleLongestWait)
-	}
-}
-
-// settling is the keys Settle writes, sorted: after a commit, each project the transaction took out
-// of the closing or private state; otherwise each key it may have written. None for NoBucket.
+// settling is the keys the settle of w's transaction writes, sorted: after a commit, each project
+// the transaction took out of the closing or private state, whose key it deletes (a delete before
+// the commit would have widened access before the database did); otherwise each key the
+// transaction may have written, which it writes as the committed tables now hold it. None for
+// NoBucket.
 func (w *BucketWrite) settling(committed bool) []string {
 	keys := w.written
 	if committed {
@@ -450,10 +437,71 @@ func (w *BucketWrite) settling(committed bool) []string {
 	return slices.Sorted(maps.Keys(keys))
 }
 
-// settle is one try of Settle: in a transaction of pool, under the bucket's lock, it writes each of
-// keys from the committed tables.
-func (b *Bucket) settle(ctx context.Context, pool Beginner, keys []string) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+// retrySettles hands keys, whose settle after an access write failed, to the bucket's one retrier
+// (settlePending), and starts it when none runs, so the writes a hub that does not take them fails
+// hold one goroutine and at most one system-pool connection between them, however many they are.
+func (b *Bucket) retrySettles(ctx context.Context, keys []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending == nil {
+		b.pending = map[string]struct{}{}
+	}
+	for _, key := range keys {
+		b.pending[key] = struct{}{}
+	}
+	if !b.retrying {
+		b.retrying = true
+		go b.settlePending(ctx)
+	}
+}
+
+// settlePending is the bucket's retrier: it waits settleFirstWait, counting the try each write made
+// itself, and then settles every key pending at once (settle), waiting twice as long after each
+// try that fails, up to settleLongestWait, and settleFirstWait again after one that succeeds while a
+// later write's keys are pending. A settle computes each key from the committed tables under the
+// bucket's lock, so one try of every pending key leaves the bucket as a try of each write's own keys
+// would. A key a write hands over during a try waits for the next one, which settles it from the
+// tables as they stand after that write ended. The retrier stops once no key is pending; until
+// then it tries until it succeeds or the process stops, and the next start's reconcile repairs
+// what a process that stopped first left.
+func (b *Bucket) settlePending(ctx context.Context) {
+	wait := settleFirstWait
+	for {
+		time.Sleep(wait)
+		b.mu.Lock()
+		keys := slices.Sorted(maps.Keys(b.pending))
+		clear(b.pending)
+		b.mu.Unlock()
+		err := b.settle(ctx, keys)
+		b.mu.Lock()
+		if err != nil {
+			for _, key := range keys {
+				b.pending[key] = struct{}{}
+			}
+		}
+		b.retrying = len(b.pending) > 0
+		retrying := b.retrying
+		b.mu.Unlock()
+		switch {
+		case !retrying:
+			return
+		case err == nil:
+			wait = settleFirstWait
+		default:
+			wait = min(2*wait, settleLongestWait)
+			slog.Warn("dispatch: settle the bucket "+privatebucket.Bucket+" after an access write; trying again",
+				"keys", keys, "retry_in", wait.String(), "error", err)
+		}
+	}
+}
+
+// settle is one try of a settle: in a transaction of the bucket's system pool, under the bucket's
+// lock, it writes each of keys as the committed tables hold it: the value of a closing or private
+// project, a delete for any other project, limited-members as the tables name them. It never
+// deletes a key only because a transaction wrote it, so a writer that committed in between keeps
+// its value.
+func (b *Bucket) settle(ctx context.Context, keys []string) error {
+	return pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		if err := lockBucket(ctx, tx); err != nil {
 			return err
 		}
@@ -499,19 +547,20 @@ func (b *Bucket) settle(ctx context.Context, pool Beginner, keys []string) error
 
 // WriteWithBucket runs fn, one access write, in a transaction begin opens, with the BucketWrite
 // that records its writes of bucket; commits it when fn answers nil and rolls it back otherwise;
-// and settles bucket for the transaction's end (BucketWrite.Settle). It answers fn's error, or the
-// commit's. Every caller of an access write of D4's table ends its transaction here: the API's
-// access routes, the project-owner and member-kind commands, the boot's grant of an ownerless
-// project (on a savepoint of the boot's transaction) and the switch to private.
+// and settles bucket for the transaction's end (settling). It answers fn's error, or the commit's.
+// Every caller of an access write of D4's table ends its transaction here: the API's access
+// routes, the project-owner and member-kind commands, the boot's grant of an ownerless project (on
+// a savepoint of the boot's transaction) and the switch to private.
 //
 // The settle runs once the transaction has ended and released its locks, on bucket's system pool,
 // under a context its caller's cancel does not end, so a request whose client went away still
 // settles. WriteWithBucket makes one try of it, each call on the bucket bounded by
-// privatebucket.WriteTimeout, and when that try fails hands Settle's retries to one goroutine of
-// their own and answers at once: a hub that is down holds no request, command or boot for longer
-// than that try, and the goroutine tries until it succeeds or the process stops. The settle holds a
-// pool hold mark of its own (store.ForConcurrentWorker), since a savepoint's settle runs while the
-// transaction around it is still open; rolling the savepoint back released every lock it took.
+// privatebucket.WriteTimeout, and when that try fails hands its keys to the bucket's one retrier
+// (retrySettles) and answers at once: a hub that is down holds no request, command or boot for
+// longer than that try, and the retrier tries until it succeeds or the process stops. The settle
+// holds a pool hold mark of its own (store.ForConcurrentWorker), since a savepoint's settle runs
+// while the transaction around it is still open; rolling the savepoint back released every lock it
+// took.
 func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, error), bucket *Bucket, fn func(tx pgx.Tx, write *BucketWrite) error) error {
 	tx, err := begin(ctx)
 	if err != nil {
@@ -533,10 +582,10 @@ func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, e
 		return err
 	}
 	settleCtx := store.ForConcurrentWorker(ended)
-	if settleErr := bucket.settle(settleCtx, bucket.pool, settling); settleErr != nil {
+	if settleErr := bucket.settle(settleCtx, settling); settleErr != nil {
 		slog.Warn("dispatch: the settle of an access write did not reach the bucket "+privatebucket.Bucket+"; it goes on in the background",
 			"keys", settling, "committed", committed, "error", settleErr)
-		go func() { _ = write.Settle(settleCtx, bucket.pool, committed) }()
+		bucket.retrySettles(settleCtx, settling)
 	}
 	return err
 }
@@ -618,7 +667,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	scanCtx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
 	_, err = kvwatch.ScanExistingKeys(scanCtx, kv, jetstream.AllKeys, "the bucket "+privatebucket.Bucket, privatebucket.WriteTimeout, slog.Default(),
 		func(entry kvwatch.Entry) error {
-			held[entry.Key] = slices.Clone(entry.Value)
+			held[entry.Key] = entry.Value // each watched message owns its payload (kvwatch.Entry)
 			return nil
 		})
 	cancel()

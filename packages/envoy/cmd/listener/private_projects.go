@@ -79,23 +79,16 @@ const privateProjectsUnconfirmedError = "the listener has had no confirmation of
 
 // privateProjectsChange is one change the view applied, as each function onChange registered is
 // handed it. Key is the bucket key whose value changed: a project's key, or
-// privatebucket.LimitedMembersKey. Key is empty when the view changed as a whole: it settled on a
-// refusal or a missing bucket and dropped every value it held, it failed closed, or it was
-// confirmed again after failing closed.
+// privatebucket.LimitedMembersKey, for a put the copy took above the key's fence or a key the copy
+// removed. Key is empty when the view changed as a whole: it settled on a refusal or a missing
+// bucket and dropped every value it held.
 type privateProjectsChange struct {
 	Key string
 }
 
-// privateValue is what the view keeps for one key of the bucket: the key's last valid value, nil
-// for a key that has held no valid value since it was last absent. A project key with a nil value
-// is a private project whom nobody sees, and a limited-members key with a nil value makes the view
-// not current for persons (currentForPersons).
-type privateValue struct {
-	value privatebucket.Value
-}
-
-// privateProjects is the listener's view of the bucket. Every method is safe on a nil view, which
-// is an all-public listener that is always current: a test that builds the routes without a view.
+// privateProjects is the listener's view of the bucket. Every reader method is safe on a nil view,
+// which is an all-public listener that is always current: a test that builds the routes without a
+// view.
 type privateProjects struct {
 	logger *logging.Logger
 	// now is the clock confirmations are measured on, which the copy's watcher reads too
@@ -131,8 +124,11 @@ type privateProjects struct {
 	failedClosed bool
 	unanswered   bool
 	// values is the copy of the bucket, and applied the newest revision the copy has applied:
-	// each record it took, and the last sequence of each read it completed.
-	values  kvwatch.Copy[privateValue]
+	// each record it took, and the last sequence of each read it completed. values keeps each
+	// key's last valid value, nil for a key that has held no valid value since it was last absent:
+	// a project key with a nil value is a private project whom nobody sees, and a limited-members
+	// key with a nil value is a forged limited-members value (limitedMembersForged).
+	values  kvwatch.Copy[privatebucket.Value]
 	applied uint64
 	watcher *kvwatch.Watcher
 	// stopped is set by end: no watcher starts after it.
@@ -157,8 +153,8 @@ func newPrivateProjects(logger *logging.Logger) *privateProjects {
 }
 
 // emptyCopy is a copy of the bucket that holds no key.
-func (v *privateProjects) emptyCopy() kvwatch.Copy[privateValue] {
-	return kvwatch.NewCopy(kvwatch.Rows[privateValue]{Decode: v.decode, Removed: v.removed})
+func (v *privateProjects) emptyCopy() kvwatch.Copy[privatebucket.Value] {
+	return kvwatch.NewCopy(kvwatch.Rows[privatebucket.Value]{Decode: v.decode, Removed: v.removed})
 }
 
 // start begins the view on client: it opens the bucket at once, then every
@@ -215,20 +211,6 @@ func (v *privateProjects) currentLocked() bool {
 	}
 }
 
-// currentForPersons is current, and false too while the limited-members key holds a value that
-// is no record and the view has no valid value of that key (the architect's decision of
-// 2026-11-28T22:44Z): the listener then holds every frame to a session whose token names a
-// person and serves sessions whose token names none as usual, until a valid value arrives.
-func (v *privateProjects) currentForPersons() bool {
-	if v == nil {
-		return true
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	limited, held := v.values.Get(privatebucket.LimitedMembersKey)
-	return v.currentLocked() && !(held && limited.value == nil)
-}
-
 // limitedMembersForged reports whether the limited-members key holds a value that is no record and
 // the view has seen no valid value of that key (S6 of dispatch://INFRA-6179): the relay then holds
 // every frame to a session whose token names a person, or that this replica has not admitted, until
@@ -239,8 +221,13 @@ func (v *privateProjects) limitedMembersForged() bool {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.limitedForgedLocked()
+}
+
+// limitedForgedLocked is limitedMembersForged under mu.
+func (v *privateProjects) limitedForgedLocked() bool {
 	limited, held := v.values.Get(privatebucket.LimitedMembersKey)
-	return held && limited.value == nil
+	return held && limited == nil
 }
 
 // private reports whether project is closing or private: its key holds a value, valid or not.
@@ -252,21 +239,6 @@ func (v *privateProjects) private(project string) bool {
 	defer v.mu.Unlock()
 	_, held := v.values.Get(project)
 	return held
-}
-
-// sees reports whether project's last valid value names person, in the form
-// ciphertoken.Caller.Person takes. It is false for a project with no valid value (a private
-// project whom nobody sees), for a public project, which has no value, and for the empty person:
-// whether a token naming no person passes the person check is the caller's rule.
-func (v *privateProjects) sees(person, project string) bool {
-	if v == nil {
-		return false
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	held, _ := v.values.Get(project)
-	value, ok := held.value.(privatebucket.Project)
-	return ok && value.Sees(person)
 }
 
 // passesPerson reports whether a session whose token names person, "" for a token that names
@@ -282,7 +254,7 @@ func (v *privateProjects) passesPerson(person, project string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	held, _ := v.values.Get(project)
-	value, ok := held.value.(privatebucket.Project)
+	value, ok := held.(privatebucket.Project)
 	return ok && (person == "" || value.Sees(person))
 }
 
@@ -302,24 +274,6 @@ func (v *privateProjects) anyPrivate() bool {
 	return false
 }
 
-// limited is the keys of every project person sees, sorted, and whether person is a limited
-// member at all, by the last valid limited-members value; an absent key names nobody. A caller
-// asks currentForPersons first: with a limited-members value that is no record and no valid one
-// before it, this answers nobody limited.
-func (v *privateProjects) limited(person string) (projects []string, limited bool) {
-	if v == nil {
-		return nil, false
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	held, _ := v.values.Get(privatebucket.LimitedMembersKey)
-	value, ok := held.value.(privatebucket.LimitedMembers)
-	if !ok {
-		return nil, false
-	}
-	return value.Projects(person)
-}
-
 // limitsAnyone reports whether the limited-members key may hold any person to the projects the
 // person sees: its last valid value names at least one person, or the key holds a value that is
 // no record and the view has no valid value of that key (limitedMembersForged). An absent key and
@@ -331,14 +285,11 @@ func (v *privateProjects) limitsAnyone() bool {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	held, present := v.values.Get(privatebucket.LimitedMembersKey)
-	if !present {
-		return false
-	}
-	if held.value == nil {
+	if v.limitedForgedLocked() {
 		return true
 	}
-	value, ok := held.value.(privatebucket.LimitedMembers)
+	held, _ := v.values.Get(privatebucket.LimitedMembersKey)
+	value, ok := held.(privatebucket.LimitedMembers)
 	return ok && value.NamesAnyone()
 }
 
@@ -353,7 +304,7 @@ func (v *privateProjects) limitedProjects(person string, tokenProjects []string)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	held, _ := v.values.Get(privatebucket.LimitedMembersKey)
-	lm, ok := held.value.(privatebucket.LimitedMembers)
+	lm, ok := held.(privatebucket.LimitedMembers)
 	if !ok {
 		return nil, false
 	}
@@ -368,7 +319,7 @@ func (v *privateProjects) limitedProjects(person string, tokenProjects []string)
 			allowed = append(allowed, project)
 			continue
 		}
-		val, valid := projHeld.value.(privatebucket.Project)
+		val, valid := projHeld.(privatebucket.Project)
 		if valid && slices.Contains(tokenProjects, project) && val.Sees(person) {
 			allowed = append(allowed, project)
 		}
@@ -392,28 +343,17 @@ func (v *privateProjects) slackChannelProject(channel string) (project string, o
 // with an error when the view is not current (for example, if it failed closed while the request
 // body was read).
 func (v *privateProjects) slackChannel(channel string) (project string, ok bool, err error) {
-	if v == nil {
-		return "", false, nil
-	}
-	v.mu.Lock()
-	if !v.currentLocked() {
-		v.mu.Unlock()
+	if !v.current() {
 		return "", false, errors.New(privateProjectsUnconfirmedError)
 	}
-	if channel == "" {
-		v.mu.Unlock()
-		return "", false, nil
-	}
-	matches := v.slackChannelProjectsLocked(channel)
-	v.mu.Unlock()
-	project, ok = v.pickSlackChannelProject(channel, matches)
+	project, ok = v.slackChannelProject(channel)
 	return project, ok, nil
 }
 
 func (v *privateProjects) slackChannelProjectsLocked(channel string) []string {
 	var matches []string
 	for key, held := range v.values.All() {
-		value, valid := held.value.(privatebucket.Project)
+		value, valid := held.(privatebucket.Project)
 		if valid && slices.Contains(value.SlackChannels(), channel) {
 			matches = append(matches, key)
 		}
@@ -457,6 +397,10 @@ func (v *privateProjects) notifyLocked(change privateProjectsChange) {
 // deliver hands every pending change to the listeners, outside mu.
 func (v *privateProjects) deliver() {
 	v.mu.Lock()
+	if len(v.pending) == 0 {
+		v.mu.Unlock()
+		return
+	}
 	pending, listeners := v.pending, slices.Clone(v.listeners)
 	v.pending = nil
 	v.mu.Unlock()
@@ -621,7 +565,6 @@ func (v *privateProjects) probe(watcher *kvwatch.Watcher) {
 	}
 	v.mu.Unlock()
 	v.logRestored(restored)
-	v.deliver()
 }
 
 // answeredAgain is an open that moved a watched copy: its read confirms it when it completes.
@@ -646,7 +589,8 @@ func (v *privateProjects) unansweredRequest(err error) {
 }
 
 // confirmLocked records a confirmation at now, under mu, and reports whether the view had failed
-// closed before it (and had answered once): the change the listeners are then told.
+// closed before it (and had answered once), which the caller logs (logRestored). It tells the
+// listeners nothing: a confirmation changes no value a session's filter is built from.
 func (v *privateProjects) confirmLocked() bool {
 	now := v.now()
 	answered := !v.confirmedAt.IsZero()
@@ -654,9 +598,6 @@ func (v *privateProjects) confirmLocked() bool {
 		(v.failedClosed || now.Sub(v.confirmedAt) > privatebucket.FailClosedAfter)
 	v.confirmedAt = now
 	v.failedClosed = false
-	if restored {
-		v.notifyLocked(privateProjectsChange{})
-	}
 	return restored
 }
 
@@ -669,13 +610,13 @@ func (v *privateProjects) logRestored(restored bool) {
 }
 
 // noteFailedClosed logs, once until the next confirmation, a view whose last confirmation is
-// older than FailClosedAfter, and tells the listeners.
+// older than FailClosedAfter. It tells the listeners nothing: failing closed changes no value a
+// session's filter is built from, and the relay holds each private frame meanwhile (privateVerdict).
 func (v *privateProjects) noteFailedClosed() {
 	v.mu.Lock()
 	failed := !v.failedClosed && (v.state == privateProjectsMissing || v.state == privateProjectsWatched) && !v.currentLocked()
 	if failed {
 		v.failedClosed = true
-		v.notifyLocked(privateProjectsChange{})
 	}
 	confirmedAt := v.confirmedAt
 	v.mu.Unlock()
@@ -683,7 +624,6 @@ func (v *privateProjects) noteFailedClosed() {
 		v.logger.Error("private projects: no confirmation of the bucket within "+privatebucket.FailClosedAfter.String()+"; failing closed until the next one",
 			slog.String("bucket", privatebucket.Bucket), slog.Time("confirmed_at", confirmedAt))
 	}
-	v.deliver()
 }
 
 // answerLocked records the view's first answer, under mu, and closes answered; a later answer
@@ -726,16 +666,16 @@ func (v *privateProjects) end(ctx context.Context) {
 // value, or a nil one when it has had none, so a project key with no valid value yet is a private
 // project whom nobody sees. A key that is neither limited-members nor a project key names nothing
 // a reader asks of, and is kept as no key.
-func (v *privateProjects) decode(entry kvwatch.Entry) (privateValue, bool, error) {
+func (v *privateProjects) decode(entry kvwatch.Entry) (privatebucket.Value, bool, error) {
 	value, err := privatebucket.Decode(entry.Key, entry.Value)
 	if err == nil {
-		return privateValue{value: value}, true, nil
+		return value, true, nil
 	}
 	v.logger.Error("private projects: a value of the bucket is no record of its key; the key keeps its last valid value",
 		slog.String("bucket", privatebucket.Bucket), slog.String("key", entry.Key),
 		slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
 	if entry.Key != privatebucket.LimitedMembersKey && !projectKeyPattern.MatchString(entry.Key) {
-		return privateValue{}, false, nil
+		return nil, false, nil
 	}
 	kept, _ := v.values.Get(entry.Key)
 	return kept, true, nil
@@ -745,7 +685,7 @@ func (v *privateProjects) decode(entry kvwatch.Entry) (privateValue, bool, error
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // removed records a key the copy removed (kvwatch.Rows.Removed), under mu.
-func (v *privateProjects) removed(key string, _ privateValue) {
+func (v *privateProjects) removed(key string, _ privatebucket.Value) {
 	v.notifyLocked(privateProjectsChange{Key: key})
 }
 
@@ -762,13 +702,21 @@ func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 	}
 }
 
-func (c privateProjectsCopy) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+// Apply takes one record the copy's read delivered, and tells the listeners of a put above the
+// key's fence, the one record that may change the key's value: a record at or below the fence is
+// one the copy took already, as every record a read of the whole bucket delivers again after a
+// reconnect is, and a recreated bucket clears the fence, so each of its records is told. A record
+// that removes the key is told by removed.
+func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
+	changed := entry.Op == kvwatch.OpPut && entry.Revision > v.values.FenceFor(read.Epoch, entry.Key)
 	// decode never answers an error: a value that is no record keeps the key's last valid value.
 	_ = v.values.Delivered(entry)
 	v.applied = max(v.applied, entry.Revision)
-	v.notifyLocked(privateProjectsChange{Key: entry.Key})
+	if changed {
+		v.notifyLocked(privateProjectsChange{Key: entry.Key})
+	}
 	v.mu.Unlock()
 	v.deliver()
 }
