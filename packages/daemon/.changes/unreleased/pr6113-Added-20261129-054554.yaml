@@ -4,18 +4,30 @@ body: |-
     20261129053302_sub_owners lets `plan_tasks.running_kind` hold `parts` and `reported`
     (`record.PlaceParts`, `record.PlaceReported`) and adds `plan_tasks.parts_conflicts`
     (`record.PlanTask.PartsConflicts`), no part on every task it finds. A part is no sink of its
-    plan (`plan.Sinks` counts tasks of the top level alone). One function answers the owner of a task
-    (`record.OwnerClaim`): the architect that owns the issue for a task of the top level and for a
-    run with no plan rows, and no claim for a part (`record.ErrPartOwnerUnnamed`), whose sub-owner's
-    claim this release does not spell; each reader of the owner's claim reads it through that
-    function. A notice can name the claim it goes to (`record.Notice.To`, the key `to`), an
-    architect's claim alone (`record.NoticeGoesTo`), and the outbox sends it there, in the order
-    the notices for that claim were written; a controller notice never holds it. No plan with a
-    sub-owner or a part passes `register_plan` yet, and no writer sets `to`. A rollback below this
-    release checks that no queued notice holds `to`, which the release before refuses, and runs
-    the way back in the header of 20261129053302_sub_owners first, with every daemon of the
-    database stopped (docs/kubernetes.md, "Rolling back the release that holds a task at its
-    parts").
+    plan (`plan.Sinks` counts tasks of the top level alone). Each task with a sub-owner has an agent
+    of its own, `sub-owner-` and the task's slug, or the slug of the id's hash where the name would
+    pass 32 bytes (`plan.SubOwnerAgent`, `plan.IsSubOwnerAgent`, `record.SubOwnerOf`), and the
+    deployment's `roles` refuses a role named so. `plan.Validate` refuses, naming the task and the
+    cause: a task with both steps and a sub-owner; a sub-owner whose role neither the deployment
+    nor the plan defines; a task that needs a part of another task; a part that needs the task it
+    is a part of, directly or through tasks; a part that needs a task of the top level that does not
+    say `merges` and that no task of the top level needs, which the need would make merge no more;
+    and two sub-owners whose agents take one name. It takes a part's need of a sibling and of a task
+    of the top level that does not wait for its own task and that says `merges` or that another
+    task of the top level needs, and a sub-owner of the architect, of each of Legion's roles of a
+    step, `acceptance` among them, and of each role of the deployment or of the plan. One function
+    answers the owner of a task (`record.OwnerClaim`): the architect that owns the issue for a task
+    of the top level and for a
+    run with no plan rows, and the claim of the sub-owner of task P for a part of P; each reader of
+    the owner's claim reads it through that function. A notice can name the claim it goes to
+    (`record.Notice.To`, the key `to`), an architect's claim or a task's sub-owner's
+    (`record.NoticeGoesTo`), and the outbox sends it there, in the order the notices for that claim
+    were written; a controller notice never holds it. No plan with a sub-owner or a part passes
+    `register_plan` yet (`plan.Supported`), so no run is on a part and no writer sets `to`. A
+    rollback below this release checks that no queued notice holds `to`, which the release before
+    refuses, and runs the way back in the header of 20261129053302_sub_owners first, with every
+    daemon of the database stopped (docs/kubernetes.md, "Rolling back the release that holds a task
+    at its parts").
 time: 2026-11-29T05:45:54.505689946Z
 custom:
     Issue: pr6113
