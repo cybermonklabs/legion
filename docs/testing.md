@@ -1192,12 +1192,12 @@ applies the files that leaves them as they are reuses the template the earlier c
 `testdb.Database` is still there for a test that wants an empty database: `internal/record`'s own tests
 apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated
 clone would not let them do.
-`internal/store`'s own tests take that same `Database`, from the package
-`packages/daemon/internal/testpg/testdb` that holds it: `internal/testpg` imports `internal/store`
-to migrate the template its `Clone` copies, so a test binary of `internal/store` cannot import
-`internal/testpg` back, and the half of the fixture that needs no schema sits in `testdb`, which
-imports no package of the module except `internal/testwait`, which imports none, and so is open to
-every package of it.
+`internal/store` cannot import `internal/testpg`, which imports it. Both use
+`packages/daemon/internal/testpg/testdb.Template`: the package's `TestMain` supplies the migration
+callback, and the fixture migrates once, makes separate file-copy clones and waits for every drop.
+The store's `migratedStore` takes a clone of that initial schema. Its `emptyStore` still creates an
+empty database and runs no migration, so migration, upgrade and rollback tests keep their original
+starting states. `testdb` imports no package of the module except `internal/testwait`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless
 the command line names a `-parallel` (`storeTestParallelism`). A pool writes its refusals, and
 `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test

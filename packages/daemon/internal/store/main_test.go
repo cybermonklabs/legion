@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testparallel"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // storeTestParallelism is how many of this package's tests run at once when the command line
@@ -23,13 +25,23 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 4
 
-// TestMain sets this package's default -parallel (storeTestParallelism).
+var migratedStoreTemplate testdb.Template
+
+// TestMain sets the package's default parallelism and owns its migrated fixture's cleanup.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(migratedStoreTemplate.Main("legion_store_test", func(ctx context.Context, dsn string) error {
+		store, err := Open(ctx, dsn)
+		if err != nil {
+			return fmt.Errorf("open the template database: %w", err)
+		}
+		defer store.Close()
+		_, err = store.Migrate(ctx)
+		return err
+	}, m.Run))
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not
