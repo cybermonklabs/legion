@@ -135,6 +135,26 @@ const defaultBase = "https://api.github.com"
 // GitHub's expiry so a token handed to a caller never dies mid-request.
 const tokenExpirySlack = 5 * time.Minute
 
+// readPermissions is the complete set of permissions Dispatch asks for on every installation
+// token. Installation-token calls are GETs and GraphQL queries; token mints and webhook
+// redelivery use the App JWT. GitHub refuses the whole mint when the installation lacks any
+// requested permission, so every installation must grant all seven reads.
+var readPermissions = map[string]string{
+	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+	"metadata": "read", "pull_requests": "read", "statuses": "read",
+}
+
+// accessTokensBody is encoded once and leaves the installation's repository selection unchanged.
+var accessTokensBody = func() []byte {
+	encoded, err := json.Marshal(struct {
+		Permissions map[string]string `json:"permissions"`
+	}{readPermissions})
+	if err != nil {
+		panic(err) // a map of strings always encodes
+	}
+	return encoded
+}()
+
 // Installation is the slice of GitHub's repository-installation response
 // dispatch inspects. AccountLogin (the installation's own account -- a user or an org) is set
 // only by ListInstallations (GET /app/installations), which is account-less in its own answer
@@ -163,8 +183,8 @@ type Source struct {
 type cachedToken struct {
 	token   string
 	expires time.Time
-	// permissions is what GitHub's access_tokens answer said this token holds. The client mints
-	// with no narrowing, so it is what the installation had granted the App at the mint.
+	// permissions is what GitHub's access_tokens answer said this token holds, checked against
+	// readPermissions before the token is cached or registered with the rate counter.
 	permissions auth.AppPerms
 }
 
@@ -763,21 +783,14 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 	return token, err
 }
 
-// RepositoryTokenWithStatuses is RepositoryToken with whether that token holds Commit statuses at
-// read or write, which is what Dispatch's CI reconcile decides by whether it reads a head's commit
-// statuses at all. Both answers come from the one cached token: the permissions are the ones
-// GitHub's access_tokens answer named for that token, decoded and kept beside it in the one cache
-// entry (token), so a token is never answered beside another mint's permissions.
+// RepositoryTokenWithStatuses is RepositoryToken with whether that token holds Commit statuses
+// at read. Both answers come from the one cache entry: the permissions GitHub named for that
+// token are decoded and kept beside it, so a token is never paired with another mint's grant.
 //
-// The permission is the token's rather than the installation's, although the installation lookup
-// that resolves owner/repo names the installation's permissions too. A token lives about an hour
-// and is kept until tokenExpirySlack before its expiry, while the installation is remembered apart
-// for installationsCacheTTL. After a person accepts Commit statuses for the App, the installation
-// says the App holds it while the token in hand does not, for up to an hour, and every head the
-// reconcile read in that time would send a status read GitHub refuses, at every pass. The token's
-// own permissions are exact for each request the token makes. A grant can still be taken away
-// while a token lives, so a caller still meets a refused status read, which costs the head its
-// statuses alone.
+// The installation's permissions are remembered separately and can change while a token lives.
+// The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
+// away while a token lives can still cause a refused status read, costing the head its statuses
+// alone.
 func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
 	if c == nil {
 		return "", false, ErrNoAppKey
@@ -795,7 +808,7 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		c.repositories.forget(name)
 		return "", false, err
 	}
-	statuses := minted.permissions.Statuses == "read" || minted.permissions.Statuses == "write"
+	statuses := minted.permissions.Statuses == "read"
 	return minted.token, statuses, nil
 }
 
@@ -1012,6 +1025,8 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 
 // token is Token with the permissions GitHub's access_tokens answer named for the token, which
 // are kept in the one cache entry beside the token they came with.
+// It requests readPermissions alone and refuses a wider answer before handing out, caching or
+// registering the token. Without a body GitHub grants the installation's whole permission set.
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
 	if c == nil {
 		return cachedToken{}, ErrNoAppKey
@@ -1027,7 +1042,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, err
 	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(installationID, 10) + "/access_tokens"
-	body, status, header, err := c.do(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt)
+	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(accessTokensBody), responseLimit)
 	if err != nil {
 		return cachedToken{}, err
 	}
@@ -1038,14 +1053,27 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	var payload struct {
-		Token       string        `json:"token"`
-		ExpiresAt   time.Time     `json:"expires_at"`
-		Permissions auth.AppPerms `json:"permissions"`
+		Token       string          `json:"token"`
+		ExpiresAt   time.Time       `json:"expires_at"`
+		Permissions json.RawMessage `json:"permissions"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return cachedToken{}, fmt.Errorf("decode installation token: %w", ShownErr(err))
 	}
-	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: payload.Permissions}
+	var granted map[string]string
+	var permissions auth.AppPerms
+	if len(payload.Permissions) > 0 {
+		if err := json.Unmarshal(payload.Permissions, &granted); err != nil {
+			return cachedToken{}, fmt.Errorf("decode installation token permissions: %w", ShownErr(err))
+		}
+		if err := json.Unmarshal(payload.Permissions, &permissions); err != nil {
+			return cachedToken{}, fmt.Errorf("decode installation token permissions: %w", ShownErr(err))
+		}
+	}
+	if past := pastReads(granted); past != "" {
+		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
+	}
+	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
 	// Registered before any caller holds the token, so its first call is counted too.
 	if c.rate != nil {
 		c.rate.Register(payload.Token, strconv.FormatInt(installationID, 10))
@@ -1061,6 +1089,37 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	c.installationOf[payload.Token] = mintedToken{installation: installationID, expires: payload.ExpiresAt}
 	c.mu.Unlock()
 	return fresh, nil
+}
+
+// githubPermissionName bounds the permission names that can appear in a refusal.
+var githubPermissionName = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// pastReads names the alphabetically first permission beyond readPermissions. An access of none
+// holds nothing. Only permission-shaped names and GitHub access words enter the error: a bad
+// answer could otherwise put a credential into a refusal served by the health endpoint.
+func pastReads(permissions map[string]string) string {
+	var past string
+	found := false
+	for permission, access := range permissions {
+		if access == "none" || access == "read" && readPermissions[permission] == "read" {
+			continue
+		}
+		if !found || permission < past {
+			past, found = permission, true
+		}
+	}
+	if !found {
+		return ""
+	}
+	if !githubPermissionName.MatchString(past) {
+		return "a permission whose name GitHub does not give"
+	}
+	switch access := permissions[past]; access {
+	case "read", "write", "admin":
+		return past + ": " + access
+	default:
+		return past + " at an access GitHub does not give"
+	}
 }
 
 // CheckSource proves end to end that the App can read owner/repo: the
@@ -1137,10 +1196,10 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 }
 
 // request performs one API call under scope asking for the accept media type and returns its
-// complete body when it fits within limit, status and headers. body is nil for every GET call;
-// GraphQL is this package's only POST with a body. A non-empty ifNoneMatch sends that ETag as
-// If-None-Match, so GitHub answers 304 Not Modified when its answer has not changed since the
-// caller read it, and charges the rate limit nothing for it; an empty one sends no such header.
+// complete body when it fits within limit, status and headers. body is nil except for a token
+// mint's permissions body; GraphQL sends its query through send directly. A non-empty
+// ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
+// answer has not changed and charges no rate limit; an empty one sends no such header.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit). Every REST call of this
 // package goes through here but ReadPastHold's, which keeps the limit its answer names the same

@@ -37,6 +37,9 @@ type rateGitHub struct {
 	secondaryPath string
 	requests      []string
 	reset         int64
+	// permissions is the JSON object every token mint answers as the token's permissions; empty
+	// answers none (answerPermissions).
+	permissions string
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +67,11 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.minted++
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"token":"ghs_rate_%s_%d","expires_at":%q}`, id, g.minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		permissions := ""
+		if g.permissions != "" {
+			permissions = `,"permissions":` + g.permissions
+		}
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_rate_%s_%d","expires_at":%q%s}`, id, g.minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), permissions)
 		return
 	}
 	resource := githubrate.Core
@@ -118,6 +125,13 @@ func (g *rateGitHub) sent() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.requests...)
+}
+
+// answerPermissions makes every later token mint answer permissions, a JSON object, as the token's.
+func (g *rateGitHub) answerPermissions(permissions string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.permissions = permissions
 }
 
 // A client built with a Counter counts each call made with a token it minted under the token's
