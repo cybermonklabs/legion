@@ -152,11 +152,12 @@ func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 var netHTTPAbort = time.Unix(1, 0)
 
 // deadlineConn is a server connection whose read deadlines the test decides. The server computes
-// each from the drain's clock (Deps.BodyDrainClock), a fake the test moves, while a socket judges a
-// deadline on the wall clock, which no test moves: so the connection keeps every deadline the
-// server sets off the socket, which reads with none, until the test says the drain's clock has
-// reached it (reach), and from then puts each on the socket as one already passed. No deadline,
-// and net/http's abort of a read (netHTTPAbort), go on the socket as they are set.
+// each from the drain's clock (Deps.BodyDrainClock), a fake that stands at the moment the test
+// judges the deadline from, while a socket judges a deadline on the wall clock, which no test
+// moves: so the connection keeps every deadline the server sets off the socket, which reads with
+// none, until the test says the drain's clock has reached it (reach), and from then puts each on
+// the socket as one already passed. No deadline, and net/http's abort of a read (netHTTPAbort), go
+// on the socket as they are set.
 //
 // It records the deadline in effect each time a read ends at its deadline - whatever was set
 // before the read, and whatever replaced it before the read ended, the deadline that ended the
