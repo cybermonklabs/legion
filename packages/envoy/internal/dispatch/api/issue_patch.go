@@ -1358,6 +1358,18 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 // first write; one another issue took since is the unique index's refusal
 // (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+//
+// The insert takes its rows in the order of their URLs, whatever order links holds. Two patches
+// of two issues that name the same new URLs both pass the owners read, since neither sees the
+// other's uncommitted links, and both reach their inserts; an insert that meets a URL the other
+// has inserted and not yet committed waits for that one to end. Taken in two orders, each could
+// hold a URL the other waits for, which Postgres ends by killing one of them (40P01), a valid
+// patch answered 500; in one order, a patch waiting at a URL holds only lower ones, and the
+// patch it waits for, already past that URL, waits only at higher ones, so the wait ends at the
+// other's commit with the unique index's refusal, 409 EXTERNAL_LINK_TAKEN
+// (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
+// links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
+// answer.
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))
@@ -1371,6 +1383,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 			write.Queue("", `
 				insert into issue_external_links (issue_key, url, kind)
 				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+				order by link.url
 			`, key, urls, kinds)
 		}
 		return nil

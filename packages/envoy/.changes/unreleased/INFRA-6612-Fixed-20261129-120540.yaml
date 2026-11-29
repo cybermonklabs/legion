@@ -8,7 +8,9 @@ body: |-
   issue holds or that the patch names twice, the first bad link in request order deciding. They
   now come before the checks the patch made after its first write (the open children of a close,
   the components, the blockers, the advances and a dependency cycle), so a patch that one of
-  those also refuses gets the link's answer. Either way the patch writes nothing.
+  those also refuses gets the link's answer. Either way the patch writes nothing. Two patches
+  that name the same new links at once now get one 200 and one `409 EXTERNAL_LINK_TAKEN`, where
+  one could end with a deadlock and answer 500.
 
   Two requests that store the same display trees at the same time both succeed: the store
   inserts its rows in the order of their sums, so Postgres no longer ends one of them with a
