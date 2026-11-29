@@ -3,14 +3,13 @@ package bus
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,24 +23,30 @@ import (
 // "KV_envoy_denied_lookup STREAM.INFO: ... context deadline exceeded".
 //
 // The relay counts the sends of the lookup's subject, which is the count this row is about; it
-// drops none, so every send it counts reached the server and was refused there.
+// drops none, so every send it counts reached the server and was refused there. The refusal answers
+// the send as it arrives, not at the end of the send's own wait: each wait of the send runs on the
+// client's clock, which the row never moves (the lookup's read limit and the start's hang guard), or
+// to the test's give-up (nats.go's own wait of the lookup, relayedJetStream), so the start ends, if
+// at all, on the refusal.
 func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_lookup"
 	seed, public := testnats.User(t)
 	// Every subject a start of this bucket publishes to except its lookup's, so the refusal the
 	// row reads is the one of that subject and of nothing else.
 	grant := testnats.StartNkeyGranted(t, public,
 		accountInfoSubject(), createSubject(bucket), "$JS.API.STREAM.UPDATE.KV_"+bucket, "_INBOX.>")
-	t.Setenv("NATS_NKEY_SEED", seed)
+	fake := clocktest.New(time.Now())
 	relay := startUnansweredRelayOn(t, grant.URL, openSubject(bucket))
 	// The call under test reads the record of the refusal through the client that owns the
 	// connection (clientOwning), so the connection is a client's and not a bare one.
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, fake, WithEnvironment(testnats.SeedOnly(seed)))
 
 	relay.arm(0)
-	started := time.Now()
-	_, err := EnsureKeyValue(countedReads(t.Context()), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	took := time.Since(started)
+	opened := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	})
+	_, err := opened.await(t, "the start whose lookup the grant refuses to end on the refusal: no wait of its lookup ends within the row")
 
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a start whose bucket lookup the server refused = %v, want ErrPublishDenied", err)
@@ -53,10 +58,6 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	if sends := relay.sent(); sends != 1 {
 		t.Fatalf("lookups sent = %d, want 1: a request the server refused is not sent again", sends)
 	}
-	if took > refusalAnswerBound {
-		t.Fatalf("the refused lookup ended after %s, want within %s: the refusal answers the send as it arrives, not at the end of the send's own %s wait",
-			took, refusalAnswerBound, RequestTimeout)
-	}
 }
 
 // refusalAnswerBound is how long a request the server refuses may take to end with that refusal.
@@ -66,66 +67,69 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 const refusalAnswerBound = 3 * time.Second
 
 // grantedClient is a client of a single server whose one user may publish only to allow, the
-// connection a start opens its buckets on (a client's, so the server's refusals are recorded).
-func grantedClient(t *testing.T, allow ...string) (*nats.Conn, nats.JetStreamContext) {
+// connection a start opens its buckets on (a client's, so the server's refusals are recorded),
+// with the user's seed handed to the client alone (WithEnvironment) and the client's own timers on
+// fake (WithClock), and a JetStream context on it whose requests each wait RequestTimeout on fake
+// (fakeWaitJetStream), or, the lookup inside js.KeyValue, to the test's give-up (untilGiveUp). A
+// row that never moves fake sees a request end only on an answer or a refusal.
+func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{grant.URL})
+	client, err := Connect([]string{grant.URL}, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return client.Conn, js
+	return client.Conn, fakeWaitJetStream(t, js, fake)
 }
 
 // A start that raises a bucket the grant does not let it update ends at once, with the server's
 // refusal of the update and the setting it asked for, rather than after the update's own ten
-// second wait with a bare "context deadline exceeded" that names neither.
+// second wait with a bare "context deadline exceeded" that names neither. Every wait of the raise
+// runs on a clock the row never moves (grantedClient), so the raise ends, if at all, on the refusal.
 func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_raise"
 	stream := "KV_" + bucket
-	conn, js := grantedClient(t, accountInfoSubject(), openSubject(bucket), createSubject(bucket))
+	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	started := time.Now()
-	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
-	took := time.Since(started)
+	raised := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
+	})
+	_, err := raised.await(t, "the raise the grant refuses to end on the refusal: no wait of it ends within the row")
 	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("a raise the grant refuses = %v (after %s), want ErrPublishDenied", err, took)
+		t.Fatalf("a raise the grant refuses = %v, want ErrPublishDenied", err)
 	}
 	for _, want := range []string{"raise " + stream + ": " + ReplicasEnvVar + "=3: ", `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + stream + `"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refused raise = %v, want it to name %q", err, want)
 		}
 	}
-	if took > refusalAnswerBound {
-		t.Fatalf("the refused raise ended after %s, want within %s", took, refusalAnswerBound)
-	}
 }
 
 // A start that creates a bucket the grant does not let it create ends at once, with the server's
-// refusal of the create, rather than after the create's own wait.
+// refusal of the create, rather than after the create's own wait. Every wait of the create runs on
+// a clock the row never moves (grantedClient), so the create ends, if at all, on the refusal.
 func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_create"
-	conn, js := grantedClient(t, accountInfoSubject(), openSubject(bucket))
-	started := time.Now()
-	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	took := time.Since(started)
+	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket))
+	created := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	})
+	_, err := created.await(t, "the create the grant refuses to end on the refusal: no wait of it ends within the row")
 	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("a create the grant refuses = %v (after %s), want ErrPublishDenied", err, took)
+		t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied", err)
 	}
 	if want := `Permissions Violation for Publish to "` + createSubject(bucket) + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused create = %v, want it to name %q", err, want)
-	}
-	if took > refusalAnswerBound {
-		t.Fatalf("the refused create ended after %s, want within %s", took, refusalAnswerBound)
 	}
 }
 
@@ -135,42 +139,78 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // and creates one, through the client's own JetStream context (readsRefusals). The create's read
 // of the consumer, which nats.go sends first, is granted, so the refusal the create ends on is its
 // own; no stream is needed, since the read answers "stream not found" and nats.go goes on to the
-// create.
+// create. Each call is given its own wait of RequestTimeout on a clock the row never moves
+// (fakeWait), in place of the client's ten seconds, so it ends, if at all, on the refusal.
 func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
 	const stream, consumer = "ENVOY_DENIED_CONSUMERS", "denied"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("CONSUMER.INFO", stream, consumer))
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{grant.URL})
+	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
 	t.Cleanup(client.Close)
+	fake := clocktest.New(time.Now())
 	for _, row := range []struct {
 		name, subject string
-		call          func() error
+		call          func(wait nats.JSOpt) error
 	}{
-		{"create", jsAPI("CONSUMER.CREATE", stream, consumer), func() error {
-			_, err := client.JS().AddConsumer(stream, &nats.ConsumerConfig{Durable: consumer, AckPolicy: nats.AckExplicitPolicy})
+		{"create", jsAPI("CONSUMER.CREATE", stream, consumer), func(wait nats.JSOpt) error {
+			_, err := client.JS().AddConsumer(stream, &nats.ConsumerConfig{Durable: consumer, AckPolicy: nats.AckExplicitPolicy}, wait)
 			return err
 		}},
-		{"delete", jsAPI("CONSUMER.DELETE", stream, consumer), func() error { return client.JS().DeleteConsumer(stream, consumer) }},
+		{"delete", jsAPI("CONSUMER.DELETE", stream, consumer), func(wait nats.JSOpt) error { return client.JS().DeleteConsumer(stream, consumer, wait) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			started := time.Now()
-			err := row.call()
-			took := time.Since(started)
+			t.Parallel()
+			wait, release := fakeWait(t.Context(), fake)
+			defer release()
+			called := runCall(func() (struct{}, error) { return struct{}{}, row.call(wait) })
+			_, err := called.await(t, "the "+row.name+" the grant refuses to end on the refusal: its wait runs on a clock the row never moves")
 			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("a %s the grant refuses = %v (after %s), want ErrPublishDenied", row.name, err, took)
+				t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
 			}
 			if want := `Permissions Violation for Publish to "` + row.subject + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
 			}
-			if took > refusalAnswerBound {
-				t.Fatalf("the refused %s ended after %s, want within %s", row.name, took, refusalAnswerBound)
-			}
 		})
 	}
+}
+
+// refusedWait is the wait of nats.go's for a request a row expects the grant to refuse or the
+// relay to drop, where nats.go gives the request no context of its own: a legacy bucket handle's
+// reads and writes, which wait the MaxWait of the JetStream context the handle was looked up on,
+// and the stream message reads of a client that takes them (WithStreamMessageReads), which wait
+// the client's request wait (WithRequestWait). It is short, as INFRA-3149 allows for a request the
+// test expects to go unanswered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca,
+// item 1), and the row waits for the error such a request ends with through testwait. A request
+// the server answers that has to share the wait, the lookup that opens the handle, is made again
+// until it is answered (shortWaitKeyValue), so no answer the row needs ends on it. The refusals a
+// row reads must reach the connection's record within it, which takes milliseconds: a record
+// later than that fails the row, and never passes it.
+const refusedWait = 500 * time.Millisecond
+
+// shortWaitKeyValue opens bucket's handle on conn, as a rebuild opens one (OpenKeyValue), through a
+// JetStream context of the row's own whose MaxWait is refusedWait, so the handle's reads and writes
+// wait refusedWait for their answer. The lookup that opens it is answered, and is made again,
+// through testwait, while it ends on that short wait rather than on an answer (unanswered).
+func shortWaitKeyValue(t *testing.T, conn *nats.Conn, bucket string) KeyValue {
+	t.Helper()
+	js, err := conn.JetStream(nats.MaxWait(refusedWait))
+	if err != nil {
+		t.Fatalf("open the JetStream context of the short wait: %v", err)
+	}
+	return testwait.Until(t, "the open of "+bucket+"'s handle on the short wait to be answered", func() (KeyValue, bool) {
+		kv, err := OpenKeyValue(t.Context(), conn, js, bucket)
+		if unanswered(err) {
+			return kv, false
+		}
+		if err != nil {
+			t.Fatalf("open the handle on bucket %s: %v", bucket, err)
+		}
+		return kv, true
+	})
 }
 
 // A watch of the bucket that the grant refuses ends at once with the server's refusal
@@ -178,42 +218,67 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 // own wait: they are the calls the bus makes on every request it serves, so they read the record
 // only when the server left them unanswered (refusedAfterOn), and a call the server answers costs
 // what it cost before. At main each of them reported a bare timeout.
+//
+// Each row has a server of its own whose user may publish to the requests a start of the bucket
+// sends and not to the row's request, and a client of that user through a relay that counts the
+// sends of the row's request, on which the row's start creates the bucket. The watch is given a
+// context that ends only at the test's give-up (testwait.Context), so it ends, if at all, on the
+// refusal. A read and a write wait out their own wait before they read the record: they go through
+// a handle whose wait is refusedWait (shortWaitKeyValue), and each is sent once.
 func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_write"
 	stream := "KV_" + bucket
-	conn, js := grantedClient(t, accountInfoSubject(), openSubject(bucket), createSubject(bucket))
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	if err != nil {
-		t.Fatalf("create the bucket: %v", err)
-	}
 	for _, row := range []struct {
 		name    string
 		refused string
-		bound   time.Duration
-		call    func() error
+		// counted is whether the relay can count the row's request: a watch's create carries a
+		// name nats.go picks as it sends it.
+		counted bool
+		// call makes the row's request, under ctx, on kv, the handle the start was given, or on
+		// short, a handle on the same bucket whose wait is refusedWait.
+		call func(ctx context.Context, kv, short KeyValue) error
 	}{
-		{"watch", jsAPI("CONSUMER.CREATE", stream), refusalAnswerBound, func() error {
-			watcher, err := kv.WatchKeys(t.Context(), "key")
+		{"watch", jsAPI("CONSUMER.CREATE", stream), false, func(ctx context.Context, kv, _ KeyValue) error {
+			watcher, err := kv.WatchKeys(ctx, "key")
 			if err == nil {
 				_ = watcher.Stop()
 			}
 			return err
 		}},
-		{"put", "$KV." + bucket + ".key", RequestTimeout + refusalAnswerBound, func() error { _, err := kv.Put("key", []byte("value")); return err }},
-		{"get", jsAPI("DIRECT.GET", stream, "$KV."+bucket+".key"), RequestTimeout + refusalAnswerBound, func() error { _, err := kv.Get("key"); return err }},
+		{"put", "$KV." + bucket + ".key", true, func(_ context.Context, _, short KeyValue) error {
+			_, err := short.Put("key", []byte("value"))
+			return err
+		}},
+		{"get", jsAPI("DIRECT.GET", stream, "$KV."+bucket+".key"), true, func(_ context.Context, _, short KeyValue) error {
+			_, err := short.Get("key")
+			return err
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			started := time.Now()
-			err := row.call()
-			took := time.Since(started)
+			t.Parallel()
+			seed, public := testnats.User(t)
+			grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
+			relay := startUnansweredRelayOn(t, grant.URL, row.refused)
+			conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()), WithEnvironment(testnats.SeedOnly(seed)))
+			kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+			if err != nil {
+				t.Fatalf("create the bucket: %v", err)
+			}
+			short := shortWaitKeyValue(t, conn, bucket)
+			ctx := testwait.Context(t)
+
+			relay.arm(0)
+			called := runCall(func() (struct{}, error) { return struct{}{}, row.call(ctx, kv, short) })
+			_, err = called.await(t, "the "+row.name+" the grant refuses to end")
 			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("a %s the grant refuses = %v (after %s), want ErrPublishDenied", row.name, err, took)
+				t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
 			}
 			if want := `Permissions Violation for Publish to "` + row.refused; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
 			}
-			if took > row.bound {
-				t.Fatalf("the refused %s ended after %s, want within %s", row.name, took, row.bound)
+			if sends := relay.sent(); row.counted && sends != 1 {
+				t.Fatalf("sends of %s = %d, want 1: the refused %s is sent once and names its refusal after its own wait", row.refused, sends, row.name)
 			}
 		})
 	}
@@ -224,14 +289,14 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 // cover a direct get by sequence, and then draws no answer of its own, as a read the server lost
 // does. It answers only once owner's record holds that refusal (holdsRefusal), read without taking
 // it out, so the Get's own read of the record, after the answer, is the one that could take it. It
-// waits for that record for wait, which the row sets to the test binary's deadline less
-// refusalRecordSpare (testwait.Remaining), so a record a loaded machine writes late is still read.
+// waits for that record through testwait (InHelper: the Get's caller hands it no t), so a record a
+// loaded machine writes late is still read, and a record never written ends the Get with the
+// wait's error at the test's give-up.
 type refusingGetLegacy struct {
 	nats.KeyValue
 	conn    *nats.Conn
 	owner   *Client
 	subject string
-	wait    time.Duration
 }
 
 func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
@@ -242,11 +307,10 @@ func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
 	if err := l.conn.Flush(); err != nil {
 		return nil, err
 	}
-	for deadline := time.Now().Add(l.wait); !l.owner.holdsRefusal(l.subject, sentAt); {
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the record held no refusal of %s %s before the test binary's deadline", l.subject, refusalRecordSpare)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
+		return l.owner.holdsRefusal(l.subject, sentAt)
+	}); err != nil {
+		return nil, err
 	}
 	return nil, nats.ErrTimeout
 }
@@ -271,10 +335,11 @@ func (c *Client) holdsRefusal(subject string, sentAt time.Time) bool {
 // bucketPermissions), every direct get by subject, the leader get and the keys, without the bare
 // direct get.
 func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_cross"
 	stream := "KV_" + bucket
 	bare := jsAPI("DIRECT.GET", stream)
-	conn, js := grantedClient(t, accountInfoSubject(), openSubject(bucket), createSubject(bucket),
+	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket),
 		"$KV."+bucket+".>", bare+".>", jsAPI("STREAM.MSG.GET", stream))
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -285,7 +350,7 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 		t.Fatal("no client owns the connection, so nothing records the server's refusals")
 	}
 	sentAt := time.Now()
-	refusing := NewKeyValue(refusingGetLegacy{KeyValue: kv.Legacy(), conn: conn, owner: owner, subject: bare, wait: testwait.Remaining(t, refusalRecordSpare)}, kv.WatchHandle(), kv.Streams())
+	refusing := NewKeyValue(refusingGetLegacy{KeyValue: kv.Legacy(), conn: conn, owner: owner, subject: bare}, kv.WatchHandle(), kv.Streams())
 	_, err = refusing.Get("key")
 	if errors.Is(err, ErrPublishDenied) || !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("a Get that drew no answer beside a refusal of %s, which a Get never sends = %v, want its own nats.ErrTimeout", bare, err)
@@ -298,8 +363,11 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 // A client that owns the notification stream, on a grant that does not let it read the stream or
 // does not let it create the stream, fails its start at once with the server's refusal, rather than
 // sending the request until the start's hang guard passes and ending with an error that names the
-// guard and not the grant.
+// guard and not the grant. The ensure's read limits and its hang guard run on the client's clock,
+// which the row never moves (WithClock), and nats.go's wait of each of its requests runs to the
+// test's give-up (WithRequestWait, untilGiveUp), so the start ends, if at all, on the refusal.
 func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		allow   []string
@@ -309,24 +377,23 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		{"create", []string{jsAPI("INFO"), jsAPI("STREAM.INFO", Stream)}, jsAPI("STREAM.CREATE", Stream)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			seed, public := testnats.User(t)
 			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
-			t.Setenv("NATS_NKEY_SEED", seed)
-			started := time.Now()
-			client, err := ConnectOwningStream([]string{grant.URL})
-			took := time.Since(started)
+			options := []ConnectOption{
+				WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())), WithRequestWait(untilGiveUp(t)),
+			}
+			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
+			client, err := started.await(t, "the start whose stream ensure the grant refuses to end on the refusal: no wait of it ends within the row")
 			if err == nil {
 				client.Close()
 				t.Fatal("a client whose grant refuses the stream's ensure started")
 			}
 			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("the refused ensure = %v (after %s), want ErrPublishDenied", err, took)
+				t.Fatalf("the refused ensure = %v, want ErrPublishDenied", err)
 			}
 			if want := `Permissions Violation for Publish to "` + row.refused + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused ensure = %v, want it to name %q", err, want)
-			}
-			if took > refusalAnswerBound {
-				t.Fatalf("the refused ensure ended after %s, want within %s", took, refusalAnswerBound)
 			}
 		})
 	}
@@ -347,10 +414,15 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // ErrPublishDenied the call ends with is that refusal, read by a step that did not earn it, and the
 // row names that first. Only then does it require the record itself, because a row that never saw
 // the refusal recorded would pass whatever refusedBy read, and requires it recorded before the
-// call ended, since one recorded after could not have answered it. The wait for that record ends
-// when the call does (awaitRefusal), so a step that took the refusal is named within seconds of
-// its start, not at the test binary's deadline.
+// call ended, since one recorded after could not have answered it.
+//
+// The start's waits run on the client's clock (relayedJetStream): the row plants the refusal
+// while the first lookup waits, with that clock still at its start, and only then moves the clock
+// past each lookup's read limit, and at last to the start's hang guard (lookupsUntilTheGuard). The
+// waits for the record end when the call does (untilOrEnded), so a step that took the refusal is
+// named at once, not at the test binary's deadline.
 func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
+	t.Parallel()
 	const bucket = "envoy_denied_other_subject"
 	// The delete of the bucket's own stream: a subject no step of this call publishes to, and
 	// one no other connection on this server earns a refusal of, since it names this bucket.
@@ -361,9 +433,10 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	// record is the one the row plants.
 	grant := testnats.StartNkeyGranted(t, public, openSubject(bucket), createSubject(bucket),
 		accountInfoSubject(), "$JS.API.STREAM.UPDATE.KV_"+bucket, "_INBOX.>")
-	t.Setenv("NATS_NKEY_SEED", seed)
+	start := time.Now()
+	fake := clocktest.New(start)
 	relay := startUnansweredRelayOn(t, grant.URL, openSubject(bucket))
-	conn, js := relayedJetStream(t, relay)
+	conn, js := relayedJetStream(t, relay, fake, WithEnvironment(testnats.SeedOnly(seed)))
 	owner := clientOwning(conn)
 	if owner == nil {
 		t.Fatal("no client owns the connection the start looks the bucket up on, so nothing records the server's refusals")
@@ -372,25 +445,20 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	// Every send of the lookup is dropped, so the step sends until its hang guard passes: each
 	// send a read waited for up to its read limit (readAgain), sent again after it.
 	relay.arm(1 << 30)
-	recorded := make(chan refusalSeen, 1)
-	callEnded := make(chan struct{})
-	go func() {
-		denial := refusalOfAnotherSubject(t, relay, owner, conn, deleteSubject, callEnded)
-		recorded <- refusalSeen{denial: denial, at: time.Now()}
-	}()
-	_, err := ensureKeyValue(context.Background(), slog.Default(), refusalGuard, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	ended := time.Now()
-	close(callEnded)
-	seen := <-recorded
-	denial := seen.denial
+	opened := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(context.Background(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	})
+	denial := refusalOfAnotherSubject(t, relay, owner, conn, deleteSubject, opened.ended)
+	lookupsUntilTheGuard(t, fake, relay, start, opened.ended, opened.done)
+	_, err := opened.await(t, "the start to end at its hang guard")
 
 	if errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a start whose lookup nothing answered ended after %d sends with %v, want no ErrPublishDenied: the refusal beside it, of %s, is of a subject the lookup never published to",
 			relay.sent(), err, deleteSubject)
 	}
-	if denial == nil || !seen.at.Before(ended) {
-		t.Fatalf("the connection recorded no refusal of %s while the lookup was in flight (%v), so the start met none and this row holds nothing",
-			deleteSubject, denial)
+	if denial == nil {
+		t.Fatalf("the connection recorded no refusal of %s while the lookup was in flight, so the start met none and this row holds nothing",
+			deleteSubject)
 	}
 	if err == nil || !strings.Contains(err.Error(), lookup) || !errors.Is(err, errHangGuard) {
 		t.Fatalf("a start whose lookup nothing answered = %v, want %q and the start's hang guard: a send another subject's refusal does not answer ends on the wait it held",
@@ -404,67 +472,29 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	}
 }
 
-// refusalGuard is the hang guard of the row above: long enough for the lookup to be sent several
-// times, each up to its read limit, and for the refusal of another subject to be recorded while
-// one of them is in flight.
-const refusalGuard = RequestTimeout + 5*time.Second
-
 // refusalRecordWait is the window TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal
 // gives a refusal to answer a held watch before it lets the watch's own create through, and
-// refusalRecordPoll is the pace of the waits on the connection's record, that row's and
-// awaitRefusal's: 20 ms costs nothing beside a wait of seconds.
+// refusalRecordPoll is the pace of that row's wait on the connection's record: 20 ms costs nothing
+// beside a wait of seconds.
 const (
 	refusalRecordWait = 5 * time.Second
 	refusalRecordPoll = 20 * time.Millisecond
 )
 
-// refusalRecordSpare is what a wait of this file's on the relay's count or on the connection's
-// record leaves of the test binary's deadline when the call under test does not end first: more
-// than the margin testwait's own waits leave, so such a wait gives up, and hands the row its
-// answer, before a wait of the row's own does.
-const refusalRecordSpare = 45 * time.Second
-
-// awaitRefusal polls done until it reports true, or until callEnded is closed, and reports whether
-// done held. Both readings it serves are written by another goroutine: the relay counts a send on
-// the connection it filters, and the record is written where nats.go hands the server's report
-// over (onAsyncError). Neither can come once the call under test has returned, since the step that
-// sends is over and a refusal recorded then could not have answered it, so the call's end ends the
-// wait: a step that took a refusal it did not earn ends the call at once, and the row then names
-// that within seconds rather than at the test binary's deadline. It runs on a goroutine beside the
-// call, where t.Fatal is the test goroutine's to call, so it fails nothing itself: its bound when
-// the call does not end is the test binary's deadline less refusalRecordSpare (testwait.Left), and
-// a wait that begins with no more than that left says so with t.Error.
-func awaitRefusal(t *testing.T, callEnded <-chan struct{}, done func() bool) bool {
-	bound, err := testwait.Left(t, refusalRecordSpare)
-	if err != nil {
-		t.Error(err)
-		return false
-	}
-	testwait.Holds(bound, refusalRecordPoll, func() bool {
-		if done() {
-			return true
-		}
-		select {
-		case <-callEnded:
-			return true
-		default:
-			return false
-		}
-	})
-	return done()
-}
-
-// refusalOfAnotherSubject has the connection earn the server's refusal of subject, which its
-// grant does not cover, while the step under test waits for an answer, and returns the refusal
-// the client recorded of it, nil when none was recorded before the call ended (callEnded) or in
-// time. Its caller reads that answer once it has judged the step's own error: a refusal that was
-// never recorded is one the step could not have read either.
-func refusalOfAnotherSubject(t *testing.T, relay *unansweredRelay, owner *Client, conn *nats.Conn, subject string, callEnded <-chan struct{}) error {
+// refusalOfAnotherSubject has the connection earn the server's refusal of subject, which its grant
+// does not cover, while the step under test waits for an answer, and returns the refusal the client
+// recorded of it: nil when the step ended (ended) before both refusals were in the record, since a
+// refusal recorded once the step was over could not have answered it. It runs on the test's
+// goroutine while the step runs on its own (runCall), and its waits end when the step does
+// (untilOrEnded), so a step that took a refusal it did not earn is judged at once. Its caller reads
+// that answer once it has judged the step's own error: a refusal that was never recorded is one the
+// step could not have read either.
+func refusalOfAnotherSubject(t *testing.T, relay *unansweredRelay, owner *Client, conn *nats.Conn, subject string, ended func() bool) error {
 	t.Helper()
 	// The refusal is published once the step's first send is on the wire, so it is recorded at
 	// or after the moment that send began and deniedPublish's sentAt guard cannot skip it as an
 	// earlier publish's.
-	if !awaitRefusal(t, callEnded, func() bool { return relay.sent() >= 1 }) {
+	if !untilOrEnded(t, "the step's first send of "+relay.subject, ended, func() bool { return relay.sent() >= 1 }) {
 		return nil
 	}
 	sentAt := time.Now()
@@ -475,19 +505,22 @@ func refusalOfAnotherSubject(t *testing.T, relay *unansweredRelay, owner *Client
 	// reading.
 	for range 2 {
 		if err := conn.Publish(subject, nil); err != nil {
-			t.Errorf("publish to %s, which the connection's grant does not cover: %v", subject, err)
-			return nil
+			t.Fatalf("publish to %s, which the connection's grant does not cover: %v", subject, err)
 		}
 	}
 	if err := conn.Flush(); err != nil {
-		t.Errorf("flush the publishes the server refuses: %v", err)
-		return nil
+		t.Fatalf("flush the publishes the server refuses: %v", err)
 	}
 	// Both refusals must be in the record before one is taken: nats.go hands each -ERR to the
 	// client's error handler on its own callback goroutine (nc.ach), so the flush above can return
 	// with the second refusal not yet recorded. A row that judged the record then would read the
 	// missing refusal as one the step took (besideRefusal's requireLeft); it did, under load, in CI.
-	awaitRefusal(t, callEnded, func() bool { return owner.recordedDenials(subject, sentAt) >= 2 })
+	recorded := untilOrEnded(t, "both refusals of "+subject+" in the connection's record", ended, func() bool {
+		return owner.recordedDenials(subject, sentAt) >= 2
+	})
+	if !recorded || ended() {
+		return nil
+	}
 	return owner.deniedPublish(subject, sentAt)
 }
 
