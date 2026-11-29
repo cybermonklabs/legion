@@ -309,3 +309,156 @@ func TestStartAtBranchRunsWhereNoAppAdopts(t *testing.T) {
 		t.Fatalf("sent %q, want the task behind what the start did", sent.Message)
 	}
 }
+
+// The issue's mark that its generation's start at the branch ran (Deps.MarkBranchStarted) is
+// durable before the task that ran the start reaches the agent: the send writes it after the start
+// and before the adoption and the prompt. So no worker of the generation begins the turn of its
+// task while the mark is still unwritten, and a start of another task of the generation, which
+// reads the mark first (Deps.BranchStarted), never moves the working copy that worker works in.
+func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
+	type marking struct {
+		issue      string
+		generation uint64
+		calls      []string
+		prompts    int
+	}
+	var marks []marking
+	var h *harness
+	h = identityHarness(t, func(deps *Deps) {
+		deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
+		deps.MarkBranchStarted = func(_ context.Context, c Claim, d Delivery) error {
+			marks = append(marks, marking{issue: c.Issue, generation: d.Generation, calls: h.rt.Methods(), prompts: len(h.prompts())})
+			return nil
+		}
+	})
+	h.rt.AnswerStartAtBranch(movedTo)
+
+	h.must(nextChangeTask())
+
+	h.wantCalls("StartAtBranch", 1)
+	if len(marks) != 1 {
+		t.Fatalf("the mark was written %d times, want once by the send that ran the start", len(marks))
+	}
+	mark := marks[0]
+	if mark.issue != "LEGION-209" || mark.generation != 6 {
+		t.Fatalf("the mark was written for %s at generation %d, want the claim's issue LEGION-209 at the task's generation 6", mark.issue, mark.generation)
+	}
+	if n := len(mark.calls); n == 0 || mark.calls[n-1] != "StartAtBranch" || slices.Contains(mark.calls, "AdoptWorkingCopy") {
+		t.Fatalf("the runtime had been asked %v when the mark was written, want the start last and no adoption yet", mark.calls)
+	}
+	if mark.prompts != 0 {
+		t.Fatalf("%d prompts had gone when the mark was written, want none: the mark stands before the task reaches the agent", mark.prompts)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+		t.Fatalf("sent %q, want the task behind what the start did", sent.Message)
+	}
+}
+
+// A mark the store did not take is the send's failure: no adoption and no prompt go, so no worker
+// begins the task's turn before the mark stands. The start's answer is kept all the same, since the
+// working copy moved, so the task's next send moves nothing again, writes the mark again before
+// its own prompt, and still begins with what moved. Nothing is charged: the far side refused
+// nothing.
+func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
+	failing := true
+	var reads int
+	var promptsAtMark []int
+	var h *harness
+	h = identityHarness(t, func(deps *Deps) {
+		deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
+			reads++
+			return false, nil
+		}
+		deps.MarkBranchStarted = func(context.Context, Claim, Delivery) error {
+			promptsAtMark = append(promptsAtMark, len(h.prompts()))
+			if failing {
+				return errBoom
+			}
+			return nil
+		}
+	})
+	h.rt.AnswerStartAtBranch(movedTo)
+
+	h.must(nextChangeTask())
+
+	h.wantCalls("StartAtBranch", 1)
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+	h.wantBudgets(Budgets{})
+	if kept := h.pending().StartAt.Started; kept == nil || *kept != movedTo {
+		t.Fatalf("the delivery keeps the start as %+v after the mark failed, want the shim's answer %+v", kept, movedTo)
+	}
+	if stored := h.store.load(h.token).Pending; stored == nil || stored.StartAt.Started == nil || *stored.StartAt.Started != movedTo {
+		t.Fatalf("the store holds the delivery as %+v, want the start's answer written with the failed send", stored)
+	}
+
+	failing = false
+	h.observe(runtime.Alive)
+
+	h.wantCalls("StartAtBranch", 1)
+	if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+"implement the next change" {
+		t.Fatalf("sent %q, want the task behind what the one start did", sent.Message)
+	}
+	if !slices.Equal(promptsAtMark, []int{0, 0}) {
+		t.Fatalf("the mark was written with %v prompts gone, want it written by each send before its prompt", promptsAtMark)
+	}
+	if reads != 1 {
+		t.Fatalf("the mark was read %d times, want once: before the one start, which the next send no longer owes", reads)
+	}
+}
+
+// A start the issue's mark holds already ran for the generation (Deps.BranchStarted): another task
+// of the generation started the working copy at the branch, and a worker may have worked in it
+// since, so the send starts nothing, writes no mark, and its task goes without the sentences of a
+// start it did not make. A mark that cannot be read starts nothing and sends nothing either: a start
+// made blind could move that worker's work.
+func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
+	t.Run("the mark stands at the task's generation", func(t *testing.T) {
+		var asked []Delivery
+		var marks int
+		h := identityHarness(t, func(deps *Deps) {
+			deps.BranchStarted = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				asked = append(asked, d)
+				return true, nil
+			}
+			deps.MarkBranchStarted = func(context.Context, Claim, Delivery) error {
+				marks++
+				return nil
+			}
+		})
+		h.rt.AnswerStartAtBranch(movedTo)
+
+		h.must(nextChangeTask())
+
+		h.wantCalls("StartAtBranch", 0)
+		if len(asked) != 1 || asked[0].Generation != 6 || asked[0].StartAt.StartAt != nextChangeAt {
+			t.Fatalf("the mark was asked of %+v, want once, of the task at generation 6 and its branch", asked)
+		}
+		if marks != 0 {
+			t.Fatalf("the mark was written %d times, want none by a send that started nothing", marks)
+		}
+		h.wantCalls("AdoptWorkingCopy", 1)
+		sent := h.wantPrompts(1)[0]
+		if sent.Message != "implement the next change" || strings.Contains(sent.Message, "Legion moved your working copy") {
+			t.Fatalf("sent %q, want the task alone, with no sentence of a start this send did not make", sent.Message)
+		}
+	})
+
+	t.Run("the mark cannot be read", func(t *testing.T) {
+		h := identityHarness(t, func(deps *Deps) {
+			deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) { return false, errBoom }
+		})
+		h.rt.AnswerStartAtBranch(movedTo)
+
+		h.must(nextChangeTask())
+
+		h.wantCalls("StartAtBranch", 0)
+		h.wantCalls("AdoptWorkingCopy", 0)
+		h.wantPrompts(0)
+		h.wantBudgets(Budgets{})
+		if kept := h.pending().StartAt; kept.Started != nil {
+			t.Fatalf("the delivery keeps the start as %+v, want it still owed", kept)
+		}
+	})
+}

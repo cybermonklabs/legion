@@ -3383,6 +3383,47 @@ func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string
 			c.Role, c.Issue, d.StartAt.Bookmark, storetext.FarSideError(reason))}
 }
 
+// branchStarted reads whether the issue's mark that a start of its working copy at its branch
+// ran stands at d's generation (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration):
+// the send of a next change's first task reads it before its start and starts nothing where it
+// stands, since another task of the generation started the working copy and a worker may have
+// worked in it since. It reads in its own transaction under ctx, the machine's claim-write bound.
+// A claim of the controller, which works no checkout, and one of no issue read no mark and answer
+// false, as startAtRefused tells nobody of them; so does an issue with no record.
+func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return false, nil
+	}
+	var started bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		started = err == nil && issue != nil && issue.BranchStartedGeneration >= d.Generation
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
+	}
+	return started, nil
+}
+
+// markBranchStarted raises the issue's mark to d's generation once the send of a next change's
+// first task started the working copy at the branch (supervise's Deps.MarkBranchStarted,
+// record.Store.MarkBranchStarted), before that task's prompt. It answers nil only once the mark
+// has committed, in its own transaction under ctx, the machine's claim-write bound, since the
+// send's prompt goes on that answer alone. The store's statement only raises the mark, so the
+// write each later send of the task makes again, and a late one of an earlier generation, changes
+// nothing. A claim of the controller and one of no issue write no mark.
+func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return nil
+	}
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.MarkBranchStarted(ctx, tx, c.Issue, d.Generation)
+	}); err != nil {
+		return fmt.Errorf("mark that %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
+	}
+	return nil
+}
+
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
 // Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
 // names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused
