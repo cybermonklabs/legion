@@ -229,8 +229,20 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		}
 		give(agent, name)
 	}
+	seenKey := map[string]bool{}
 	for i := range named {
-		named[i].Agent = names[named[i].PlanAgent()]
+		agent := named[i].PlanAgent()
+		if agent.Key != "" && !agent.Owner() && seenKey[agent.Key] { // control: a keyed step not its key's first gets a name of its own, as pass 4 names a step with no key
+			name := claim.RoleAgentName(claim.Role(named[i].Role))
+			for n := claim.FirstAgentNumber; taken[name] || keyHeld(name) || heldOnAnotherRole(name, named[i].Role); n++ {
+				name = claim.NumberedAgentName(claim.Role(named[i].Role), n)
+			}
+			taken[name] = true
+			named[i].Agent = name
+			continue
+		}
+		seenKey[agent.Key] = true
+		named[i].Agent = names[agent]
 	}
 	return named
 }

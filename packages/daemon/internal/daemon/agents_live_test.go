@@ -44,6 +44,10 @@ func TestAgentsLive(t *testing.T) {
 	keyed, control, twice, unkeyed, second := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s, %s, %s and %s; daemon at dispatch_url %s",
 		l.dispatch.base, l.cfg.Project, liveRepo, keyed, control, twice, unkeyed, second, l.cfg.DispatchURL)
+	l.check("role-two-times", func() {
+		l.on(twice)
+		l.roleTwiceRead()
+	})
 	l.check("one-key-two-roles", func() {
 		l.on(keyed)
 		l.oneKeyRead(oneKeyPlan, true)
@@ -51,10 +55,6 @@ func TestAgentsLive(t *testing.T) {
 	l.check("control-no-key-on-step-2", func() {
 		l.on(control)
 		l.oneKeyRead(oneKeyControlPlan, false)
-	})
-	l.check("role-two-times", func() {
-		l.on(twice)
-		l.roleTwiceRead()
 	})
 	l.check("control-no-key-on-step-3", func() {
 		l.on(unkeyed)
