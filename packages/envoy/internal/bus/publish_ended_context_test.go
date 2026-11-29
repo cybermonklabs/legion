@@ -43,6 +43,16 @@ import (
 // alone there: a refused publish the stream had taken would be stored before it. Each wait is the
 // shared one's (testwait.Context), with no span of the case's own. The three cases run at once,
 // each on an account and a client of its own.
+//
+// No bound of the bus's ends a publish here. Each client runs its own timers (WithClock), on which
+// a core publish arms its bound (publishBound, 5 s), and its acknowledgement clock
+// (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake the case
+// never moves (clocktest.Held). So a refused publish ends at its own context, which has ended, and
+// the row waits for it through the shared wait (testwait.Returns), which names one that does not
+// return; the control ends at the shared wait's end (testwait.Context) or at its answer. The
+// stream's reads (StreamInfo, GetLastMsg) keep the request wait of the client's JetStream context
+// (10 s, nats.go's MaxWait): INFRA-3149 keeps that wait for a client whose requests the row needs
+// answered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,7 +67,8 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			client, err := ConnectOwningStream([]string{uri})
+			held := clocktest.Held()
+			client, err := ConnectOwningStream([]string{uri}, WithClock(held), WithPublishAcknowledgementClock(held))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -100,7 +111,10 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			} {
 				refused := envelope
 				refused.EventID = ended.event
-				publishErr := client.PublishWithin(ended.ctx, refused)
+				var publishErr error
+				testwait.Returns(t, "the publish under "+ended.name+" to return, on clocks the case never moves", func() {
+					publishErr = client.PublishWithin(ended.ctx, refused)
+				})
 				if publishErr == nil {
 					t.Fatalf("publish under %s succeeded, want it refused", ended.name)
 				}

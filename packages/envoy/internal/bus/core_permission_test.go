@@ -61,9 +61,15 @@ func roleEnvelope(topic string) contracts.Envelope {
 // reports nothing to the publisher; a granted one after it is still accepted and delivered, so
 // the connection's recorded violation does not fail every later publish. Publish takes the core
 // transport for these role lanes (bus.Client.UsesCoreTransport).
+//
+// Each publish is answered by the server alone: Publish arms its bound (publishBound, 5 s) on the
+// client's clock (WithClock), here a fake the row never moves (clocktest.Held), so the bound never
+// ends either publish however long the server takes. The row waits for each publish to return
+// through the shared wait (testwait.Returns), which names a publish that does not, and reads no
+// duration.
 func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	t.Parallel()
-	client, subscriber := grantedClient(t)
+	client, subscriber := grantedClient(t, bus.WithClock(clocktest.Held()))
 	received, err := subscriber.SubscribeSync(grantedRole)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -72,7 +78,9 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 		t.Fatalf("flush subscription: %v", err)
 	}
 
-	err = client.Publish(roleEnvelope(deniedRole))
+	testwait.Returns(t, "the denied publish to return, on a client whose clock the row never moves", func() {
+		err = client.Publish(roleEnvelope(deniedRole))
+	})
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}
@@ -80,7 +88,10 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 		t.Fatalf("denied publish error %q does not carry the server's violation for %s", err, deniedRole)
 	}
 
-	if err := client.Publish(roleEnvelope(grantedRole)); err != nil {
+	testwait.Returns(t, "the granted publish after the denial to return, on a client whose clock the row never moves", func() {
+		err = client.Publish(roleEnvelope(grantedRole))
+	})
+	if err != nil {
 		t.Fatalf("granted publish after a denial returned %v", err)
 	}
 	if _, err := received.NextMsgWithContext(testwait.Context(t)); err != nil {
@@ -105,21 +116,29 @@ func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	return client
 }
 
-// deniedJetStreamClient connects a stream-owning bus client, with options, as a user NATS lets
-// publish only to the JetStream API and to inboxes, the grant jetStreamGrantedClient gives a user
-// it names no subject for: every publish to a stream subject is denied. The client reads the
-// user's seed from a lookup of the test's own (testnats.SeedOnly), so a test that calls it can run
-// in parallel.
-func deniedJetStreamClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+// jetStreamClientAllowing connects a stream-owning bus client, with options, as a user NATS lets
+// publish only to the subjects allow names, beside the JetStream API and the inboxes the client
+// needs to create its stream and to be answered on it: jetStreamGrantedClient's grant, with options
+// of the row's own. The client reads the user's seed from a lookup of the test's own
+// (testnats.SeedOnly), so a test that calls it can run in parallel.
+func jetStreamClientAllowing(t *testing.T, allow []string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyGranted(t, public, "$JS.API.>", "_INBOX.>").URL
+	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
 	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
 	if err != nil {
-		t.Fatalf("connect as the denied user: %v", err)
+		t.Fatalf("connect as the user granted %q: %v", allow, err)
 	}
 	t.Cleanup(client.Close)
 	return client
+}
+
+// deniedJetStreamClient connects a stream-owning bus client, with options, as a user NATS lets
+// publish only to the JetStream API and to inboxes, the grant jetStreamGrantedClient gives a user
+// it names no subject for: every publish to a stream subject is denied.
+func deniedJetStreamClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	return jetStreamClientAllowing(t, nil, options...)
 }
 
 // publishBound is the bound of a publish that names no deadline (the bus's publishBound, nats.go),
@@ -161,6 +180,14 @@ func publishRefusalsOf(client *bus.Client, subject string) <-chan error {
 // client's handler has recorded it (publishRefusalsOf); then both bounds are armed on the fake
 // (AwaitArmedCountAt), and the row moves the fake to them, which ends the wait. Each wait is the
 // shared one's, and the row reads no duration.
+//
+// The granted publish is answered by the stream alone: its client hands both options a fake the
+// row never moves (clocktest.Held), so neither arm of its bound ends it however long the stream
+// takes, and the row waits for it to return through the shared wait (testwait.Returns), which
+// names a publish that does not. The row's read of the retained copy (GetLastMsg) goes through the
+// client's JetStream context, which keeps the bus's request wait (10 s): INFRA-3149 keeps that
+// wait for a client whose requests the row needs answered
+// (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
 func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
@@ -194,8 +221,12 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		t.Fatalf("denied JetStream publish error %q does not carry the server's violation for %s", err, topic)
 	}
 
-	granted := jetStreamGrantedClient(t, "notifications.dispatch.>")
-	if err := granted.Publish(envelope); err != nil {
+	held := clocktest.Held()
+	granted := jetStreamClientAllowing(t, []string{"notifications.dispatch.>"}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
+	testwait.Returns(t, "the granted JetStream publish to return, on a client whose clocks the row never moves", func() {
+		err = granted.Publish(envelope)
+	})
+	if err != nil {
 		t.Fatalf("granted JetStream publish returned %v", err)
 	}
 	if _, err := granted.JS().GetLastMsg(bus.Stream, topic); err != nil {

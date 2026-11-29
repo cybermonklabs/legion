@@ -104,6 +104,15 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 // as it connects, and SubscribeCore returns at once rather than waiting out the outage. nats.go
 // connects the client a shortened reconnect wait after the server is back
 // (shortReconnectWait), and the row waits for the connection and then for each delivery.
+//
+// The publisher's publishes are answered by the server alone: it arms their bound (publishBound,
+// 5 s) on its own clock (WithClock) and, for the stored one, on its acknowledgement clock
+// (WithPublishAcknowledgementClock), both a fake the row never moves (clocktest.Held), so no bound
+// ends a publish however long the server takes, and the row waits for each to return through the
+// shared wait (testwait.Returns), which names a publish that does not. The first connection's bind
+// of the JetStream subscription keeps the request wait of the client's JetStream context (10 s,
+// nats.go's MaxWait): INFRA-3149 keeps that wait for a client whose requests the row needs
+// answered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -141,44 +150,63 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	publisher, err := bus.Connect([]string{uri})
+	held := clocktest.Held()
+	publisher, err := bus.Connect([]string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	publishOnce(t, publisher, "before-the-first-connection")
+	stored := contracts.Envelope{
+		EventID: "evt-before-the-first-connection", Source: "github", SourceEventID: "source-before-the-first-connection",
+		Topic:     "notifications.github.acme.widgets.push.branch.main",
+		DedupeKey: "before-the-first-connection", IssuedAt: contracts.NowMillis(),
+	}
+	testwait.Returns(t, "the publisher's stored publish to return, on clocks the row never moves", func() {
+		err = publisher.Publish(stored)
+	})
+	if err != nil {
+		t.Fatalf("publish %s: %v", stored.DedupeKey, err)
+	}
 	waitFor(t, "the JetStream subscription's delivery", func() bool { return streamed.Load() > 0 })
 	// Core NATS keeps nothing for a subscriber the server has not seen yet, and nats.go reports the
 	// connection CONNECTED a moment before the server has read the subscriptions it re-sent, so the
 	// lane is published to until the subscription has received one.
 	waitFor(t, "the core subscription's delivery", func() bool {
-		_ = publisher.Publish(contracts.Envelope{
-			EventID: "evt-core", Source: "agent", SourceEventID: "src-core", Topic: lane,
-			DedupeKey: "core-before-the-first-connection", IssuedAt: contracts.NowMillis(),
+		testwait.Returns(t, "the publisher's core publish to the lane to return, on a clock the row never moves", func() {
+			_ = publisher.Publish(contracts.Envelope{
+				EventID: "evt-core", Source: "agent", SourceEventID: "src-core", Topic: lane,
+				DedupeKey: "core-before-the-first-connection", IssuedAt: contracts.NowMillis(),
+			})
 		})
 		return core.Load() > 0
 	})
 }
 
-// shortAcknowledgementClock bounds a publish's wait to bound, so a test sees the deadline pass
-// without waiting out the five seconds a publish has, and keeps the last deadline context it made,
-// so the test reads, once the publish has returned, whether that deadline had passed.
+// shortAcknowledgementClock bounds the first publish's wait to bound, so a test sees that deadline
+// pass without waiting out the five seconds a publish has, and keeps the deadline context it made
+// for it, so the test reads, once that publish has returned, whether its deadline had passed. Every
+// later publish arms its bound on later, a fake nothing moves (clocktest.Held), so no bound of its
+// own ends a publish the row needs answered: only the answer does.
 type shortAcknowledgementClock struct {
 	bound time.Duration
+	later *clocktest.Fake
 	made  atomic.Pointer[context.Context]
 }
 
-func (c *shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	// The bound under test, not a wait: bound is the publish's own deadline, which the row makes
-	// pass (300 ms) to show the publish ends at it rather than waiting for a connection.
+func (c *shortAcknowledgementClock) WithTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	// The bound under test, not a wait: bound is the first publish's own deadline, which the row
+	// makes pass (300 ms) to show the publish ends at it rather than waiting for a connection.
 	ctx, cancel := context.WithTimeout(parent, c.bound)
-	c.made.Store(&ctx)
+	if !c.made.CompareAndSwap(nil, &ctx) {
+		cancel()
+		return c.later.WithTimeout(parent, d)
+	}
 	return ctx, cancel
 }
 
-// passed reports whether the deadline of the last context c made had passed when that context
-// ended: the publish cancels it as it returns, so its error is context.DeadlineExceeded only when
-// the deadline passed first. It reports false when c made none.
+// passed reports whether the deadline of the context c made for the first publish had passed when
+// that context ended: the publish cancels it as it returns, so its error is
+// context.DeadlineExceeded only when the deadline passed first. It reports false when c made none.
 func (c *shortAcknowledgementClock) passed() bool {
 	ctx := c.made.Load()
 	return ctx != nil && errors.Is((*ctx).Err(), context.DeadlineExceeded)
@@ -197,12 +225,15 @@ func (c *shortAcknowledgementClock) passed() bool {
 // row needs none of them to fire: the server answers each read of the stream's ensure, and the
 // client reads no refusal of a credential once it has connected. nats.go connects the client a
 // shortened reconnect wait after the server is back (shortReconnectWait), and the row waits
-// for a publish that succeeds.
+// for a publish that succeeds. Each publish after the first arms its acknowledgement bound on a
+// fake nothing moves (shortAcknowledgementClock's later clock) and its bound on the client's clock
+// as well, so no bound of the bus's ends it: the row waits for each to return through the shared
+// wait (testwait.Returns), which names a publish that does not.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
 	clientClock := clocktest.New(time.Now())
-	acknowledgements := &shortAcknowledgementClock{bound: 300 * time.Millisecond}
+	acknowledgements := &shortAcknowledgementClock{bound: 300 * time.Millisecond, later: clocktest.Held()}
 	client, err := bus.ConnectOwningStream([]string{uri},
 		bus.WithConnectInBackground(),
 		bus.WithClock(clientClock),
@@ -234,7 +265,11 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 	waitFor(t, "the client's first connection", client.Connected)
 	// The stream is reconciled by the first connection's hook, which may still be running.
 	waitFor(t, "a publish after the first connection", func() bool {
-		return client.Publish(envelope) == nil
+		var err error
+		testwait.Returns(t, "a publish after the first connection to return, on clocks the row does not move", func() {
+			err = client.Publish(envelope)
+		})
+		return err == nil
 	})
 }
 

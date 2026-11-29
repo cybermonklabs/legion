@@ -404,12 +404,26 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // is not there. The negative control makes the name's read at once on the caller's goroutine,
 // whatever the request's context: then no call answers while the attempt is held, which only the
 // row's release ends, and the wait for their answers gives up, naming the first.
+//
+// The bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
+// the client's clock (WithClock), here a fake the row never moves (clocktest.Held), so no bound of
+// the bus's ends the open however long the server takes, and the row waits for it to return
+// through the shared wait (testwait.Returns), which names an open that does not. The open's
+// requests keep the request wait of the client's JetStream context (10 s, nats.go's MaxWait):
+// INFRA-3149 keeps that wait for a client whose requests the row needs answered
+// (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1). The calls under
+// the ended ctx and the leader read under forgedWait carry a deadline of their own, so none arms
+// RequestTimeout.
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	const key = "never-written"
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "held-handshake-leader-read"})
+	var kv KeyValue
+	var err error
+	testwait.Returns(t, "the bucket's open to return, on a client whose clock the row never moves", func() {
+		kv, err = EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "held-handshake-leader-read"})
+	})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -948,9 +962,14 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // write holds the lock, with its inbox still subscribed, and its own goroutine never waits for the
 // lock; the row lets the lock go only once it does, so that answer fails the row however slow the
 // machine is to give it.
+//
+// The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
+// the row never moves (clocktest.Held), so it never ends the send or Wait: only the responder's
+// answer and the lock's release do, however long they take. The row waits for the send to return
+// through the shared wait (testwait.Returns), which names a send that does not.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t)
+	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-write.duplicate.%d", time.Now().UnixNano())
@@ -963,7 +982,11 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 		t.Fatalf("flush the responder: %v", err)
 	}
 	item := contracts.Envelope{EventID: "evt-held-write-duplicate", Topic: subject}
-	forward, err := client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute)
+	var forward *PendingForward
+	var err error
+	testwait.Returns(t, "the forward's send to return, on a client whose clock the row never moves", func() {
+		forward, err = client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute)
+	})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}

@@ -32,6 +32,17 @@ import (
 // it (testwait.Returns) would give up, naming it; one that returns has waited for neither. The
 // publish's deadline, 500 ms, is its caller's, the bound under test.
 //
+// No bound of the bus's ends a call the row needs answered. The client's acknowledgement clock
+// (WithPublishAcknowledgementClock), on which a stored publish arms its bound (publishBound, 5 s),
+// is the same fake, so the deadline publish ends at its caller's 500 ms alone and the control
+// publish once the server is back at the shared wait's end (testwait.Context) alone; and the
+// bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
+// that fake too. The row waits for the open and for the deadline publish through the shared wait
+// (testwait.Returns), which names a call that does not return. The bucket's requests and the KV
+// write sent once the server is back keep the request wait of the client's JetStream context
+// (10 s, nats.go's MaxWait): INFRA-3149 keeps that wait for a client whose requests the row needs
+// answered (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1).
+//
 // The controls: a send on the client's own connection during the outage fails with nats.go's
 // refusal, whose text the two writes' errors must not hold; and once the server is back, the same
 // key and the same publish, sent again, are read by the row's observer, so the observer would read
@@ -61,12 +72,16 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clocktest.Held()), bus.WithReconnectWait(reconnectWait))
+	held := clocktest.Held()
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(reconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+	var kv bus.KeyValue
+	testwait.Returns(t, "the bucket's open to return, on a client whose clock the row never moves", func() {
+		kv, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+	})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -113,7 +128,10 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	t.Run("a publish whose deadline ends while reconnecting fails by name", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), publishDeadline)
 		defer cancel()
-		err := client.PublishWithin(ctx, item)
+		var err error
+		testwait.Returns(t, "the publish whose deadline ends while reconnecting to return, on clocks the row never moves", func() {
+			err = client.PublishWithin(ctx, item)
+		})
 		if err == nil {
 			t.Fatal("a publish while the server was away reported success")
 		}

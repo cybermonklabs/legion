@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -44,9 +45,14 @@ import (
 // with stored.go's waits so changed, the probe and the consumer request give no answer while the
 // attempt is held; with nats.go's, the forward gives none; either way the attempt ends only at the
 // row's release, and the wait for their answers gives up, naming the first that gave none.
+//
+// The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
+// the row never moves (clocktest.Held), so it never ends the send or Wait: only the stream's
+// acknowledgement does, however long the stream takes. The row waits for the send to return
+// through the shared wait (testwait.Returns), which names a send that does not.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.answer.%d", time.Now().UnixNano())
@@ -91,7 +97,11 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		confirmed <- answer{reply: reply, err: err}
 	}()
-	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+	var forward *PendingForward
+	var err error
+	testwait.Returns(t, "the forward's send to return, on a client whose clock the row never moves", func() {
+		forward, err = client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+	})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
