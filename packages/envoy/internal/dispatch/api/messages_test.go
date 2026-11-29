@@ -28,6 +28,35 @@ func createIssueMessage(t *testing.T, handler http.Handler, issueKey string, inp
 	return decodeBody[model.Message](t, response)
 }
 
+// answerWhileHeld runs request on a goroutine of its own and answers its response, moving fake -
+// the server's clock - through the waits the listener calls a stand-in holds leave the request
+// in until it answers (answerWhileCallsAreHeld).
+func answerWhileHeld(
+	t *testing.T, fake *clocktest.Fake, calls *listenerCalls, request func() *httptest.ResponseRecorder,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- request() }()
+	return answerWhileCallsAreHeld(t, fake, calls, answered)
+}
+
+// createIssueMessageWhileHeld is createIssueMessage for a create whose listener calls a stand-in
+// holds: the create runs on a goroutine of its own while fake moves through the waits those calls
+// leave it in (answerWhileHeld).
+func createIssueMessageWhileHeld(
+	t *testing.T, fake *clocktest.Fake, calls *listenerCalls,
+	handler http.Handler, issueKey string, input map[string]any, login string,
+) model.Message {
+	t.Helper()
+	response := answerWhileHeld(t, fake, calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input, login)
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[model.Message](t, response)
+}
+
 func TestCreateMessageAlwaysReturnsDeliveriesArray(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -306,17 +335,9 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 	}
 
 	starting = true
-	failing := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		failing <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Retry me", "target": "session:s1", "delivery": "btw",
-		}, "alice")
-	}()
-	failedResponse := answerWhileCallsAreHeld(t, clock, &calls, failing)
-	if failedResponse.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", failedResponse.Code, failedResponse.Body.String())
-	}
-	failed := decodeBody[model.Message](t, failedResponse)
+	failed := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+		"body": "Retry me", "target": "session:s1", "delivery": "btw",
+	}, "alice")
 	if len(failed.Deliveries) != 1 || failed.Deliveries[0].State != "failed" ||
 		failed.Deliveries[0].Error == nil || !strings.HasPrefix(*failed.Deliveries[0].Error, listenerUnreachablePrefix) {
 		t.Fatalf("failed delivery = %#v", failed.Deliveries)
@@ -565,17 +586,9 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		calls.on(clock)
 		handler, _ := newTargetedMessageHandlerOn(t, "http://127.0.0.1:1", clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Refused listener", "before")
-		sent := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-				"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
-			}, "alice")
-		}()
-		response := answerWhileCallsAreHeld(t, clock, &calls, sent)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
-		}
-		message := decodeBody[model.Message](t, response)
+		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
+		}, "alice")
 		if got := message.Deliveries; len(got) != 1 || got[0].State != "failed" ||
 			got[0].Error == nil || !strings.HasPrefix(*got[0].Error, "envoy listener: ") {
 			t.Fatalf("refused delivery = %#v", got)
@@ -601,17 +614,9 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		calls.on(clock)
 		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clock)
 		issue := createInteractionIssue(t, handler, "TEST", "Timeout listener", "before")
-		sent := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-				"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
-			}, "alice")
-		}()
-		response := answerWhileCallsAreHeld(t, clock, &calls, sent)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
-		}
-		message := decodeBody[model.Message](t, response)
+		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",
+		}, "alice")
 		if got := message.Deliveries; len(got) != 1 || got[0].State != "failed" ||
 			got[0].Error == nil || !strings.HasPrefix(*got[0].Error, "envoy listener: ") {
 			t.Fatalf("timeout delivery = %#v", got)
@@ -861,13 +866,11 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 	// every call it serves, so no move cuts one short. Every other request here is answered at
 	// once, with the fake standing still.
 	sendStatus = http.StatusServiceUnavailable
-	failing := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		failing <- postAgentMessage(t, handler, "s1", map[string]any{
+	failed := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return postAgentMessage(t, handler, "s1", map[string]any{
 			"body": "Second question", "delivery": "btw",
 		}, "alice")
-	}()
-	failed := answerWhileCallsAreHeld(t, clock, &calls, failing)
+	})
 	if failed.Code != http.StatusCreated {
 		t.Fatalf("failed issue-less message: status=%d body=%s", failed.Code, failed.Body.String())
 	}
@@ -1076,17 +1079,9 @@ func TestReplyOnFailedAttemptRecordsTheAnswer(t *testing.T) {
 
 	// The listener listed no session, so Dispatch recorded the attempt as failed - yet the
 	// message did reach the session, which now answers through the attempt it was handed.
-	creating := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		creating <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Did you get this?", "target": "session:s1", "delivery": "btw",
-		}, "alice")
-	}()
-	created := answerWhileCallsAreHeld(t, clock, &calls, creating)
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := decodeBody[model.Message](t, created)
+	message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
+		"body": "Did you get this?", "target": "session:s1", "delivery": "btw",
+	}, "alice")
 	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "failed" {
 		t.Fatalf("failed delivery = %#v", message.Deliveries)
 	}
@@ -1822,13 +1817,11 @@ func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "A send that landed then timed out", "before")
 
-	sent := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "The send landed; the answer did not.", "target": "session:s1", "delivery": "steer",
 		}, "alice")
-	}()
-	created := answerWhileCallsAreHeld(t, clock, &calls, sent)
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -1961,13 +1954,11 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "A send that never landed", "before")
 
-	sent := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	created := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Nothing reached the listener.", "target": "session:s1", "delivery": "steer",
 		}, "alice")
-	}()
-	created := answerWhileCallsAreHeld(t, clock, &calls, sent)
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}

@@ -433,14 +433,16 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *server {
 }
 
 // listedRoster is served's read of the listener's sessions (listRouteRoster), made on a goroutine
-// of its own and waited for through the shared wait: on stateRosterServer's clock no bound of the
-// read ends it, so a listener that never answered fails the row by name rather than hanging the
-// test binary.
+// of its own and waited for through the shared wait (testwait.Returns): on stateRosterServer's
+// clock no bound of the read ends it, so a listener that never answered fails the row by name
+// rather than hanging the test binary.
 func listedRoster(t *testing.T, served *server) routeRoster {
 	t.Helper()
-	listed := make(chan routeRoster, 1)
-	go func() { listed <- served.listRouteRoster(context.Background()) }()
-	return testwait.Receive(t, "the listener's answer to the roster read", listed)
+	var listed routeRoster
+	testwait.Returns(t, "the listener's answer to the roster read", func() {
+		listed = served.listRouteRoster(context.Background())
+	})
+	return listed
 }
 
 // A session past its live window still holds its role and still receives: what is sent to it is

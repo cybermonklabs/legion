@@ -18,25 +18,22 @@ import (
 )
 
 // roleMentionRegistry is the listener state a role-mention retry test moves between requests:
-// who holds the role, whether the session an attempt is pinned to is still live, how many role
-// lookups and how many per-session reads the listener answered, and every send it accepted. mu
-// guards each of them, since the test moves and reads them (update, seen) while a request the
-// stand-in serves may still be running.
+// who holds the role, whether the session an attempt is pinned to is still live, and what the
+// listener has answered (roleMentionSeen). mu guards each of them, since the test moves and reads
+// them (update, seen) while a request the stand-in serves may still be running.
 type roleMentionRegistry struct {
-	mu           sync.Mutex
-	holder       string
-	s1Live       bool
-	lookups      int
-	sessionReads int
-	sent         []map[string]any
+	mu     sync.Mutex
+	holder string
+	s1Live bool
+	roleMentionSeen
 	// calls counts the requests the listener is serving, so a test whose server runs on a fake
 	// clock (listenerCalls.on) moves that clock through a retry's backoffs only while no call is
 	// on its way (stepListenerWaits).
 	calls listenerCalls
 }
 
-// roleMentionSeen is what the role-mention listener has answered: its role lookups, its
-// per-session reads and its sends.
+// roleMentionSeen is what the role-mention listener has answered: how many role lookups and how
+// many per-session reads, and every send it accepted.
 type roleMentionSeen struct {
 	lookups, sessionReads int
 	sent                  []map[string]any
@@ -53,7 +50,9 @@ func (r *roleMentionRegistry) update(move func(*roleMentionRegistry)) {
 func (r *roleMentionRegistry) seen() roleMentionSeen {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return roleMentionSeen{lookups: r.lookups, sessionReads: r.sessionReads, sent: slices.Clone(r.sent)}
+	seen := r.roleMentionSeen
+	seen.sent = slices.Clone(seen.sent)
+	return seen
 }
 
 // roleMentionListener is the Envoy listener the role-mention retry tests run against: it
@@ -148,15 +147,13 @@ func TestPendingRoleMentionRetryKeepsTheCreateTimeHolder(t *testing.T) {
 		t.Fatalf("restore pending disappeared-holder delivery: %v", err)
 	}
 	registry.update(func(state *roleMentionRegistry) { state.s1Live, state.sent, state.sessionReads = false, nil, 0 })
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
-			"delivery": "steer",
-		}, "alice")
-	}()
 	// The create-time lookup and successful retry finished before any clock movement. Only
 	// this absent-holder branch advances the real takeover backoff the server has armed.
-	missingHolder := answerWhileCallsAreHeld(t, fake, &registry.calls, answered)
+	missingHolder := answerWhileHeld(t, fake, &registry.calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+			"delivery": "steer",
+		}, "alice")
+	})
 	if missingHolder.Code != http.StatusCreated {
 		t.Fatalf("complete pending absent-holder mention: status=%d body=%s", missingHolder.Code, missingHolder.Body.String())
 	}
@@ -235,13 +232,11 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 	// The retry resumes attempt 2. Its recheck of the pin fails because the listener cannot
 	// answer at all, not because s1 is gone.
 	registryUnavailable.Store(true)
-	retried := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		retried <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+	retry := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 			"delivery": "steer",
 		}, "alice")
-	}()
-	retry := answerWhileCallsAreHeld(t, clock, &calls, retried)
+	})
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry during a listener outage: status=%d body=%s", retry.Code, retry.Body.String())
 	}
@@ -321,13 +316,11 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	registry.update(func(state *roleMentionRegistry) {
 		state.holder, state.s1Live, state.lookups, state.sent, state.sessionReads = "s2", false, 0, nil, 0
 	})
-	retried := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		retried <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+	retry := answerWhileHeld(t, clock, &registry.calls, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 			"delivery": "steer",
 		}, "alice")
-	}()
-	retry := answerWhileCallsAreHeld(t, clock, &registry.calls, retried)
+	})
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry during the outage: status=%d body=%s", retry.Code, retry.Body.String())
 	}

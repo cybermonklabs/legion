@@ -556,11 +556,9 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 2*time.Minute, nil)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
-	}()
-	retry := answerWhileCallsAreHeld(t, clock, calls, answered)
+	retry := answerWhileHeld(t, clock, calls, func() *httptest.ResponseRecorder {
+		return postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
+	})
 	if retry.Code != http.StatusCreated || !replayed(retry) {
 		t.Fatalf("a retry of an undelivered send while the listener is down: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}

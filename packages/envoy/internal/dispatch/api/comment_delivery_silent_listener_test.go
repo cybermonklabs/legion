@@ -141,11 +141,7 @@ func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID 
 	stop := startOutbox(t, deps)
 	defer stop()
 	testwait.Until(t, "the outbox to publish every event of "+issueKey, func() (string, bool) {
-		var unpublished int
-		if err := deps.Store.Pool.QueryRow(context.Background(),
-			`select count(*) from events where issue_key = $1 and published_at is null`, issueKey).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events of %s: %v", issueKey, err)
-		}
+		unpublished := unpublishedEvents(t, deps.Store, issueKey)
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 	rows, err := deps.Store.Pool.Query(context.Background(), `
@@ -306,9 +302,10 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 // Nothing releases the resend's lookups of s1, so each ends at the window the listener client
 // gives it on the server's clock, a fake: the sweep runs on a goroutine of its own, and the wait
 // for the attempt moves the fake to the end of each held lookup's window and through the
-// take-over's backoffs (stepListenerWaits). The outbox holds s1's copy back while the resend runs
-// and reads it again mentionPendingDelay later, a wait on the database's clock: the test's last
-// wait writes that wait passed on the copy's row and wakes the outbox, rather than wait it out.
+// take-over's backoffs (settledCommentDeliveriesOn). The outbox holds s1's copy back while the
+// resend runs and reads it again mentionPendingDelay later, a wait on the database's clock: the
+// test's last wait writes that wait passed on the copy's row and wakes the outbox, rather than
+// wait it out.
 func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -342,41 +339,24 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	// The outbox runs from here on; it gets the comment before the next process's first pass.
 	stopOutbox := startOutbox(t, deps)
 	defer stopOutbox()
-	testwait.Until(t, "the outbox to publish the comment.created of "+claimed.ID+" (published)", func() (bool, bool) {
-		var published bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select published_at is not null from events where type = 'comment.created' and payload->>'id' = $1
-		`, claimed.ID).Scan(&published); err != nil {
-			t.Fatalf("read comment.created: %v", err)
-		}
-		return published, published
-	})
+	awaitPublishedCommentCreated(t, database, claimed.ID)
 
 	swept := make(chan error, 1)
 	go func() { swept <- served.resumeOwedDeliveries(context.Background()) }()
-	waitForCommentDeliveries(t, database, claimed.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
-		stepListenerWaits(clock, &calls)
-		for _, attempt := range attempts {
-			if attempt.State == "pending" {
-				return false
-			}
-		}
-		return true
-	})
+	settledCommentDeliveriesOn(t, database, claimed.ID, clock, &calls)
 	if err := testwait.Receive(t, "the delivery sweep's pass to return", swept); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
 	// The outbox held s1's copy back while the resend ran, releasing its row for mentionPendingDelay
-	// (2 s) on the database's clock, as the route roster's TTL is judged there (expireStoredRoster):
-	// no clock of the server's reaches that wait, so each pass of this wait that finds the copy held
-	// back writes it due now and wakes the outbox as an insert of events does (migration 0107's
-	// notify on dispatch_events), and the outbox's next pass reads the row. The write moves when the
-	// copy is read and nothing of what it is: that pass decides it by the mention's attempts as any
-	// pass does, so the count below still holds s1 to exactly one copy. A row a pass has claimed is
-	// due fallbackClaim (a minute) out and is that pass's to record, which writes only a row still
-	// at its claim, so the write leaves alone any row due more than 2 s out; a pass that finds no
-	// held copy writes nothing and wakes nothing.
+	// (2 s) on the database's clock: no clock of the server's reaches that wait, so each pass of this
+	// wait that finds the copy held back writes it due now and wakes the outbox as an insert of
+	// events does (migration 0107's notify on dispatch_events), and the outbox's next pass reads the
+	// row. The write moves when the copy is read and nothing of what it is: that pass decides it by
+	// the mention's attempts as any pass does, so the count below still holds s1 to exactly one
+	// copy. A row a pass has claimed is due fallbackClaim (a minute) out and is that pass's to
+	// record, which writes only a row still at its claim, so the write leaves alone any row due
+	// more than 2 s out; a pass that finds no held copy writes nothing and wakes nothing.
 	copies := 0
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
 		if _, err := database.Pool.Exec(context.Background(), `

@@ -244,14 +244,14 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the broadcast has no recipient %q", sessionID)
 		return model.Message{}
 	}
-	// claimed writes the claim on sessionID's attempt at the database's now() plus from: a negative
-	// from is a claim written that long ago.
-	claimed := func(sessionID string, from time.Duration) {
+	// claimed writes the claim on sessionID's attempt ago before the database's now(): a negative
+	// ago claims it ahead of now().
+	claimed := func(sessionID string, ago time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(),
-			`update message_deliveries set claimed_at = now() + make_interval(secs => $2) where message_id = $1`,
-			recipient(sessionID).ID, from.Seconds()); err != nil {
-			t.Fatalf("claim %s's attempt at now() %+v: %v", sessionID, from, err)
+			`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
+			recipient(sessionID).ID, ago.Seconds()); err != nil {
+			t.Fatalf("claim %s's attempt %s ago: %v", sessionID, ago, err)
 		}
 	}
 	// The planner's frame landed before the process stopped.
@@ -259,11 +259,11 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("deliver the one recipient the process reached: %v", err)
 	}
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.
-	claimed("tester", -5*time.Minute)
+	claimed("tester", 5*time.Minute)
 	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own. Its
 	// claim stands ahead of the database's now() by what is left of the run (runLeft), so it is
 	// inside model.DeliveryClaimLapse whenever the repeat reads it, however late in the run.
-	claimed("archivist", runLeft(t))
+	claimed("archivist", -runLeft(t))
 	// The reviewer's attempt was never claimed at all: the write opened it and nothing took it.
 
 	repeat := postBroadcastKeyed(t, handler, input, "alice", "press-1")

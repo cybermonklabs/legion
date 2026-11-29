@@ -77,16 +77,13 @@ func heldRosterServerOn(t *testing.T, options testServerOptions) (served *server
 // heldRosterMux mounts a server on mux over deps whose listener holds its calls as
 // heldRosterServer's does (heldRosterListener), setting deps' Envoy to that listener's client:
 // deps carries the Store the stored answer is read from, and a test that serves requests through
-// mux gives it an Identity too. The server and the client run on deps' Clock, or on a clock that
-// stands still (clocktest.Held) where deps names none, so no window or bound ends a held call
-// until a test moves that clock, and an answer serves past the run (pastTheRun), as
-// heldRosterServer's does.
+// mux gives it an Identity too. The server and the client run on a clock that stands still
+// (clocktest.Held), which it sets as deps' Clock, so no window or bound ends a held call, and an
+// answer serves past the run (pastTheRun), as heldRosterServer's does.
 func heldRosterMux(t *testing.T, mux *http.ServeMux, deps Deps) (served *server, calls *atomic.Int32, release func()) {
 	t.Helper()
 	listenerURL, calls, release := heldRosterListener(t)
-	if deps.Clock == nil {
-		deps.Clock = clocktest.Held()
-	}
+	deps.Clock = clocktest.Held()
 	deps.Envoy = envoy.New(listenerURL, envoy.WithClock(deps.Clock))
 	served = register(mux, t.Context(), deps)
 	served.rosters.ttl = pastTheRun

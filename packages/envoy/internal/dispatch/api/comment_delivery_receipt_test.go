@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -497,15 +497,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 // row checks once the session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
-	var listenerState struct {
-		sync.Mutex
-		sends int
-	}
-	sends := func() int {
-		listenerState.Lock()
-		defer listenerState.Unlock()
-		return listenerState.sends
-	}
+	var sends atomic.Int32
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -514,9 +506,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			listenerState.Lock()
-			listenerState.sends++
-			listenerState.Unlock()
+			sends.Add(1)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -554,7 +544,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	if row := commentAttemptRow(t, database, comment.ID, "session:s1", 2); !strings.HasPrefix(row, "sent//") || strings.HasPrefix(row, "sent///") {
 		t.Fatalf("attempt 2 = %q, want the answer recorded against it", row)
 	}
-	if sent := sends(); sent != 1 {
+	if sent := sends.Load(); sent != 1 {
 		t.Fatalf("the listener took %d sends, want the comment's one: attempt 2's answer was accepted with no send of it", sent)
 	}
 }
