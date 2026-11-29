@@ -453,10 +453,14 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 // holding it (joinTerm), bounds its session relays by the joined lease's loss deadline at the
 // take, before the adopt serves the term again (adopt). So the relays stop acting on a session's
 // consumer once the lease may be lost from the join on, not only once the adopt sets the term:
-// currentTerm, which termContext and pullBound read, reports a bounded term, not math.MaxInt64.
-// The row gives the receiver its own session relays, holds the receive loop on the join's holder
-// line (leaseJoinedHolderLine), which it logs once it has bounded the relays, reads the relays'
-// current term there, and only then lets the loop go on to the adopt.
+// currentTerm, which termContext and pullBound read, reports a term bounded by that lease, not
+// math.MaxInt64. The row gives the receiver its own session relays and waits for the term the
+// receive loop gives them as it begins receiving (begin), which comes after the loop stands
+// active, and requires it unbounded. It then holds the receive loop on the join's holder line
+// (leaseJoinedHolderLine), which it logs once it has bounded the relays, reads the relays' current
+// term there, and only then lets the loop go on to the adopt. That term must have the joined
+// lease's loss deadline still ahead: lease.UntilLoss answers 0 for a term the lease does not hold,
+// so a bound read from any other term fails the row as an unbounded one does.
 // It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	uri := testnats.URL(t)
@@ -468,6 +472,12 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 		options.relays = relays
 	})
 	rig.awaitState(t, receiveActive, 10*time.Second)
+	// begin records the loop active before it flushes its subscription and gives the relays their
+	// term, so the row waits for that term itself.
+	testwait.Eventually(t, "the relays to follow the term the receive loop began without a lease", func() bool {
+		term, _ := relays.currentTerm()
+		return term != nil
+	})
 	if _, left := relays.currentTerm(); left != math.MaxInt64 {
 		close(held.release)
 		t.Fatalf("the relays' term before the join is bounded (left %v), want the unbounded term a pod without a lease follows", left)
@@ -484,8 +494,8 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	if term == nil {
 		t.Fatal("the relays had no current term once the join took the lease")
 	}
-	if term.untilLoss == nil || left == math.MaxInt64 {
-		t.Fatalf("once the join took the lease the relays' term is unbounded (left %v), want it bounded by the lease's loss deadline before the adopt", left)
+	if term.untilLoss == nil || left <= 0 {
+		t.Fatalf("once the join took the lease the relays' term is unbounded or bounded by no term the joined lease holds (left %v), want it bounded by the joined lease's loss deadline before the adopt", left)
 	}
 }
 
