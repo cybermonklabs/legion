@@ -2020,7 +2020,6 @@ UNIT_ALONE_TESTS = {
         "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
         "TestExecLearnsOfAGrantAfterAFullHold",
         "TestExecLearnsOfTheGrantWithinASecond",
-        "TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken",
         "TestIdentity",
     ],
     "cmd/dispatch": [
@@ -2032,6 +2031,18 @@ UNIT_ALONE_TESTS = {
         "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
         "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
         "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
+    ],
+    "internal/cipher/secretstore/gcp": [
+        "TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError",
+        "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline",
+        "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudSettingsReadIsBestEffort",
+        "TestGcloudThatExitsLeavingAChildTakesTheChildWithIt",
+        "TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline",
+        "TestTheMetadataServerIsPresentWhenItYieldsAToken",
+        "TestWithNoSourceTheRefusalNamesEverySource",
     ],
     "internal/cistore": [
         "TestADeletedBucketFailsAWriteWithinTheBudget",
