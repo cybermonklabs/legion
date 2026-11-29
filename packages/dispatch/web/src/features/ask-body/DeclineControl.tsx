@@ -5,6 +5,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -80,6 +81,19 @@ const TONES = {
   },
 } as const;
 
+/** What a refused decline says, in the dialog while it is open and on the card once it is closed
+ *  (`DeclineControl`): Dispatch's own words where it gave any - the note is too long, the ask is
+ *  an approval request, it is already closed - since each says what to do next. A decline the
+ *  reader stopped may have been made, and Decline to answer is a press of its own, under a key of
+ *  its own. */
+function declineRefusal(refusal: Error): string {
+  return refusal instanceof SendStoppedError
+    ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
+        anew: ASK_DECLINE_WORDS.again,
+      })
+    : apiErrorMessage(refusal, ASK_DECLINE_WORDS.failed);
+}
+
 /**
  * What **Decline to answer** opens: the person's note, which is optional, and the two controls.
  * It follows the document's **Request changes** dialog (`doc/ApprovalChip.tsx`) - the shared
@@ -123,16 +137,14 @@ function DeclineDialog({
   // The dialog moves the focus into the box it opens over, which the field hands back as its
   // own element (`MentionFieldHandle`).
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // Every way out of the dialog is this one: Cancel, Escape (`useDialog`) and the backdrop. While
-  // the decline is out it closes nothing, as the disabled Cancel button already refused to: the
-  // close lets the Inbox hold go, and this dialog is the one surface the refusal that may follow
-  // is shown on, so a dialog taken away mid-write would lose it.
-  const close = () => {
-    if (!saving) onClose();
-  };
+  // Every way out of the dialog is `onClose`: Cancel, Escape (`useDialog`) and the backdrop. Each
+  // closes it while the decline is out too, Cancel then reading Close: the decline goes on without
+  // the dialog, and one that keeps trying - offline, say - offers Stop trying past
+  // `SEND_DEADLINE_MS` in the shell's indicator, which the backdrop and the focus trap would keep
+  // out of reach while the dialog stood.
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: textareaRef,
-    onClose: close,
+    onClose,
     open: true,
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
@@ -142,7 +154,11 @@ function DeclineDialog({
 
   return (
     <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${tones.backdrop}`} onClick={close} />
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 z-40 ${tones.backdrop}`}
+        onClick={onClose}
+      />
       <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
@@ -189,26 +205,17 @@ function DeclineDialog({
           </p>
           {error === null ? null : (
             <p className={`text-sm ${tones.failed}`} role="alert">
-              {/* The server's own words where it gave any - the note is too long, the ask is an
-                  approval request, it is already closed - since each says what to do next. A
-                  decline the reader stopped may have been made, and the button below is a press
-                  of its own, under a key of its own. */}
-              {error instanceof SendStoppedError
-                ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
-                    anew: ASK_DECLINE_WORDS.again,
-                  })
-                : apiErrorMessage(error, ASK_DECLINE_WORDS.failed)}
+              {declineRefusal(error)}
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
             <button
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${tones.cancel}`}
-              disabled={saving}
-              onClick={close}
+              onClick={onClose}
               type="button"
               {...marks?.pageChrome}
             >
-              {ASK_DECLINE_WORDS.cancel}
+              {saving ? ASK_DECLINE_WORDS.close : ASK_DECLINE_WORDS.cancel}
             </button>
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
@@ -243,7 +250,9 @@ interface DeclinePress extends AskPress {
  *
  * The write takes the row out of the Inbox the moment it goes, as the answer write does, so the
  * ask is held while the server decides it (`useOutstandingAnswerWrite`): the reading column keeps
- * the question where the reader pressed, and the refusal is shown by the card that wrote it.
+ * the question where the reader pressed, and the refusal is shown by the card that wrote it - in
+ * the dialog while it is open, and beside Decline to answer once the reader has closed it, which
+ * they may do while the decline is out.
  * The hold is that shared store rather than a report up to the Inbox, as `SnoozeControl` makes
  * one, for the reason the store exists: this card is drawn on surfaces that take no prop of the
  * Inbox's, a document's own decision block among them. `marks` is the ask body's
@@ -269,12 +278,13 @@ export function DeclineControl({
   const submitGuard = useSubmitGuard();
   const [open, setOpen] = useState(false);
   const question = useQuestionLabel(ask);
-  // The dialog shows a refused decline itself, over the note it keeps, so the write is inline:
-  // the shell's indicator carries it only while it is out. Each press carries the ask it
-  // declines (`AskPress`), so its landing reads again the ask it was made on, whichever ask the
-  // card is drawn for by then. Its label holds the question's plain-text projection, the words
-  // the card draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The
-  // press carries that line as it reads at the press, so it names its own ask's question too.
+  // The card shows a refused decline itself - the dialog over the note it keeps, or the card
+  // beside Decline to answer once the dialog is closed - so the write is inline: the shell's
+  // indicator carries it only while it is out. Each press carries the ask it declines
+  // (`AskPress`), so its landing reads again the ask it was made on, whichever ask the card is
+  // drawn for by then. Its label holds the question's plain-text projection, the words the card
+  // draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The press
+  // carries that line as it reads at the press, so it names its own ask's question too.
   const write = useOutstandingAnswerWrite({
     label: (press: DeclinePress) => `Decline of “${press.questionWords}”`,
     method: "POST",
@@ -301,20 +311,41 @@ export function DeclineControl({
       {question.reads}
       <button
         className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${TONES[palette].control}`}
-        disabled={write.isPending}
-        onClick={() => setOpen(true)}
+        // While the decline is out Decline to answer is held: it reads Declining…, and a press of
+        // it does nothing. The hold is `aria-disabled` (`heldPress`), not `disabled`: the dialog
+        // closes while the decline is out and gives the focus back to this button, which a
+        // disabled one cannot take. The hold ends with the write, which the shell's Stop trying
+        // ends where Dispatch does not answer, past `SEND_DEADLINE_MS`.
+        {...heldPress(write.isPending, () => setOpen(true))}
         type="button"
         {...marks?.pageChrome}
       >
         {write.isPending ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
       </button>
+      {/* A refusal that came once the reader closed the dialog - Dispatch's, or the note of the
+          decline they stopped at the shell's indicator - is shown here, beside Decline to
+          answer, in the dialog's words: the write is inline, so no other surface shows it. The
+          dialog shows it in its place while it is open, and it goes once the reader declines
+          again or closes the dialog with nothing out (`reset`). */}
+      {open || !write.isError ? null : (
+        <p className={`mt-2 text-sm ${TONES[palette].failed}`} role="alert" {...marks?.authorText}>
+          {declineRefusal(write.error)}
+        </p>
+      )}
       {open ? (
         <DeclineDialog
           error={write.isError ? write.error : null}
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
           onClose={() => {
-            write.reset();
+            // Escape, the backdrop and Cancel close the dialog at any time, Close standing in
+            // Cancel's place while the decline is out (`DeclineDialog`). A decline that is out
+            // goes on, and is not `reset`: that would let go of the Inbox's hold on the ask, and
+            // of the refusal that may still come, which the card then shows beside Decline to
+            // answer. A decline that keeps trying never holds the reader in the dialog, whose
+            // focus trap would keep the shell's Stop trying out of reach. With nothing out,
+            // closing clears the refusal the dialog showed.
+            if (!write.isPending) write.reset();
             setOpen(false);
           }}
           onSubmit={(note) =>

@@ -357,46 +357,124 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
   }
 });
 
-// Escape and the backdrop close the dialog as Cancel does, and Cancel is disabled while the
-// decline is out. The two must refuse with it: a close lets the write's hold go, and the dialog
-// is the one surface the refusal is shown on, so a decline the server refuses after a press on
-// Escape would leave the person with no word of it.
-test("a decline out keeps its dialog through Escape and the backdrop, and shows the refusal", async () => {
-  const user = userEvent.setup();
+// INFRA-5613: a decline that is out never holds the reader in its dialog. Escape, the backdrop
+// and Cancel, which reads Close while the decline is out, each close it, and the decline goes on:
+// Decline to answer reads Declining…, held, with the focus given back to it, and its press opens
+// nothing. A refusal that comes once the dialog is closed is shown on the card beside Decline to
+// answer, in the dialog's words, since the write is inline and no other surface shows it. Opening
+// the dialog shows it there in its place, and closing the dialog with nothing out clears it.
+for (const way of ["Escape", "the backdrop", "Close"] as const) {
+  test(`a decline out closes its dialog by ${way}, goes on, and shows its refusal beside Decline to answer`, async () => {
+    const user = userEvent.setup();
+    const open = openAsk();
+    // The decline the server has not answered yet, refused by hand once its dialog has closed.
+    const out = Promise.withResolvers<Ask>();
+    let declines = 0;
+    const { view } = renderCard(
+      <AskCard
+        ask={open}
+        declineAsk={() => {
+          declines += 1;
+          return out.promise;
+        }}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+      />
+    );
+    const card = within(view.container);
+    try {
+      const control = await card.findByRole("button", { name: "Decline to answer" });
+      await user.click(control);
+      const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+      await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "Declining…" })));
+      expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "Close" })).toBeEnabled();
+
+      if (way === "Escape") await user.keyboard("{Escape}");
+      else if (way === "the backdrop") await user.click(backdrop(view.container));
+      else await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      expect(card.queryByRole("dialog")).toBeNull();
+      expect(control.textContent).toBe("Declining…");
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveFocus();
+      await user.click(control);
+      expect(card.queryByRole("dialog")).toBeNull();
+      expect(card.queryByRole("alert")).toBeNull();
+
+      out.reject(
+        new ApiError(409, { code: "ASK_NOT_DECLINABLE", error: "This question is already closed." })
+      );
+      expect((await card.findByRole("alert")).textContent).toBe("This question is already closed.");
+      expect(card.queryByRole("dialog")).toBeNull();
+      expect(control.textContent).toBe("Decline to answer");
+      expect(control).not.toHaveAttribute("aria-disabled");
+      expect(declines).toBe(1);
+
+      // Opening the dialog shows the refusal there, in the card's place, and closing it with
+      // nothing out clears it.
+      await user.click(control);
+      const reopened = card.getByRole("dialog", { name: "Decline to answer" });
+      expect(card.getAllByRole("alert")).toEqual([within(reopened).getByRole("alert")]);
+      expect(within(reopened).getByRole("alert").textContent).toBe(
+        "This question is already closed."
+      );
+      await user.click(within(reopened).getByRole("button", { name: "Cancel" }));
+      expect(card.queryByRole("dialog")).toBeNull();
+      expect(card.queryByRole("alert")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+// INFRA-5613: a decline that keeps trying goes late, and the shell's Stop trying for it is in
+// reach once the reader has closed the dialog. The note of the stopped decline is shown on the
+// card beside Decline to answer, in the dialog's words, until the reader declines again: the
+// dialog that Decline to answer opens shows it in its place.
+test("a decline stopped after its dialog closed shows that it may have been made beside Decline to answer", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const open = openAsk();
-  // The decline the server has not answered yet, refused by hand once the dialog has stood
-  // through both ways out of it.
-  const out = Promise.withResolvers<Ask>();
-  const { view } = renderCard(
+  const { queryClient, view } = renderCard(
     <AskCard
       ask={open}
-      declineAsk={() => out.promise}
+      declineAsk={() =>
+        Promise.reject(new NetworkError("/api/v1/asks/ask-1/decline", new TypeError("Failed")))
+      }
       getAskThread={async () => thread(open)}
       initialThread={thread(open)}
     />
   );
   const card = within(view.container);
+  const stopped = stoppedWriteNote("your decline", "made", {
+    anew: "Pressing Decline to answer again sends a new decline.",
+  });
   try {
-    await user.click(await card.findByRole("button", { name: "Decline to answer" }));
+    // As in the row of a decline stopped in its dialog: the who-am-I read settles inside `act`
+    // before the first press, rather than land outside it.
+    await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("success"));
+    const control = await card.findByRole("button", { name: "Decline to answer" });
+    await user.click(control);
     const dialog = card.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Declining…" })));
-
     await user.keyboard("{Escape}");
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
-    await user.click(backdrop(view.container));
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    expect(card.queryByRole("dialog")).toBeNull();
+    expect(control.textContent).toBe("Declining…");
 
-    out.reject(
-      new ApiError(409, { code: "ASK_NOT_DECLINABLE", error: "This question is already closed." })
-    );
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(
-      "This question is already closed."
-    );
-    // The question is still the person's to answer: the refusal left the card where it was.
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    await stopTheLateWrite(queryClient);
+    expect(card.queryByRole("dialog")).toBeNull();
+    expect(card.getByRole("alert").textContent).toBe(stopped);
+    expect(control.textContent).toBe("Decline to answer");
+
+    await user.click(control);
+    const reopened = card.getByRole("dialog", { name: "Decline to answer" });
+    expect(card.getAllByRole("alert")).toEqual([within(reopened).getByRole("alert")]);
+    expect(within(reopened).getByRole("alert").textContent).toBe(stopped);
   } finally {
+    realClock();
     view.unmount();
+    queryClient.clear();
   }
 });
 

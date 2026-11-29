@@ -132,6 +132,10 @@ export const ASK_DECLINE_WORDS = Object.freeze({
   /** "1 character left", "12 characters left". */
   character: "character",
   characters: "characters",
+  /** What stands in Cancel's place while the decline is out: it closes the dialog, and the decline
+   *  goes on. It is the issue page's own word for a control that closes (`CONTROL_LABELS.close`),
+   *  which that page draws unasked, so its list holds this word with those it draws on load. */
+  close: "Close",
   decline: "Decline to answer",
   declining: "Declining…",
   explained: "The question closes with no answer, and the agent that asked decides without one",
