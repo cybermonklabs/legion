@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1678,27 +1678,67 @@ func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, quer
 // one that writes no event, holds nothing (events.Horizon). Such a read waits out
 // referencesSinceWait and then answers at the horizon it was left with, which may be short of what
 // committed before it, so it is read again until the answer is whole, however long that is: the
-// reads run on the shared wait (testwait.Until), and the horizon's watch in the test's own process
-// (horizontest.NewWatchInProcess), asked after each read that does not hold, ends the wait sooner
-// only on a hold of database past horizontest.OwnHoldBound. Which reads the horizon held back is
-// not judged, since only the wall clock could tell; a server on a clocktest fake, whose reads are
-// never cut at referencesSinceWait, reads once instead (wholeSinceRead). database is the one the
-// server reads; what names the read and show its last answer in a failure.
+// reads run on the shared wait (testwait.Until), and nothing else ends the wait, however long a
+// transaction holds the horizon back (INFRA-3149's reading of its R2,
+// dispatch://INFRA-3149/comment/b1861279-aae0-461e-8d8b-1a9f9d1d5390). A hold that never ends fails
+// the test at the shared wait's give-up, and that failure names the holder: beside the last answer
+// it prints the database's oldest event writer, read on the server's pool when the failure prints
+// (horizonReadReading). Which reads the horizon held back is not judged, since only the wall clock
+// could tell; a server on a clocktest fake, whose reads are never cut at referencesSinceWait,
+// reads once instead (wholeSinceRead). database is the one the server reads; what names the read
+// and show its last answer in a failure.
 func awaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {
 	t.Helper()
-	watch := horizontest.NewWatchInProcess(t, database)
 	var answer T
-	testwait.Until(t, "the whole answer of "+what, func() (string, bool) {
+	testwait.Until(t, "the whole answer of "+what, func() (horizonReadReading, bool) {
 		answer = read()
-		if holds(answer) {
-			return "", true
-		}
-		if failure := watch.Failure("the whole answer of " + what); failure != "" {
-			t.Fatalf("%s; the last read answered %s", failure, show(answer))
-		}
-		return "the last read answered " + show(answer), false
+		return horizonReadReading{t: t, database: database, answer: show(answer)}, holds(answer)
 	})
 	return answer
+}
+
+// horizonReadReading is awaitHorizonRead's reading: the last answer, and the oldest event writer
+// of the server's database, which holds the horizon back. Its String is what the shared wait's
+// failure prints, so the writer is read once, when the wait gives up, never at each read.
+type horizonReadReading struct {
+	t        *testing.T
+	database *store.Store
+	answer   string
+}
+
+func (r horizonReadReading) String() string {
+	return "the last read answered " + r.answer + "; " + oldestEventWriter(r.t, r.database)
+}
+
+// oldestEventWriter names the oldest event writer of database, the transaction that holds the
+// event log's horizon back, as the horizon's own stall diagnosis reads it (events.StallHolderSQL):
+// its client and how long its transaction has stood, on the database's clock. It reads on the
+// server's pool under the test binary's deadline alone, since it runs once the shared wait has
+// given up.
+func oldestEventWriter(t *testing.T, database *store.Store) string {
+	ctx := context.Background()
+	if deadline, bounded := t.Deadline(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	var kind, state, application, name, query string
+	var pid int32
+	var stood *float64
+	err := database.Pool.QueryRow(ctx, `select kind, pid, state, application_name, database, query, extract(epoch from clock_timestamp() - started)::float8 from (`+
+		events.StallHolderSQL+`) holder`).Scan(&kind, &pid, &state, &application, &name, &query, &stood)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "no event write of the server's database is open now"
+	case err != nil:
+		return fmt.Sprintf("the read of the server's database's oldest event writer failed: %v", err)
+	}
+	held := "an unknown time"
+	if stood != nil {
+		held = (time.Duration(*stood * float64(time.Second))).Round(time.Millisecond).String()
+	}
+	return fmt.Sprintf("the oldest event writer of database %s, which holds the horizon back, is a %s, pid %d, application_name %q, state %s, whose transaction has stood %s: %q",
+		name, kind, pid, application, state, held, query)
 }
 
 // showEdges is a references answer's edges as a failure prints them.
