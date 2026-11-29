@@ -2404,7 +2404,7 @@ func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
 	}
 	var id int64
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow("LEGION-1", notice, r.claimedAt)
+		row, err := NewFencedRow(ctx, tx, r.records, "LEGION-1", notice, r.claimedAt)
 		must(r.t, err)
 		id, err = r.records.EnqueueID(ctx, tx, row)
 		must(r.t, err)
