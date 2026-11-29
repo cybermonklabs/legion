@@ -68,7 +68,9 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 // what each read of its record that a refusal's signal woke found (WithSignalledRecordRead). The
 // watch is the one send that waits on the record while a row runs, so each read handed over is the
 // watch's. The client reads the seed from an environment of its own (testnats.SeedOnly), not from
-// the process's, so rows that each start their own server run in parallel.
+// the process's, so rows that each start their own server run in parallel. Its wait for the hold
+// reads the answer channel too: a watch that answered never reaches the hold, and the wait fails at
+// once with its answer, where a wait for the hold alone would run on to the test binary's deadline.
 func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error)) (*Client, *heldWatch, <-chan watchBuilt, <-chan error) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -94,7 +96,13 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 		watcher, err := watch(t.Context(), handle)
 		answered <- watchBuilt{watcher: watcher, err: err}
 	}()
-	testwait.Receive(t, "the watch to reach its held create", held.started)
+	select {
+	case <-held.started:
+	case got := <-answered:
+		t.Fatalf("the watch answered before it reached its held construction: %v", got.err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the watch had not reached its held construction by the test's deadline")
+	}
 	return client, held, answered, reads
 }
 
