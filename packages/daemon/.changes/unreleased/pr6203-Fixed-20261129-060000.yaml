@@ -7,11 +7,12 @@ body: |-
     checkout of a large repository took longer: each such read failed, so a round kept the pod on
     its old image and a release kept the pod. The read now has the budget that the adoption of a
     working copy has, `slow_command_timeout_seconds` (300 s by default), which the daemon sends to
-    the role's shim or the pod's launcher, and the daemon waits that long and one sweep interval
-    more. A pod of an earlier image reads within the budget the daemon sends, so the daemon's
-    release alone is the fix. A slow read holds its caller for as long as it runs: the pod-update
-    sweep, which makes its reads one after another, and the sweep's later passes behind it; or a
-    launch into the round's pod, under that pod's launch turn.
+    the role's shim or the pod's launcher. A pod of an earlier image reads within the budget the
+    daemon sends, so the daemon's release alone is the fix. The daemon waits for a round's read
+    that budget and one sweep interval more. A slow read holds its caller for as long as it runs:
+    the pod-update sweep, which makes its reads one after another, and the sweep's later passes
+    behind it; a launch into the round's pod, under that pod's launch turn; or, for a release's
+    read, the issue's lifecycle lane of the outbox.
 time: 2026-11-29T06:00:00Z
 custom:
     Issue: pr6203
