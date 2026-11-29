@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Each page of a tree read (`GET /api/v1/issues/{key}/tree`) past the first reads the store at the
+  seq the first page read, which the first page's `cursor` names, so a node moved between two pages
+  is answered once, at its place as of the first page, and the first page's `remaining` counts the
+  nodes the later pages answer. A cursor that names no seq, as the release before wrote it, still
+  reads the head.
+time: 2026-11-29T06:00:00Z
+custom:
+    Issue: INFRA-1253

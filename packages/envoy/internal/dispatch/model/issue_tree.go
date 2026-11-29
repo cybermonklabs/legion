@@ -31,11 +31,15 @@ import (
 // (IssueTreeDocumentNode): a page reads its blocks through GET /api/v1/artifacts/{id}/blocks when
 // its reader opens it. Tuples is every relation the store holds now between two nodes of the
 // answer, of every kind, each end named by the node's store kind and id. Cursor is where the next
-// page starts, the next node of the walk, and null on the last page; a page past the first carries
-// the tuples whose near end is one of its own nodes. A page ends at the page size of nodes or at
-// 2,000,000 bytes of JSON, whichever comes first, and each context node stands on the first page
-// whose nodes hold a tuple naming it. Remaining, beside a cursor alone, is the number of nodes the
-// read still holds after the page, never 0; a server of the release before sends none.
+// page starts, the next node of the walk, and null on the last page; it names too the seq of the
+// store the read's first page read, and each page past the first reads the store's tuples at that
+// seq, so a node a write moves between two pages stands on one of them, at its place in the first
+// page's walk. A page past the first carries the tuples whose near end is one of its own nodes. A
+// page ends at the page size of nodes or at 2,000,000 bytes of JSON, whichever comes first, and
+// each context node stands on the first page whose nodes hold a tuple naming it. Remaining, beside
+// a cursor alone, is the number of nodes the read still holds after the page at that seq, never 0;
+// a server of the release before sends none, and its cursors name no seq, so a page read through
+// one reads the head.
 //
 // The comment page is the 200 newest of the comments the answer carries, by made_at and then by
 // id, each with the nodes under it: in the read with no view and with `kind`, the issue's

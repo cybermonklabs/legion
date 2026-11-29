@@ -78,7 +78,9 @@ type issueTreeQuery struct {
 	// does not have is 404 QUERY_VERSION_NOT_FOUND, and one it has that holds no record of the
 	// revision it read is 404 QUERY_VERSION_NOT_RECORDED (issueTreeCut).
 	V int `query:"v"`
-	// Cursor is where a page past the first starts: the cursor the page before it answered.
+	// Cursor is where a page past the first starts: the cursor the page before it answered, which
+	// names the next node of the walk and the seq of the store the read's first page read, at which
+	// the page reads the store again (issueTreeReadCut).
 	Cursor string `query:"cursor"`
 	// CommentsBefore is `<made_at>,<id>`, the comments_before a read answered: the read with the
 	// same view or kinds answers the 200 comments it carries older than that position, with the
@@ -167,13 +169,14 @@ func commentsBeforeRefusal(key string) string {
 
 // readIssueTree is the tree read of the issue key for who: the view's query and its context, or
 // the skeleton of the whole tree where view is "", filtered to the kinds of node kinds names where
-// it names any, at version of the view's query node or at the head where it is 0, from cursor on,
-// its comments the page before names where it is set, with the plan its page is cut by where its
-// JSON holds more than issueTreePageBytes (treePagePlan). Every read of the store is made in one
-// read-only transaction at repeatable read, with JIT off (refs.TurnJITOff), so the answer is one
-// state of the store; the documents' block lists and the occurrences of the comments' document
-// anchors in their blocks, which the live rooms answer, are read after it
-// (issueTreeBuilder.documentPositions, issueTreeBuilder.countDocuments,
+// it names any, at version of the view's query node or at the head where it is 0 - at the seq of
+// the store the read's first page read where cursor names one the head has moved past since
+// (issueTreeReadCut) - from cursor on, its comments the page before names where it is set, with the
+// plan its page is cut by where its JSON holds more than issueTreePageBytes (treePagePlan). Every
+// read of the store is made in one read-only transaction at repeatable read, with JIT off
+// (refs.TurnJITOff), so the answer is one state of the store; the documents' block lists and the
+// occurrences of the comments' document anchors in their blocks, which the live rooms answer, are
+// read after it (issueTreeBuilder.documentPositions, issueTreeBuilder.countDocuments,
 // issueTreeBuilder.anchorOccurrences). trees is the request's reader of the display trees, nil for
 // a caller that asked for none. A page holds at most Deps.IssueTreePageSize nodes,
 // issueTreePageSize where it is zero.
@@ -261,10 +264,13 @@ type issueTreeBuilder struct {
 	// excerpt is cut around as references (refs.ExcerptedNodes).
 	serverURL string
 	cut       refs.TreeCut
-	atVersion bool
-	tree      docs.IssueTree
+	// past says the read reads the store at a cut older than the head (issueTreeReadCut): a
+	// version's, or the seq of a later page's cursor, which walks the tuples at that cut and loads
+	// the blocks a later write deleted from it (readHistoricalBlocks).
+	past bool
+	tree docs.IssueTree
 	// heads is the issue's rows of the head projection a head read of a marked issue reads in
-	// place of the walk of the tuples, nil for a read at a version and for an issue no mark names:
+	// place of the walk of the tuples, nil for a read at a past cut and for an issue no mark names:
 	// the skeleton's for the read with no view and the read with kind (refs.HeadRows), and a
 	// view's own for a view (readViewRows); viewWalked is, of a view's rows, each comment R2's test
 	// passes, which the walk of them takes as its comments (docs.WalkIssueView).
@@ -418,30 +424,30 @@ func (b *issueTreeBuilder) root() refs.Target {
 // docs.WalkIssueSkeleton), and a view the nodes it may answer and those above them. A read of the
 // head (version 0) of an issue the head projection holds whole (issue_head_marks) reads the
 // issue's rows of it in ranges of its key and walks them: the skeleton's for the read with no view
-// (refs.HeadRows), and a view's own (readViewRows, docs.WalkIssueView). A read at a version, and a
-// read of an issue no mark names, walks the tuples (docs.WalkIssueTree), a view the whole tree.
-// Every read reads the comments of the issue's threads on text (queueTextComments), and adds to
-// the walk's those no person wrote in (placeTextComments). A view's read of its rows that chose too
-// few of the comments on text for its comment page is errViewTextShort (viewTextHolds).
+// (refs.HeadRows), and a view's own (readViewRows, docs.WalkIssueView). A read at a version, a
+// later page whose cursor names a seq the head has moved past (issueTreeReadCut), and a read of an
+// issue no mark names, walks the tuples (docs.WalkIssueTree), a view the whole tree. Every read
+// reads the comments of the issue's threads on text (queueTextComments), and adds to the walk's
+// those no person wrote in (placeTextComments). A view's read of its rows that chose too few of the
+// comments on text for its comment page is errViewTextShort (viewTextHolds).
 func (b *issueTreeBuilder) build(version int, cursor string) error {
-	cut, err := issueTreeCut(b.ctx, b.q, b.key, b.view, version)
+	cut, past, err := issueTreeReadCut(b.ctx, b.q, b.key, b.view, version, cursor)
 	if err != nil {
 		return err
 	}
-	b.cut = cut
-	b.atVersion = version != 0
+	b.cut, b.past = cut, past
 	if b.view == "" {
 		documents, err := b.readSkeleton()
 		if err != nil {
 			return err
 		}
-		if version == 0 {
+		if !past {
 			skeleton := &refs.HeadSkeleton{Documents: documents, Comments: b.skeleton.Comments.IDs}
 			if b.heads, _, err = refs.HeadRows(b.ctx, b.q, b.who, b.key, skeleton); err != nil {
 				return err
 			}
 		}
-	} else if version != 0 {
+	} else if past {
 		if err := b.readViewTextComments(); err != nil {
 			return err
 		}
@@ -723,6 +729,30 @@ func issueTreeCut(ctx context.Context, q pgx.Tx, key, view string, version int) 
 		cut.At = *at
 	}
 	return cut, nil
+}
+
+// issueTreeReadCut is the cut a page of the tree read reads the store at, and whether it is older
+// than the head (past). A read at a version reads the version's cut (issueTreeCut). A read of the
+// head reads the head's cut on its first page, and each of its later pages reads again the seq of
+// the store the first page read, which the cursor of each page carries (treeSeqCursor), so every
+// page of one read cuts one walk, a node a write moves between two pages stands on one of them at
+// its place in that walk, and remaining counts the nodes after a page in it (R8). Such a page
+// reads the seq through refs.TreeCut's ReadSeq, as a read at a version does: it walks the tuples at
+// that seq, the head projection holding the head alone. A cursor whose seq the head still stands
+// at reads the head's cut, which holds that one state, and a cursor that names no seq, as one a
+// server of the release before wrote, reads the head's cut too. The conversation's rows, which a
+// cut takes by their times (refs.TreeCut), are taken as of the head's time on every page, since a
+// cursor carries the seq alone.
+func issueTreeReadCut(ctx context.Context, q pgx.Tx, key, view string, version int, cursor string) (refs.TreeCut, bool, error) {
+	cut, err := issueTreeCut(ctx, q, key, view, version)
+	if err != nil || version != 0 {
+		return cut, version != 0, err
+	}
+	if _, seq, _ := parseTreeCursor(cursor); seq > 0 && seq < cut.ReadSeq {
+		cut.ReadSeq = seq
+		return cut, true, nil
+	}
+	return cut, false, nil
 }
 
 // add adds a node the walk does not take to the answer's candidates, once, as a node of the tree.
@@ -1112,7 +1142,7 @@ func (b *issueTreeBuilder) readFacts(targets []refs.Target) error {
 	if err != nil {
 		return fmt.Errorf("read the blocks of the tree of %s: %w", b.key, err)
 	}
-	if b.atVersion {
+	if b.past {
 		if err := b.readHistoricalBlocks(blocks, blockNodes, blockRows); err != nil {
 			return err
 		}
@@ -1156,7 +1186,7 @@ func (b *issueTreeBuilder) unstated(target refs.Target) bool {
 	return target.Kind != graphstore.KindComment && target.Kind != refs.ItemComment.BlockKind()
 }
 
-// readHistoricalBlocks loads blocks the walk reached at the version's cut but whose current
+// readHistoricalBlocks loads blocks the walk reached at a past cut (past) but whose current
 // projection has since been removed. Their state, text and document membership come from the cut,
 // not from the deleted document_blocks row. The store's visibility predicate still applies.
 func (b *issueTreeBuilder) readHistoricalBlocks(blocks []string, nodes map[string]refs.ExcerptedNode, rows map[string]refs.BlockRow) error {
@@ -2479,10 +2509,9 @@ func (b *issueTreeBuilder) window(cursor string) error {
 	walk := order[:len(b.order)]
 	start := 0
 	if cursor != "" {
-		address, err := base64.RawURLEncoding.DecodeString(cursor)
-		kind, id, named := strings.Cut(string(address), ":")
-		start = slices.Index(walk, refs.Target{Kind: kind, ID: id})
-		if err != nil || !named || start < 0 {
+		named, _, parsed := parseTreeCursor(cursor)
+		start = slices.Index(walk, named)
+		if !parsed || start < 0 {
 			return errorf(http.StatusBadRequest, "INVALID_QUERY", "cursor names no node of the tree of %s: read the first page again", b.key)
 		}
 	}
@@ -2568,17 +2597,49 @@ func (b *issueTreeBuilder) contextPlacement(walk, context []refs.Target) []int {
 	return placement
 }
 
-// treeCursor is the cursor of a page that starts at the node of kind and id: its address,
-// `<kind>:<id>`, in URL base64 with no padding.
+// treeCursor is the cursor of a page that starts at the node of kind and id and names no seq of the
+// store: its address, `<kind>:<id>`, in URL base64 with no padding. A server of the release before
+// wrote every cursor so, and a page read through one reads the head (issueTreeReadCut).
 func treeCursor(kind, id string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(kind + ":" + id))
+}
+
+// treeSeqCursor is the cursor of a page that starts at the node of kind and id, of a read whose
+// first page read the store at seq: treeCursor's, a dot, which URL base64 never holds, and seq in
+// decimal, at which a page read through it reads the store again (issueTreeReadCut). A seq of 0,
+// the head of a store whose tuple log is empty, writes treeCursor's alone.
+func treeSeqCursor(kind, id string, seq int64) string {
+	if seq == 0 {
+		return treeCursor(kind, id)
+	}
+	return treeCursor(kind, id) + "." + strconv.FormatInt(seq, 10)
+}
+
+// parseTreeCursor reads a cursor treeSeqCursor or treeCursor wrote: the node it names, the seq of
+// the store it names, 0 where it names none, and false for a cursor of another shape.
+func parseTreeCursor(cursor string) (refs.Target, int64, bool) {
+	encoded, written, seqd := strings.Cut(cursor, ".")
+	var seq int64
+	if seqd {
+		parsed, err := strconv.ParseInt(written, 10, 64)
+		if err != nil || parsed <= 0 {
+			return refs.Target{}, 0, false
+		}
+		seq = parsed
+	}
+	address, err := base64.RawURLEncoding.DecodeString(encoded)
+	kind, id, named := strings.Cut(string(address), ":")
+	if err != nil || !named {
+		return refs.Target{}, 0, false
+	}
+	return refs.Target{Kind: kind, ID: id}, seq, true
 }
 
 // answer is the read's answer: the page window cut, and the tuples whose near end the page holds
 // and whose far end the whole answer does, each node's beside it; and the plan the page is cut by
 // where its JSON holds more than issueTreePageBytes (treePagePlan). A page that answers a cursor
-// answers remaining, the nodes after it; the read with no view, the read with kind and a view
-// answer comments_before.
+// answers remaining, the nodes after it, and its cursor names the seq of the store the read reads
+// (treeSeqCursor); the read with no view, the read with kind and a view answer comments_before.
 func (b *issueTreeBuilder) answer(version int, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan) {
 	issue := b.issues[b.key]
 	read := model.IssueTreeRead{
@@ -2589,7 +2650,7 @@ func (b *issueTreeBuilder) answer(version int, trees *displayTreeReader) (model.
 		read.Version = &version
 	}
 	if b.next != nil {
-		next, remaining := treeCursor(b.next.Kind, b.next.ID), b.after
+		next, remaining := treeSeqCursor(b.next.Kind, b.next.ID, b.cut.ReadSeq), b.after
 		read.Cursor, read.Remaining = &next, &remaining
 	}
 	position := b.viewNext
@@ -2602,7 +2663,7 @@ func (b *issueTreeBuilder) answer(version int, trees *displayTreeReader) (model.
 		// A position is digits, letters and `-:.,`, which JSON quotes as Go does.
 		read.CommentsBefore = strconv.AppendQuote(nil, position.String())
 	}
-	plan := treePagePlan{walk: b.sliced, placed: b.placed, tuples: make([]int, len(b.page)), after: b.after}
+	plan := treePagePlan{walk: b.sliced, placed: b.placed, tuples: make([]int, len(b.page)), after: b.after, seq: b.cut.ReadSeq}
 	read.Nodes = make([]model.IssueTreeNode, len(b.page))
 	for index, target := range b.page {
 		read.Nodes[index] = b.node(target)

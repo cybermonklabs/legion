@@ -1259,7 +1259,9 @@ func walkSkeletonPages(t *testing.T, label string, fetch skeletonFetch, path str
 		if len(pages) > 0 && !bytes.Equal(page.CommentsBefore, pages[0].CommentsBefore) {
 			t.Errorf("%s, cursor %q, %d bytes: the page answers comments_before %s, the first page %s", label, cursor, page.bytes, page.CommentsBefore, pages[0].CommentsBefore)
 		}
-		if cursor != "" && (len(page.Nodes) == 0 || treeCursor(page.Nodes[0].Kind, page.Nodes[0].ID) != cursor) {
+		// A head read's cursor may carry the first page's seq after a "." (treeSeqCursor); the page
+		// starts at the node the part before it names.
+		if address, _, _ := strings.Cut(cursor, "."); cursor != "" && (len(page.Nodes) == 0 || treeCursor(page.Nodes[0].Kind, page.Nodes[0].ID) != address) {
 			t.Errorf("%s, cursor %q, %d bytes: the page does not start at the node its cursor names", label, cursor, page.bytes)
 		}
 		pages = append(pages, page)
