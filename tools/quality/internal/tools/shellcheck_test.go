@@ -99,7 +99,7 @@ func TestShellCheckPathWithGlobCharactersIsLiteral(t *testing.T) {
 func TestShellCheckRunsTheImageWhenDockerIsOnPath(t *testing.T) {
 	name, args := shellcheckCommand("/work/repo", true, []string{"--version"})
 	want := []string{
-		"run", "--rm", "--cpus", "1", "--memory", "8g", "-v", "/work/repo:/repo", "-w", "/repo",
+		"run", "--rm", "--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
 		"--entrypoint", "shellcheck", ShellCheckImage, "--version",
 	}
 	if name != "docker" || !reflect.DeepEqual(args, want) {

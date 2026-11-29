@@ -155,6 +155,26 @@ func TestSummaryNamesTheUnreadClasses(t *testing.T) {
 	}
 }
 
+func TestSummaryPrintsTheReportsNotes(t *testing.T) {
+	r := Report{Census: cleanCensus(), Notes: []string{"queue wait unknown: GET x: 500 Internal Server Error"}}
+	if lineHolding(Markdown(r, SummaryLimit), "queue wait unknown: GET x: 500 Internal Server Error") == "" {
+		t.Fatal("the summary does not print the report's note")
+	}
+}
+
+func TestSummaryNamesEachUnknownClassValueAndUnclassifiedPath(t *testing.T) {
+	c := cleanCensus()
+	c.Unknown = map[string][]string{"shel": {"a.sh", "b.sh"}}
+	c.Unclassified = []string{"planted/unclassified.qrk"}
+	summary := Markdown(Report{Census: c}, SummaryLimit)
+	if line := lineHolding(summary, "`shel`"); !strings.Contains(line, "`a.sh`") || !strings.Contains(line, "`b.sh`") {
+		t.Fatalf("the summary's line for the unknown value shel is %q, want it to name a.sh and b.sh", line)
+	}
+	if lineHolding(summary, "`planted/unclassified.qrk`") == "" {
+		t.Fatal("the summary does not name the path with no class")
+	}
+}
+
 func TestFailedIsTrueForAnUnknownClassValue(t *testing.T) {
 	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
 	if Failed(r) {

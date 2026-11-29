@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
 // The json1 output of ShellCheck 0.11.0 over a file whose third line reads `printf '%s\n' "$esc[0m"`,
@@ -48,7 +50,7 @@ func TestIntegrationDockerShellCheckFindsTheErrorAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := DockerShellCheck(TestShellCheckImage)(context.Background(), dir, []string{"0/new/e.sh", "0/new/w.sh"})
+	got, err := DockerShellCheck(tools.ShellCheckImage)(context.Background(), dir, []string{"0/new/e.sh", "0/new/w.sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +58,3 @@ func TestIntegrationDockerShellCheckFindsTheErrorAlone(t *testing.T) {
 		t.Fatalf("DockerShellCheck = %+v, want the SC1087 of 0/new/e.sh:3 alone (SC2086 is below error severity)", got)
 	}
 }
-
-// TestShellCheckImage is the actionlint copy of .github/ci-images.yaml, which holds ShellCheck 0.11.0.
-const TestShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"

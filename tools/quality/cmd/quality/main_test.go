@@ -11,7 +11,7 @@ import (
 func runQuality(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code = run(args, &out, &errOut)
+	code = execute(args, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 

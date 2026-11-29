@@ -92,7 +92,7 @@ func shellcheckCommand(root string, docker bool, args []string) (string, []strin
 		return "shellcheck", args
 	}
 	return "docker", append([]string{
-		"run", "--rm", "--cpus", shellcheckCPUs, "--memory", shellcheckMemory, "-v", root + ":/repo", "-w", "/repo",
+		"run", "--rm", "--cpus", shellcheckCPUs, "--memory", shellcheckMemory, "--mount", DockerMount(root, "/repo"), "-w", "/repo",
 		"--entrypoint", "shellcheck", ShellCheckImage,
 	}, args...)
 }

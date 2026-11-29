@@ -61,3 +61,17 @@ func onPath(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
 }
+
+// DockerMount is the value of `docker run --mount` that binds the host directory src at dst. Where
+// `-v src:dst` splits src at its first colon, --mount reads named CSV fields, so a path holding a
+// colon binds as written and one holding a comma or a quote is quoted, its quotes doubled.
+func DockerMount(src, dst string) string {
+	return "type=bind," + csvField("src="+src) + "," + csvField("dst="+dst)
+}
+
+func csvField(s string) string {
+	if !strings.ContainsAny(s, ",\"\n") {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}

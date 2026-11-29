@@ -5,6 +5,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,7 @@ type Report struct {
 	ChangedPins    []string // pin files the change edits
 	ChangedConfigs []string // configuration files the change edits
 	Unread         []string // changed classes with no tool, each "class: reason"
+	Notes          []string // what else the summary says, such as a queue wait the report could not read
 	Rows           []run.Row
 }
 
@@ -166,6 +168,19 @@ func summaryLines(r Report) []line {
 		"Census: "+r.Census.Line()+".", "")
 	rows := ordered(r.Rows)
 	var notes []string
+	for _, p := range r.Census.Unclassified {
+		notes = append(notes, "- The path "+code(p)+" has no quality-class.")
+	}
+	for _, value := range slices.Sorted(maps.Keys(r.Census.Unknown)) {
+		var paths []string
+		for _, p := range r.Census.Unknown[value] {
+			paths = append(paths, code(p))
+		}
+		notes = append(notes, "- The quality-class "+code(value)+", which no class of the table is, is on "+strings.Join(paths, ", ")+".")
+	}
+	for _, n := range r.Notes {
+		notes = append(notes, "- "+text(n))
+	}
 	for _, p := range r.ChangedPins {
 		notes = append(notes, "- The change edits the tool pin "+code(p)+": the counts do not include its effect.")
 	}

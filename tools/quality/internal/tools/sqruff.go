@@ -91,7 +91,7 @@ func sqruffCommand(docker bool, image, root, config string, files []string) (str
 	if !docker {
 		return "sqruff", sqruffLintArgs(config, files)
 	}
-	args := []string{"run", "--rm", "-v", root + ":/repo", "-v", filepath.Dir(config) + ":/cfg", "-w", "/repo", image}
+	args := []string{"run", "--rm", "--mount", DockerMount(root, "/repo"), "--mount", DockerMount(filepath.Dir(config), "/cfg"), "-w", "/repo", image}
 	return "docker", append(args, sqruffLintArgs("/cfg/"+filepath.Base(config), files)...)
 }
 

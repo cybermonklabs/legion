@@ -82,11 +82,17 @@ func TestSqruffParseAndLexErrorsAreUnreadable(t *testing.T) {
 		"lex.sql:1 Unable to lex characters",
 		"lex.sql:1 Unparsable section")
 
-	// sqruff gives a templater's error the code TMP (crates/lib-core/src/errors.rs of 0.44.0);
-	// the raw templater .sqruff uses raises none, so this output is written by hand.
-	templater := []byte(`{"t.sql":[{"range":{"start":{"line":3,"character":1},"end":{"line":3,"character":1}},"message":"Failed to template","severity":"Warning","source":"sqruff","code":"TMP"}]}`)
+	// templater.json: sqruff gives a templater's error the code TMP. Captured with the copy, over
+	// t.sql (`select id from issues where id = :missing;`), with a configuration of dialect
+	// postgres, `templater = placeholder` and `param_style = nosuchstyle`; exit 1:
+	//   docker run --rm --mount type=bind,src=<dir>,dst=/repo -w /repo <SqruffImage> \
+	//     --ignore-local-config --config /repo/bad-style.sqruff lint --parsing-errors --format json -- t.sql
+	templater, err := os.ReadFile(filepath.Join("testdata", "sqruff", "templater.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = sqruffParse(output{Stdout: templater, Exit: 1}, []string{"t.sql"})
-	sqruffUnreadable(t, err, "t.sql:3 Failed to template")
+	sqruffUnreadable(t, err, "Unknown param_style 'nosuchstyle'")
 }
 
 func TestSqruffFileAbsentFromItsOutputIsUnreadable(t *testing.T) {
@@ -164,7 +170,7 @@ func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 
 func TestSqruffCommandRunsTheImageOrTheBinary(t *testing.T) {
 	name, args := sqruffCommand(true, SqruffImage, "/tree", "/cfg-copy/.sqruff", []string{"db/a.sql"})
-	want := []string{"run", "--rm", "-v", "/tree:/repo", "-v", "/cfg-copy:/cfg", "-w", "/repo", SqruffImage,
+	want := []string{"run", "--rm", "--mount", "type=bind,src=/tree,dst=/repo", "--mount", "type=bind,src=/cfg-copy,dst=/cfg", "-w", "/repo", SqruffImage,
 		"--ignore-local-config", "--config", "/cfg/.sqruff", "lint", "--parsing-errors", "--format", "json", "--", "db/a.sql"}
 	if name != "docker" || !reflect.DeepEqual(args, want) {
 		t.Errorf("docker: %s %q, want docker %q", name, args, want)

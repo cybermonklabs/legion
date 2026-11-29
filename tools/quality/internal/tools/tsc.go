@@ -138,28 +138,49 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 			programs = append(programs, p)
 		}
 	}
-	found := make([][]diag.Finding, len(programs))
+	found := make([][]tscDiagnostic, len(programs))
 	err = tscEach(programs, func(i int, program string) error {
 		out, err := command(ctx, side.Root, nil, "bun", append([]string{compiler, "-p", program}, tscFlags...)...)
 		if err != nil {
 			return err
 		}
-		findings, err := tscParse(out)
+		diagnostics, err := tscParse(out)
 		if err != nil {
 			// tscParse fails only with *run.Unreadable; the reason names the program.
 			return &run.Unreadable{Reason: program + ": " + err.Error()}
 		}
-		found[i] = findings
+		found[i] = diagnostics
 		return nil
 	})
 	if err != nil {
 		return run.Result{}, err
 	}
+	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(programs), Findings: tscUnique(found)}, nil
+}
+
+// tscDiagnostic is one diagnostic tsc printed, with the column its finding does not keep.
+type tscDiagnostic struct {
+	diag.Finding
+	Column int
+}
+
+// tscUnique is the findings of every program, each diagnostic once: two programs whose file lists
+// hold one file both print its errors, and the same file, line, column, code and message is one
+// error, not two.
+func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
+	seen := map[string]bool{}
 	var findings []diag.Finding
-	for _, f := range found {
-		findings = append(findings, f...)
+	for _, diagnostics := range perProgram {
+		for _, d := range diagnostics {
+			key := fmt.Sprintf("%s\x00%d\x00%d\x00%s\x00%s", d.Path, d.Line, d.Column, d.Rule, d.Message)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			findings = append(findings, d.Finding)
+		}
 	}
-	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(programs), Findings: findings}, nil
+	return findings
 }
 
 // tscCompiler is the head's TypeScript compiler, which both sides run.
@@ -283,11 +304,11 @@ func tscEach(programs []string, fn func(i int, program string) error) error {
 // finding, and each indented line after it continues its message. A diagnostic of TS2307 (a
 // module not found) or of TS5000 to TS6999 (options and configuration) means the program was not
 // read, as is any other exit, a line of no known form, or a failing exit with no diagnostic.
-func tscParse(out output) ([]diag.Finding, error) {
+func tscParse(out output) ([]tscDiagnostic, error) {
 	if out.Exit < 0 || out.Exit > 2 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d: %s", out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
 	}
-	var findings []diag.Finding
+	var findings []tscDiagnostic
 	for _, line := range strings.Split(string(out.Stdout), "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch {
@@ -302,9 +323,10 @@ func tscParse(out output) ([]diag.Finding, error) {
 		}
 		if m := tscFileLine.FindStringSubmatch(line); m != nil {
 			n, _ := strconv.Atoi(m[2])
-			findings = append(findings, diag.Finding{Tool: census.Tsc, Rule: m[4], Path: filepath.ToSlash(m[1]), Line: n, Message: m[5]})
+			col, _ := strconv.Atoi(m[3])
+			findings = append(findings, tscDiagnostic{Finding: diag.Finding{Tool: census.Tsc, Rule: m[4], Path: filepath.ToSlash(m[1]), Line: n, Message: m[5]}, Column: col})
 		} else if m := tscGlobalLine.FindStringSubmatch(line); m != nil {
-			findings = append(findings, diag.Finding{Tool: census.Tsc, Rule: m[1], Message: m[2]})
+			findings = append(findings, tscDiagnostic{Finding: diag.Finding{Tool: census.Tsc, Rule: m[1], Message: m[2]}})
 		} else {
 			return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc printed a line of no known form: %q", line)}
 		}

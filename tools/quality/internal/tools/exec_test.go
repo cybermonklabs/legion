@@ -5,10 +5,40 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
+
+func TestDockerMountKeepsAColonAndQuotesAComma(t *testing.T) {
+	if got := DockerMount("/work/a:b", "/repo"); got != "type=bind,src=/work/a:b,dst=/repo" {
+		t.Errorf("DockerMount of a path holding a colon = %q", got)
+	}
+	if got := DockerMount(`/work/a,b"c`, "/repo"); got != `type=bind,"src=/work/a,b""c",dst=/repo` {
+		t.Errorf("DockerMount of a path holding a comma and a quote = %q", got)
+	}
+}
+
+func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
+	requireTools(t, "docker")
+	root := filepath.Join(t.TempDir(), "a:b,c")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("#!/bin/sh\necho $1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewShellCheck().Run(context.Background(), run.Env{Temp: t.TempDir()}, run.Side{Name: "head", Root: root, Files: []string{"x.sh"}}, run.Plan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Rule != "SC2086" || res.Findings[0].Path != "x.sh" {
+		t.Fatalf("ShellCheck in a root holding a colon and a comma found %+v, want the one SC2086 of x.sh", res.Findings)
+	}
+}
 
 func TestCommandReturnsItsOutputsAndExitStatus(t *testing.T) {
 	out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", "echo out; echo err >&2; exit 3")

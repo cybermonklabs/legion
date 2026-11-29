@@ -56,8 +56,33 @@ func TestTscParsesItsLinesAndContinuations(t *testing.T) {
 				"Types of property 'name' are incompatible. Type 'undefined' is not assignable to type 'string'.",
 		},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("tscParse =\n%#v\nwant\n%#v", got, want)
+	if cols := []int{got[0].Column, got[1].Column}; !reflect.DeepEqual(cols, []int{14, 14}) {
+		t.Fatalf("columns %v, want [14 14]", cols)
+	}
+	if findings := []diag.Finding{got[0].Finding, got[1].Finding}; !reflect.DeepEqual(findings, want) {
+		t.Fatalf("tscParse =\n%#v\nwant\n%#v", findings, want)
+	}
+}
+
+func TestTscErrorThatTwoProgramsPrintCountsOnce(t *testing.T) {
+	// Two programs whose file lists both hold p/src/shared.ts each print its error: one error.
+	// A second error on the same line, at another column, is a second finding.
+	shared := "p/src/shared.ts(3,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.\n"
+	other := "p/src/shared.ts(3,20): error TS2322: Type 'number | undefined' is not assignable to type 'number'.\n"
+	first, err := tscParse(output{Stdout: []byte(shared), Exit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := tscParse(output{Stdout: []byte(shared + other), Exit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := tscUnique([][]tscDiagnostic{first, second})
+	if len(head) != 2 {
+		t.Fatalf("tscUnique = %d findings %+v, want 2: the shared error once and the one at column 20", len(head), head)
+	}
+	if delta := diag.Compare(nil, tscUnique([][]tscDiagnostic{first, first}), nil); len(delta.New) != 1 {
+		t.Fatalf("an error two programs print counts New %d, want 1", len(delta.New))
 	}
 }
 

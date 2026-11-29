@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
 // shellCheckBatch is the count of files one ShellCheck process reads, and shellCheckParallel the
@@ -36,7 +38,7 @@ func DockerShellCheck(image string) ShellCheck {
 			go func() {
 				defer wg.Done()
 				defer func() { <-slots }()
-				args := append([]string{"run", "--rm", "-v", dir + ":/repo", "-w", "/repo", "--entrypoint", "shellcheck", image,
+				args := append([]string{"run", "--rm", "--mount", tools.DockerMount(dir, "/repo"), "-w", "/repo", "--entrypoint", "shellcheck", image,
 					"--norc", "--severity=error", "--format=json1", "--"}, batch...)
 				cmd := exec.CommandContext(ctx, "docker", args...)
 				var stdout, stderr bytes.Buffer

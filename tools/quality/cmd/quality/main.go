@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // usageError is a command line that names no command or flag the program has; it exits 2.
@@ -32,7 +32,7 @@ type failed struct{}
 
 func (failed) Error() string { return "failed" }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func execute(args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
 	err := root.Execute()
@@ -66,7 +66,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newCensus(stdout, stderr))
+	root.AddCommand(newCensus(stdout, stderr), newReport(stdout), newPlant(stdout), newRuns(stdout), newReplay(stdout))
 	return root
 }
 
