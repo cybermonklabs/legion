@@ -374,7 +374,9 @@ func TestWorkerRecoversAClonePartlyMade(t *testing.T) {
 // TestAnswersStayWithinTheirBounds: a Head that conflicts with Base in 5,000 files with
 // 190-byte names answers with the first of them within 8 KiB of names (43 of them) and their
 // count, and 64 such questions are read as one response; a Head that conflicts in 10 files with
-// 2 KiB paths answers with the first of them within 8 KiB of names, and their count.
+// 2 KiB paths answers with the first of them within 8 KiB of names, and their count; and a Head
+// that conflicts in 150 files with 8-byte names, 1,200 bytes in all, answers with exactly the
+// first 100 and their count.
 func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -446,6 +448,21 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	}
 	if a.Verdict != conflicts.VerdictChangeConflictsBase || a.FileCount != len(wide) || len(a.Files) == 0 || size > 8<<10 || !slices.Equal(a.Files, wide[:len(a.Files)]) {
 		t.Fatalf("answer: %s with %d of %d files in %d bytes, want the first of them within 8 KiB", a.Verdict, len(a.Files), a.FileCount, size)
+	}
+
+	// 150 names of 8 bytes, far within 8 KiB: only the 100-file cap keeps 100 of them.
+	short := make([]string, 150)
+	for i := range short {
+		short[i] = fmt.Sprintf("s%03d.txt", i)
+	}
+	base, head = conflicting(short)
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{{Head: head, Protected: o.SHA("p11")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = r.Answers[0]
+	if a.Verdict != conflicts.VerdictChangeConflictsBase || a.FileCount != len(short) || !slices.Equal(a.Files, short[:100]) {
+		t.Fatalf("answer: %s with %d of %d files, want exactly the first 100 of %d", a.Verdict, len(a.Files), a.FileCount, len(short))
 	}
 }
 
