@@ -445,13 +445,14 @@ const DRAWN_ATOMS =
 
 /** Marks with `ROW_WRITTEN` what the words painted into `root` draw in place of the editor's text,
  *  besides the references the reference pass marks itself: each element the body's link pass
- *  handed `RefLink` (`REFERENCE_WORDS`), with the words that pass cleared from it, which are the
- *  text the editor holds for any link - a link worded by its author keeps those words, and one
- *  whose words are its address is drawn by its target's name - and each of `DRAWN_ATOMS`, with no
- *  text of the editor's. A picture whose reference names no artifact is drawn as such a link,
- *  holding no words, so its mark says nothing whatever `RefLink` draws in it. An element inside a
- *  marked element is part of what that mark stands for and takes no mark of its own: a
- *  reference's thumbnail, an artifact's loaded picture. A `[^label]` the words draw as text - a
+ *  set `REFERENCE_WORDS` on - the element `RefLink` draws into, or the link itself where its
+ *  words stay as the paint drew them - with those words, which are the text the editor holds for
+ *  any link - a link worded by its author keeps those words, and one whose words are its address
+ *  is drawn by its target's name - and each of `DRAWN_ATOMS`, with no text of the editor's. A
+ *  picture whose reference names no artifact is drawn as such a link, holding no words, so its
+ *  mark says nothing whatever `RefLink` draws in it. An element inside a marked element is part
+ *  of what that mark stands for and takes no mark of its own: a reference's thumbnail, an
+ *  artifact's loaded picture, the words a link keeps. A `[^label]` the words draw as text - a
  *  call the document defines no note for, an escaped one - is text the editor holds too, and is
  *  left as drawn. Run again after every paint, after the reference pass; it finds nothing to do
  *  twice. */

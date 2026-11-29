@@ -2766,6 +2766,46 @@ test("a press after an autolink drawn by its target's name lands in the word pre
   }
 });
 
+// A link whose words its author formatted in part keeps them as the paint drew them, and the
+// portal draws into an empty span that opens the link (`refs/RefLink.tsx`'s `portalHost`). The
+// link carries its words as the editor holds them, once, so a press in a run of one word after it
+// lands in the word pressed. Counted twice, once for the span and once for the words, the count
+// would stand 15 characters on, and the search for the pressed word between its neighbours, which
+// match all along the run, would put the caret five words on.
+test("a press after a link whose words are formatted in part counts its words once", async () => {
+  const cited = "dispatch://CORE-2";
+  const after = " so so so so so so so so so so.";
+  const text = `Read [the **other** issue](${cited})${after}`;
+  const summary = readsOtherIssue();
+  try {
+    await pressAfterKind({
+      drawn: (words) => {
+        const link = words.querySelector(`[data-dispatch-ref="${cited}"]`);
+        expect(link?.textContent).toBe("the other issue");
+        expect(link?.querySelector("strong")?.textContent).toBe("other");
+        expect(link?.nextSibling?.textContent).toBe(after);
+      },
+      held: (
+        <>
+          {"Read "}
+          <a href={cited}>
+            {"the "}
+            <strong>other</strong>
+            {" issue"}
+          </a>
+          {after}
+        </>
+      ),
+      into: " so so ".length + 1,
+      pressed: after,
+      text,
+      tree: displayTree(text),
+    });
+  } finally {
+    summary.mockRestore();
+  }
+});
+
 /** Statement r1's words for `pressAfterKind` with a hard break between two lines, drawn from the
  *  server's reading and held by the editor as a line break. */
 function withHardBreak() {
