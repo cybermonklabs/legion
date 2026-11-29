@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
@@ -100,9 +101,9 @@ func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) strin
 // The task each agent of an owner's plan is told opens with its working copy line, then, after a
 // line break, its continue line, then names its task and its step in it, each step of the task in
 // order and the report of each earlier step, and, last of what the task composes, the task's text
-// inside a fence, which only the reviewer's two sentences of the review round follow: the reviewer
-// of the task `implementer reviewer` reads the implementer's report. The retro and the merger,
-// which run no step, are told the task and its steps, and read the runs of the steps from
+// inside a fence. In this walk, the reviewer's two round sentences follow the fence, and the
+// reviewer of the task `implementer reviewer` reads the implementer's report. The retro and the
+// merger, which run no step, are told the task and its steps, and read the runs of the steps from
 // Dispatch. The retro is told the task's text last too, as a step is, and the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
@@ -541,6 +542,100 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	}
 	if sent := WithTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
+	}
+}
+
+// Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
+// and, on its last line, the sentences the daemon adds after the text. Each row composes a start
+// task with the daemon's own code, with "Text one" in the block of its task: an implementer's of
+// an issue with no Dispatch child; a parent's testing start (withBaseMergeRun); a parent's resume
+// in testing (ResumeTask); a parent's held start of implementing back from awaiting_children
+// with a child that merged during the wait (returnTask); and a reviewer's start with its round's
+// sentences (namingTheReviewRound). The rewrite at the send (WithTaskText) gives each the text
+// "Text two" in place of "Text one" and changes nothing else, so each sentence after the text
+// stays, in its order. On main's read at 7ee66be15a9b, which takes only a reviewer's round after
+// the closing fence, rows 2 to 4 hold no owner's part, and their tasks are sent with "Text one".
+func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
+	t.Parallel()
+	const oldText, newText = "\nText one\n", "\nText two\n"
+	for _, tc := range []struct {
+		name      string
+		role      claim.Role
+		parent    bool
+		wantAfter string
+		compose   func(*testing.T, *pgxpool.Pool, *Engine, string, string) string
+	}{
+		{name: "implementer without a child", role: claim.RoleImplementer},
+		{name: "parent testing start", role: claim.RoleTester, parent: true, wantAfter: " " + baseMergeRun},
+		{
+			name: "parent testing resume", role: claim.RoleTester, parent: true, wantAfter: " " + baseMergeRun,
+			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
+				var work string
+				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					var err error
+					work, err = engine.ResumeTask(ctx, tx, issue)
+					return err
+				})
+				return work
+			},
+		},
+		{
+			name: "parent returning from awaiting_children", role: claim.RoleImplementer, parent: true,
+			wantAfter: " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43).",
+			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, start string) string {
+				stepChild(t, pool, cwChild, phase.Done, nil)
+				seedChildPR(t, pool, record.PullRequestMerged)
+				held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
+				var work string
+				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					var err error
+					work, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+					return err
+				})
+				return work
+			},
+		},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewround.Sentences("", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine, _ := loggedEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			key, gen := root.Key, root.Generation
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "version 1", apply(planID(key, gen, 1),
+				ownersPlan(t, key, gen, 1, givenTask(t, "Text one", "implementer", "tester", "reviewer"))))
+			if tc.parent {
+				mirrorChild(t, pool, cwChild, key, "done", 1)
+			}
+			move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+			// The tester and reviewer starts go through enter, which adds withBaseMergeRun
+			// and namingTheReviewRound to their stored tasks.
+			if tc.role == claim.RoleTester || tc.role == claim.RoleReviewer {
+				move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+			}
+			if tc.role == claim.RoleReviewer {
+				move(t, pool, engine, key, TriggerTesterPassed, "", record.PhaseRow{})
+			}
+			start := lastStart(t, pool, key, tc.role)
+			if tc.compose != nil {
+				start = tc.compose(t, pool, engine, key, start)
+			}
+			_, after, found := strings.Cut(start, oldText+"```\n")
+			if !found {
+				t.Fatalf("start task %q has no fenced %q", start, oldText)
+			}
+			if after != tc.wantAfter {
+				t.Fatalf("line after the closing fence = %q, want %q", after, tc.wantAfter)
+			}
+			if !HoldsTaskText(start) {
+				t.Error("HoldsTaskText rejects the start's owner text")
+			}
+			want := strings.Replace(start, oldText, newText, 1)
+			if got := WithTaskText(start, "Text two"); got != want {
+				t.Errorf("WithTaskText = %q,\nwant %q", got, want)
+			}
+		})
 	}
 }
 
