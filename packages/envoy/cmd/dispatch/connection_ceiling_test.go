@@ -44,8 +44,7 @@ import (
 // A start of an earlier build that does not read DISPATCH_TEST_POOL_BUDGET (readsPoolBudget) opens
 // its pools at production's sizes whatever budget it is given. On a server that would scale the
 // pools, such a start is refused only where the server cannot serve the Dispatch processes then
-// running at production's sizes (requireRoomAtProductionSizes), as every start was before the
-// budget existed.
+// running at production's sizes (requireRoomAtProductionSizes).
 //
 // Each check reads max_connections, not the slots in use: a server whose slots other clients hold
 // (this binary's own pools, another test binary, any other program) passes it and refuses the
@@ -54,8 +53,9 @@ import (
 // (connectionRefusalCause).
 //
 // dispatchProcessesRunning is the count of this test binary's running Dispatch processes, which
-// connectionRefusalCause reports beside the server's open client backends. One check reads it: the
-// start of a build that does not read DISPATCH_TEST_POOL_BUDGET (requireRoomAtProductionSizes).
+// connectionRefusalCause reports beside the server's open client backends. One check uses its
+// count, the value requireConnectionCeiling's Add(1) gives, for a start of a build that does not
+// read DISPATCH_TEST_POOL_BUDGET (requireRoomAtProductionSizes).
 // Every other start reads only the server's settings (serverPoolBudget), and dispatchSlots holds
 // the processes under testlimits.MaxProcessesAtOnce. A process counts from its start until it
 // exits, which is what it holds connections for.
@@ -66,16 +66,18 @@ var dispatchProcessesRunning atomic.Int64
 // budget the process's pools scale to: zero where the server allows production's sizes, and
 // otherwise the value the start sets as DISPATCH_TEST_POOL_BUDGET. Every start takes a slot of
 // dispatchSlots first (dispatchSlots.take), so the count never passes
-// testlimits.MaxProcessesAtOnce. It answers too the release that takes the process off the count,
-// which the caller runs once the process has exited; the test's cleanup runs it too, for a start
-// that never ran a process, and only the first call counts.
-func requireConnectionCeiling(t *testing.T, databaseURL string) (release func(), budget int) {
+// testlimits.MaxProcessesAtOnce. It answers too processes, the count this process's addition came
+// to, this process among them, which requireRoomAtProductionSizes checks the start of a build that
+// does not read DISPATCH_TEST_POOL_BUDGET against, and the release that takes the process off the
+// count, which the caller runs once the process has exited; the test's cleanup runs it too, for a
+// start that never ran a process, and only the first call counts.
+func requireConnectionCeiling(t *testing.T, databaseURL string) (release func(), processes, budget int) {
 	t.Helper()
-	dispatchProcessesRunning.Add(1)
+	processes = int(dispatchProcessesRunning.Add(1))
 	var once sync.Once
 	release = func() { once.Do(func() { dispatchProcessesRunning.Add(-1) }) }
 	t.Cleanup(release)
-	return release, serverPoolBudget(t, databaseURL)
+	return release, processes, serverPoolBudget(t, databaseURL)
 }
 
 // serverPoolBudget is the connection budget each Dispatch process gets on the Postgres databaseURL
@@ -95,29 +97,39 @@ func serverPoolBudget(t *testing.T, databaseURL string) int {
 }
 
 // requireRoomAtProductionSizes refuses a start of binary, a build that does not read
-// DISPATCH_TEST_POOL_BUDGET (readsPoolBudget), when the Postgres databaseURL is on cannot serve the
-// Dispatch processes this test binary runs now at production's pool sizes. Such a build opens its
-// pools at its own production sizes whatever budget its start gives it. The processes are those
-// dispatchProcessesRunning counts, this start's among them (requireConnectionCeiling). Each may
-// open store.ConnectionsPerProcess connections, and the server must allow them all beside its
-// superuser reserve. It reads the server's settings once per server (serverCeilingOf), so a start
-// opens no connection of its own for it.
-func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string) {
+// DISPATCH_TEST_POOL_BUDGET (readsPoolBudget), when the Postgres databaseURL is on cannot serve
+// processes Dispatch processes at production's pool sizes. Such a build opens its pools at its
+// own production sizes whatever budget its start gives it. processes is what
+// requireConnectionCeiling's count of this test binary's running Dispatch processes came to as it
+// counted this start, this one among them; a process another start counts later is that start's
+// to fit. The check counts store.ConnectionsPerProcess for each process, without the test hooks'
+// listener each one holds under DISPATCH_TEST_HOOKS=1 (store.ConnectionsPerTestProcess counts
+// it), and the server must allow them all beside its superuser reserve. Its refusal names this
+// start's need and the suite's size, testlimits.ServerConnections plus the reserve: a server
+// raised only to this start's need refuses the next row that runs one more process. It reads the
+// server's settings once per server (serverCeilingOf), so a start opens no connection of its own
+// for it.
+func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string, processes int) {
 	t.Helper()
 	ceiling := serverCeilingOf(t, databaseURL)
-	processes := int(dispatchProcessesRunning.Load())
 	opened := processes * store.ConnectionsPerProcess
 	need := opened + ceiling.reserved
 	if ceiling.maxConnections >= need {
 		return
 	}
+	suite := testlimits.ServerConnections + ceiling.reserved
 	t.Fatalf("this start runs %s, a build that does not read DISPATCH_TEST_POOL_BUDGET, so it opens its pools at "+
 		"its own production sizes whatever budget it is given. It would run %d Dispatch process(es) at once in "+
-		"this test binary, which may open %d connections (store.ConnectionsPerProcess=%d each), against a "+
-		"Postgres that allows %d with %d of them reserved for superusers. The server must allow at least %d for "+
-		"this start. A smaller one does not fail here but later, as 53300 refusals inside a room, a lease or a "+
-		"socket. Restart the server with -c max_connections=%d or more.",
-		binary, processes, opened, store.ConnectionsPerProcess, ceiling.maxConnections, ceiling.reserved, need, need)
+		"this test binary, which this check counts as %d connections, store.ConnectionsPerProcess=%d for each, "+
+		"without the test hooks' listener each one holds (store.ConnectionsPerTestProcess=%d with it), against "+
+		"a Postgres that allows %d with %d of them reserved for superusers. The server must allow at least %d "+
+		"for this start, and %d for the whole suite (testlimits.ServerConnections + the reserve: all "+
+		"testlimits.MaxProcessesAtOnce=%d processes at store.ConnectionsPerProcess, beside "+
+		"testlimits.SuiteHeadroom=%d). A smaller one does not fail here but later, as 53300 refusals inside a "+
+		"room, a lease or a socket. Restart the server with -c max_connections=%d or more.",
+		binary, processes, opened, store.ConnectionsPerProcess, store.ConnectionsPerTestProcess,
+		ceiling.maxConnections, ceiling.reserved, need, suite, testlimits.MaxProcessesAtOnce,
+		testlimits.SuiteHeadroom, suite)
 }
 
 // serverCeiling is a Postgres server's max_connections and superuser_reserved_connections.
@@ -239,8 +251,9 @@ func connectionRefusalCause(refused, databaseURL string, budget int) string {
 		store.ConnectionsPerTestProcess)
 	if budget > 0 {
 		opens = fmt.Sprintf("%d, the DISPATCH_TEST_POOL_BUDGET its start was given on this server, or %d "+
-			"(store.ConnectionsPerProcess) where it runs a build that does not read DISPATCH_TEST_POOL_BUDGET",
-			budget, store.ConnectionsPerProcess)
+			"(store.ConnectionsPerTestProcess, production's pool sizes and the test hooks' listener) where it "+
+			"runs a build that does not read DISPATCH_TEST_POOL_BUDGET",
+			budget, store.ConnectionsPerTestProcess)
 	}
 	return reason + fmt.Sprintf("The server allows max_connections=%d and has %d client backends open now "+
 		"(pg_stat_activity), while %d other Dispatch process(es) of this test binary run, each of which may "+
