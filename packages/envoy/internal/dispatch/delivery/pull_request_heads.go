@@ -1428,8 +1428,9 @@ func (a *Attributor) readThroughCommitPulls(
 // ReadThroughTimeout bounds one read-through (ReadThroughCommitPulls) from its first read to its
 // last write. What it waits for is GitHub's answers in turn, each bounded by
 // githubapp.RequestTimeout (20 s): the installation token, the list of the commit's pull requests,
-// and for a pull request whose texts name no held issue the first page of its commit messages,
-// with Dispatch's own statements, which a healthy database answers in milliseconds, between them.
+// and for a pull request of which no source above the commit messages names an issue Dispatch
+// holds the first page of its commit messages, with Dispatch's own statements, which a healthy
+// database answers in milliseconds, between them.
 // Three such calls are a minute, so a read-through that GitHub answers within each call's bound
 // writes the first pull request's head inside it; a slower read ends there, and a later read asks
 // again once the claim it took has passed. It is intakeMessageTimeout's bound for the same work of
@@ -1524,16 +1525,23 @@ func (a *Attributor) pullRequestHeld(ctx context.Context, q refs.Queryer, canoni
 // An answer that says closed and is older than the event it was read for — its updated_at an
 // earlier second than the envelope's — has not answered for that event. GitHub's API can lag its
 // own webhook, so the read of a `reopened` event can still answer the closed copy of the close
-// before it, and no later pass reads a closed row (ListStalePullRequestHeads). So such a write owes
-// the pull request a read of kind failure (owePullRequestRead, oweOlderAnswer), which the
-// reconcile's next pass makes. Only a closed answer owes. The envelope's updated_at is a caller's
-// field, and while a read is owed the stored head is no basis (HeadAttributedTo), so an open or
-// merged answer that owed would let one envelope dated ahead keep a live head out of its checks
-// until that pass; a closed row is no basis already, and every other row is read again anyway (an
-// open row by the stale pass, a merged one by the facts line). An answer of the event's own second
-// owes nothing: that is the second a normal read of the event answers. Two cases stay open: a
-// close and a reopen in one second, whose stale answer carries the event's own second; and a lag
-// longer than one pass, since an owed read settles on the next answer whatever its time.
+// before it, and no later pass reads a closed row (ListStalePullRequestHeads). So such a write
+// owes the pull request a read of kind failure (owePullRequestRead, oweOlderAnswer), which the
+// reconcile's next pass makes. Only a closed answer owes. The envelope's updated_at is a
+// caller's field, and while a read is owed the stored head is no basis (HeadAttributedTo), so an
+// open or merged answer that owed would let one envelope dated ahead keep a live head out of its
+// checks until that pass; a closed row is no basis already, and an open row is read again
+// anyway, by the stale pass. A merged row is read again by the facts line only while its texts
+// are not current or its messages are not read (factsLineJudged). An answer of the event's own
+// second owes nothing: that is the second a normal read of the event answers. Three cases stay
+// open: a close and a reopen in one second, whose stale answer carries the event's own second; a
+// lag longer than one pass, since an owed read settles on the next answer whatever its time; and
+// an edit of a merged pull request's title or body whose one read GitHub still answers with the
+// merged copy from before the edit. That answer is stored as the texts, which are then current,
+// and where the stored texts already hold that head's messages, as a merged pull request's
+// usually do, the facts line does not take the row and no read is owed for a merged answer, and
+// the text before the edit keeps the credit of both the results row and the timeline row until
+// another read of the pull request from GitHub stores it again, which no reconcile pass makes.
 //
 // The envelope's own `repo` comes from outside — the topic a publisher built — so it is
 // canonicalised before anything is read or written (Attributor.canonical), and no row is ever

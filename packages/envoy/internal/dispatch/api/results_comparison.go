@@ -115,10 +115,11 @@ func (s *server) resultsNow() time.Time {
 // Two more answers say what Dispatch does not know yet. model.ReasonHeadNotRead names a pull
 // request of the issue whose head Dispatch has not read: it has no results row, or a read of
 // GitHub is owed for it (headBases). model.ReasonIssueNotKnown names a pull request of the
-// repository whose answer is not known: its facts name no held issue, and its commit messages
-// are not read (notKnownOf). Either can be the head a pass must stand at, so a result it can
-// decide is unknown and never another commit. Both change an answer only where Dispatch holds
-// the repository and can read it (decides), so a deployment with no App key answers as before.
+// repository whose answer is not known: no source above its commit messages names an issue
+// Dispatch holds, and its commit messages are not read (notKnownOf). Either can be the head a
+// pass must stand at, so a result it can decide is unknown and never another commit. Both change
+// an answer only where Dispatch holds the repository and can read it (decides), so a deployment
+// with no App key answers as before.
 //
 // Where the reader was given a commit (?at=), that one commit is the only basis of every check
 // of the issue and the comparison makes no read of GitHub at all: the reader asked what the

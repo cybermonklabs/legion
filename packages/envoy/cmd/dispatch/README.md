@@ -1265,7 +1265,7 @@ Run the commands from a checkout of this repository with `bun install` run, each
    It also gives the count of pull requests that a pass still reads.
    Each such pull request with no current texts keeps the issue that its results row stores, or its timeline row where it has no results row.
    Results and the timeline name that issue.
-   A pull request whose texts are current and whose commit messages are not read is not known until a pass reads them, and the results route reads it as `issue_not_known` (Routes below).
+   A pull request whose texts are current, whose commit messages are not read, and of which no source above the commit messages names an issue Dispatch holds is not known until a pass reads them, and the results route reads it as `issue_not_known` (Routes below).
    Each pass reads at most 500 of them for each installation, so the count falls by up to 500 an installation a pass.
    Each pass logs `msg="dispatch delivery: pull request attribution"`, with `facts_left` and `reads_left`, and `msg="dispatch delivery: reconcile pass"`, with `took`, the time of the whole pass.
    The count of keys that wait to be read again falls to 0 at the first remake after a change of the reading; a remake that fails logs the `WARN` line `dispatch delivery: remake the keys of another reading`, and the next check 30 seconds later tries again.
@@ -2175,7 +2175,7 @@ That write leaves the row's `github_read_order`, so an answer of the row's own s
 A read that failed, a rate limit included, is owed like a head write that failed (below); while a rate limit stands `githubapp.Client` sends no request to that installation at all, and the reconcile reads the pull request after it.
 A pull request GitHub does not know, and a repository the App cannot read, write no row, and the pull request is owed a read of kind `refusal` (`pull_request_reads_owed`), since GitHub's answer to a read made a moment after its own webhook may not know the pull request yet.
 The durable is created with `DeliverAll`, so its first bind in a deployment whose durable never existed is handed the 72 hours the stream keeps.
-That replay costs one read of each pull request it names, and a second one where events of the second GitHub's answer holds come after the first read; a read also reads the pull request's commits where its title, body, branch and links name no issue held to its repository, at most 4 at a time (`intakeMaxAckPending`).
+That replay costs one read of each pull request it names, and a second one where events of the second GitHub's answer holds come after the first read; a read also reads the pull request's commits where no source above the commit messages (its links, the GitHub issues its body cites, its branch, its title and its body) names an issue Dispatch holds, at most 4 at a time (`intakeMaxAckPending`).
 
 **Links and ties.**
 One statement gives a pull request's issue at each read, from the facts Dispatch stores, and no reader takes an issue that a write stored (`delivery.attributedTerms`; `20261117111040_pull_request_texts` and `20261117122117_attribution_reading`, Database migrations below).
@@ -2209,8 +2209,9 @@ Two issues can hold one URL in two letter cases, or one pull request in its two 
 A pull request with no current texts keeps the issue its results row stores, or its timeline row's issue where it has no results row, until a pass reads its facts (the facts line, Database migrations below).
 Until then the results and the timeline name that one issue (`api.TestALinkWrittenToAMergedPullRequestIsFollowedByTheNextPass`).
 Such a pull request is one whose row a release before this one stored, a timeline row with no results row, or one whose head moved after its texts were read.
-A pull request whose texts are current, whose commit messages are not read, and whose other facts name no held issue is not known: no reader lists it under an issue, and the results route reads it as `issue_not_known` where it can decide a check (Routes below).
+A pull request whose texts are current, whose commit messages are not read, and of which no source above the commit messages names an issue Dispatch holds is not known: no reader lists it under an issue, and the results route reads it as `issue_not_known` where it can decide a check (Routes below).
 That state ends at the first pass that reads its commit messages.
+A pull request whose first source that names an issue Dispatch holds is a cited GitHub issue, its branch, its title or its body, and names only issues of another repository, is known: the walk stops there and credits nobody, whether its commit messages are read or not (`delivery.TestAttributionStopsAtTheFirstSourceThatNamesAnIssue`, rows 302 and 304).
 The read-through of a result's commit reads GitHub for each result's commit, also for a commit that a stored row of any issue heads, because GitHub can name a second pull request at that head whose own event never arrived (`api.TestAResultsReadStoresEveryPullRequestGitHubNamesAtAResultsCommit`).
 So it reads a result at a basis of its check, and a child's result at the head of the child's own row (`api.TestAMergedHeadOfTheChecksOwnIssueIsReadThroughOnceAWindow`).
 It costs one GitHub call per repository and commit every 5 minutes for each result's commit, while the results are read (`delivery.CommitPullReadStaleAfter`, its claim; `api.TestAChildsMergedHeadOnTheParentsTabIsReadThroughOnceAWindow`).
@@ -3777,6 +3778,7 @@ A pull request whose first naming source names no issue of its repository is cre
 The hold is the server's own repository-resolution rule spliced into the statement (`refs.IssueRepoTerms`), so the attribution and the issue page cannot disagree, and of a pull request's first naming source the best 25 candidates are the ones read (`attributionCandidateBound`).
 Two links of one URL in two letter cases, or of one pull request in its `/pull/` and `/issues/` forms, tie, and the lesser key in byte order takes the pull request.
 One statement answers for this row and for the pull request's `delivery_pull_requests` row, so the results and the timeline name one issue (`attributedIssues`), and an edit of a merged pull request's title or body moves both: its `edited` envelope reads the pull request from GitHub and stores its texts, which that statement reads.
+One race stays open: GitHub's API can lag its own webhook, and where it answers the `edited` envelope's one read with the merged copy from before the edit, those texts are stored as current, a merged answer owes no read, and the facts line does not take a row whose texts are current and whose messages are read, so both rows keep the credit of the text before the edit until another read of the pull request from GitHub stores it again (`delivery.Intake.recordPullRequestHead`).
 The merge times of the Legion metrics take an issue's pull requests from the same answer, never from the stored `issue_key` (`delivery.Attributor.ListPullRequestsOfIssues`, `legion/metrics`).
 An older answer arriving after a newer one leaves the row as it is, and so does an answer of the stored second whose read took an earlier place than the stored row's read (The GitHub intake above); the reconcile reads an open row again at the first pass that reaches it once it was last read 4.5 minutes before (`delivery.PullRequestHeadStaleAfter`, Links and ties above).
 The rule trusts only a row a read of GitHub wrote: GitHub's answer applies over a row with no `github_read_at` whatever time it holds, but for an answer of the row's own second over a row the release before wrote over (below), and only a marked row spares the intake's read of an event (`upsertHeadRow`, `headReadCovers`).
@@ -3807,7 +3809,7 @@ A new table, as above; its census answers `0`.
 
 Migration `20261117111040_pull_request_texts` creates `pull_request_texts`, the texts a pull request's issue is read from: one row for each `pull_request_heads` row, keyed `(repo, number)` as that row is, which it follows on a rename and goes with on a delete.
 A row holds what one read of GitHub answered: the head, the branch, the head repository (`''` where GitHub names none, a deleted fork), the base, the title, the body, GitHub's `updated_at`, and the commit messages, null where the read did not read them.
-The trigger of `20261117122117` below writes its four key columns and `reading`, and no writer does.
+The trigger of `20261117122117` below writes its six key columns and `reading`, and no writer does.
 The statement takes a texts row as the pull request's facts only where it describes the results row's head: the same head, base, branch, title and update time (`texts_current`).
 The migration adds `pull_request_heads.attribution_refused_at` and `attribution_absent_at`, when a read of the facts was last refused and when GitHub proved that no such pull request exists, and `delivery_pull_requests.facts_refused_at`, the same refusal for a timeline row with no results row.
 It replaces `pull_request_heads_unread_write` with the facts of the head alone in its tuples: a write of `issue_key` or `attribution_source` alone neither takes the row's mark away nor owes a read, so the pass's write of the statement's answer costs no read.
@@ -7266,7 +7268,7 @@ Each item below names a path with its method and identity, then its purpose.
     A result at no basis of such a check is `{answer: "unknown", reason: "head_not_read"}`, never `other_commit`, since that head can be the one the result stands at, and a check with no basis at all compares with nothing for `head_not_read`.
     Its `pass_stands` is then `unknown`, and so is the `pass_stands` of a check that has a basis and such a head where no pass stands at a basis.
 
-  - A pull request of the issue's repository whose answer is not known is no basis either: its texts are current, its facts name no issue held to the repository, and its commit messages are not read (Links and ties, above; `delivery.Attributor.PullRequestsNotKnown`).
+  - A pull request of the issue's repository whose answer is not known is no basis either: its texts are current, no source above its commit messages names an issue Dispatch holds, and its commit messages are not read (Links and ties, above; `delivery.Attributor.PullRequestsNotKnown`).
     The reason `issue_not_known` says: "Dispatch does not know yet whether pull request #N is this issue's."
     A result whose commit is the head of such a pull request is `{answer: "unknown", reason: "issue_not_known", possible_head: {repo, pull_request, commit}}`, with no `basis`, since nothing showed that the pull request is this issue's.
     An issue that holds no pull request at all, in a repository that holds an open or merged pull request whose answer is not known, compares with nothing for `issue_not_known`, and its `pass_stands` is `unknown`, never `no`: that pull request can be the issue's own.

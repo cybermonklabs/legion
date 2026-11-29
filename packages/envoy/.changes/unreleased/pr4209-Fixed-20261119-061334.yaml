@@ -23,16 +23,17 @@ body: |-
     `20261119172039_pull_request_reads_owed_linked`). Before, such a pull request with no event
     and no result had no head, and the checks of its issue compared with nothing.
 
-    A pull request whose texts are current, whose commit messages are not read, and whose other
-    facts name no issue held to its repository is not known. The results route then answers
-    `unknown` with the new reason `issue_not_known` where that pull request can decide a check,
-    and names it in the check's new `issues_not_known`, with `possible_head` on a result at its
-    head. The timeline shows such a pull request as "Not known yet". A pull request of the issue
-    whose head Dispatch has not read, with no results row or with a read of GitHub owed, is no
-    basis: the check names it in the new `heads_not_read`, with `refused_as` and `refused_since`
-    where GitHub refuses the read. A result it can decide is `unknown` with `head_not_read`, and
-    never another commit. A check CI proves reads `unread` with the case `issue_not_known` or
-    `head_not_read` there. Both change an answer only where the App reads the repository.
+    A pull request whose texts are current, whose commit messages are not read, and of which no
+    source above the commit messages names an issue Dispatch holds is not known. The results
+    route then answers `unknown` with the new reason `issue_not_known` where that pull request
+    can decide a check, and names it in the check's new `issues_not_known`, with `possible_head`
+    on a result at its head. The timeline shows such a pull request as "Not known yet". A pull
+    request of the issue whose head Dispatch has not read, with no results row or with a read of
+    GitHub owed, is no basis: the check names it in the new `heads_not_read`, with `refused_as`
+    and `refused_since` where GitHub refuses the read. A result it can decide is `unknown` with
+    `head_not_read`, and never another commit. A check CI proves reads `unread` with the case
+    `issue_not_known` or `head_not_read` there. Both change an answer only where the App reads
+    the repository.
 
     Each reconcile pass reads the facts of the pull requests that lack them, with one GraphQL
     query for at most 20 pull requests of one installation and at most 25 queries for each

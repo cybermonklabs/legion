@@ -24,12 +24,18 @@ body: |-
     intake takes no fact from an envelope and reads the pull request from GitHub, so the whole
     body credits it at the webhook's own event. A read that could not read every source stores its
     texts without the commit messages, so the facts line reads that pull request again, a merged
-    row too, and the statement answers that its issue is not known meanwhile rather than keeping an
-    earlier read's credit. An edit of a merged pull request's title or body moves the delivery
-    timeline's credit as well as the head's, since one statement answers both rows from those
-    texts, and a read already under way when the edit arrives does not count as that read. A
-    `pull_request` webhook keyed by a name its repository was renamed away from now reaches the
-    delivery timeline's row under the new name, for an edit and for a merge alike.
+    row too, and, where no source above the commit messages names an issue Dispatch holds, the
+    statement answers that its issue is not known meanwhile rather than keeping an earlier read's
+    credit. An edit of a merged pull request's title or body moves the delivery timeline's credit
+    as well as the head's, since one statement answers both rows from those texts, and a read
+    already under way when the edit arrives does not count as that read. One race stays open:
+    GitHub's API can lag its own webhook, and where it answers the edit's one read with the merged
+    copy from before the edit, those texts are stored as current. A merged answer owes no read, and
+    the facts line does not take a row whose texts are current and whose messages are read, so both
+    rows keep the credit of the text before the edit until another read of the pull request from
+    GitHub stores it again. A `pull_request` webhook keyed by a name its repository was renamed
+    away from now reaches the delivery timeline's row under the new name, for an edit and for a
+    merge alike.
 time: 2026-11-28T14:53:38.000000000Z
 custom:
     Issue: INFRA-3992

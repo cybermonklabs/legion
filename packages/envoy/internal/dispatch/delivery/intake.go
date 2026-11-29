@@ -833,8 +833,9 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 // as the *githubapp.RateLimitError, which stops reconcile's batch.
 //
 // read is the pull request's commit messages when the caller has already paged them — the read
-// of GitHub that stored the texts did, where no higher source named a held issue — and nil when
-// it has not; a non-nil read spares this the same paginated call a second time.
+// of GitHub that stored the texts did, where no source above the commit messages named an issue
+// Dispatch holds — and nil when it has not; a non-nil read spares this the same paginated call a
+// second time.
 func completePullRequest(ctx context.Context, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {
