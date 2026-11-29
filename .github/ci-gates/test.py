@@ -70,4 +70,4 @@ GATE = gate("test", "test", runs=[
     (".github/scripts/ci-tools.sh", "`.github/actions/install-changie/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
 ) + envoy_client_dep("`scripts/e2e/lib/nats-stream.ts#natsAuthOptions`; `scripts/dispatch/ask-census.ts#DispatchClient`")
-  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test"))
+  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))

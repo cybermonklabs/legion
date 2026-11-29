@@ -72,6 +72,18 @@ test("a result whose commit Dispatch could not place draws no word for where it 
   expect(standsWord(recorded({ commit_stands: undefined }))).toBeUndefined();
 });
 
+// A result's role is the one its recording session holds on the issue it was recorded on, and
+// empty where it holds none there. Its body draws that in words, never as a missing fact, and
+// names the recording issue where it is not the check's. Control: the body before this rule
+// left the role out for an empty role.
+test("a result whose session held no role draws that in words", () => {
+  const role = (result: CheckResult) =>
+    resultFacts(result).find((fact) => fact.name === "role")?.value;
+  expect(role(recorded())).toBe("tester");
+  expect(role(recorded({ role: "" }))).toBe("no role of this issue");
+  expect(role(recorded({ role: "", issue_key: "CORE-2" }))).toBe("no role of CORE-2");
+});
+
 /** A check of the Verification document as the results read answers one, with whatever the case
  *  changes about it. */
 function check(extra: Partial<CheckBlock> = {}): CheckBlock {

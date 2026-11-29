@@ -65,7 +65,8 @@ export GOWORK=off
 # run_case <case> <event> <command...>: runs the command from the fixture module on a
 # GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY,
 # GO_TEST_RERUN_MAX_FAILURES and GO_TEST_JSONFILE unset, the case's own attempt counters and its
-# own reports directory, and leaves its merged output in $out and its status in $status.
+# own events directory (GO_TEST_EVENTS_DIR), and leaves its merged output in $out and its status
+# in $status.
 run_case() {
   local name=$1 event=$2
   shift 2
@@ -73,13 +74,13 @@ run_case() {
   status=0
   out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_RERUN_MAX_FAILURES -u GO_TEST_JSONFILE \
     GITHUB_EVENT_NAME="$event" GITHUB_JOB="$name" \
-    GO_TEST_FIXTURE_STATE="$work/state/$name" GO_TEST_REPORTS="$work/reports/$name" "$@" 2>&1) || status=$?
+    GO_TEST_FIXTURE_STATE="$work/state/$name" GO_TEST_EVENTS_DIR="$work/reports/$name" "$@" 2>&1) || status=$?
 }
 
 # attempts <case> <counter>: how many times a fixture of the case ran, 0 where it never did.
 attempts() { cat "$work/state/$1/$2" 2>/dev/null || echo 0; }
 
-# report <case> <file>: a file go-test.sh left in the case's reports directory, or nothing.
+# report <case> <file>: a file go-test.sh left in the case's events directory, or nothing.
 report() { cat "$work/reports/$1/$2" 2>/dev/null || true; }
 
 # variant <name> <script> <sed program> <what the copy lacks>: a copy of go-test.sh, go-test.jq and
@@ -104,7 +105,7 @@ ran_in_attempt() {
 capture() {
   [ -n "${GO_TEST_CAPTURE:-}" ] || return 0
   mkdir -p "$GO_TEST_CAPTURE"
-  cp "$work/reports/$1/$1-1.json" "$GO_TEST_CAPTURE/$1.json"
+  cp "$work/reports/$1/$1-1.jsonl" "$GO_TEST_CAPTURE/$1.jsonl"
   cp "$work/reports/$1/$1-1.rerun-fails.txt" "$GO_TEST_CAPTURE/$1.rerun-fails.txt"
 }
 
@@ -119,7 +120,7 @@ check "hands gotestsum the package through --packages and the flags after --" \
 check "ran the test twice" "$(is "$(attempts once once)" 2)"
 check "prints the --- PASS line of the test that passed the first time" "$(contains "$out" '^--- PASS: TestPassesEveryTime ')"
 check "prints the --- PASS line of the retried test" "$(contains "$out" '^--- PASS: TestFailsOnceThenPasses ')"
-check "names its jsonfile by its job, the first of the job" "$([ -s "$work/reports/once/once-1.json" ] && echo true || echo false)"
+check "names its jsonfile by its job, the first of the job" "$([ -s "$work/reports/once/once-1.jsonl" ] && echo true || echo false)"
 check "its rerun report gives the test two runs and one failure" \
   "$(contains "$(report once once-1.rerun-fails.txt)" "^$fixture/once\.TestFailsOnceThenPasses: 2 runs, 1 failures\$")"
 check "gotestsum's summary has no === Errors section" "$(is "$(contains "$out" '^=== Errors')" false)"
@@ -138,8 +139,8 @@ check "a copy with gotestsum's default format prints no --- PASS line by name" \
 
 echo "case: a second go test of the same job takes the next jsonfile"
 run_case once merge_group "$go_test" go test -count=1 ./once/
-check "leaves the first job's file and writes once-2.json beside it" \
-  "$([ -s "$work/reports/once/once-1.json" ] && [ -s "$work/reports/once/once-2.json" ] && echo true || echo false)"
+check "leaves the first job's file and writes once-2.jsonl beside it" \
+  "$([ -s "$work/reports/once/once-1.jsonl" ] && [ -s "$work/reports/once/once-2.jsonl" ] && echo true || echo false)"
 
 echo "case: on a pull_request event a test that fails once fails its step"
 run_case once-pull-request pull_request "$go_test" go test -count=1 ./once/
@@ -214,7 +215,7 @@ check "gotestsum lists the build output under === Errors" "$(contains "$out" '^=
 check "says the errors aborted the rerun" "$(contains "$out" 'rerun aborted because previous run had errors')"
 check "writes no rerun report, since no rerun ran" "$([ ! -e "$work/reports/build/build-1.rerun-fails.txt" ] && echo true || echo false)"
 check "the jsonfile marks the package's failure as a build's" \
-  "$(contains "$(jq -r "select(.Action == \"fail\" and .Package == \"$fixture/unbuildable\") | .FailedBuild // empty" "$work/reports/build/build-1.json")" .)"
+  "$(contains "$(jq -r "select(.Action == \"fail\" and .Package == \"$fixture/unbuildable\") | .FailedBuild // empty" "$work/reports/build/build-1.jsonl")" .)"
 check "go-test.sh does not take the build failure for a package that failed with no test failing" \
   "$(is "$(contains "$out" 'with no test failing')" false)"
 
@@ -263,12 +264,12 @@ echo "case: three ordered subtests whose second fails once pass on a rerun of th
 run_case ordered merge_group "$go_test" go test -count=1 ./ordered/
 check "exits 0" "$(is "$status" 0)"
 check "the second attempt ran the root test and all three subtests" \
-  "$(is "$(ran_in_attempt ordered ordered-1.json 2)" "TestThreeOrderedSubtests TestThreeOrderedSubtests/first TestThreeOrderedSubtests/second TestThreeOrderedSubtests/third")"
+  "$(is "$(ran_in_attempt ordered ordered-1.jsonl 2)" "TestThreeOrderedSubtests TestThreeOrderedSubtests/first TestThreeOrderedSubtests/second TestThreeOrderedSubtests/third")"
 variant subtest-only go-test.sh 's/ --rerun-fails-run-root-test//' "without --rerun-fails-run-root-test"
 run_case ordered-subtest-only merge_group "$work/variants/subtest-only/go-test.sh" go test -count=1 ./ordered/
 check "a copy that reruns the failed subtest alone passes the step" "$(is "$status" 0)"
 check "a copy that reruns the failed subtest alone leaves the third subtest unrun in the second attempt" \
-  "$(is "$(contains "$(ran_in_attempt ordered-subtest-only ordered-subtest-only-1.json 2)" 'TestThreeOrderedSubtests/third')" false)"
+  "$(is "$(contains "$(ran_in_attempt ordered-subtest-only ordered-subtest-only-1.jsonl 2)" 'TestThreeOrderedSubtests/third')" false)"
 
 # counter_variant <name> <script>: a copy of database-skips.sh or backend-count.sh beside it that
 # reads every attempt's result of a test, as the scripts read go test's one attempt before
@@ -282,13 +283,14 @@ counter_variant() {
 }
 
 echo "case: a test database-skips.sh runs that fails once leaves its step passing"
-run_case dbcount merge_group env FIXTURE_DATABASE_URL=set GITHUB_JOB=fixture \
+run_case dbcount merge_group env FIXTURE_DATABASE_URL=set RUNNER_TEMP="$work/runner/dbcount" \
   scripts/database-skips.sh --var FIXTURE_DATABASE_URL ./dbcount/
 check "exits 0" "$(is "$status" 0)"
 check "counts no skip" "$(contains "$out" '^database_skips=0$')"
 check "ran the test twice" "$(is "$(attempts dbcount dbcount)" 2)"
-check "leaves its jsonfile under its job's name" \
-  "$(compgen -G "$work/reports/dbcount/fixture-database-skips-*.json" >/dev/null && echo true || echo false)"
+check "keeps its jsonfile and the rerun report beside it in the runner's go-test-events" \
+  "$(compgen -G "$work/runner/dbcount/go-test-events/database-skips-*.jsonl" >/dev/null &&
+    compgen -G "$work/runner/dbcount/go-test-events/database-skips-*.rerun-fails.txt" >/dev/null && echo true || echo false)"
 check "runs it under go-test.sh" "$(contains "$out" '^go-test.sh: the retry is on ')"
 counter_variant database-skips-every-attempt.sh database-skips.sh
 run_case dbcount-every merge_group env FIXTURE_DATABASE_URL=set \
@@ -296,11 +298,12 @@ run_case dbcount-every merge_group env FIXTURE_DATABASE_URL=set \
 check "a copy of database-skips.sh that reads every attempt fails the step" "$(is "$status" 1)"
 
 echo "case: a test backend-count.sh runs that fails once on one store leaves its step passing"
-run_case stores merge_group env GITHUB_JOB=fixture scripts/backend-count.sh ./stores/ -- TestCountsOnEachStore
+run_case stores merge_group env RUNNER_TEMP="$work/runner/stores" scripts/backend-count.sh ./stores/ -- TestCountsOnEachStore
 check "exits 0" "$(is "$status" 0)"
 check "counts one pass on each store, the last attempt's" "$(contains "$out" '^TestCountsOnEachStore aws=1 gcp=1$')"
 check "ran the gcp subtest twice" "$(is "$(attempts stores gcp)" 2)"
-check "leaves its jsonfile under its job's name" "$([ -s "$work/reports/stores/fixture-backend-count.json" ] && echo true || echo false)"
+check "keeps its jsonfile in the runner's go-test-events" \
+  "$(compgen -G "$work/runner/stores/go-test-events/backend-count-*.jsonl" >/dev/null && echo true || echo false)"
 counter_variant backend-count-every-attempt.sh backend-count.sh
 run_case stores-every merge_group scripts/backend-count-every-attempt.sh ./stores/ -- TestCountsOnEachStore
 check "a copy of backend-count.sh that fails on any fail event fails the step" "$(is "$status" 1)"
@@ -339,8 +342,8 @@ check "a copy that takes -run for a boolean flag hands its value on as a package
 run_case chdir pull_request "$go_test" go -C once test -count=1 -run TestPassesEveryTime .
 check "go -C <dir> runs from that directory: exits 0" "$(is "$status" 0)"
 check "and says so" "$(contains "$out" ', from once: gotestsum ')"
-run_case jsonfile pull_request env GO_TEST_JSONFILE="$work/named/kept.json" "$go_test" go test -count=1 -run TestPassesEveryTime ./once/
-check "GO_TEST_JSONFILE names the jsonfile a script reads afterwards" "$([ -s "$work/named/kept.json" ] && echo true || echo false)"
+run_case jsonfile pull_request env GO_TEST_JSONFILE="$work/named/kept.jsonl" "$go_test" go test -count=1 -run TestPassesEveryTime ./once/
+check "GO_TEST_JSONFILE names the jsonfile a script reads afterwards" "$([ -s "$work/named/kept.jsonl" ] && echo true || echo false)"
 
 echo "case: what go-test.sh refuses before it runs anything"
 run_case refuse-v merge_group "$go_test" go test -count=1 -v ./once/
@@ -356,7 +359,7 @@ check "a go command that is not go test exits 2" "$(is "$status" 2)"
 run_case refuse-value merge_group "$go_test" go test ./once/ -timeout
 check "a value flag with no value exits 2" "$(is "$status" 2)"
 run_case refuse-name merge_group env GO_TEST_JSONFILE="$work/named/kept.txt" "$go_test" go test -count=1 ./once/
-check "a GO_TEST_JSONFILE that does not end in .json exits 2" "$(is "$status" 2)"
+check "a GO_TEST_JSONFILE that does not end in .jsonl exits 2" "$(is "$status" 2)"
 run_case refuse-retry merge_group env GO_TEST_RETRY=sometimes "$go_test" go test -count=1 ./once/
 check "a GO_TEST_RETRY that is neither on nor off exits 2" "$(is "$status" 2)"
 
