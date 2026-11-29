@@ -2015,14 +2015,17 @@ async function covered(locator: Locator, visible: number): Promise<number> {
 
 /** Where the first thing an element draws starts on the screen: the top of its highest line of
  *  words or its highest picture, not its box's edge, so a row's padding is not its content. Words
- *  a reader cannot see (transparent, hidden, or a screen reader's clipped text) do not count. */
+ *  a reader cannot see (transparent, hidden, or a screen reader's clipped text, which Tailwind's
+ *  `sr-only` cuts with `clip-path`, as `layout-measure.ts` reads it) do not count. */
 function inkTop(locator: Locator): Promise<number> {
   return locator.evaluate((root) => {
     const unseen = (element: Element | null): boolean => {
       for (let at = element; at !== null && at !== root.parentElement; at = at.parentElement) {
         const style = getComputedStyle(at);
         if (style.visibility !== "visible" || style.opacity === "0") return true;
-        if (style.clip === "rect(0px, 0px, 0px, 0px)") return true;
+        if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") {
+          return true;
+        }
       }
       return false;
     };
@@ -2055,7 +2058,7 @@ function inkTop(locator: Locator): Promise<number> {
  *  drawn element that is fixed or sticky, and each one that is neither in `scroller`, the box that
  *  moves the content, nor round it, as a bar over that box is. With no `scroller` the page itself
  *  scrolls, and only fixed and sticky elements hold still. Elements a reader cannot see do not
- *  count. */
+ *  count: the shell's Skip to content is a 44 px touch target that `sr-only` cuts to nothing. */
 function heldStill(page: Page, scroller: string | null, visible: number): Promise<number> {
   return page.evaluate(
     ({ scrollerSelector, visible: height }) => {
@@ -2064,7 +2067,9 @@ function heldStill(page: Page, scroller: string | null, visible: number): Promis
         for (let at: Element | null = element; at !== null; at = at.parentElement) {
           const style = getComputedStyle(at);
           if (style.visibility !== "visible" || style.opacity === "0") return true;
-          if (style.clip === "rect(0px, 0px, 0px, 0px)") return true;
+          if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") {
+            return true;
+          }
         }
         return false;
       };

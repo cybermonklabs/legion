@@ -268,7 +268,9 @@ interface ShortRowProps {
  *
  * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
  * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
- * text for a thread) and what it is about (the owner), the row says what it holds unopened.
+ * text for a thread) and what it is about (the owner), the row says what it holds unopened. There
+ * line one keeps its words' height (`[data-inbox-row-head]` in styles.css): the row is its
+ * title link's target, so the first row's words start right under the page's one bar.
  */
 function ShortRowFrame({
   actions,
@@ -311,7 +313,7 @@ function ShortRowFrame({
       selected={selected}
     >
       <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2" data-inbox-row-head="">
           {check}
           <RowKindIcon type={rowType(row)} />
           {title}
