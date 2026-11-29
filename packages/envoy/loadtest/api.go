@@ -137,9 +137,8 @@ func (r callResult) arrival() int64 {
 	return r.start
 }
 
-// refusalCodes are the codes of Dispatch's refusals that the generators count apart from other
-// failed answers: 429 OVERLOADED (admission), 503 DATABASE_BUSY (a pool's acquire bound), 503
-// REQUEST_TIMEOUT (a read's deadline) and 429 EDIT_QUEUE_FULL (a document's writer gate).
+// refusalCodes are the codes the generators count apart from other failed answers.
+// If Dispatch does not return a code, its count stays at 0.
 var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL"}
 
 // The classes of a request that got no complete response (connFailureOf), in the order the

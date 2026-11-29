@@ -751,3 +751,31 @@ func TestTablesShowEachPopulationOfATwoPopulationStep(t *testing.T) {
 	}
 	checkRowWidths(t, md)
 }
+
+func TestTablesScalePopulationTargetsWithSchedule(t *testing.T) {
+	// The 3x segment runs three times as long as the 1x segment: the mean is 2.5x.
+	s := stepData{name: "scheduled", sum: summary{
+		Config: summaryConfig{Schedule: schedule{{Factor: 1, DurationS: 10}, {Factor: 3, DurationS: 30}}},
+		Populations: []populationSummary{
+			{Name: populationBaseline, EventsPerS: 4, RequestsPerS: 60,
+				Events:   eventsSummary{OfferedPerS: 9.8, CommittedPerS: 9.5},
+				Requests: requestsSummary{TargetPerS: 150, SentPerS: 147.5}},
+			{Name: populationLoop, EventsPerS: 6, RequestsPerS: 100,
+				Events:   eventsSummary{OfferedPerS: 14.8, CommittedPerS: 14.5},
+				Requests: requestsSummary{TargetPerS: 250, SentPerS: 245}},
+		},
+	}}
+	text := section(renderTables([]stepData{s}), "Each population of a two-population step")
+	for _, p := range []struct{ name, events, requests string }{
+		{populationBaseline, "10.00 / 9.80 / 9.50", "150.0 / 147.5"},
+		{populationLoop, "15.00 / 14.80 / 14.50", "250.0 / 245.0"},
+	} {
+		row := "scheduled | " + p.name + " |"
+		if got := cellOf(t, text, row, "events/s target / offered / committed"); got != p.events {
+			t.Errorf("%s events/s = %q, want %q", p.name, got, p.events)
+		}
+		if got := cellOf(t, text, row, "req/s target / sent"); got != p.requests {
+			t.Errorf("%s req/s = %q, want %q", p.name, got, p.requests)
+		}
+	}
+}

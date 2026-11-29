@@ -341,7 +341,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--heap-samples` | off (no value) | Read Dispatch's heap profile every 15 s inside the window, which fills the `heap live MiB` column. Off by default: Dispatch writes the profile itself, so the read is charged to the CPU the step measures (Resources, below). |
 | `--out` | `$LOADTEST_ROOT/runs/<name>` | The step directory. It must not exist, or it must be empty. |
 | `--schedule` | none | The load over the window, `<factor>x:<duration>,...` (Load schedule and recovery, below). |
-| `--recovery-ref-p99` | the last three windows | With `--schedule` only: the reference request p99, in ms, of the recovery criterion (Load schedule and recovery, below). |
+| `--recovery-ref-p99` | the last three recovery windows | With `--schedule` only: the reference request p99, in ms, of the recovery criterion (Load schedule and recovery, below). |
 | `--live-resume` | `0` | `1`: each live socket reconnects as the dashboard does, subscribing with `resume: {since: <last id>}`, and its reconnects are measured (The restart scenario, below). |
 | `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since = max(id) - 12600`. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,600 rows (`stack.sh seed --min-events 13000`). |
 | `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. |
@@ -465,11 +465,11 @@ For example, `--events 4 --sessions 400 --requests 60 --schedule 1x:60s,5x:60s,1
   `config.requests_per_s` stay the 1x rates; `config.schedule` holds each segment's `factor` and
   `duration_s`. `run.log`'s configuration line names the schedule (`none` without one).
 
-**Recovery.** With two segments or more, the step measures how it recovered after the drop: the
-start of the schedule's last segment.
+**Recovery.** The drop is the start of the last segment whose factor is lower than the preceding
+segment's factor. A schedule with no drop records no recovery.
 
-- The windows are the whole 10 s windows from the drop to the window end. A remainder shorter than
-  10 s is not counted.
+- The windows are the whole 10 s windows from the drop to the end of that segment. The step
+  ignores a remainder shorter than 10 s and all later segments.
 - A request counts in the window in which it started (when the client began it), a write in the
   window of its scheduled arrival.
 - Per window: the share of requests that got a 2xx status, the committed and offered events
@@ -481,19 +481,18 @@ start of the schedule's last segment.
   to measure counts as recovered.
 - **Recovery seconds** is the time from the drop to the start of the first window from which every
   window, that one included and to the last, is recovered. It is null when the last window is not
-  recovered, or when the last segment holds no whole window.
+  recovered, or when the drop starts a segment with no whole window.
 - The reference p99 is `--recovery-ref-p99`, in ms, when given: for example the `req ms p99` of a 1x
   step on the same build, to judge recovery against the unloaded latency. `loadgen run` refuses it
-  without `--schedule`, and when it is not more than 0. Without it, the reference is the p99 over the
-  requests of the last three windows (fewer when the last segment holds fewer): the latency that the
-  step settled at.
+  without `--schedule`, and when it is not more than 0. Without the flag, the reference is the p99
+  over the requests of the last three recovery windows, or all the recovery windows if fewer.
 
 `summary.json` holds the result in `recovery`: `schedule`, `drop_s` (the drop's offset into the
-window), `factor_before` and `factor_after` (the factors of the last two segments), `window_s` (10),
+window), `factor_before` and `factor_after` (the factors on either side of the drop), `window_s` (10),
 `ref_p99_ms` and `ref_source` (`-recovery-ref-p99` or `last 3 windows`), `recovery_seconds`, and
 `windows`: per window `start_s` (after the drop), `requests`, `requests_2xx`, `req_ms` (p50, p90,
-p99, max), `offered`, `committed` and `recovered`. `recovery` is absent without a schedule of two
-segments or more. The Recovery and Recovery windows tables show it (The tables, below).
+p99, max), `offered`, `committed` and `recovered`. The Recovery and Recovery windows tables show it
+(The tables, below).
 
 ### One run at a time
 
@@ -3084,18 +3083,19 @@ The recovery after the `--schedule`'s last drop (Load schedule and recovery, abo
 | --- | --- | --- | --- |
 | `step` | name | The step name, with the mark `(commit rows not read)` when the step has a recovery and the run's commit rows could not be read (Events, delivery and requests, above). | `config.step`, `events.commits_error` |
 | `schedule` | text | The schedule, each duration in seconds. `-` without one. | `recovery.schedule`, `config.schedule` |
-| `drop s into the window (factor before -> after)` | s, then factors | The start of the last segment, in seconds after the window start, then the factors of the last two segments. `-` without a schedule of two segments or more. | `recovery.drop_s`, `.factor_before`, `.factor_after` |
-| `reference p99 ms (source)` | ms, then text | The reference request p99, then where it came from: `-recovery-ref-p99`, or `last 3 windows`. `-` before the source when those windows hold no request. | `recovery.ref_p99_ms`, `.ref_source` |
+| `drop s into the window (factor before -> after)` | s, then factors | The start of the last segment with a lower factor than the preceding segment, in seconds after the window start. Then the factors on either side of the drop. `-` without a drop. | `recovery.drop_s`, `.factor_before`, `.factor_after` |
+| `reference p99 ms (source)` | ms, then text | The reference request p99 from `-recovery-ref-p99` or from the last three recovery windows (`last 3 windows`). `-` before the source when those windows hold no request. | `recovery.ref_p99_ms`, `.ref_source` |
 | `recovery s` | s | The time from the drop to the start of the first window from which every window is recovered. `not recovered` when the last window is not. `-` when there were no whole recovery windows or the commit rows were not read. | `recovery.recovery_seconds` |
 
 ### Recovery windows
 
-There is one row per whole 10 s window after the drop. A step without a recovery has one row of `-`.
+There is one row per whole 10 s window from the drop to the end of that segment. A step without
+any recovery windows has one row of `-` after the step name.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
 | `step` | name | The step name, with the mark `(commit rows not read)` when the step has a recovery and the run's commit rows could not be read. | `config.step`, `events.commits_error` |
-| `s after the drop` | s | The window, from its start to its end, in seconds after the drop. | `recovery.windows[].start_s`, `recovery.window_s` |
+| `s after the drop` | s | The start and end of the window, in seconds after the drop. The window ends at or before the end of the segment that starts at the drop. | `recovery.windows[].start_s`, `recovery.window_s` |
 | `req success` | percent | The share of the requests that started in the window that got a 2xx status. `-` with no request. | `.requests_2xx` ÷ `.requests` |
 | `events committed / offered` | count | The writes scheduled in the window that committed, then those offered. Committed is `-` when the commit rows were not read. | `.committed`, `.offered` |
 | `req p99 ms` | ms | The p99 latency of the requests that started in the window, failures included. `-` with no request. | `.req_ms.p99` |

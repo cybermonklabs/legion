@@ -13,9 +13,10 @@ import (
 	"strings"
 )
 
-// Dispatch's Prometheus endpoint (DISPATCH_METRICS_ADDR, GET /metrics). The 5 s sampler scrapes it
-// and keeps every dispatch_* series in its sample (sample.Metrics); summarizeMetrics reduces the
-// in-window samples to the Pools and admission table.
+// The Prometheus endpoint that DISPATCH_METRICS_ADDR names (GET /metrics). The 5 s sampler
+// scrapes it and keeps every dispatch_* series in its sample (sample.Metrics). A scrape it
+// does not answer is a failed read. summarizeMetrics reduces the in-window samples to the
+// Pools and admission table.
 
 // metricsPrefix is the prefix of the series a sample keeps.
 const metricsPrefix = "dispatch_"

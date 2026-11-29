@@ -134,7 +134,7 @@ type runConfig struct {
 	// schedule is -schedule: the window's load factors, empty for the rates as given.
 	schedule schedule
 	// recoveryRefP99 is -recovery-ref-p99, the reference request p99 in ms of the recovery
-	// criterion; nil takes it from the last windows of the step (computeRecovery).
+	// criterion; nil takes it from the last three recovery windows (computeRecovery).
 	recoveryRefP99 *float64
 	// copyMeta is the -copy-meta file's JSON object, which meta.json records under copy; nil
 	// without the flag.
@@ -180,7 +180,7 @@ func runLoad(args []string) error {
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
 	mentions := fs.Int("mentions", 3, "sessions each mentioning comment mentions")
 	scheduleFlag := fs.String("schedule", "", "load factors over the window, <factor>x:<duration>,... (such as 1x:60s,5x:60s,1x:120s); each factor multiplies -events and -requests, and the window is their total")
-	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, "with -schedule: the reference request p99 in ms of the recovery criterion (default: the last three 10 s windows of the step)")
+	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, "with -schedule: the reference request p99 in ms of the recovery criterion (default: the last three 10 s recovery windows)")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the event and request schedules")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
@@ -225,6 +225,10 @@ func runLoad(args []string) error {
 			replayOnly = append(replayOnly, "-"+f.Name)
 		}
 	})
+	replay := *source == sourceReplay
+	if replay && given["schedule"] {
+		return fmt.Errorf("-schedule cannot be used with -source replay: a replay does not follow schedule factors")
+	}
 	// bothSeeds: -seed names production's own seed beside the loop's, so the step drives both
 	// populations. -seed alone names the one population a step has always had.
 	bothSeeds := *loopSeedPath != "" && *seedPath != ""
@@ -279,7 +283,6 @@ func runLoad(args []string) error {
 	if err != nil {
 		return err
 	}
-	replay := *source == sourceReplay
 	if !replay && *source != sourceRequests {
 		return fmt.Errorf("-source must be %s or %s, not %q", sourceRequests, sourceReplay, *source)
 	}
@@ -695,8 +698,7 @@ type summary struct {
 	LiveBytes    int64                `json:"live_bytes"`
 	// Metrics is Dispatch's /metrics over the window: the Pools and admission table.
 	Metrics metricsSummary `json:"metrics"`
-	// Recovery is the recovery after the -schedule's last drop, absent without a schedule of two
-	// segments or more.
+	// Recovery measures the step after the schedule's last drop. It is absent without a drop.
 	Recovery *recoverySummary `json:"recovery,omitempty"`
 	// LiveReconnects is nil without -live-resume, Restart without -restart-at and
 	// CommentMentions without -mention-frac, and each is nil in a summary.json from before it.
@@ -1982,11 +1984,10 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 
 // readDispatchGOMAXPROCS is the GOMAXPROCS the running Dispatch of pid runs with, read back from
 // its /proc/<pid>/environ: the first GOMAXPROCS entry, the one Go's runtime reads, or "unset" when
-// its environment holds none. #2402's server change serves heap, goroutine and GC pause metrics
-// as dispatch_go_*, not GOMAXPROCS. This tree's Dispatch does not serve those series or expose
-// GOMAXPROCS on its pprof listener's /debug/vars. Dispatch never sets GOMAXPROCS itself, so its
-// runtime uses the value it read at start. why says why the environment could not be read: no
-// pid (a foreign Dispatch, -allow-foreign), or the read failed.
+// its environment holds none. Dispatch exposes GOMAXPROCS on none of its endpoints and never
+// sets it itself, so the runtime uses the value it read from its environment at start. why
+// says why the environment could not be read: no pid (a foreign Dispatch, -allow-foreign),
+// or the read failed.
 func readDispatchGOMAXPROCS(pid int) (value, why string) {
 	if pid <= 0 {
 		return "", "no Dispatch pid (a foreign Dispatch, -allow-foreign), so its environment cannot be read"
@@ -2015,9 +2016,8 @@ func (m metaFile) gomaxprocsText() string {
 // gomaxprocsRefusal refuses a step whose Dispatch, pinned to the server CPU list, does not run
 // with as many processors as the list holds CPUs (meta.json gomaxprocs against server_cpu_count),
 // or whose GOMAXPROCS could not be read back, since nothing then shows it does: a Dispatch pinned
-// to N CPUs with M processors is not the bed any reading names. #2402's server change sizes
-// admission lanes by runtime.GOMAXPROCS; this tree's Dispatch has no such lanes. execute calls
-// this check before the window opens; nil without a server list.
+// to N CPUs with M processors is not the bed any reading names. execute calls this check
+// before the window opens. It returns nil without a server list.
 func gomaxprocsRefusal(m metaFile) error {
 	if m.ServerCPUCount == nil || m.GOMAXPROCS == strconv.Itoa(*m.ServerCPUCount) {
 		return nil

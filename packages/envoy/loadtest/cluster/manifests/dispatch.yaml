@@ -12,9 +12,9 @@
 # production. DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its
 # own: the key is the same in every pod of the run, so HOME keeps nothing a pod recreated between
 # steps needs, and HOME is an emptyDir. The profiler binds 127.0.0.1:6060 inside the pod; the
-# pprof sidecar forwards :6061 to it for loadgen's -pprof. #2402's server change serves /metrics
-# on :6062 via DISPATCH_METRICS_ADDR for loadgen's per-pool and admission scrapes. A build without
-# that setting, this tree's included, ignores the variable and serves nothing there.
+# pprof sidecar forwards :6061 to it for loadgen's -pprof. DISPATCH_METRICS_ADDR asks Dispatch
+# to serve /metrics on :6062 for loadgen's -metrics. A build that does not read the variable
+# serves nothing there.
 apiVersion: v1
 kind: Service
 metadata:

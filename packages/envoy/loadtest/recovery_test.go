@@ -126,3 +126,42 @@ func TestComputeRecoveryNeedsTwoSegments(t *testing.T) {
 		t.Fatalf("three empty windows: %+v, want recovered from 0 s", r)
 	}
 }
+
+func TestComputeRecoveryStopsAtEndOfLastDropSegment(t *testing.T) {
+	s := schedule{{Factor: 2, DurationS: 60}, {Factor: 1, DurationS: 60}, {Factor: 2, DurationS: 60}}
+	f := &recoveryFixture{winStart: time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)}
+	f.requests(60, 1, 1, 500)
+	f.requests(119, 1, 1, 40)
+	f.requests(120, 1, 0, 5000)
+	f.addWrites(120, 1, 0)
+	r := computeRecovery(s, f.winStart, f.winStart.Add(s.total()), f.reqs, f.writes, f.commits, nil)
+	if r == nil {
+		t.Fatal("no recovery for a schedule with a drop")
+	}
+	if r.DropS != 60 || r.FactorBefore != 2 || r.FactorAfter != 1 {
+		t.Errorf("drop %g s (%gx -> %gx), want 60 s (2x -> 1x)", r.DropS, r.FactorBefore, r.FactorAfter)
+	}
+	if len(r.Windows) != 6 {
+		t.Fatalf("%d windows, want 6 in the 1x segment", len(r.Windows))
+	}
+	for k, w := range r.Windows {
+		wantRequests := 0
+		if k == 0 || k == 5 {
+			wantRequests = 1
+		}
+		if w.StartS != float64(10*k) || w.Requests != wantRequests || w.Offered != 0 {
+			t.Errorf("window %d: %+v, want start %d s, %d requests and no writes", k, w, 10*k, wantRequests)
+		}
+	}
+	if r.RefP99Ms == nil || *r.RefP99Ms != 40 {
+		t.Error("reference p99 is not 40 ms from the last three recovery windows")
+	}
+}
+
+func TestComputeRecoveryReturnsNilWithoutADrop(t *testing.T) {
+	s := schedule{{Factor: 1, DurationS: 60}, {Factor: 2, DurationS: 60}}
+	start := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
+	if r := computeRecovery(s, start, start.Add(s.total()), nil, nil, nil, nil); r != nil {
+		t.Errorf("recovery measured from %g s for a schedule with no drop", r.DropS)
+	}
+}

@@ -1045,6 +1045,15 @@ func TestTwoPopulationFlagsAreRefusedByName(t *testing.T) {
 	}
 }
 
+func TestRunLoadRefusesScheduleWithReplay(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	err := runLoad([]string{"-source", "replay", "-schedule", "2x:60s,1x:60s"})
+	want := "-schedule cannot be used with -source replay: a replay does not follow schedule factors"
+	if err == nil || err.Error() != want {
+		t.Fatalf("runLoad returned %v, want %q", err, want)
+	}
+}
+
 // TestSummaryCountsEachPopulationAndBoth: a step that drove both populations counts each one's
 // writes, receipts and requests on its own, under populations, and the two together in the
 // step's own events and requests, which is what the pass rule reads (curves.go). Each

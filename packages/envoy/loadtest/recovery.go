@@ -23,28 +23,28 @@ const (
 	recoveryRefLast = "last 3 windows"
 )
 
-// recoverySummary is how the step recovered after the -schedule's last drop: the start of its last
-// segment.
+// recoverySummary is how the step recovered within the segment that starts at the schedule's
+// last drop in factor.
 type recoverySummary struct {
 	Schedule string `json:"schedule"`
-	// DropS is the drop's offset into the window, in seconds; FactorBefore and FactorAfter are the
-	// factors of the last two segments.
+	// DropS is the drop's offset into the window, in seconds. FactorBefore and FactorAfter are
+	// the factors on either side of the drop.
 	DropS        float64 `json:"drop_s"`
 	FactorBefore float64 `json:"factor_before"`
 	FactorAfter  float64 `json:"factor_after"`
 	WindowS      float64 `json:"window_s"`
-	// RefP99Ms is the reference request p99 and RefSource where it came from: -recovery-ref-p99, or
-	// the requests of the last three windows; null when those windows hold no request.
+	// RefP99Ms is the reference request p99. RefSource is -recovery-ref-p99 or the last three
+	// recovery windows. RefP99Ms is null if those windows hold no request and no flag was set.
 	RefP99Ms  *float64 `json:"ref_p99_ms"`
 	RefSource string   `json:"ref_source"`
 	// RecoverySeconds is the time from the drop to the start of the first window from which every
-	// window is recovered; null when the last window is not.
+	// recovery window is recovered. It is null if the last window is not recovered or there are no windows.
 	RecoverySeconds *float64       `json:"recovery_seconds"`
 	Windows         []recoveryStep `json:"windows"`
 }
 
-// recoveryStep is one whole 10 s window after the drop. Requests count by their start, writes by
-// their scheduled arrival.
+// recoveryStep is one whole 10 s window within the segment that starts at the drop. Requests
+// count by their start, writes by their scheduled arrival.
 type recoveryStep struct {
 	StartS     float64 `json:"start_s"` // after the drop
 	Requests   int     `json:"requests"`
@@ -57,23 +57,27 @@ type recoveryStep struct {
 	Recovered bool `json:"recovered"`
 }
 
-// computeRecovery measures the recovery after the last drop of s, a schedule of two segments or
-// more over [winStart, winEnd). The windows are the whole 10 s windows from the drop to the window
-// end; a remainder shorter than 10 s is not counted. reqs are the requests sent in the window,
-// writes the step's writes and commits the run's commit rows (joinDelivery's committed rule).
-// refP99 is -recovery-ref-p99, nil to take the reference from the last three windows.
+// computeRecovery measures from the start of the last segment whose factor is lower than the
+// preceding segment's factor. It returns nil if no factor drops. It uses only whole 10 s
+// windows within that segment. reqs are the requests sent in the step's window, writes are the
+// step's writes, and commits are the run's commit rows (joinDelivery's committed rule).
+// refP99 is -recovery-ref-p99, nil to use the last three recovery windows.
 func computeRecovery(s schedule, winStart, winEnd time.Time, reqs []reqRec, writes []writeRec, commits []commitRow, refP99 *float64) *recoverySummary {
-	if len(s) < 2 {
+	var offset, dropOffset time.Duration
+	dropIndex := 0 // The first segment has no preceding factor.
+	for i := 1; i < len(s); i++ {
+		offset += s[i-1].duration()
+		if s[i].Factor < s[i-1].Factor {
+			dropIndex, dropOffset = i, offset
+		}
+	}
+	if dropIndex == 0 {
 		return nil
 	}
-	var dropOffset time.Duration
-	for _, seg := range s[:len(s)-1] {
-		dropOffset += seg.duration()
-	}
 	drop := winStart.Add(dropOffset)
-	n := int(winEnd.Sub(drop) / recoveryWindow)
+	n := int(min(s[dropIndex].duration(), winEnd.Sub(drop)) / recoveryWindow)
 	out := &recoverySummary{
-		Schedule: s.String(), DropS: dropOffset.Seconds(), FactorBefore: s[len(s)-2].Factor, FactorAfter: s[len(s)-1].Factor,
+		Schedule: s.String(), DropS: dropOffset.Seconds(), FactorBefore: s[dropIndex-1].Factor, FactorAfter: s[dropIndex].Factor,
 		WindowS: recoveryWindow.Seconds(), Windows: make([]recoveryStep, n),
 	}
 	index := func(at int64) int {

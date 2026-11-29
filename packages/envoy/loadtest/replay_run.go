@@ -515,7 +515,7 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 			}
 			tolerated := !res.ok() && r.Tolerate != 0 && res.status == r.Tolerate && res.err == nil
 			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
-				latency: time.Duration(res.end - start), connWait: res.connWait})
+				connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - start), connWait: res.connWait})
 			if !res.ok() && !tolerated {
 				ok = false
 				continue

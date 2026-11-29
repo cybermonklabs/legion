@@ -661,10 +661,10 @@ launch_dispatch() {
   mkdir -p -- "$webdist" "$STACK_HOME"
   # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
   # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
-  # same across steps. No AWS_*: no Bedrock calls. DISPATCH_METRICS_ADDR is for #2402's server
-  # endpoint. This tree's Dispatch ignores it, so every 5 s metrics scrape fails. The replay
-  # seed's build (35efd326) also lacks DISPATCH_PPROF_PORT: it has no pprof.go, so the
-  # overlay's LOADTEST_DISPATCH_PPROF_PORT stands in for it.
+  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
+  # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
+  # is a failed read. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
+  # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
   # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"

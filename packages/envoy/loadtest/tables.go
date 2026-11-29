@@ -398,16 +398,17 @@ func populationsTable(md *markdown, steps []stepData) {
 		"issue-topic receipts got / expected", "req/s target / sent", "req 2xx", "req ms p50 / p99")
 	unread := false
 	for _, s := range steps {
+		mean := s.sum.Config.Schedule.meanFactor()
 		for _, p := range s.sum.Populations {
 			unread = unread || p.Events.commitsUnread()
 			events := "0"
 			if p.EventsPerS > 0 {
-				events = fmt.Sprintf("%s / %s / %s", num(p.EventsPerS, 2), num(p.Events.OfferedPerS, 2), s.commitCount(num(p.Events.CommittedPerS, 2)))
+				events = fmt.Sprintf("%s / %s / %s", num(p.EventsPerS*mean, 2), num(p.Events.OfferedPerS, 2), s.commitCount(num(p.Events.CommittedPerS, 2)))
 			}
 			reqRate := "0"
 			share := "-"
 			if p.RequestsPerS > 0 {
-				reqRate = num(p.RequestsPerS, 1) + " / " + num(p.Requests.SentPerS, 1)
+				reqRate = num(p.RequestsPerS*mean, 1) + " / " + num(p.Requests.SentPerS, 1)
 			}
 			if p.Requests.Sent > 0 {
 				share = num(100*float64(p.Requests.OK2xx)/float64(p.Requests.Sent), 1) + "%"
@@ -1100,7 +1101,7 @@ func factorText(f float64) string { return fmt.Sprintf("%gx", f) }
 
 func recoveryTable(md *markdown, steps []stepData) {
 	md.line("\n## Recovery\n")
-	md.line("After the -schedule's last drop: the time from the drop to the start of the first 10 s window from which every window is recovered (at least 99%% of requests 2xx, at least 95%% of offered events committed, request p99 at most 2x the reference).\n")
+	md.line("The drop is the start of the last segment whose factor is lower than the preceding segment's. Recovery is the time from the drop to the first 10 s window from which every window in that segment is recovered (at least 99%% of requests 2xx, at least 95%% of offered events committed, request p99 at most 2x the reference).\n")
 	columns := []string{"step", "schedule", "drop s into the window (factor before -> after)", "reference p99 ms (source)", "recovery s"}
 	md.header(columns...)
 	unread := false
@@ -1137,7 +1138,7 @@ func recoveryTable(md *markdown, steps []stepData) {
 
 func recoveryWindowsTable(md *markdown, steps []stepData) {
 	md.line("\n## Recovery windows\n")
-	md.line("Each whole 10 s window after the drop: requests by their start, events by their scheduled arrival.\n")
+	md.line("Each whole 10 s window from the drop to the end of that segment. Requests count by their start, events by their scheduled arrival.\n")
 	columns := []string{"step", "s after the drop", "req success", "events committed / offered", "req p99 ms", "recovered"}
 	md.header(columns...)
 	unread := false

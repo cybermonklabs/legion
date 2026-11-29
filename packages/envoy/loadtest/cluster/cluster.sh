@@ -961,9 +961,9 @@ loadgen_local() { LOADTEST_ROOT=$RUN_DIR "$LOADGEN" "$@"; }
 # JOB.<random>, so two starts of one job name, of this command or of another one of the run, never
 # share one. The three credentials are their -…-file forms, naming the files runner_start -c and
 # replay_checksum write there (RUNNER_CREDENTIALS), so no credential is an argument of kubectl here
-# or of anything in the runner pod. -metrics points to the listener from #2402's server change
-# (manifests/dispatch.yaml). This tree's Dispatch does not serve it, so the sampler marks each
-# scrape as failed and leaves the samples' metrics and the table's metric columns empty.
+# or of anything in the runner pod. -metrics is the address manifests/dispatch.yaml gives
+# Dispatch as DISPATCH_METRICS_ADDR. If Dispatch serves nothing there, each sample has empty
+# metrics and the sampler records each scrape as a failed read.
 endpoints() {
   JOB_SECRETS=$RUNNER_SECRETS/$1.$(random_hex 8)
   [[ $JOB_SECRETS =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "the runner job name '$1' is not letters, digits, '.', '_' and '-' alone"
