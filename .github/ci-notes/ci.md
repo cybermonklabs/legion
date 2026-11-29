@@ -2511,10 +2511,19 @@ in one pattern that leaves the class non-empty is the quality report's to show, 
 class value. A dispatched run of main skips the step, as it skips the daemon API contract step
 of the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change
 has merged, and no base is there to compare with. xargs runs four `docker run` at a time, 32
-files each. It exits 123 when any run exits non-zero, which a ShellCheck error and a `docker run`
-that cannot start its container (status 125) both do, 125 when a run is killed, and 127 when it
-cannot start docker at all; each fails the step. With no changed `shell` file, xargs runs nothing
-and exits 0.
+files each, and each container runs one ShellCheck process per file. One ShellCheck process over
+32 files holds the memory of every file it read: on the run that first read every `shell` file
+(pull request #6297, run 46281498376), the step went silent for 12 minutes on a 16 GB arm64
+runner and exited 123 with no finding printed, and the same command with a 3 GiB cap on each
+container ended two batches with status 137 (killed for memory) and printed nothing either. A
+process per file holds only that file: the largest, scripts/e2e/stage4b-sandbox-tree.sh, peaks
+near 3.7 GiB, and the whole sweep ran in 64 s with 1 CPU and a 6 GiB cap on each container.
+The 6 GiB cap keeps one file that grows past it from taking the runner's memory: the kernel kills
+that file's ShellCheck alone, and the loop prints an error naming the file and the status. A file
+with a finding prints it in gcc form, and its status 1 needs no other line. A container that ends
+non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
+125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
+the step. With no changed `shell` file, xargs runs nothing and exits 0.
 
 ## The quality report in the lint job
 

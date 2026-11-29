@@ -334,8 +334,9 @@ jobs:
           [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
           git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"
           echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
-          xargs -0 -r -n 32 -P 4 -a "$RUNNER_TEMP/shell-files" docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck \
-            ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 --norc --severity=error --format=gcc
+          xargs -0 -r -n 32 -P 4 -a "$RUNNER_TEMP/shell-files" docker run --rm --memory 6g --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh \
+            ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -c \
+            'for f; do shellcheck --norc --severity=error --format=gcc "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"' sh
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
