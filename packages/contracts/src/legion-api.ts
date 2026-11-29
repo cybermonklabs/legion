@@ -1483,17 +1483,19 @@ const legionRepositories = z.object({
 });
 
 /** `api.ConsumerLagView` — one durable consumer's lag, read from NATS after the state's
- * transaction commits (contract 43), one for each consumer of the daemon's consumer table in table
- * order, seven (`consumer-lag-from-the-ack-floor`): its `name`; `waiting`, the messages it has not
- * handled (JetStream's pending plus acknowledgement-pending), the GitHub consumer's counting every
- * repository's events; `oldestAt`, when its ack floor last moved (the consumer info's
- * `ack_floor.last_active`, no stored message read), and `oldestAgeSeconds` how long before the read that was, both null
- * when nothing waits or the server names no such moment; `lastHandledAt`, when the daemon last
- * acknowledged one of its messages or terminated one it gave up, null before the first; `stalled`,
- * messages waiting and none handled for 60 seconds; and `unavailable`, what is not known and why
- * (`the consumer is not open: <error>` for a private consumer none of whose creates went through,
- * `read the consumer's info: <error>` for an info NATS did not answer), absent when the read
- * answered. */
+ * transaction commits (contract 43). The state lists all seven consumers in table order
+ * (`consumer-lag-from-the-ack-floor`). `waiting` counts pending and acknowledgement-pending
+ * messages, including every repository's events for the GitHub consumer.
+ * `oldestAt` is when JetStream last processed an acknowledgement for any of the consumer's
+ * messages (`ack_floor.last_active` in consumer info). `oldestAgeSeconds` is the number of
+ * whole seconds since then. Both are null when nothing waits or JetStream reports no
+ * acknowledgement since the server started or the consumer's leader last reset it.
+ * A recent acknowledgement does not mean the oldest waiting message was handled.
+ * `lastHandledAt` is when the daemon last acknowledged or terminated a message, or null if
+ * it has handled none. `stalled` means messages wait and the daemon has handled none for 60
+ * seconds. `unavailable` is `the consumer is not open: <error>` for a private consumer that
+ * could not open, or `read the consumer's info: <error>` if the info read failed. It is
+ * absent on a successful read. */
 const legionConsumerLag = z.object({
   name: nonEmptyString.optional(),
   waiting: z.number().int().nonnegative().optional(),

@@ -173,7 +173,7 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 }
 
 // TestStateRouteServesTheConsumersLagReadAfterTheCommit checks that the state transaction
-// commits before the lag read starts. The response includes the ack floor's last move and
+// commits before the lag read starts. The response includes the last acknowledgement time and
 // its age. Unknown times are null. An unavailable consumer does not stop the state response.
 // A daemon with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {

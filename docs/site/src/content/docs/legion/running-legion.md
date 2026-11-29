@@ -1648,7 +1648,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-merge-holds: 0 waiting
-  consumer legion-go-WIDGETS-github: 3 waiting, ack floor moved 2s ago
+  consumer legion-go-WIDGETS-github: 3 waiting, last acknowledgement 2s ago
   consumer legion-go-WIDGETS-wake: 0 waiting
   consumer legion-go-WIDGETS-private-dispatch: 0 waiting
   consumer legion-go-WIDGETS-private-merge-holds: 0 waiting
@@ -1840,12 +1840,14 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   Each `consumer` line counts messages not yet delivered or still waiting for acknowledgement.
   The count includes messages the daemon will acknowledge without acting on them.
-  When messages wait, `ack floor moved <age> ago` reports how long ago JetStream last advanced the acknowledgement floor.
-  If JetStream reports no time, the line says `ack floor move unknown`.
+  When messages wait, `last acknowledgement <age> ago` reports how long ago JetStream last processed an acknowledgement for any of the consumer's messages.
+  A recent acknowledgement does not mean the oldest waiting message was handled.
+  The line says `last acknowledgement unknown` if JetStream reports no acknowledgement since the server started or the consumer's leader last reset it.
   A message counts as handled when the daemon acknowledges it or terminates it after giving up.
   A retry does not count as handling the message.
   `STALLED: none handled for <d>` appears when messages wait and the daemon has handled none for 60 seconds.
-  The timer starts at the last handled message or, before the first, when the daemon started.
+  If messages wait and the line says `STALLED`, check for a message that keeps failing.
+  The line shows the time since the daemon's last handled message for that consumer, or since the daemon started if it has handled none.
   `unavailable: <error>` reports that the consumer is not open or that the daemon could not read its info.
   A daemon with no workflow prints `durable consumers: none`.
   See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for what to check.
@@ -1932,7 +1934,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
   `consumers` (the seven durables in table order, with `name`, `waiting`, `lastHandledAt`, `stalled` and optional `unavailable`;
-  `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement floor move, or null if nothing waits or JetStream reports no time),
+  `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement, or null if nothing waits or JetStream reports no acknowledgement),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not

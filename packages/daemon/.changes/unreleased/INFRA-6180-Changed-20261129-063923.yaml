@@ -8,7 +8,8 @@ body: |-
 
   The daemon uses short-lived consumer probes for the reconcile target and idleness, without calling the stream API.
   While a private Dispatch consumer is not open and its probe cannot confirm, an admission hold does not release and the boot's reconcile waits for a target.
-  `legion state` now reports the time since the acknowledgement floor last moved instead of the age of the oldest stored message.
+  In `legion state`, `last acknowledgement` gives the time since JetStream last processed an acknowledgement for any of the consumer's messages.
+  A recent acknowledgement does not mean the oldest waiting message was handled.
   A service-token connection uses an account-specific reply prefix and subscribes to its project's private role exceptions.
   Upgrade the daemon before switching it to a service token against the new auth service.
   Seed connections and earlier unscoped token grants remain compatible with the new daemon.

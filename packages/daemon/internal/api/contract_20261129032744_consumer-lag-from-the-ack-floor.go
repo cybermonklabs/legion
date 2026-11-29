@@ -5,18 +5,19 @@ package api
 // in table order (natsgrant.DaemonConsumers): seven, the Dispatch, merge holds, GitHub and wake
 // consumers and the private Dispatch, merge holds and wake consumers, in place of the fixed
 // consumers an earlier daemon listed.
-// Each consumer's `oldestAt` is when its ack floor last moved (its CONSUMER.INFO's `ack_floor.last_active`).
-// Its `oldestAgeSeconds` is the number of whole seconds since that move.
-// Neither field uses the stored time of the oldest waiting message, which previously required stream calls a held grant does not allow (STREAM.INFO and STREAM.MSG.GET).
-// Both are still null when nothing waits, and now also when the server names no such moment (no
-// acknowledgement of the consumer since the server started). The `unavailable` text `read the
-// oldest waiting message: <error>` no longer occurs, since the daemon reads no stored message;
-// `the consumer is not open: <error>` does, for a private consumer none of whose creates went
-// through yet, with the error of its last, and then `waiting` is 0 and `stalled` false; `read the
-// consumer's info: <error>` stands. The GitHub consumer's `waiting` counts every repository's
-// events, since its one filter hears them all and the daemon acknowledges with no fact an event of
-// a repository it does not hear. No key, no shape and no request moves, and no plugin reads the
-// list (`legion state` prints it, `<n> waiting, ack floor moved <age> ago`), so the entry adds no
+// Each consumer's `oldestAt` is when JetStream last processed an acknowledgement for any of its
+// messages (`ack_floor.last_active` in CONSUMER.INFO). Its `oldestAgeSeconds` is the number of
+// whole seconds since then. A recent acknowledgement does not mean the oldest waiting message was
+// handled. Both fields are null when nothing waits or JetStream reports no acknowledgement
+// since the server started or the consumer's leader last reset it. The daemon reads no stored
+// message, so it does not report `read the oldest waiting message: <error>` in `unavailable`.
+// It reports `the consumer is not open: <error>` with the last create error for a private
+// consumer that could not open. In that case `waiting` is 0 and `stalled` is false.
+// A failed info read reports `read the consumer's info: <error>`.
+// The GitHub consumer's filter hears every repository's events, so `waiting` counts them all.
+// The daemon acknowledges events from repositories outside its set without applying them.
+// No key, no shape and no request moves, and no plugin reads the
+// list (`legion state` prints it, `<n> waiting, last acknowledgement <age> ago`), so the entry adds no
 // row to any table: it is an entry because it changes what fields both sides read mean.
 // `packages/contracts/src/legion-api.ts`'s `legionConsumerLag` says the same.
 const consumerLagFromTheAckFloorContract = 20261129032744

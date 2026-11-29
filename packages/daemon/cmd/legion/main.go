@@ -1578,9 +1578,9 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 
 // consumerLines are the lines an operator reads for the daemon's durable consumers
 // (api.ConsumerLagView), one per consumer in the state's order: how many messages wait for it and
-// how long ago its ack floor last moved (unknown when the server names no such moment), and,
-// when it is stalled, how long it has handled none as of now,
-// since its last handled message or, before the first, since the daemon started at startedAt; then
+// how long ago JetStream last processed an acknowledgement for any of its messages, if known.
+// A stalled line also shows how long the daemon has handled no messages for the consumer:
+// since its last handled message or, if it has handled none, since startedAt. The line then says
 // what is not known and why, alone on the line when nothing else is known: a consumer that is not
 // open, or whose info NATS did not answer. With no consumers (a daemon with no workflow) the one
 // line says so.
@@ -1599,9 +1599,9 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 		case consumer.Waiting == 0:
 			line += "0 waiting"
 		case consumer.OldestAgeSeconds != nil:
-			line += fmt.Sprintf("%d waiting, ack floor moved %s ago", consumer.Waiting, time.Duration(*consumer.OldestAgeSeconds)*time.Second)
+			line += fmt.Sprintf("%d waiting, last acknowledgement %s ago", consumer.Waiting, time.Duration(*consumer.OldestAgeSeconds)*time.Second)
 		default:
-			line += fmt.Sprintf("%d waiting, ack floor move unknown", consumer.Waiting)
+			line += fmt.Sprintf("%d waiting, last acknowledgement unknown", consumer.Waiting)
 		}
 		if consumer.Stalled {
 			if consumer.LastHandledAt != nil {

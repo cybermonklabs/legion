@@ -308,7 +308,7 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	}
 	for i, lag := range lags {
 		if lag.Name != table[i].Name || lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != "" {
-			t.Fatalf("Lag = %+v, want %s with one waiting and no ack-floor time yet", lag, table[i].Name)
+			t.Fatalf("Lag = %+v, want %s with one waiting and no last acknowledgement time", lag, table[i].Name)
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
@@ -362,16 +362,16 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		t.Fatal("admission still holds the root after the Dispatch consumers caught up")
 	}
 
-	// Lag with a nonzero ack floor must not fetch the newly pending message from the stream.
+	// Lag reads the last acknowledgement time without fetching the pending message from the stream.
 	failed := intake.GrantPublish(t, admin, heldIssueSubject, intake.GrantEnvelopeWithID(t, issue, "past-retention"))
 	intake.GrantAwaitWaiting(t, stream, dispatchRow.Name, 1)
 	lags = consumers.Lag(ctx)
 	index := slices.IndexFunc(lags, func(lag intake.ConsumerLag) bool { return lag.Name == dispatchRow.Name })
 	if index < 0 {
-		t.Fatalf("Lag after the ack floor moved did not report %s", dispatchRow.Name)
+		t.Fatalf("Lag after acknowledgements did not report %s", dispatchRow.Name)
 	}
 	if lag := lags[index]; lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-		t.Fatalf("lag after the ack floor moved = %+v, want one waiting with a known ack-floor time", lag)
+		t.Fatalf("lag after acknowledgements = %+v, want one waiting with a known last acknowledgement time", lag)
 	}
 	stopFailing := intake.GrantRun(t, consumers, intake.GrantHandler(func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
 		return intake.Result{}, &intake.RetryLater{After: 2 * time.Hour, Err: errors.New("the next retry falls past retention")}

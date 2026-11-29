@@ -23,9 +23,9 @@ import (
 // A consumer the daemon is not running counts every message published to it as waiting; it is
 // stalled once 60 seconds pass with messages waiting and none handled since it opened, and not once
 // it acknowledges one, until 60 more seconds pass with none handled — a message it keeps naking is
-// not progress. The oldest waiting message's age is read from the consumer's own info, the moment
-// its ack floor last moved: unknown before the consumer has acknowledged anything, and the moment
-// of the acknowledgement that moved it after. A poison message it terminates is handled.
+// not progress. Consumer info reports when the server last processed an acknowledgement, even
+// if an earlier message still waits. The time is unknown if the server has processed no
+// acknowledgement. A poison message the daemon terminates is handled.
 func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor60Seconds(t *testing.T) {
 	// Not parallel: its exact readings hold only while each consumer's info beats consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
@@ -59,7 +59,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	}
 	got := lagNamed(t, lags, github)
 	if got.Waiting != 3 || !got.OldestAt.IsZero() || got.Stalled || !got.LastHandledAt.IsZero() || got.Unavailable != "" {
-		t.Fatalf("GitHub consumer before any is handled = %+v, want 3 waiting, the oldest's age unknown (the ack floor has never moved), not stalled, none handled", got)
+		t.Fatalf("GitHub consumer before any is handled = %+v, want 3 waiting, last acknowledgement unknown, not stalled, none handled", got)
 	}
 
 	clock.advance(consumerStallAfter - time.Second)
@@ -97,7 +97,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 		t.Fatalf("GitHub consumer after two acknowledgements = %+v, want pr-2 waiting, last handled at %s, not stalled", got, handledAt)
 	}
 	if got.OldestAt.Before(beforeRun.Add(-time.Second)) || got.OldestAt.After(afterAcks.Add(time.Second)) || got.OldestAge != clock.Now().Sub(got.OldestAt) {
-		t.Fatalf("GitHub consumer's oldest = %s (%s old), want the moment an acknowledgement moved its ack floor, between %s and %s, aged against the daemon's clock",
+		t.Fatalf("GitHub consumer's last acknowledgement = %s (%s old), want the time JetStream processed it, between %s and %s, aged against the daemon's clock",
 			got.OldestAt, got.OldestAge, beforeRun, afterAcks)
 	}
 
@@ -150,9 +150,9 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // consumer of the daemon's own, or a probe's create: under a static user of the hub holding the
 // held grant (natsgrant.WithinProjects), which grants no call on the stream itself (no STREAM.*,
 // no DIRECT.GET), the seven consumers of the table open in table order, and Lag answers every
-// one's waiting count and stalled flag, nothing unavailable, the oldest waiting message's age
-// unknown (zero) before the consumer's first acknowledgement and the moment its ack floor moved
-// after it. The target and a reconcile's position answer too, and the server refuses the user
+// one's waiting count and stalled flag with nothing unavailable. The last acknowledgement time
+// is zero until the server processes an acknowledgement and known even while an earlier message
+// waits. The target and a reconcile's position answer too, and the server refuses the user
 // nothing. The refusal is shown real on the same connection first: a stream info read is refused.
 func TestConsumerLagReadsTheAckFloorAndNoStreamState(t *testing.T) {
 	// Not parallel: its exact readings hold only while each consumer's info beats consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
@@ -237,7 +237,7 @@ func TestConsumerLagReadsTheAckFloorAndNoStreamState(t *testing.T) {
 	got := lagNamed(t, consumers.Lag(ctx), github)
 	if got.Waiting != 1 || got.Unavailable != "" || got.OldestAt.Before(beforeRun.Add(-time.Second)) || got.OldestAt.After(afterAcks.Add(time.Second)) ||
 		got.OldestAge != clock.Now().Sub(got.OldestAt) {
-		t.Fatalf("GitHub consumer with pr-2 waiting = %+v, want the moment an acknowledgement moved its ack floor, between %s and %s, aged against the daemon's clock",
+		t.Fatalf("GitHub consumer with pr-2 waiting = %+v, want the last acknowledgement between %s and %s, aged against the daemon's clock",
 			got, beforeRun, afterAcks)
 	}
 	if refused := rig.refusals(); refused != refusedBefore {

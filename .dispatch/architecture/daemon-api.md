@@ -35,9 +35,11 @@ The connection tests run against the real auth service through `github.com/sjawh
 
 `GET /legion/v1/state` lists the seven durable consumers in table order (`natsgrant.DaemonConsumers`).
 `waiting` adds pending and acknowledgement-pending messages, including other repositories' events on the GitHub consumer.
-`oldestAt` is the time JetStream last advanced the consumer's acknowledgement floor (`ack_floor.last_active`).
-`oldestAgeSeconds` is its age in whole seconds, not the age of any stored message.
-Both fields are null if nothing waits or JetStream reports no time.
+`oldestAt` is when JetStream last processed an acknowledgement for any message of that consumer (`ack_floor.last_active`).
+`oldestAgeSeconds` is the number of whole seconds since that acknowledgement, not the age of a stored message.
+A recent acknowledgement does not mean the oldest waiting message was handled.
+Both fields are null when nothing waits or JetStream reports no acknowledgement since the server started or the consumer's leader last reset it.
+`stalled` means messages wait and the daemon has handled none for 60 seconds.
 `unavailable` reports a private consumer that could not open or an info request that failed.
 The wire shape is unchanged (contract entry `20261129032744`).
 

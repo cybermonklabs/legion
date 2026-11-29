@@ -205,8 +205,7 @@ type ConsumerSpec struct {
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
 	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
-	// and when Lag measures a stall and how long ago a consumer's ack floor moved; nil is
-	// time.Now.
+	// and when Lag measures a stall and the age of the last acknowledgement. Nil means time.Now.
 	Now func() time.Time
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
@@ -895,10 +894,11 @@ const (
 // plus NumAckPending (delivered and not yet acknowledged); it counts the messages the daemon will
 // acknowledge without a transaction at decode too, and the GitHub consumer's counts every
 // repository's events, since its one filter hears them all.
-// OldestAt is when the consumer's ack floor last moved (its info's AckFloor.Last).
-// OldestAge is how long before the read that was.
-// Both are zero when nothing waits or when the server names no such moment (no acknowledgement since the server started).
-// They come from consumer info, not from a stored message, which a daemon held to its projects may not read.
+// OldestAt is when JetStream last processed an acknowledgement for any of the consumer's messages
+// (AckFloor.Last in consumer info). OldestAge is how long before the read that was.
+// Both are zero when nothing waits or JetStream reports no acknowledgement since the server
+// started or the consumer's leader last reset it.
+// A recent acknowledgement does not mean the oldest waiting message was handled.
 // LastHandledAt is when this daemon last handled a message of
 // the consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
@@ -954,7 +954,7 @@ func (p *consumerProgress) since() (handled, since time.Time) {
 // Lag is the lag of every consumer of the project's table, in table order (ConsumerLag), read
 // fresh from JetStream: one CONSUMER.INFO for each consumer that is open, and none for a private
 // consumer that is not open yet, whose lag names its last create's error.
-// It reads when each consumer's ack floor last moved from consumer info, not from stream state or a stored message.
+// It reads the last acknowledgement time from consumer info, not from stream state or a stored message.
 // The consumers are read at the same time, each
 // within consumerLagBound of its own, so a read that does not answer costs only its own consumer
 // its answer. Each consumer's info is read through a handle of its own, as DispatchPosition reads,
@@ -995,8 +995,8 @@ func (c *Consumers) lagOf(ctx context.Context, consumer *tableConsumer) Consumer
 	}
 	now := c.spec.Now()
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	if moved := info.AckFloor.Last; moved != nil && !moved.IsZero() {
-		lag.OldestAt, lag.OldestAge = *moved, now.Sub(*moved)
+	if lastAck := info.AckFloor.Last; lastAck != nil && !lastAck.IsZero() {
+		lag.OldestAt, lag.OldestAge = *lastAck, now.Sub(*lastAck)
 	}
 	return lag
 }

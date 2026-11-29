@@ -2196,14 +2196,15 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   The GitHub consumer counts all repositories, including events the daemon acknowledges without applying them.
   `0 waiting` means the consumer has caught up if its info is available.
 
-- **`ack floor moved`** (`oldestAt`, `oldestAgeSeconds`) reports when JetStream last advanced the consumer's acknowledgement floor and how long ago that was.
-  It does not report the oldest waiting message's stored time.
-  The JSON fields are null if nothing waits or JetStream reports no time.
-  When messages wait and the time is unknown, the text says `ack floor move unknown`.
+- **`last acknowledgement`** (`oldestAt`, `oldestAgeSeconds`) reports when JetStream last processed an acknowledgement for any of the consumer's messages and how long ago that was.
+  A recent acknowledgement does not mean the oldest waiting message was handled.
+  Both JSON fields are null if nothing waits or JetStream reports no acknowledgement since the server started or the consumer's leader last reset it.
+  When messages wait and that time is unknown, the text says `last acknowledgement unknown`.
   The daemon still logs `intake: a durable consumer is behind its stream` when it handles a message stored more than five minutes ago.
 
-- **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
-  seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
+- **`STALLED`** (`stalled`) means messages wait and the daemon has handled none for 60 seconds.
+  The daemon measures this from `lastHandledAt` or, if it has handled nothing, when it opened the consumer.
+  If `waiting` is above zero and `stalled` is true, check for a message the daemon cannot handle.
   The daemon is handling none of them: each delivery fails and is put back to retry (the database
   out of reach, say), or the message in hand does not finish. A message put back waits longer after
   each failure, from one second up to five minutes, and once JetStream has delivered it 21 times and
@@ -2479,7 +2480,7 @@ notice comes once per handoff commit, from whichever read finds it first.
   ([GitHub events wait](#github-events-wait)).
   Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
   or push, on the Dispatch consumer a status change.
-  `legion state` shows how many messages wait, how long ago the consumer's acknowledgement floor last moved, and whether the consumer has stalled ([GitHub events wait](#github-events-wait)).
+  `legion state` shows how many messages wait, the time since the last acknowledgement, and whether the consumer has stalled ([GitHub events wait](#github-events-wait)).
   The daemon still reads GitHub's current pull request at issue start and after each handoff.
   That read can apply a missed head, review or push that carries an approval, and tell the architect `pull-request-missing`.
   An issue whose next handoff arrives does not have to wait for the backlog to drain.

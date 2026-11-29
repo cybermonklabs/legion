@@ -3575,12 +3575,10 @@ func recordsOn(repos ...string) string {
 	return `{` + strings.Join(records, ",") + `}`
 }
 
-// An operator reading plain `legion state` is told, one line per durable consumer of the daemon's
-// table (seven, in table order), how many messages wait for it and how long ago its ack floor last
-// moved, the most the oldest of them has waited, or that the server names no such moment; when it
-// is stalled, how long it has handled none and since when — its last handled message, or the
-// daemon's start before the first; and what is not known and why, alone on the line when the
-// consumer is not open or its info could not be read. With no consumers the one line says so.
+// Plain legion state shows the waiting count and JetStream's last acknowledgement for each
+// durable consumer in table order. It reports a stall separately, using the last handled message
+// or the daemon's start. It names consumers that are not open or whose info could not be read.
+// With no consumers it prints one line saying so.
 func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -3601,12 +3599,12 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 				`{"name":"legion-go-LEGION-private-wake","waiting":1,"oldestAt":"2026-10-28T09:01:00Z","oldestAgeSeconds":1170,"lastHandledAt":"2026-10-28T09:01:00Z","stalled":false}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: 0 waiting",
-				"consumer legion-go-LEGION-merge-holds: 2 waiting, ack floor moved 5s ago",
-				"consumer legion-go-LEGION-github: 412 waiting, ack floor moved 12m30s ago; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
-				"consumer legion-go-LEGION-wake: 3 waiting, ack floor move unknown; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
+				"consumer legion-go-LEGION-merge-holds: 2 waiting, last acknowledgement 5s ago",
+				"consumer legion-go-LEGION-github: 412 waiting, last acknowledgement 12m30s ago; STALLED: none handled for 10m30s, the last at 2026-10-28T09:10:00Z",
+				"consumer legion-go-LEGION-wake: 3 waiting, last acknowledgement unknown; STALLED: none handled for 20m30s, none since the daemon started at 2026-10-28T09:00:00Z",
 				"consumer legion-go-LEGION-private-dispatch: unavailable: the consumer is not open: context deadline exceeded",
 				"consumer legion-go-LEGION-private-merge-holds: 0 waiting",
-				"consumer legion-go-LEGION-private-wake: 1 waiting, ack floor moved 19m30s ago",
+				"consumer legion-go-LEGION-private-wake: 1 waiting, last acknowledgement 19m30s ago",
 			},
 		},
 		{
@@ -3615,7 +3613,7 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 				`{"name":"legion-go-LEGION-github","waiting":7,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:19:00Z","stalled":true}]`,
 			want: []string{
 				"consumer legion-go-LEGION-dispatch: unavailable: read the consumer's info: context deadline exceeded",
-				"consumer legion-go-LEGION-github: 7 waiting, ack floor move unknown; STALLED: none handled for 1m30s, the last at 2026-10-28T09:19:00Z",
+				"consumer legion-go-LEGION-github: 7 waiting, last acknowledgement unknown; STALLED: none handled for 1m30s, the last at 2026-10-28T09:19:00Z",
 			},
 		},
 	} {

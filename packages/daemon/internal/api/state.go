@@ -167,16 +167,17 @@ type State struct {
 // the key when it is 0 as surely as when it names a number (server's withoutClaimsToRefresh).
 const ClaimsToRefreshField = "claimsToRefresh"
 
-// ConsumerLagView is one durable consumer's lag as the state shows it (intake.ConsumerLag), one for
-// each consumer of the daemon's table in table order: its name; how many messages wait for it
-// (Waiting), the GitHub consumer's counting every repository's events; when its ack floor last
-// moved and how many whole seconds before the read that was, both null when nothing waits or when
-// the server names no such moment (read from the consumer's info, not from a stored message); when
-// the daemon last handled one of its messages, null before the first; whether it is stalled,
-// messages waiting and none handled for 60 seconds; and Unavailable, what is not known and why
-// (`the consumer is not open: <error>` for a private consumer none of whose creates went through,
-// `read the consumer's info: <error>` for an info NATS did not answer), absent when the read
-// answered.
+// ConsumerLagView is one durable consumer's lag as the state shows it (intake.ConsumerLag).
+// The state lists each consumer in table order. Waiting counts the messages that wait for it,
+// including every repository's events for the GitHub consumer.
+// OldestAt is when JetStream last processed an acknowledgement for any of the consumer's messages.
+// OldestAgeSeconds is the number of whole seconds since then. Both are null when nothing waits or
+// JetStream reports no acknowledgement since the server started or the consumer's leader last
+// reset it. A recent acknowledgement does not mean the oldest waiting message was handled.
+// LastHandledAt is when the daemon last handled a message, null if it has handled none.
+// Stalled means messages wait and the daemon has handled none for 60 seconds.
+// Unavailable is `the consumer is not open: <error>` for a private consumer that could not open,
+// or `read the consumer's info: <error>` if the info read failed. It is absent on a successful read.
 type ConsumerLagView struct {
 	Name             string     `json:"name"`
 	Waiting          uint64     `json:"waiting"`

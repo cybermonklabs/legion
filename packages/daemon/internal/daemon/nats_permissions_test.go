@@ -93,11 +93,10 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				githubSubject := publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 				publishDaemonGrantEnvelope(t, js, wakeSubject, "envoy", "listener-wake-grant",
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
-				// Before the consumers run, each has its one event waiting, so the state's lag read
-				// makes the request it makes under the grant: each consumer's info, which also names
-				// when its ack floor last moved (never yet). A publish's ack says the stream stored
-				// the event, and nats-server counts it for each consumer only after that ack, so the
-				// read waits for the server to count each consumer's event first (awaitWaiting).
+				// Before the consumers run, each matching consumer has one event waiting.
+				// The state's lag read uses consumer info. The server has processed no acknowledgement for these
+				// consumers yet. The server counts each event for its consumer only after it
+				// acknowledges the publish, so awaitWaiting waits for that count.
 				var published []string
 				for _, row := range table {
 					if row.Holds(issueSubject) || row.Holds(githubSubject) || row.Holds(wakeSubject) {
@@ -120,7 +119,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 						continue
 					}
 					if lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != "" {
-						t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, its age unknown before its ack floor moved, and nothing unavailable", lag.Name, lag)
+						t.Fatalf("lag of %s under the daemon grant = %+v, want one event waiting, last acknowledgement unknown, and nothing unavailable", lag.Name, lag)
 					}
 				}
 
