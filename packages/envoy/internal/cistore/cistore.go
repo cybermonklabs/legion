@@ -832,7 +832,7 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if current, still := s.cache.Get(key); still && current.Revision == row.Revision {
-		s.dropExpiredLocked(key)
+		s.dropExpiredLocked(key, row.Revision)
 	}
 	return cachedRecord{}, false
 }
@@ -846,11 +846,13 @@ func (s *Store) expired(r cachedRecord) bool {
 	return age > 0 && r.stored != 0 && r.stored <= time.Now().UnixMilli()-age
 }
 
-// dropExpiredLocked takes key's row out of the copy for its record's expiry and marks the key a
-// change for the summary loop. Copy.Remove keeps the key's fence, as an expiry the bucket never
-// delivers asks; the next completed read of the bucket sweeps it. Callers hold s.mu.
-func (s *Store) dropExpiredLocked(key string) {
-	s.cache.Remove(key)
+// dropExpiredLocked takes key's row, the record at revision, out of the copy for its record's
+// expiry, with the key's fence entry (Copy.Expire): the server has removed that revision and every
+// earlier one, so no result the fence would drop is still on its way, and a kept entry would grow
+// the fence by one key for each record the bucket expires until a completed read of the bucket.
+// It marks the key a change for the summary loop. Callers hold s.mu.
+func (s *Store) dropExpiredLocked(key string, revision uint64) {
+	s.cache.Expire(key, revision)
 	s.markChangedLocked(key)
 }
 
@@ -881,7 +883,7 @@ func (s *Store) sweepExpired() {
 	defer s.mu.Unlock()
 	for key, row := range s.cache.All() {
 		if s.expired(row) {
-			s.dropExpiredLocked(key)
+			s.dropExpiredLocked(key, row.Revision)
 		}
 	}
 }
