@@ -128,8 +128,8 @@ fi
 mkdir -p "$work/bin" "$work/pglog" "$work/sock"
 mark() { echo "MARK $(date -u +%FT%TZ) $*"; }
 one_project=${EVALBENCH_ONE_PROJECT:-0}
-if [ "$mode" = tab ] && [ "$one_project" = 1 ]; then
-  echo "job.sh: tab measures the full fixture; EVALBENCH_ONE_PROJECT is for head and base" >&2
+if [ "$one_project" = 1 ] && [ "$mode" != head ] && [ "$mode" != base ]; then
+  echo "job.sh: $mode measures the full fixture; EVALBENCH_ONE_PROJECT is for head and base" >&2
   exit 2
 fi
 mark "job.sh $mode: source $source_dir at $commit, scale ${EVALBENCH_SCALE:-1}, ten times ${EVALBENCH_TEN_TIMES:-0}, one project $one_project, now $now"
@@ -252,8 +252,6 @@ stop_postgres() {
 }
 trap stop_postgres EXIT
 "$PGBIN/initdb" --pgdata "$work/pg" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$work/initdb.log"
-# The tab's drive reads each write's commit time (pg_xact_commit_timestamp), which
-# track_commit_timestamp keeps.
 pg_options="-p $port -k $work/sock \
   -c listen_addresses=127.0.0.1 -c max_connections=200 -c shared_buffers=${EVALBENCH_SHARED_BUFFERS:-1GB} \
   -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top -c pg_stat_statements.track_utility=off \
@@ -262,6 +260,8 @@ pg_options="-p $port -k $work/sock \
   -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
   -c wal_level=minimal -c max_wal_senders=0 \
   -c max_wal_size=4GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off"
+# The tab's drive reads each write's commit time (pg_xact_commit_timestamp), which
+# track_commit_timestamp keeps.
 if [ "$mode" = tab ]; then
   pg_options="$pg_options -c track_commit_timestamp=on"
 fi
@@ -284,11 +284,14 @@ durability() {
 }
 durability off
 
-# The generator and the instruments are this head's in every mode; the server is the mode's.
+# The generator and the instruments are this head's in every mode, k22's timelinepages built only
+# where it runs (the one-project fixture at head); the server is the mode's.
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/evalbench" ./internal/dispatch/evals/evalbench/cmd
 go build -o "$work/bin/measure" ./internal/dispatch/evals/evalbench/measure
-go build -o "$work/bin/timelinepages" ./internal/dispatch/evals/evalbench/timelinepages
+if [ "$one_project" = 1 ] && [ "$mode" = head ]; then
+  go build -o "$work/bin/timelinepages" ./internal/dispatch/evals/evalbench/timelinepages
+fi
 server_source=$source_dir
 stamp=$commit
 load_flags=()
@@ -309,7 +312,7 @@ if [ "$mode" = k14 ]; then
   load_flags=(-k14)
 fi
 (cd "$server_source/packages/envoy" && go build -ldflags "-X main.buildCommit=$stamp" -o "$work/bin/envoy-dispatch" ./cmd/dispatch)
-mark "built the generator, the instruments and envoy-dispatch at $stamp"
+mark "built the generator and the instruments at $commit and envoy-dispatch at $stamp"
 
 export EVALBENCH_WORK=$work/run EVALBENCH_MEASURE=$work/bin/measure EVALBENCH_PG_LOG=$work/pglog/postgres.json
 export EVALBENCH_SOURCE=$server_source EVALBENCH_NOW=$now EVALBENCH_PAGES=$work/bin/timelinepages
@@ -322,9 +325,10 @@ mkdir -p "$EVALBENCH_WORK"
 mark "migrated by the server"
 
 if [ "$mode" = tab ]; then
-  # The web app the server serves, built from the checkout as CI builds it, and the Chromium of
-  # the Playwright packages/dispatch locks. The tab's two steps are read once before the load, so a
-  # step that cannot be read fails here, before the hour the load and the catch-up take.
+  # The web app the server serves, built from the checkout as CI builds it, and the Playwright the
+  # packages/dispatch locks, which drives Chrome for Testing (below). The tab's two steps are read,
+  # and its unit tests run, once before the load, so a step that cannot be read or a test that fails
+  # fails here, before the hour the load and the catch-up take.
   (cd "$source_dir" && bun install --frozen-lockfile >"$work/bun-install.log" 2>&1) || {
     tail -n 40 "$work/bun-install.log"
     echo "FAIL job.sh: bun install failed, so the tab is not measured"
@@ -336,7 +340,7 @@ if [ "$mode" = tab ]; then
     exit 1
   }
   export EVALBENCH_WEB_DIST=$source_dir/packages/dispatch/web/dist EVALBENCH_DISPATCH_DIR=$source_dir/packages/dispatch
-  export EVALBENCH_TAB=$here/tab PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$work/ms-playwright}
+  export EVALBENCH_TAB=$here/tab
   # k4 and k19 run on the Chrome for Testing build they name, pinned by version: Playwright's own
   # Chromium (156) lacks the fix for Chromium issue 547300514, so its module scripts never consume
   # their code cache and no timed load is hot (Verification v27). A build that does not download is
@@ -358,15 +362,18 @@ if [ "$mode" = tab ]; then
     echo "FAIL job.sh: bun cannot read the tab's steps, so the tab is not measured"
     exit 1
   fi
-  # Biome's check of the tab's steps, as CI's lint runs it: what it fixes by itself is written in
-  # this throwaway checkout and printed as a patch (gzip, base64) for the author to apply, and what
-  # it cannot fix is printed beside it.
+  if ! (cd "$here/tab" && bun test) >"$work/tab-test.log" 2>&1; then
+    tail -n 60 "$work/tab-test.log"
+    echo "FAIL job.sh: the tab's unit tests (tab/lib.test.ts) failed, so the tab is not measured"
+    exit 1
+  fi
+  # Biome's check of the tab's steps, as CI's lint runs it, which writes nothing into the checkout:
+  # what it finds is printed.
   lint=0
-  (cd "$source_dir" && bunx biome check --write "$here/tab" >"$work/tab-lint.log" 2>&1) || lint=$?
+  (cd "$source_dir" && bunx biome check "$here/tab" >"$work/tab-lint.log" 2>&1) || lint=$?
   sed 's/^/MARK biome /' "$work/tab-lint.log" | tail -n 80
-  echo "RESULT tab lint biome_exit=$lint fixed_files=$(git -C "$source_dir" diff --name-only -- "$here/tab" | wc -l)"
-  echo "MARK biome-patch $(git -C "$source_dir" diff -- "$here/tab" | gzip -c | base64 -w0)"
-  mark "built the web app at $EVALBENCH_WEB_DIST; Chromium ${EVALBENCH_CHROMIUM:-of Playwright at $PLAYWRIGHT_BROWSERS_PATH}"
+  echo "RESULT tab lint biome_exit=$lint"
+  mark "built the web app at $EVALBENCH_WEB_DIST; Chromium $EVALBENCH_CHROMIUM"
 fi
 
 if [ "${EVALBENCH_TEN_TIMES:-0}" = 1 ]; then

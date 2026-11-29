@@ -176,33 +176,35 @@ var k14CountedTables = []string{"project_deploy_sources", "production_events", "
 // whole, as on a store a seeder wrote before any pass ran, rather than paging through the history
 // as a stream of new changes. resetConsumers then writes the keyword fill's cursor as caught up
 // with the loaded log (keywordFillCaughtUpQuery), at the base too, which runs the same fill. Under
-// OneProject it then checks the rows it wrote (CheckOneProject), and refuses the load where a
-// check fails.
-func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
+// OneProject it then checks the rows it wrote (CheckOneProject), refuses the load where a check
+// fails, and answers the checks, which are nil under any other spec.
+func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, *OneProjectChecks, error) {
 	return load(ctx, database, spec, logf, true)
 }
 
 // load is Load, with writeReadings run only when readings is true: a unit test of the k14 projects'
 // load skips INFRA's 730-day logged-readings batches (14,600 sequential WriteReadings transactions
 // regardless of Scale) while running every other step of Load unchanged.
-func load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any), readings bool) (Counts, error) {
+func load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any), readings bool) (Counts, *OneProjectChecks, error) {
 	switch {
 	case spec.Scale <= 0 || spec.Scale > 1:
-		return nil, fmt.Errorf("the scale is above 0 and at most 1, not %g", spec.Scale)
+		return nil, nil, fmt.Errorf("the scale is above 0 and at most 1, not %g", spec.Scale)
 	case spec.Now.IsZero():
-		return nil, errors.New("name the moment the history ends")
+		return nil, nil, errors.New("name the moment the history ends")
 	case spec.Base && spec.OneProject:
-		return nil, errors.New("-one-project writes into a database of this head or of the base head 82380570f8, and -base into one of the base head 02a7b3c6: name one")
+		return nil, nil, errors.New("-one-project writes into a database of this head or of the base head 82380570f8, and -base into one of the base, main at the commit this head merges: name one")
+	case spec.OneProject && spec.K14:
+		return nil, nil, errors.New("-one-project writes INFRA alone, and -k14 adds two projects to the full fixture: name one")
 	case spec.readings() && spec.BuiltBy == "":
-		return nil, errors.New("name the build the readings' day rows record (the server's stamped commit)")
+		return nil, nil, errors.New("name the build the readings' day rows record (the server's stamped commit)")
 	case spec.Base && spec.K14:
-		return nil, errors.New("the k14 projects are this head's measurement, and a load of the base holds none")
+		return nil, nil, errors.New("the k14 projects are this head's measurement, and a load of the base holds none")
 	}
 	spec.Now = spec.Now.UTC()
 	pool := database.Pool
 	if spec.readings() {
 		if err := checkReadingSpan(ctx, pool, spec.Now); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	// The one-project fixture writes no table the base head 82380570f8 lacks, so it reads no
@@ -211,14 +213,14 @@ func load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if !spec.OneProject {
 		var err error
 		if lacks, err = checkSchema(ctx, pool, spec.Base); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if spec.Base {
 		logf("the base lacks %d of this head's %d derived tables, by its catalog: %s", len(lacks), len(evalfixture.DerivedTables), strings.Join(lacks, ", "))
 	}
 	if err := checkEmpty(ctx, pool); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	started := time.Now()
 	step := func(what string) {
@@ -226,11 +228,11 @@ func load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	}
 	history, err := writeProject(ctx, pool, spec, infraFixture)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	step("INFRA's issues, events, handoffs and observations")
 	if _, err := writeDelivery(ctx, pool, spec, history); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	step("INFRA's delivery history")
 	projects := []string{Project}
@@ -241,7 +243,7 @@ func load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 				write = evalfixture.WriteBase
 			}
 			if _, err := write(ctx, pool, project, spec.scaled(smallIssues, smallIssuesFloor), spec.Now); err != nil {
-				return nil, fmt.Errorf("write the Legion history of %s: %w", project, err)
+				return nil, nil, fmt.Errorf("write the Legion history of %s: %w", project, err)
 			}
 		}
 		projects = append(projects, SmallProjects...)
@@ -249,43 +251,49 @@ func load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	}
 	if spec.K14 {
 		if err := writeK14(ctx, pool, spec, step); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		projects = append(projects, K14Projects...)
 	}
 	if spec.readings() && readings {
 		if err := writeReadings(ctx, database, spec, history, logf); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		step("INFRA's logged evals and readings")
 	}
 	if err := evalfixture.SettleNumbers(ctx, pool, projects); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := resetConsumers(ctx, pool); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Autovacuum would analyze the loaded tables in its own time; the measurement reads plans,
 	// so the statistics a long-running store holds are taken now.
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
-		return nil, fmt.Errorf("analyze the loaded tables: %w", err)
+		return nil, nil, fmt.Errorf("analyze the loaded tables: %w", err)
 	}
 	step("analyze")
+	var checks *OneProjectChecks
 	if spec.OneProject {
 		checked, err := CheckOneProject(ctx, pool, spec.Now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if failed := checked.Failed(); len(failed) > 0 {
-			return nil, fmt.Errorf("the one-project fixture fails its own checks: %s", strings.Join(failed, "; "))
+			return nil, nil, fmt.Errorf("the one-project fixture fails its own checks: %s", strings.Join(failed, "; "))
 		}
 		step("the one-project checks")
+		checks = &checked
 	}
 	tables := countedTables
 	if spec.K14 {
 		tables = slices.Concat(countedTables, k14CountedTables)
 	}
-	return count(ctx, pool, tables)
+	counts, err := count(ctx, pool, tables)
+	if err != nil {
+		return nil, nil, err
+	}
+	return counts, checks, nil
 }
 
 // checkSchema refuses a database of the wrong head and answers which of this head's derived

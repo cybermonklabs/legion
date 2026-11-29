@@ -3,7 +3,6 @@ package evalbench
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -148,15 +147,10 @@ func (c OneProjectChecks) Lines() []string {
 		fmt.Sprintf("pull_requests=%d outside_repos=%d outside_authors=%d not_counting_for_%s=%d", c.PullRequests, c.OutsideRepos, c.OutsideAuthors, Project, c.NotCounting),
 		fmt.Sprintf("runs=%d outside_deploy_repo=%d deploys_off_main=%d checks_of_no_pull_request=%d", c.Runs, c.OutsideDeployRepo, c.DeploysOffMain, c.ChecksOfNoPullRequest),
 	}
-	days := make([]int, 0, len(c.Merged))
-	for one := range c.Merged {
-		days = append(days, one)
-	}
-	slices.Sort(days)
-	for _, one := range days {
-		line := fmt.Sprintf("window_days=%d", one)
+	for _, days := range oneProjectWindows {
+		line := fmt.Sprintf("window_days=%d", days)
 		for _, repo := range OneProjectRepos {
-			line += fmt.Sprintf(" merged[%s]=%d", repo, c.Merged[one][repo])
+			line += fmt.Sprintf(" merged[%s]=%d", repo, c.Merged[days][repo])
 		}
 		lines = append(lines, line)
 	}

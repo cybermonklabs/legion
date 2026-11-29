@@ -487,6 +487,20 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history pro
 	if err := setTriggers(ctx, tx, triggers, false); err != nil {
 		return nil, err
 	}
+	// Each pull request names its issue as the attribution read would (its title's key) and no
+	// trailer: its trailer keys are '{}', as legionseed writes them, since a server reads again
+	// from GitHub every row whose trailer keys are null. The copy names the two trailer columns
+	// only where the database holds them (holdsTrailerKeys): the base head 82380570f8 holds neither.
+	columns := []string{"repo", "number", "title", "url", "author", "created_at", "merged_at", "first_commit_at",
+		"merge_commit_sha", "additions", "deletions", "rework", "issue_key", "sessions", "partial",
+		"attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys"}
+	trailers, err := holdsTrailerKeys(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if trailers {
+		columns = append(columns, trailerKeyColumns...)
+	}
 	prRows := make([][]any, len(prs))
 	for i, pr := range prs {
 		short := pr.repo[len("acme/"):]
@@ -497,14 +511,15 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history pro
 			title, titleKeys, issue = pr.issue+": "+title, []string{pr.issue}, &pr.issue
 		}
 		url := "https://github.com/" + pr.repo + "/pull/" + strconv.Itoa(pr.number)
-		prRows[i] = []any{pr.repo, int32(pr.number), title, url, pr.author, pr.created, pr.merged, pr.firstCommit,
-			pr.mergeCommitSHA, pr.additions, pr.deletions, pr.rework, issue, []string{pr.session}, false,
-			titleKeys, []string{}, []string{}, []string{}}
+		row := append(make([]any, 0, len(columns)), pr.repo, int32(pr.number), title, url, pr.author, pr.created,
+			pr.merged, pr.firstCommit, pr.mergeCommitSHA, pr.additions, pr.deletions, pr.rework, issue,
+			[]string{pr.session}, false, titleKeys, []string{}, []string{}, []string{})
+		if trailers {
+			row = append(row, []string{}, []string{})
+		}
+		prRows[i] = row
 	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"delivery_pull_requests"}, []string{"repo", "number", "title", "url", "author",
-		"created_at", "merged_at", "first_commit_at", "merge_commit_sha", "additions", "deletions", "rework", "issue_key",
-		"sessions", "partial", "attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys",
-		"attribution_commit_keys"}, pgx.CopyFromRows(prRows)); err != nil {
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"delivery_pull_requests"}, columns, pgx.CopyFromRows(prRows)); err != nil {
 		return nil, fmt.Errorf("copy the pull requests of %s: %w", fixture.key, err)
 	}
 	for _, deploy := range fixture.deploys {
@@ -548,6 +563,23 @@ func setTriggers(ctx context.Context, tx pgx.Tx, triggers [][2]string, on bool) 
 		}
 	}
 	return nil
+}
+
+// trailerKeyColumns are delivery_pull_requests' trailer keys, which a server's attribution backfill
+// reads again from GitHub for every row where they are null.
+var trailerKeyColumns = []string{"attribution_body_trailer_keys", "attribution_commit_trailer_keys"}
+
+// holdsTrailerKeys is whether the database's delivery_pull_requests holds trailerKeyColumns: this
+// head's does, and the base head 82380570f8's does not.
+func holdsTrailerKeys(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var held int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from pg_attribute
+		where attrelid = to_regclass('delivery_pull_requests') and attname = any($1) and not attisdropped
+	`, trailerKeyColumns).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether delivery_pull_requests holds the trailer keys: %w", err)
+	}
+	return held == len(trailerKeyColumns), nil
 }
 
 // putDeliverySettings writes Settings for project in the shape the database holds: at this head the

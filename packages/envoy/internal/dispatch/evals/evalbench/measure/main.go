@@ -180,10 +180,10 @@ type options struct {
 	scale      string
 }
 
-const usage = "usage: measure wait|paint|items|runs|k14|k14-paints|github [flags]"
-
 // commands is every subcommand measure runs.
 var commands = []string{"wait", "paint", "items", "runs", "k14", "k14-paints", "github"}
+
+var usage = "usage: measure " + strings.Join(commands, "|") + " [flags]"
 
 func main() {
 	if len(os.Args) < 2 || !slices.Contains(commands, os.Args[1]) {

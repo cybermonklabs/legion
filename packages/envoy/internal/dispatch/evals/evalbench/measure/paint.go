@@ -295,16 +295,25 @@ func paint(ctx context.Context, r *report, o options) error {
 		return fmt.Errorf("read the statement log %s: %w", o.pgLog, err)
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
-	measured := make([]measuredCase, len(cases))
-	for index, one := range cases {
-		measured[index], err = measure(ctx, pool, client, o, one, catalog)
-		if err != nil {
-			return fmt.Errorf("%s: %w", one.name, err)
-		}
-		if one.name == "list-84d-compare" && measured[index].status == http.StatusOK {
-			printListSplit(r, measured[index])
+	measured := make([]measuredCase, 0, len(cases))
+	// The list read's answer split (printListSplit) is printed once the reads have run, so its
+	// decode and compression run between none of them; a read that fails prints it first.
+	printSplit := func() {
+		for _, one := range measured {
+			if one.name == "list-84d-compare" && one.status == http.StatusOK {
+				printListSplit(r, one)
+			}
 		}
 	}
+	for _, one := range cases {
+		got, err := measure(ctx, pool, client, o, one, catalog)
+		if err != nil {
+			printSplit()
+			return fmt.Errorf("%s: %w", one.name, err)
+		}
+		measured = append(measured, got)
+	}
+	printSplit()
 
 	// The plans, once every read of the paint has run, so no explain warms a page a later read
 	// of the paint finds warm.

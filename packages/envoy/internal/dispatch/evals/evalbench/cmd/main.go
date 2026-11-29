@@ -62,7 +62,7 @@ func main() {
 		spec.Now = at.UTC()
 	}
 	if database == "" {
-		fmt.Fprintln(os.Stderr, "usage: evalbench -database <url> [-built-by <commit>] [-seed <n>] [-scale <share>] [-ten-times] [-base | -one-project] [-k14] [-now <RFC 3339>] [-failure-day <days> [-failure-day-runs <n>] [-failure-day-jobs <m>]]")
+		fmt.Fprintln(os.Stderr, "usage: evalbench -database <url> [-built-by <commit>] [-seed <n>] [-scale <share>] [-ten-times] [-base | -one-project | -k14] [-now <RFC 3339>] [-failure-day <days> [-failure-day-runs <n>] [-failure-day-jobs <m>]]")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -88,18 +88,14 @@ func main() {
 	}
 	logf("loading seed %d at scale %g (ten times the run rate: %t, base: %t, one project: %t, k14 projects: %t), ending at %s",
 		spec.Seed, spec.Scale, spec.TenTimes, spec.Base, spec.OneProject, spec.K14, spec.Now.Format(time.RFC3339))
-	counts, err := evalbench.Load(ctx, opened, spec, logf)
+	counts, checks, err := evalbench.Load(ctx, opened, spec, logf)
 	if err != nil {
 		fail(err)
 	}
 	for _, line := range counts.Lines() {
 		fmt.Printf("RESULT load %s\n", line)
 	}
-	if spec.OneProject {
-		checks, err := evalbench.CheckOneProject(ctx, opened.Pool, spec.Now)
-		if err != nil {
-			fail(err)
-		}
+	if checks != nil {
 		for _, line := range checks.Lines() {
 			fmt.Printf("RESULT one-project %s\n", line)
 		}

@@ -235,9 +235,19 @@ token_file=$work/token
 (umask 077 && printf '%s' "$token" >"$token_file")
 server_pid=""
 github_pid=""
+# The tab's paint.ts while it runs in the background, which drives Chromium (the tab's loop below).
+paint_pid=""
 # The server's environment beside the bench's own: the GitHub App's, in mode k14 (start_github).
 server_env=()
 status=0
+
+# one_or_zero NAME VALUE refuses the run unless VALUE, the switch NAME sets, is 1 or 0.
+one_or_zero() {
+  if [ "$2" != 0 ] && [ "$2" != 1 ]; then
+    echo "FAIL run.sh: $1 is 1 or 0, not $2"
+    exit 2
+  fi
+}
 
 # The identity the server reads people by: the Go tests' trusted header, or, for the tab, the
 # cookie a deployment uses, signed by dev sign-in (which serves a loopback origin alone); a split
@@ -245,10 +255,7 @@ status=0
 identity=(DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1)
 web_dist=$work/web
 split=${EVALBENCH_SPLIT:-0}
-if [ "$split" != 0 ] && [ "$split" != 1 ]; then
-  echo "FAIL run.sh: EVALBENCH_SPLIT is 1 or 0, not $split"
-  exit 2
-fi
+one_or_zero EVALBENCH_SPLIT "$split"
 if [ "$command" = tab ]; then
   identity=(DISPATCH_IDENTITY=cookie DISPATCH_INSECURE_COOKIE=1 DISPATCH_DEV_SIGNIN=1 DISPATCH_SERVER_URL="$url")
   web_dist=$EVALBENCH_WEB_DIST
@@ -256,15 +263,18 @@ if [ "$command" = tab ]; then
     server_env=(DISPATCH_LOG_LEVEL=debug)
   fi
   fresh_profile=${EVALBENCH_FRESH_PROFILE:-0} both_ways=${EVALBENCH_BOTH_WAYS:-0}
-  if [ "$fresh_profile" != 0 ] && [ "$fresh_profile" != 1 ]; then
-    echo "FAIL run.sh: EVALBENCH_FRESH_PROFILE is 1 or 0, not $fresh_profile"
-    exit 2
-  fi
-  if [ "$both_ways" != 0 ] && [ "$both_ways" != 1 ]; then
-    echo "FAIL run.sh: EVALBENCH_BOTH_WAYS is 1 or 0, not $both_ways"
-    exit 2
-  fi
+  one_or_zero EVALBENCH_FRESH_PROFILE "$fresh_profile"
+  one_or_zero EVALBENCH_BOTH_WAYS "$both_ways"
 fi
+
+# split_flags_of LOG sets split_flags, a tab step's flags of the split (the header): --split, and in
+# a split run --server-log LOG, the log its server writes.
+split_flags_of() {
+  split_flags=(--split "$split")
+  if [ "$split" = 1 ]; then
+    split_flags+=(--server-log "$1")
+  fi
+}
 
 # start_server boots the server under its supervisor with its stderr in $1 and waits until
 # /healthz answers. server_pid is its stand-in's (the header), which kill and wait treat as the
@@ -311,9 +321,11 @@ stop_server() {
   echo "MARK $(date -u +%FT%TZ) server $server_pid stopped ($code)"
   server_pid=""
 }
-# Every exit stops a server still running and waits for it, so the caller's next step (job.sh's
-# stop of Postgres, the next measure) never runs beside it, and stops the GitHub stand-in.
-trap 'if [ -n "$server_pid" ]; then kill -TERM "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
+# Every exit stops a tab paint.ts still running, with its Chromium, and a server still running, and
+# waits for each, so the caller's next step (job.sh's stop of Postgres, the next measure) never runs
+# beside them, and stops the GitHub stand-in.
+trap 'if [ -n "$paint_pid" ]; then kill -TERM "$paint_pid" 2>/dev/null || true; wait "$paint_pid" 2>/dev/null || true; fi
+  if [ -n "$server_pid" ]; then kill -TERM "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
   if [ -n "$github_pid" ]; then kill -TERM "$github_pid" 2>/dev/null || true; wait "$github_pid" 2>/dev/null || true; fi' EXIT
 
 if [ "$command" = migrate ]; then
@@ -419,10 +431,7 @@ if [ "$command" = tab ]; then
     rm -rf "$profile" "$restarts"
     mkdir -p "$profile" "$restarts"
     start_server "$server_log"
-    split_flags=(--split "$split")
-    if [ "$split" = 1 ]; then
-      split_flags+=(--server-log "$server_log")
-    fi
+    split_flags_of "$server_log"
     bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
       --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
       --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
@@ -444,15 +453,13 @@ if [ "$command" = tab ]; then
     # it did not measure fails by name, never only through the exit status.
     drive=0
     wait "$paint_pid" || drive=$?
+    paint_pid=""
     tab_drive_status paint.ts "--case $paint_case" "$drive"
     stop_server
     rm -rf "$profile"
   done
   start_server "$work/server-recompute.log"
-  split_flags=(--split "$split")
-  if [ "$split" = 1 ]; then
-    split_flags+=(--server-log "$work/server-recompute.log")
-  fi
+  split_flags_of "$work/server-recompute.log"
   # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
   drive=0
   bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \

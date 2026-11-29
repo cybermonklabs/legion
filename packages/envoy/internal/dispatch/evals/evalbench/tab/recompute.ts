@@ -25,7 +25,7 @@
 //      facts write.
 //
 // Each phase's writes are undone together, unmeasured, once it has settled. A write reaches a page
-// at the first presentation of the page (lib.ts's INSTRUMENT: two animation frames after the
+// at the first presentation of the page (lib.ts's instrument: two animation frames after the
 // frame arrived) whose views all show it: a view shows the k-th write of a family on a day once
 // each of that family's count leaves of that day (a number under the day's entry that moved by one
 // whole step at each of two writes on one day, read before the phases, lat_r16.py's calibration)
@@ -64,7 +64,6 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   type Browser,
-  type BrowserContext,
   database,
   exitStatus,
   type Frame,
@@ -86,16 +85,17 @@ import {
   type Page,
   pathOf,
   pathText,
+  queryOf,
   Replay,
   rank,
   readerContext,
-  readInstrument,
+  readFrames,
   recomputes,
   result,
   type Step,
   serverLines,
+  serverLogOf,
   shown,
-  sleep,
   splitOf,
   type View,
   type ViewState,
@@ -112,11 +112,7 @@ const token = tokenFile ? readFileSync(tokenFile, "utf8").trim() : "evalbench-to
 const login = given.get("login") ?? "alice";
 const phases = (given.get("phases") ?? "A,B,C,D").split(",");
 const split = splitOf(given);
-const serverLog = given.get("server-log");
-if (serverLog !== undefined && !split)
-  throw new Error(
-    "--server-log is read by a split run alone (--split 1), whose server logs at debug"
-  );
+const serverLog = serverLogOf(given, split);
 const o = {
   aSeconds: numberOf(given, "a-seconds", 300),
   aRate: numberOf(given, "a-rate", 0),
@@ -202,7 +198,7 @@ async function gate(): Promise<number> {
   const started = Date.now();
   let age = await cursorsAge();
   while (age < o.quiet && Date.now() - started < o.cap * 1000) {
-    await sleep(500);
+    await Bun.sleep(500);
     age = await cursorsAge();
   }
   return age;
@@ -211,7 +207,7 @@ async function gate(): Promise<number> {
 /** After a write at `from`: at least `least` s, then the cursors still `quiet` s, at most `cap`. */
 async function settle(from: number, least = o.settle, cap = o.cap): Promise<number> {
   for (;;) {
-    await sleep(1000);
+    await Bun.sleep(1000);
     const elapsed = (Date.now() - from) / 1000;
     if (elapsed >= cap || (elapsed >= least && (await cursorsAge()) >= o.quiet)) return elapsed;
   }
@@ -223,7 +219,6 @@ async function settle(from: number, least = o.settle, cap = o.cap): Promise<numb
 /** One page of the tab: its live socket's views replayed, and what a phase watches of them. */
 interface TabPage {
   name: string;
-  context: BrowserContext;
   page: Page;
   log: LiveLog;
   replay: Replay;
@@ -285,9 +280,13 @@ function onFrame(tab: TabPage, frame: Frame): void {
   if (paths === undefined) return;
   const now = watch.now.get(key) ?? new Map<string, unknown>();
   watch.now.set(key, now);
-  const values = readLeaves(tab.replay.states.get(moved.sub), paths);
+  const state = tab.replay.states.get(moved.sub);
   const changed: [string, unknown][] = [];
-  for (const [text, value] of values) {
+  for (const [text, path] of paths) {
+    // A delta moves only the members it set (Replay.apply), so a leaf under any other reads as it
+    // did and is not read again.
+    if (moved.members !== "all" && !moved.members.has(path[0]?.[1] ?? "")) continue;
+    const value = state === undefined ? undefined : leafAt(state, path);
     if (now.get(text) !== value) {
       changed.push([text, value]);
       now.set(text, value);
@@ -327,7 +326,7 @@ async function openTab(name: string, browser: Browser): Promise<TabPage> {
   const context = await readerContext(browser, base, login, split);
   const page = await context.newPage();
   const log = new LiveLog(false);
-  const tab: TabPage = { name, context, page, log, replay: new Replay(log), watch: null };
+  const tab: TabPage = { name, page, log, replay: new Replay(log), watch: null };
   log.onFrame = (frame) => onFrame(tab, frame);
   log.listen(page);
   await page.goto(`${base}/projects/${encodeURIComponent(project)}/evals?window=84d`, {
@@ -401,18 +400,34 @@ async function pollPasses(): Promise<void> {
         held = { pid: Number(row.pid), qs: Number(row.qs) };
       } else held = null;
     } catch {
-      await sleep(50);
+      await Bun.sleep(50);
     }
     const wait = o.pollMs - (Date.now() - before);
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) await Bun.sleep(wait);
   }
+}
+
+/** Sends one request of a facts write (factsWrite) as the agent, answering its status once its
+ *  body is read. */
+async function send(http: { method: string; path: string; body: unknown }): Promise<number> {
+  const answer = await fetch(base + http.path, {
+    method: http.method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": crypto.randomUUID(),
+    },
+    body: JSON.stringify(http.body),
+  });
+  await answer.text();
+  return answer.status;
 }
 
 /** Runs one write, at its time and after its pass where it names them, and records its answer. */
 async function runWrite(write: Write, since: number): Promise<void> {
   if (write.atMs !== undefined) {
     const wait = write.atMs - Date.now();
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) await Bun.sleep(wait);
   }
   write.keyed = null;
   if (write.waitPass) {
@@ -423,11 +438,11 @@ async function runWrite(write: Write, since: number): Promise<void> {
         write.keyed = start;
         break;
       }
-      await sleep(1);
+      await Bun.sleep(1);
     }
     if (write.keyed !== null && write.delayMs !== undefined) {
       const wait = write.keyed + write.delayMs - Date.now();
-      if (wait > 0) await sleep(wait);
+      if (wait > 0) await Bun.sleep(wait);
     }
   }
   write.sent = Date.now();
@@ -444,18 +459,8 @@ async function runWrite(write: Write, since: number): Promise<void> {
       write.returned = Date.now();
       write.status = "sql";
     } else if (write.http !== undefined) {
-      const answer = await fetch(base + write.http.path, {
-        method: write.http.method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify(write.http.body),
-      });
-      await answer.text();
+      write.status = await send(write.http);
       write.returned = Date.now();
-      write.status = answer.status;
       if (write.xidSql !== undefined) {
         const [row] = (await writer.unsafe(write.xidSql)) as { x: string }[];
         write.xid = row?.x ?? null;
@@ -604,8 +609,7 @@ async function calibrate(
   undo: (item: Item) => Promise<number>,
   restores: boolean
 ): Promise<Set<string>> {
-  const byDay = new Map<string, Item[]>();
-  for (const item of items) byDay.set(item.day, [...(byDay.get(item.day) ?? []), item]);
+  const byDay = Map.groupBy(items, (item) => item.day);
   const days = [...byDay]
     .filter(([, xs]) => xs.length >= 2)
     .map(([one]) => one)
@@ -621,7 +625,7 @@ async function calibrate(
   const b = chosen[chosen.length - 2] as Item;
   await gate();
   const s0a = tabs.map(snapshot);
-  await sleep(1500);
+  await Bun.sleep(1500);
   const s0 = tabs.map(snapshot);
   const snaps = [s0];
   for (const [item, step] of [
@@ -698,19 +702,9 @@ const sqlWrite = async (statement: string): Promise<number> => {
   return Date.now();
 };
 const patch = async (key: string, status: string): Promise<number> => {
-  const write = factsWrite(key, status);
-  const answer = await fetch(base + write.http.path, {
-    method: "PATCH",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      "Idempotency-Key": crypto.randomUUID(),
-    },
-    body: JSON.stringify(write.http.body),
-  });
-  await answer.text();
-  if (answer.status !== 200 && answer.status !== 204)
-    mark(`facts write ${key} -> ${status} answered ${answer.status}`);
+  const answered = await send(factsWrite(key, status).http);
+  if (answered !== 200 && answered !== 204)
+    mark(`facts write ${key} -> ${status} answered ${answered}`);
   return Date.now();
 };
 
@@ -920,8 +914,10 @@ async function judge(
   worstView: string | null;
   slowest: Map<Write, Slowest>;
 }> {
+  // The instrument's moments of the frames that moved a watched leaf, the only ones read below.
+  const moved = [...watch.stream.values()].flatMap((stream) => stream.map((entry) => entry.key));
   const timings = new Map<string, { at?: number; painted?: number }>();
-  for (const frame of (await readInstrument(tab.page)).frames)
+  for (const frame of await readFrames(tab.page, moved))
     timings.set(frameKey(frame.socket, frame.index), frame);
   const leaves = (family: string) => families.get(family)?.leaves.get(tab.name);
   const usable = writes
@@ -1107,7 +1103,7 @@ async function traceWrites(
     .sort((x, y) => y[1].delay - x[1].delay)
     .slice(0, Math.max(0, o.traced));
   if (ranked.length === 0) return;
-  const lines = serverLog === undefined ? [] : serverLines(serverLog, logFrom);
+  const lines = serverLog === undefined ? [] : await serverLines(serverLog, logFrom);
   const committed = tracked
     ? "(extract(epoch from pg_xact_commit_timestamp(xmin)) * 1000)::float8"
     : "null::float8";
@@ -1241,7 +1237,7 @@ async function traceWrites(
         line.text("seq") === frame.entry.seq &&
         before(line, "wrote_unix_us")
     );
-    const viewQuery = new URLSearchParams(typeof view?.query === "string" ? view.query : "");
+    const viewQuery = queryOf(view);
     const shownOn = [view?.kind ?? one.view.split(" ")[0], viewQuery.get("kind") ?? view?.slug]
       .filter((part) => typeof part === "string" && part !== "")
       .join(":");

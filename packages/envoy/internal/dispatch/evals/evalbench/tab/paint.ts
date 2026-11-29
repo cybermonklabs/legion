@@ -140,8 +140,8 @@
 // the warm run did not draw, or the page was not 1440×900 at device scale 1 at its top; an unread
 // machine type or CPU model fails nothing. A bundle load alone over 400 ms fails nothing: its line
 // goes to the architect with its numbers (ledger item 62). Each line is a RESULT, each missed budget
-// a FAIL, and the step exits 1 when any FAIL was printed; the boot's, the split's, the narrowed
-// read's and the RECORD lines' fields judge nothing.
+// a FAIL, and the step exits 3 (lib.ts's MISSED_EXIT) when any FAIL was printed; the boot's, the
+// split's, the narrowed read's and the RECORD lines' fields judge nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -155,7 +155,6 @@ import {
   type CodeCache,
   type Counted,
   chromiumAtLeast,
-  codeCacheOf,
   counted,
   database,
   exitStatus,
@@ -174,10 +173,10 @@ import {
   LiveLog,
   LOGGED,
   type Logged,
+  latest,
   launchReader,
   logSize,
   MODULE_CACHE_CHROMIUM,
-  mainThreadTasks,
   mark,
   ms,
   need,
@@ -185,6 +184,7 @@ import {
   OWN,
   type Page,
   partsText,
+  queryOf,
   REFERENCE_INDEX,
   type Rect,
   readCpu,
@@ -197,8 +197,8 @@ import {
   type Size,
   screenPaint,
   serverLines,
+  serverLogOf,
   signIn,
-  sleep,
   speedFields,
   speedOf,
   splitOf,
@@ -207,6 +207,7 @@ import {
   type TaskPart,
   TRACE_CATEGORIES,
   throttle,
+  traceOf,
   VIEWPORT,
   type View,
 } from "./lib";
@@ -226,13 +227,9 @@ const restartsDir = given.get("restarts");
 const freshProfile = switchOf(given, "fresh-profile");
 const bothWays = switchOf(given, "both-ways");
 const split = splitOf(given);
-const serverLog = given.get("server-log");
+const serverLog = serverLogOf(given, split);
 const node = given.get("node") ?? "";
 const instanceType = given.get("instance-type") ?? "";
-if (serverLog !== undefined && !split)
-  throw new Error(
-    "--server-log is read by a split run alone (--split 1), whose server logs at debug"
-  );
 /** How each load's line names the profile it ran in: one kept on disk, or a fresh one a load. */
 const profileKind = freshProfile ? "fresh" : "kept";
 
@@ -306,7 +303,8 @@ function screenOf(page: Page): Promise<Screen> {
  *  first paint and the moment every section was drawn (lib.ts's screenPaint), null while one of
  *  them has not been presented. */
 function paintTimes(record: Instrumented, screen: Screen | null) {
-  const since = (at: number | undefined) => (at === undefined ? null : at - record.start);
+  const since = (at: number | null | undefined) =>
+    at === null || at === undefined ? null : at - record.start;
   const listTimes = Object.entries(record.jobLists).map(
     ([id, one]) => [id, since(one.painted), one.failed] as const
   );
@@ -315,11 +313,7 @@ function paintTimes(record: Instrumented, screen: Screen | null) {
     const lists = Object.values(record.jobLists)
       .filter((list) => list.section === id)
       .map((list) => since(list.painted));
-    const own = since(one?.drawn?.painted);
-    const drawn =
-      own === null || lists.some((at) => at === null)
-        ? null
-        : Math.max(own, ...(lists as number[]));
+    const drawn = latest([since(one?.drawn?.painted), ...lists]);
     const rect = screen?.rects[id];
     return {
       id,
@@ -418,7 +412,7 @@ async function restartServer(): Promise<void> {
   while (!existsSync(restarted)) {
     if (Date.now() > deadline)
       throw new Error(`run.sh wrote no ${restarted} within ${RESTART_WAIT_MS} ms`);
-    await sleep(200);
+    await Bun.sleep(200);
   }
 }
 
@@ -510,16 +504,18 @@ async function navigate(
     }
   }
   const trace: unknown = JSON.parse((await one.browser.stopTracing()).toString("utf8"));
+  const record = await readInstrument(page);
+  const { main, cache } = traceOf(trace, path);
   return {
     called,
     paintedAt,
     paintReadAt,
     atPaint,
     atNarrowed,
-    record: await readInstrument(page),
+    record,
     screen,
-    main: mainThreadTasks(trace, path),
-    cache: codeCacheOf(trace, path),
+    main,
+    cache,
     throttled,
   };
 }
@@ -534,23 +530,18 @@ function momentsOf(navigation: Navigation) {
     ? times.since(navigation.record.narrowing.narrowed?.painted)
     : null;
   const { main } = navigation;
-  const judgedAt = (moment: number | null) =>
-    judge(
-      moment,
-      moment === null || main === null ? null : busyIn(main.tasks, 0, moment).ms,
-      speed,
-      navigation.throttled
-    );
+  const busyBefore = (moment: number | null) =>
+    moment === null || main === null ? null : busyIn(main.tasks, 0, moment);
+  const judgedAt = (moment: number | null, busy: { ms: number } | null) =>
+    judge(moment, busy?.ms ?? null, speed, navigation.throttled);
+  const firstPaintBusy = busyBefore(times.firstPaint);
   return {
     ...times,
     narrowedAt,
-    firstPaintJudged: judgedAt(times.firstPaint),
-    everySectionJudged: judgedAt(times.everySection),
-    narrowedJudged: judgedAt(narrowedAt),
-    firstPaintBusy:
-      times.firstPaint === null || main === null
-        ? null
-        : busyIn(main.tasks, 0, times.firstPaint).parts,
+    firstPaintJudged: judgedAt(times.firstPaint, firstPaintBusy),
+    everySectionJudged: judgedAt(times.everySection, busyBefore(times.everySection)),
+    narrowedJudged: judgedAt(narrowedAt, busyBefore(narrowedAt)),
+    firstPaintBusy: firstPaintBusy?.parts ?? null,
   };
 }
 
@@ -589,7 +580,7 @@ async function recordLoad(
   throttled: number | null,
   missed: (line: string) => void
 ): Promise<RecordedLoad> {
-  await sleep(quietMs);
+  await Bun.sleep(quietMs);
   const navigation = await navigate(one, page, `the ${name} load's`, missed, false, throttled);
   const bundle = await bundleOf(page);
   await page.close();
@@ -662,9 +653,9 @@ page.on("request", (request) => requests.push({ url: request.url(), at: Date.now
 
 // The catalogue: every statement the database ran in a window with no request in flight, after a
 // quiet spell for the server's start to settle.
-await sleep(quietMs);
+await Bun.sleep(quietMs);
 await resetStatements(db);
-await sleep(catalogMs);
+await Bun.sleep(catalogMs);
 const background = await counted(db);
 const catalog = new Set(background.map((one) => one.queryid));
 result(
@@ -728,8 +719,8 @@ const FACET_KEYS = [
   "deployed",
   "q",
 ];
-const classOf = (view: { kind: string; [field: string]: unknown }): string => {
-  const viewQuery = new URLSearchParams(typeof view.query === "string" ? view.query : "");
+const classOf = (view: View): string => {
+  const viewQuery = queryOf(view);
   if (view.kind === "evals")
     return FACET_KEYS.some((key) => viewQuery.has(key)) ? "narrowed" : "evals";
   if (view.kind === "items") return view.slug === "pr-ci" ? "items" : "other-items";
@@ -767,8 +758,6 @@ const dbMs = total(own(atPaint));
 // it answers and its name in the split (`evals.<kind>`, `narrowed.<kind>`, `items.<sort>`,
 // `legion-read`, an evals view of a page past the first with `@<offset>` after it), none for any
 // other view; and the server's debug lines since the navigation.
-const queryOf = (view: View) =>
-  new URLSearchParams(typeof view.query === "string" ? view.query : "");
 const nameOf = (view: View): string | null => {
   const kind = classOf(view);
   const viewQuery = queryOf(view);
@@ -790,10 +779,8 @@ for (const frame of live.frames) {
     continue;
   snapshots.push({ name, sub: parsed.sub, view, frame });
 }
-const logged = serverLog === undefined ? [] : serverLines(serverLog, logFrom);
+const logged = serverLog === undefined ? [] : await serverLines(serverLog, logFrom);
 const arrivals = new Map(record.frames.map((one) => [frameKey(one.socket, one.index), one.at]));
-const fromStart = (at: number | null | undefined) =>
-  at === null || at === undefined ? null : at - record.start;
 /** The server's recompute of a view for its first subscriber (LOGGED.recompute, cause
  *  subscribe). */
 const recomputeOf = (view: View): Logged | undefined =>
@@ -813,20 +800,20 @@ const timesOf = (one: Snapshot): [string, number | null][] => {
     (send) => send.socket === one.frame.socket && send.sub === one.sub
   );
   return [
-    ["subscribed_ms", fromStart(sent?.at)],
-    ["server_began_ms", fromStart(recompute?.at("began_unix_us"))],
+    ["subscribed_ms", since(sent?.at)],
+    ["server_began_ms", since(recompute?.at("began_unix_us"))],
     ["head_ms", recompute?.number("head_ms") ?? null],
     ["read_ms", recompute?.number("read_ms") ?? null],
     ["snapshot_ms", recompute?.number("snapshot_ms") ?? null],
     ["fold_ms", recompute?.number("fold_ms") ?? null],
     ["freshness_ms", recompute?.number("freshness_ms") ?? null],
     ["encode_ms", recompute?.number("encode_ms") ?? null],
-    ["server_ended_ms", fromStart(recompute?.at("ended_unix_us"))],
+    ["server_ended_ms", since(recompute?.at("ended_unix_us"))],
     ["frame_encode_ms", wrote?.number("encode_ms") ?? null],
     ["frame_write_ms", wrote?.number("write_ms") ?? null],
-    ["written_ms", fromStart(wrote?.at("wrote_unix_us"))],
-    ["arrived_ms", fromStart(arrivals.get(frameKey(one.frame.socket, one.frame.index)))],
-    ["parsed_ms", fromStart(firstMark(record, `dispatch:live-snapshot:${one.sub}`))],
+    ["written_ms", since(wrote?.at("wrote_unix_us"))],
+    ["arrived_ms", since(arrivals.get(frameKey(one.frame.socket, one.frame.index)))],
+    ["parsed_ms", since(firstMark(record, `dispatch:live-snapshot:${one.sub}`))],
   ];
 };
 const timesByName = new Map(snapshots.map((one) => [one.name, new Map(timesOf(one))]));
@@ -974,9 +961,9 @@ result(
       .filter((one) => record.start + one.at < bootEnd)
       .map((one) => `${one.name}@${ms(one.at)}-${ms(one.end)}`)
       .join(" ")}] ` +
-    `subscribe_heard_ms=${ms(fromStart(subscribeHeard))} socket_made_ms=${ms(fromStart(record.opened[0]?.made))} ` +
-    `socket_open_ms=${ms(fromStart(record.opened[0]?.open))} first_subscribe_ms=${ms(fromStart(firstSend))} ` +
-    `evals_subscribe_ms=${ms(fromStart(evalsSend))} ` +
+    `subscribe_heard_ms=${ms(since(subscribeHeard))} socket_made_ms=${ms(since(record.opened[0]?.made))} ` +
+    `socket_open_ms=${ms(since(record.opened[0]?.open))} first_subscribe_ms=${ms(since(firstSend))} ` +
+    `evals_subscribe_ms=${ms(since(evalsSend))} ` +
     `busy_before_subscribe_ms=${split && firstSend !== null ? ms(busyWithin(record, record.start, firstSend)) : "none"}`
 );
 
@@ -1002,7 +989,7 @@ if (split) {
     );
   }
   for (const one of perSection) {
-    const committed = fromStart(firstMark(record, `dispatch:evals-section:${one.id}`));
+    const committed = since(firstMark(record, `dispatch:evals-section:${one.id}`));
     fields.push(
       `section.${one.id}.committed_ms=${ms(committed)}`,
       `section.${one.id}.box_presented_ms=${ms(one.shown)}`,
@@ -1010,7 +997,7 @@ if (split) {
     );
   }
   for (const [id, presented] of listTimes) {
-    const committed = fromStart(firstMark(record, `dispatch:evals-job-list:${id}`));
+    const committed = since(firstMark(record, `dispatch:evals-job-list:${id}`));
     fields.push(
       `job_list.${id}.committed_ms=${ms(committed)}`,
       `job_list.${id}.presented_ms=${ms(presented)}`
@@ -1019,7 +1006,7 @@ if (split) {
   const tasks = record.longTasks.filter((task) => paintedAt === 0 || task.at <= paintedAt);
   fields.push(
     `long_tasks_ms=${ms(tasks.reduce((n, task) => n + task.ms, 0))}`,
-    `long_tasks=[${tasks.map((task) => `${ms(fromStart(task.at))}+${ms(task.ms)}`).join(" ")}]`
+    `long_tasks=[${tasks.map((task) => `${ms(since(task.at))}+${ms(task.ms)}`).join(" ")}]`
   );
   result(`tab paint split case=${which} rate=${rate} ${fields.join(" ")}`);
 

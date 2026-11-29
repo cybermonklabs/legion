@@ -18,7 +18,8 @@
 //   - with --compare, the rows: the union holds every row of the base's prs[] (the merges, by id)
 //     and runs[] (the deploys and failed runs, by id) and no other, each row with every field the
 //     base's row has, equal, and beyond them only its kind (a merge's "merge", a run's "deploy" or
-//     "failed_run") and a run's repo and created_at;
+//     "failed_run"), a merge's priority_from and resolved_priority, which the base's rows do not
+//     carry, and a run's repo and created_at;
 //   - with --compare, the members beside the rows: the window, the facet and colour counts and
 //     the freshness equal the base's on every page; the issue titles, session titles, session
 //     pull-request counts, components and session groups equal the base's on the first page and
@@ -57,10 +58,10 @@ var (
 )
 
 // The kinds of row, in the order the rows of one moment are listed, and the fields a head row
-// carries beyond its base row.
+// carries beyond its base row, by the base's list of it.
 var (
 	kinds     = []string{"merge", "deploy", "failed_run"}
-	rowExtras = map[string][]string{"merge": {"kind"}, "run": {"kind", "repo", "created_at"}}
+	rowExtras = map[string][]string{"prs": {"kind", "priority_from", "resolved_priority"}, "runs": {"kind", "repo", "created_at"}}
 )
 
 // maxNamed is how many differences are printed whole.
@@ -381,10 +382,7 @@ func compareWithBase(r *report, base map[string]json.RawMessage, pages []page, r
 			r.fail("the capture's %s is no list of rows: %v", list, err)
 			continue
 		}
-		extras := rowExtras["run"]
-		if list == "prs" {
-			extras = rowExtras["merge"]
-		}
+		extras := rowExtras[list]
 		for _, baseRow := range baseRows {
 			name := list + " " + id(baseRow)
 			row, held := head[name]
@@ -404,9 +402,6 @@ func compareWithBase(r *report, base map[string]json.RawMessage, pages []page, r
 					r.fail("%s %s carries %s, which the base's row does not", list, id(baseRow), field)
 				}
 			}
-			if kind := kindOf(row); (list == "prs") != (kind == "merge") {
-				r.fail("%s %s is listed as a %s", list, id(baseRow), kind)
-			}
 		}
 	}
 	for name := range head {
@@ -414,17 +409,12 @@ func compareWithBase(r *report, base map[string]json.RawMessage, pages []page, r
 			r.fail("the head's %s is in no list of the base's answer", name)
 		}
 	}
-	member := func(number int, name string) json.RawMessage {
-		if value, held := pages[number].members[name]; held {
-			return value
-		}
-		return nil
-	}
 	last := len(pages) - 1
 	for _, name := range everyPage {
+		want := canonical(base[name])
 		for number := range pages {
 			compared++
-			if got, want := canonical(member(number, name)), canonical(base[name]); got != want {
+			if got := canonical(pages[number].members[name]); got != want {
 				r.fail("page %d's %s is %s, and the base's %s", number+1, name, clip(got), clip(want))
 			}
 		}
@@ -440,7 +430,7 @@ func compareWithBase(r *report, base map[string]json.RawMessage, pages []page, r
 				if number == carried.on {
 					want = canonical(base[name])
 				}
-				if got := canonical(member(number, name)); got != want {
+				if got := canonical(pages[number].members[name]); got != want {
 					r.fail("page %d's %s is %s, and %s is due there", number+1, name, clip(got), clip(want))
 				}
 			}

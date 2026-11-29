@@ -1,4 +1,4 @@
-// The split run's reading of Chromium's trace (lib.ts's mainThreadTasks and busyIn), over a trace
+// Every load's reading of Chromium's trace (lib.ts's mainThreadTasks and busyIn), over a trace
 // written by hand in Chromium's JSON form, and its split by part on a line (partsText); the
 // compiles of a load and the code cache they consumed (codeCacheOf); the node's CPU (cpuOf,
 // speedFields); and the rule each time is judged by (INFRA-979's ruling,

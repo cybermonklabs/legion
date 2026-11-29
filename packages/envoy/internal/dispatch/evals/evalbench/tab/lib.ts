@@ -1,10 +1,10 @@
-// What the Evals tab's browser measurements share (dispatch://INFRA-2918, T27, D16): Playwright's
-// Chromium, resolved from packages/dispatch, which locks it; a signed-in reader's page of the tab
-// with the instrument that times it; the page's own live frames, replayed into what each of its
-// views holds; the server's debug lines, which time the server's steps (its DISPATCH_LOG_LEVEL is
-// debug under run.sh's `tab` in a split run, EVALBENCH_SPLIT=1); and the database the bench's
-// Postgres serves. paint.ts and recompute.ts are the two steps that read it, run by
-// evalbench/run.sh's `tab` command with bun.
+// What the Evals tab's browser measurements share (dispatch://INFRA-2918, T27, D16): the Chromium
+// Playwright drives (launchOptions), Playwright resolved from packages/dispatch, which locks it; a
+// signed-in reader's page of the tab with the instrument that times it; the page's own live frames,
+// replayed into what each of its views holds; the server's debug lines, which time the server's
+// steps (its DISPATCH_LOG_LEVEL is debug under run.sh's `tab` in a split run, EVALBENCH_SPLIT=1);
+// and the database the bench's Postgres serves. paint.ts and recompute.ts are the two steps that
+// read it, run by evalbench/run.sh's `tab` command with bun.
 //
 // The split's instruments (each step's `--split 1`) explain a run's numbers and cost the page and
 // the server time of their own: a plain run, which judges every bound, runs none of them (the
@@ -30,7 +30,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { gzipSync } from "node:zlib";
+import { constants, gzipSync } from "node:zlib";
 import { SQL } from "bun";
 
 /** The flags of a command line, `--name value` each. */
@@ -71,6 +71,17 @@ export function splitOf(given: Map<string, string>): boolean {
   return switchOf(given, "split");
 }
 
+/** The server log a split run's step reads (`--server-log`), none where it names none; a plain run
+ *  names none, since only a server at debug writes the lines it reads. */
+export function serverLogOf(given: Map<string, string>, split: boolean): string | undefined {
+  const serverLog = given.get("server-log");
+  if (serverLog !== undefined && !split)
+    throw new Error(
+      "--server-log is read by a split run alone (--split 1), whose server logs at debug"
+    );
+  return serverLog;
+}
+
 /** Whether a flag that is 1 or 0 is on (`--<name> 1`; `--<name> 0` or none is off). */
 export function switchOf(given: Map<string, string>, name: string): boolean {
   const value = given.get(name) ?? "0";
@@ -104,32 +115,20 @@ export function mark(line: string): void {
   console.log(`MARK ${new Date().toISOString()} ${line}`);
 }
 
-/** How many FAIL lines the step printed. */
-export function failed(): number {
-  return failures;
-}
-
-/** The exit status of a drive that ran to its end and printed FAIL lines (`failed`), so run.sh
- *  tells it from a drive that ended in an error (status 1, Bun's for an uncaught error), which
- *  measured nothing it can name. */
-export const MISSED_EXIT = 3;
+/** The exit status of a drive that ran to its end and printed FAIL lines, so run.sh tells it from
+ *  a drive that ended in an error (status 1, Bun's for an uncaught error), which measured nothing
+ *  it can name. */
+const MISSED_EXIT = 3;
 
 /** The exit status of a drive that ran to its end: MISSED_EXIT where it printed a FAIL line, else 0. */
 export function exitStatus(): number {
   return failures > 0 ? MISSED_EXIT : 0;
 }
 
-/** Waits ms. */
-export function sleep(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-}
-
-/** How many bytes text takes compressed, at gzip's default level, as the bench's other reads
- *  measure a body (measure's gzipSize). */
+/** How many bytes text takes compressed at gzip's level 1 (zlib's best speed), the level the server
+ *  sends at and measure's gzipSize counts a body at, so a payload is the bytes that go on the wire. */
 export function gzipBytes(text: string): number {
-  return gzipSync(Buffer.from(text)).length;
+  return gzipSync(text, { level: constants.Z_BEST_SPEED }).length;
 }
 
 /** The median and the other ranks of xs, null where it holds none. */
@@ -223,8 +222,8 @@ async function playwrightOf(): Promise<Playwright> {
   return import(requireFromDispatch.resolve("@playwright/test"));
 }
 
-/** How every Chromium of the bench is launched: headless, the build Playwright installed
- *  (`bunx playwright install chromium`) or the one EVALBENCH_CHROMIUM names. */
+/** How every Chromium of the bench is launched: headless, the one EVALBENCH_CHROMIUM names (job.sh's
+ *  Chrome for Testing), else the build Playwright installed. */
 function launchOptions(): Record<string, unknown> {
   const executablePath = process.env.EVALBENCH_CHROMIUM;
   return {
@@ -535,6 +534,13 @@ export interface SectionPaint {
   inView: boolean;
 }
 
+/** The latest of `times`, null where one of them is unread or there are none. */
+export function latest(times: readonly (number | null)[]): number | null {
+  return times.length === 0 || times.some((at) => at === null)
+    ? null
+    : Math.max(...(times as number[]));
+}
+
 /** The first paint and the moment every section was drawn: the first paint ends once each section
  *  in the first screen is drawn and each other section shows its box (or, with no box mark, is
  *  drawn). Each is null while a section has not, or where there is no section. */
@@ -542,8 +548,6 @@ export function screenPaint(sections: readonly SectionPaint[]): {
   firstPaint: number | null;
   everySection: number | null;
 } {
-  const latest = (times: readonly (number | null)[]) =>
-    times.length === 0 || times.some((at) => at === null) ? null : Math.max(...(times as number[]));
   return {
     firstPaint: latest(sections.map((one) => (one.inView ? one.drawn : (one.shown ?? one.drawn)))),
     everySection: latest(sections.map((one) => one.drawn)),
@@ -570,7 +574,7 @@ export function boxChange(
   drawn: number | undefined
 ): { shown: Size | null; drawn: Size | null; changed: boolean | null } {
   const by = (moment: number | undefined) =>
-    moment === undefined ? null : (sizes.filter((one) => one.at <= moment).at(-1) ?? null);
+    moment === undefined ? null : (sizes.findLast((one) => one.at <= moment) ?? null);
   const first = by(shown);
   const last = by(drawn);
   if (shown === undefined || drawn === undefined || first === null || last === null)
@@ -610,7 +614,7 @@ export function boxChange(
  *  change, and `painted`, two animation frames later, once the browser has presented it. Times are
  *  milliseconds since the epoch, so they compare with the database's commit timestamps and the
  *  server's log; the navigation's own start is `start`. */
-export function instrument(split: boolean): string {
+function instrument(split: boolean): string {
   const splitParts = !split
     ? ""
     : `
@@ -788,16 +792,16 @@ export interface Instrumented {
   commits: number[];
 }
 
-/** Reads the instrument's record off the page, its frames from `fromFrame` on: in a split run, the
- *  marks its observer has been handed so far and every mark the page's timeline still holds, which
- *  an observer not yet called has not been handed. */
-export async function readInstrument(page: Page, fromFrame = 0): Promise<Instrumented> {
+/** Reads the instrument's record off the page: in a split run, the marks its observer has been
+ *  handed so far and every mark the page's timeline still holds, which an observer not yet called
+ *  has not been handed. */
+export async function readInstrument(page: Page): Promise<Instrumented> {
   const record = await page.evaluate<Instrumented>(
     `(() => { const r = window.__evalbench; const split = r.marks !== undefined;
        const held = !split ? [] : performance.getEntriesByType("mark").filter((entry) => entry.name.startsWith("dispatch:"))
          .map((entry) => ({ name: entry.name, at: performance.timeOrigin + entry.startTime }));
        return { start: r.start, sections: r.sections, jobLists: r.jobLists, narrowing: r.narrowing,
-         frames: r.frames.slice(${fromFrame}), opened: r.opened || [], sends: r.sends || [],
+         frames: r.frames, opened: r.opened || [], sends: r.sends || [],
          marks: (r.marks || []).concat(held), longTasks: r.longTasks || [], commits: r.commits || [] }; })()`
   );
   const seen = new Set<string>();
@@ -808,6 +812,20 @@ export async function readInstrument(page: Page, fromFrame = 0): Promise<Instrum
     return true;
   });
   return record;
+}
+
+/** The instrument's record of each live frame of the page whose key (frameKey: `socket:index`) is
+ *  one of `keys`: when it arrived and when the page presented it, read without the rest of the
+ *  record. */
+export function readFrames(
+  page: Page,
+  keys: readonly string[]
+): Promise<(Stamp & { socket: number; index: number })[]> {
+  return page.evaluate(
+    `(() => { const wanted = new Set(${JSON.stringify(keys)});
+       return window.__evalbench.frames.filter((frame) => wanted.has(frame.socket + ":" + frame.index))
+         .map((frame) => ({ socket: frame.socket, index: frame.index, at: frame.at, painted: frame.painted })); })()`
+  );
 }
 
 /** The first moment the mark `name` was set on a page, in milliseconds since the epoch. */
@@ -833,7 +851,7 @@ export function busyWithin(record: Instrumented, from: number, to: number): numb
 /** The category of V8's events, among them each compile of a script and the code cache it
  *  consumed (codeCacheOf): every timed load's trace holds it (the ruling of 2026-11-29: the proof
  *  that the timed load is hot). */
-export const V8_CATEGORY = "v8";
+const V8_CATEGORY = "v8";
 
 /** What every load traces, in a plain run and a split run alike: every task each thread runs
  *  (`toplevel`), which mainThreadTasks and busyIn read; the user timing marks, among them the
@@ -865,14 +883,7 @@ export const TRACE_CATEGORIES: readonly string[] = [
  *  whatever else it ran. */
 export type TaskPart = "script" | "style_layout" | "paint" | "gc" | "parse" | "other";
 
-export const TASK_PARTS: readonly TaskPart[] = [
-  "script",
-  "style_layout",
-  "paint",
-  "gc",
-  "parse",
-  "other",
-];
+const TASK_PARTS: readonly TaskPart[] = ["script", "style_layout", "paint", "gc", "parse", "other"];
 
 /** The part each trace event's time is, by its name; an event of no part named here counts toward
  *  the event of a part it runs inside, or `other` inside none. */
@@ -1035,6 +1046,32 @@ function navigationOf(events: readonly TraceEvent[], path: string): TraceEvent |
     .at(-1);
 }
 
+/** A trace's events and the mark of the navigation's start (navigationOf) whose address holds a
+ *  path: what mainThreadTasks and codeCacheOf read, read once for both by traceOf. */
+interface Navigated {
+  events: TraceEvent[];
+  origin: TraceEvent;
+}
+
+/** The Navigated of `trace` and `path`, null where the trace marks no such navigation. */
+function navigated(trace: unknown, path: string): Navigated | null {
+  const events = traceEvents(trace);
+  const origin = navigationOf(events, path);
+  return origin === undefined ? null : { events, origin };
+}
+
+/** A load's main thread (mainThreadTasks) and its compiles (codeCacheOf) from one reading of its
+ *  trace, each null where the trace marks no navigation of `path`. */
+export function traceOf(
+  trace: unknown,
+  path: string
+): { main: { events: number; tasks: Task[] } | null; cache: CodeCache | null } {
+  const read = navigated(trace, path);
+  return read === null
+    ? { main: null, cache: null }
+    : { main: tasksOf(read), cache: compilesOf(read) };
+}
+
 /**
  * Every task of the page's main thread from the navigation to the trace's end, from a trace of
  * TRACE_CATEGORIES: the main thread is the one that marked the navigation's start
@@ -1047,9 +1084,12 @@ export function mainThreadTasks(
   trace: unknown,
   path: string
 ): { events: number; tasks: Task[] } | null {
-  const events = traceEvents(trace);
-  const origin = navigationOf(events, path);
-  if (origin === undefined) return null;
+  const read = navigated(trace, path);
+  return read === null ? null : tasksOf(read);
+}
+
+/** mainThreadTasks of a trace already read. */
+function tasksOf({ events, origin }: Navigated): { events: number; tasks: Task[] } {
   const spans = spansOf(
     events.filter((event) => event.pid === origin.pid && event.tid === origin.tid)
   );
@@ -1137,9 +1177,12 @@ export interface CodeCache {
  *  (navigationOf), from then on, that carries its data. Null where the trace marks no such
  *  navigation. A load is hot where `hot` is above 0. */
 export function codeCacheOf(trace: unknown, path: string): CodeCache | null {
-  const events = traceEvents(trace);
-  const origin = navigationOf(events, path);
-  if (origin === undefined) return null;
+  const read = navigated(trace, path);
+  return read === null ? null : compilesOf(read);
+}
+
+/** codeCacheOf of a trace already read. */
+function compilesOf({ events, origin }: Navigated): CodeCache {
   const out: CodeCache = {
     compiles: 0,
     hot: 0,
@@ -1318,7 +1361,7 @@ function isList(value: unknown): value is unknown[] {
 }
 
 /** The state a snapshot's body is. */
-export function stateOf(body: Record<string, unknown>): ViewState {
+function stateOf(body: Record<string, unknown>): ViewState {
   const state: ViewState = new Map();
   for (const [name, value] of Object.entries(body)) {
     state.set(name, isList(value) ? new Map(value.map((item) => [itemId(item), item])) : value);
@@ -1327,10 +1370,10 @@ export function stateOf(body: Record<string, unknown>): ViewState {
 }
 
 /** Applies a delta to a view's state (the hub's deliveryLiveDelta: whole fields set, list items
- *  upserted and removed by id, map entries and counts set, null removing), and answers the
- *  members it touched, each as `name` or `name/key`. */
-export function applyDelta(state: ViewState, delta: Record<string, unknown>): Set<string> {
-  const touched = new Set<string>();
+ *  upserted and removed by id, map entries and counts set, null removing), and answers the names
+ *  of the members it set: a leaf under any other member reads as it did. */
+function applyDelta(state: ViewState, delta: Record<string, unknown>): Set<string> {
+  const members = new Set<string>();
   for (const [name, value] of Object.entries(asRecord(delta.set))) {
     const held = state.get(name);
     state.set(
@@ -1339,22 +1382,17 @@ export function applyDelta(state: ViewState, delta: Record<string, unknown>): Se
         ? new Map(value.map((item) => [itemId(item), item]))
         : value
     );
-    touched.add(name);
+    members.add(name);
   }
   for (const [name, change] of Object.entries(asRecord(delta.items))) {
     const held = state.get(name);
     const items = held instanceof Map ? held : new Map<unknown, unknown>();
     state.set(name, items);
+    members.add(name);
     const { upsert, remove } = asRecord(change);
-    for (const id of Array.isArray(remove) ? remove : []) {
-      const key = typeof id === "string" ? id : JSON.stringify(id);
-      items.delete(key);
-      touched.add(`${name}/${key}`);
-    }
-    for (const item of Array.isArray(upsert) ? upsert : []) {
-      items.set(itemId(item), item);
-      touched.add(`${name}/${itemId(item)}`);
-    }
+    for (const id of Array.isArray(remove) ? remove : [])
+      items.delete(typeof id === "string" ? id : JSON.stringify(id));
+    for (const item of Array.isArray(upsert) ? upsert : []) items.set(itemId(item), item);
   }
   for (const member of ["maps", "counts"]) {
     for (const [name, change] of Object.entries(asRecord(delta[member]))) {
@@ -1370,12 +1408,12 @@ export function applyDelta(state: ViewState, delta: Record<string, unknown>): Se
           next[key] = facet;
         } else if (value === null) delete next[key];
         else next[key] = value;
-        touched.add(`${name}/${key}`);
       }
       state.set(name, next);
+      members.add(name);
     }
   }
-  return touched;
+  return members;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -1468,20 +1506,21 @@ export class Replay {
 
   constructor(private readonly log: LiveLog) {}
 
-  /** Applies one frame; answers the sub it moved and the members it touched, null for a frame
-   *  that moved no view (a heartbeat, a freshness frame, an events frame). */
-  apply(frame: Frame): { sub: string; touched: Set<string> | "all" } | null {
+  /** Applies one frame; answers the sub it moved and the members it set (applyDelta; "all" for a
+   *  snapshot), null for a frame that moved no view (a heartbeat, a freshness frame, an events
+   *  frame). */
+  apply(frame: Frame): { sub: string; members: ReadonlySet<string> | "all" } | null {
     const parsed = frame.parsed;
     if (parsed === null || typeof parsed.sub !== "string") return null;
     if (!this.log.views.has(parsed.sub)) return null;
     if (parsed.type === "snapshot") {
       this.states.set(parsed.sub, stateOf(asRecord(parsed.body)));
-      return { sub: parsed.sub, touched: "all" };
+      return { sub: parsed.sub, members: "all" };
     }
     if (parsed.type === "delta") {
       const state = this.states.get(parsed.sub);
       if (state === undefined) return null;
-      return { sub: parsed.sub, touched: applyDelta(state, parsed) };
+      return { sub: parsed.sub, members: applyDelta(state, parsed) };
     }
     return null;
   }
@@ -1543,11 +1582,12 @@ export function logSize(path: string): number {
 }
 
 /** Every line of the server's log at path from byte `from` on whose message is one of LOGGED's,
- *  in the order the server logged them; none where the log cannot be read. */
-export function serverLines(path: string, from: number): Logged[] {
+ *  in the order the server logged them; none where the log cannot be read. Only the bytes from
+ *  `from` on are read. */
+export async function serverLines(path: string, from: number): Promise<Logged[]> {
   let text: string;
   try {
-    text = readFileSync(path).subarray(from).toString("utf8");
+    text = await Bun.file(path).slice(from).text();
   } catch {
     return [];
   }
@@ -1575,11 +1615,16 @@ function unquote(value: string): string {
   }
 }
 
+/** The query of a view a page subscribed, as URL parameters: none where it names none. */
+export function queryOf(view: View | undefined): URLSearchParams {
+  return new URLSearchParams(typeof view?.query === "string" ? view.query : "");
+}
+
 /** Whether a recompute's line (LOGGED.recompute) is one of view's, a view a page subscribed that
  *  `narrowed` says whether a facet narrows: the line's view kind, kind of eval, page offset,
  *  narrowing, eval and order are the view's. */
 export function recomputes(line: Logged, view: View, narrowed: boolean): boolean {
-  const viewQuery = new URLSearchParams(typeof view.query === "string" ? view.query : "");
+  const viewQuery = queryOf(view);
   return (
     line.msg === LOGGED.recompute &&
     line.text("view") === view.kind &&

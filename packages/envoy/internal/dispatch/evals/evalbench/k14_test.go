@@ -159,7 +159,7 @@ func TestK14LoadWritesTheTwoProjectsWithTheirSourcesAndFailures(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(24 * time.Hour)
 	spec := Spec{Now: now, Seed: 2916, Scale: 0.02, K14: true, BuiltBy: "k14-test"}
-	counts, err := load(ctx, database, spec, t.Logf, false)
+	counts, _, err := load(ctx, database, spec, t.Logf, false)
 	if err != nil {
 		t.Fatal(err)
 	}
