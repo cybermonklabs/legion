@@ -37,13 +37,16 @@ const actAnswerSpec = "Context\n\n" +
 // the test asks, seeds the document's live text and settles it, and returns once settlement has
 // indexed both blocks as asks of the document - the rows the carry reads.
 //
-// The settle delay is an hour, longer than any run of this package, so no settlement a write's
-// timer arms runs before the test's cleanup. One that ran while one of these tests holds its
-// joined transaction would take the document's rows in the other order and the two would
-// deadlock, which `-race` is slow enough to hit under a short delay. The seed settles the document
-// itself, on the test's goroutine before the test opens any transaction of its own
-// (settleCurrentGeneration: once the room's appends are durable, as a settlement after a quiet
-// settle delay finds them), so the test decides when settlement runs, and no clock does.
+// The settle delay is an hour, so no settlement a write's timer arms runs before the test's
+// cleanup: these tests run only in envoy-go-race-docs, whose go test step has -timeout 60m
+// (.github/workflows/ci-job-envoy-go-race-docs.yaml), counted from the binary's start, so a
+// write's timer falls due only after that timeout has ended the run. The delay must stay at least
+// that timeout. A settlement that ran while one of these tests holds its joined transaction would
+// take the document's rows in the other order and the two would deadlock, which `-race` is slow
+// enough to hit under a short delay. The seed settles the document itself, on the test's
+// goroutine before the test opens any transaction of its own (settleCurrentGeneration: once the
+// room's appends are durable, as a settlement after a quiet settle delay finds them), so the test
+// decides when settlement runs, and no clock does.
 func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
