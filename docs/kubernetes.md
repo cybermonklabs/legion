@@ -4202,7 +4202,9 @@ The record is keyed by the pod's uid, so it says nothing of a role recorded in a
 
 A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number, and since LEGION-164 a new contract number is brought in place at the daemon's first boot on it, with no issue pod replaced and no runbook step:
 the boot pass ("Contract discipline" below) brings every registered claim whose recorded contract differs from the daemon's onto the current plugin, and the relaunched role loads the release's published plugins installed in its pod:
-every such claim is asked nothing and is relaunched through the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and the relaunch keeps an issue pod and its disk, so a worker loses only the turn it was in.
+every such claim is asked nothing and is relaunched through the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and the relaunch keeps an issue pod and its disk.
+A worker loses no turn, because the relaunch of a worker in a turn waits until that turn ends (below).
+Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image before its idle release, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](#contract-discipline))
 — each issue pod below the floor is then replaced by its update round, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
@@ -5228,7 +5230,8 @@ a registered claim whose recorded contract differs from the daemon's own, or is 
 — runs on this daemon's plugin before it does anything else, and it gets there by being relaunched onto it, asked nothing first.
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
-A stale claim costs one paced wake, the relaunch itself, which keeps a worker's issue pod and its disk, so what a worker loses is the turn in flight and no workspace with it.
+A stale claim costs one paced wake, the relaunch itself, which keeps a worker's issue pod and its disk.
+A worker in a turn keeps that turn, since its relaunch waits for the turn's end (below).
 Until this release the daemon asked first — a claim whose plugin had `ready_for_update` was given an update round of its own, `plugin:<daemon contract>`, and kept running until its worker had pushed and answered — and that ask cost a second paced wake and a model turn for every live session, which took INFRA's wake queue 6 h 23 min to drain at the boot of 2026-11-10 (dispatch://INFRA-2712).
 Nothing opens such a round now, and a boot takes every claim an earlier daemon left in one out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon.go`), which releases the task that round was holding back.
 The pod update round is untouched by all this: it replaces a pod and its disk, so it still asks each role it waits for, before the pod goes, to push its work, let its subagents and background jobs finish or stop them and push what they made, and it ends at its bound whatever the roles answer ("Pinning a release that drops what a running pod still uses" above).
@@ -7398,7 +7401,7 @@ What the broker can already issue is [The Dispatch identity the broker can issue
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and Dispatch already accepts one, as that section says.
 
 Every role is told `LEGION_GH_OWNERS_DIR=/var/run/legion/gh`, the bundle's root (its own, bound there in its namespaces), `GH_CONFIG_DIR` at the issue's repository's owner's directory under it (the table above), and `LEGION_GH_PATH=/usr/local/bin/gh`, the image's real gh.
-The root holds one directory per owner account the role's App is installed on and one file of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files).
+The root holds at most one directory per owner account the role's App is installed on, since an owner whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and one file of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files).
 The `gh` first on its PATH is `/opt/legion/bin/gh`, which runs `legion gh`:
 it runs the real gh with `GH_CONFIG_DIR` at the one directory every repository the command targets is routed to, read as gh reads it from the real gh's own help (see docs/deployment.md, "What a pane's gh, git and jj are"): the owner's, or the directory of the owner a configured rename moved a repository to where a pair names it, each repository routed on its own; and at the issue owner's when the command names no repository at all;
 a command it cannot read for certain, one whose repositories route to two directories (two owners' repositories, or a repository a pair moved beside another of the owner it moved from), one naming an owner the bundle holds no directory for, and one naming a repository a pair moved to an owner the bundle holds no directory for are refused with exit 2 and send nothing;
@@ -11015,7 +11018,8 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 
 `unknown` never marks anything dead by itself.
 A graceful stop ends the claim's process alone: the launcher of the claim's slot is asked to stop the recorded generation's child within the stop grace (`Suspend`, `internal/runtime/sandbox/sandbox.go`).
-It never deletes an issue's Sandbox, pod or disk, which are the tree cleanup's alone, while a release of the project controller's claim deletes the controller's Sandbox (`Release`).
+It never deletes an issue's Sandbox, pod or disk, while a release of the project controller's claim deletes the controller's Sandbox (`Release`).
+Besides the tree's cleanup, the issue's close (`SuspendIssue`) and its release (`ReleaseIssue`, the idle release among them) end the issue's pod, and the disk the pod owns with it, and delete its Sandbox, except that a release keeps a Sandbox that owns a kept volume, and the volume, for the issue's next pod (`internal/runtime/sandbox/issue_suspend.go`).
 Before a new generation of a claim starts, the daemon sends the same stop to a launcher still running an earlier generation of the claim's slot.
 Two generations of a slot never run side by side.
 A claim's next generation starts in the issue's pod that is still there, beside the issue's other agents, and only a pod that is gone, or that cannot run it as a pod created now would, is replaced first (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
@@ -11321,7 +11325,7 @@ what follows is the block it read before
 — for the pods Legion runs today see [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod), and for the live settings [Configuration](#configuration), the Go daemon's.
 The Go coordinator (`packages/daemon`, LEGION-208) reads the same `runtime.kubernetes` key with different rules, and refuses the examples below as written:
 `scheduling.node_selector` may not set `legion.dev/pool`, since Legion's pods share the cluster's general nodes and that label would set them apart on nodes of their own;
-`resources` is keyed by role, with no `role_profiles`;
+`resources` takes `issue` and, under `controller: daemon`, `controller`, with no `role_profiles`;
 `storage_class` is required, and a `gateway` block is refused as removed (LEGION-270:
 a pod's model route is the operator's `pod` below); every pod dials the worker stream at `tcp://<advertise_host, or bind with
 none set>:<worker_stream_port>`, so that address must be one pods reach, never `0.0.0.0` or loopback

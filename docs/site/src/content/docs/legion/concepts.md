@@ -629,7 +629,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded as before. Where the task's reviewer step already
+  phase the issue has already left is recorded or refused as the next item says. Where the task's reviewer step already
   ran, the daemon asks the reviewer to read the merge (`git show --remerge-diff`) and approve the
   new head by its SHA, or request changes. A reviewer step still to come reviews the new head when
   it runs. A merger that enters `merging` while that approval is owed, or that made the merge,
@@ -639,8 +639,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
   moves to is raised, so a completion the role sends for the phase it lost still names the entry
-  that phase gave it: the first completion of the run the move ended is recorded and moves nothing,
-  and any later one is refused `HANDOFF_NOT_CURRENT_PHASE`;
+  that phase gave it. Where another role works the phase the issue stands at, the daemon records
+  the first such completion, which moves nothing, and refuses a later one with
+  `HANDOFF_NOT_CURRENT_PHASE`. An issue on the backlog, closed, at `admitted`, in
+  `awaiting_children` or under any other hold refuses even the first. Two holds are the exception:
+  a parent held for its children and a stopped task are read at the phase they stand at
+  (`record.StandsAt`), and a stopped task with plan rows refuses the report of the step its stop
+  ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered

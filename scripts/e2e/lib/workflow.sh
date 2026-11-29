@@ -1033,7 +1033,8 @@ close_unpassed_run_pull_requests() {
 # the workspace stands on, pushed to `legion/<issue>@origin`, for the implementer's implementing
 # round and which a planner's, a tester's or a reviewer's record naming none leaves out; for retro
 # and the merger the commit the workspace stands on — emptied when the role's next phase starts,
-# and, on the implementer's row, the review round (its returns to implementing). The issue moves
+# and, on the implementer's row of an issue with no plan rows, the review rounds that requested
+# changes (an issue with plan rows counts them on its task). The issue moves
 # out of every phase but merging on that phase's completion, and out of merging on the daemon's
 # read of the merged pull request, so a checker reads the row right after the transition it
 # follows, before the role's next phase can empty it. A production check's look is no phase: its
@@ -1051,10 +1052,11 @@ role_handoff() {
   db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}"
 }
-# review_round ISSUE prints the issue's review round (its returns to implementing): 0 before its
-# first return. The daemon keeps it where it keeps every count of returns (record.ReturnCounts): on
-# the task the plan runs, for an issue with plan rows at its generation, and on the implementer's
-# phases row for one with none.
+# review_round ISSUE prints the issue's review rounds (each review that requested changes, and on a
+# task each failed step of the type review whose agent is not the owner): 0 before the first. The
+# daemon keeps it where it keeps every count of returns (record.ReturnCounts): on the task the plan
+# runs, for an issue with plan rows at its generation, and on the implementer's phases row for one
+# with none.
 review_round() {
   local planned
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
