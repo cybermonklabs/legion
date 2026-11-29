@@ -614,38 +614,34 @@ A forward the stream answers as a duplicate of a frame another send stored, a re
 same key among them, withdraws nothing: it reads that frame back with the time the stream stored
 it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
 copy) or that the stream stored less than the fence and the budget, less one minute, after its
-own `issued_at` can carry no withdrawal mark. While it is younger than a kept copy's hour (one
-hour, `roleKeepWindow`) it is answered at once as the forward the stream holds, with no read of
-the kept lane: a copy of it, stored after it, cannot have ended yet. An older one is answered so
-only once the route has read the kept lane of the frame's role from the frame's sequence for the
-first message under the frame's copy id (`oldFrameCopyEnded`): the session relay's copy of a
-frame it acknowledged while another session, or none, held the role. When that copy's hour has
-ended, the frame left the lane with no further forward, and the route forwards it past the copy as
-past a mark (below); a copy inside its hour, or no copy, leaves the frame standing. That read is
-one stored-message read for each message on the lane after the frame, within 2 s, paid only by a
-duplicate of a frame more than an hour old. For a frame stored late the route asks the stream: it
-publishes the frame's takeover copy to the kept lane of the role the frame's topic names, under
-the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the lane hands it
-to the role's holder, and the send is answered `200` for the frame. A duplicate is read back at
-the sequence the stream names. A copy inside its hour is answered `200` the same way. A mark, or a
-copy whose hour has ended, means no copy of the frame stands on the lane, so the route forwards
-the frame again, under its own event id and the id `<forward id>:past-withdrawn:<sequence>`,
-which every listener derives alike, so the retries that meet the frame store one forward past it
-on that holder's subject, and answers `200` for that forward. That is one publish and at most one
-read of the lane. When the copy or a read fails, or for a late frame on an edge listener, whose
-grant publishes no kept lane, the send is answered `503` with `code: "maybe_stored"`,
-`Retry-After: 1` and the error `envoy: the stream holds this message's forward, and whether it
-still stands for its holder could not be settled: <reason>`, recorded `forward_unsettled`, never
-`200`. The kept lane's drain settles its forward of a kept copy that the stream answers as a
-duplicate the same way (`forwardPastLateFrame`). The `200` for a frame of another role, which a
-key reused for a second role meets, names no holder.
+own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
+holds, at any age, with no read of the kept lane. For a frame stored late the route asks the
+stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
+names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the
+lane hands it to the role's holder, and the send is answered `200` for the frame. A duplicate is
+read back at the sequence the stream names. A copy is answered `200` the same way, whatever its
+age: nothing on the lane tells a copy a walk handed to a holder from one whose hour ended with no
+holder, and a copy that reached a session is not handed out again. A mark means the frame was
+withdrawn, so the route forwards the frame again, under its own event id and the id
+`<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
+meet the frame store one forward past it on that holder's subject, and answers `200` for that
+forward. That is one publish and at most one read of the lane. When the copy or the read fails, or
+on an edge listener, whose grant publishes no kept lane, the send is answered `503` with
+`code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: the stream holds this message's
+forward, and whether it still stands for its holder could not be settled: <reason>`, recorded
+`forward_unsettled`, never `200`. The kept lane's drain settles its forward of a kept copy that
+the stream answers as a duplicate the same way (`forwardPastLateFrame`). The `200` for a frame of
+another role, which a key reused for a second role meets, names no holder.
 
-A holder can be handed one message more than once under one event id, which its host shows once:
-a holder whose own consumer still holds a frame whose takeover copy stands; a holder that a copy
-reached inside its hour, whose frame a later duplicate forwards past once the hour has ended; and
-a holder of a forward past a withdrawn frame or an ended copy, which keeps the frame's
-`issued_at`, so a later duplicate of it is judged late and its takeover copy stands too. Nothing
-is deleted: the forward stays on the holder's subject and the mark on
+A retry under the same key is the same request, answered as the first send was. So when a frame's
+copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
+as a duplicate is answered `200` while no session receives the message: the sender had the
+copy's dead letter, which tells it to send the message again as a new message with a new key. A
+holder can be handed one message more than once under one event id, which its host shows once: a
+holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
+forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
+judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
+holder's subject and the mark on
 the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
 last attempt ended while the stream still refused its forward as in process is answered instead
 `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of
@@ -686,7 +682,10 @@ for a publish that names none, except a role publish that names a Dispatch post 
 also sends that session a dead letter for such a copy inside its hour whose live holder does not
 take the copy's delivery mode, and `envoy_role_dead_letters_total` counts both. The dead letter is
 a stored envelope from source `envoy` on the sender's agent subject, and it names the role, the copy's
-event id, its first line, why Envoy dropped it, and when Envoy kept it and dropped it. The summary
+event id, its first line, why Envoy dropped it, when Envoy kept it and dropped it, and the key the
+sender gave the message (`keptCopyKey`: a takeover copy's names the key of the message it copied),
+and tells the sender to send the message again as a new message with a new key, since a send
+under the same key is answered as the first one was. The summary
 of a copy from source `dispatch` is the head of a Dispatch comment's or message's body, which its
 author can edit or delete before the copy's hour ends, so that copy's dead letter quotes none of
 it: it names the post by its id and its `dispatch://` reference, read from the Dispatch event the

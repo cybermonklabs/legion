@@ -68,11 +68,11 @@ const (
 	// outcomeBusUnavailable: the bus answered.
 	outcomeStoredCopyUnreadable requestOutcome = "stored_copy_unreadable"
 	// outcomeLateFrameUnsettled is a role send whose forward met, as a duplicate, a frame the
-	// stream stored late or one older than a kept copy's hour, when the listener could not settle
-	// whether that frame still stands for its holder (errLateFrameUnsettled): the 503 maybe_stored
-	// with Retry-After: 1 under lateFrameUnsettledPrefix. It is not outcomeStoredCopyUnreadable,
-	// since the stored copy was read, nor outcomeBusUnavailable: an operator reading it looks at
-	// the role's kept lane.
+	// stream stored late, when the listener could not settle whether a withdrawal mark stands for
+	// it, so whether the frame still stands for its holder (errLateFrameUnsettled): the 503
+	// maybe_stored with Retry-After: 1 under lateFrameUnsettledPrefix. It is not
+	// outcomeStoredCopyUnreadable, since the stored copy was read, nor outcomeBusUnavailable: an
+	// operator reading it looks at the role's kept lane.
 	outcomeLateFrameUnsettled requestOutcome = "forward_unsettled"
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
 	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a

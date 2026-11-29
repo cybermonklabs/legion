@@ -281,13 +281,14 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 const storedCopyUnreadablePrefix = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 
 // lateFrameUnsettledPrefix opens the body of the 503 a role send gets when its forward met, as a
-// duplicate, a frame the stream stored late or one older than a kept copy's hour, and the listener
-// could not settle whether that frame still stands for its holder (errLateFrameUnsettled names
-// the cases): the frame may still reach its holder, or reach no session. One string, so it matches
-// in a test and in a deployed log filter. It is deliberately neither busUnansweredPrefix nor
-// storedCopyUnreadablePrefix: the stored copy was read, and what failed was the takeover copy that
-// asks the stream whether the frame was withdrawn, or a read of the kept lane. The answer carries
-// listenerwire.CodeMaybeStored, and the same request again asks again.
+// duplicate, a frame the stream stored late, and the listener could not settle whether a
+// withdrawal mark stands for it, so whether the frame still stands for its holder
+// (errLateFrameUnsettled names the cases): the frame may still reach its holder, or reach no
+// session. One string, so it matches in a test and in a deployed log filter. It is deliberately
+// neither busUnansweredPrefix nor storedCopyUnreadablePrefix: the stored copy was read, and what
+// failed was the takeover copy that asks the stream whether the frame was withdrawn, or the read
+// of the stream's answer. The answer carries listenerwire.CodeMaybeStored, and the same request
+// again asks the stream again.
 const lateFrameUnsettledPrefix = "envoy: the stream holds this message's forward, and whether it still stands for its holder could not be settled"
 
 // earlierAttemptInProcessPrefix opens the body of the 503 a send or publish gets when its request

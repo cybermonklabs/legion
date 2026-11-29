@@ -1980,7 +1980,10 @@ func keyedEventID(key string) string {
 // judged the copy. Its text names the role, the copy's event id, the message (keptCopyNamed: a
 // Dispatch comment or message by its reference and none of its body, any other Dispatch message
 // by its event id alone, a message from any other source by its first line), why Envoy dropped
-// it, and when Envoy kept it and dropped it, in UTC.
+// it, and when Envoy kept it and dropped it, in UTC. It ends with the message's key
+// (keptCopyKey) and tells the sender to send the message again as a new message under a new key:
+// a send under the same key is the same request, which Envoy can answer as it answered the first
+// one without sending the message to any session.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := "envoy.dead-letter." + role + "." + strconv.FormatUint(stored.Sequence, 10)
 	text := strings.Join([]string{
@@ -1990,6 +1993,7 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		"Envoy kept the message at " + stored.Time.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + dropped.UTC().Format(time.RFC3339) + ".",
 		drop.explanation(),
+		"The key of the message is " + keptCopyKey(item, stored.MsgID, role) + ". " + deadLetterNewKey,
 	}, "\n")
 	return contracts.Envelope{
 		EventID:        keyedEventID(key),
@@ -2002,6 +2006,21 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		Payload:        text,
 		TraceID:        id.New(),
 	}, key
+}
+
+// deadLetterNewKey is the sentence of a dead letter that tells the sender how to send the dropped
+// message again (keptRoleDeadLetter).
+const deadLetterNewKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
+	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
+
+// keptCopyKey is the key the sender gave the message item is a kept copy of, stored on role's kept
+// lane under msgID: the copy's dedupe key, or for a takeover's copy the key of the message it
+// copied, which the copy's message id keeps (takenFrameOriginal), without the role forward's mark
+// and the publish route's prefix (bus.PublishDedupePrefix), so a key the sender gave as its
+// idempotency_key reads as the sender gave it.
+func keptCopyKey(item contracts.Envelope, msgID, role string) string {
+	key := strings.TrimPrefix(takenFrameOriginal(item, msgID, role).DedupeKey, contracts.RoleForwardDedupePrefix)
+	return strings.TrimPrefix(key, bus.PublishDedupePrefix)
 }
 
 // dispatchPostUnquoted is the sentence a dead letter gives after naming a Dispatch comment or
