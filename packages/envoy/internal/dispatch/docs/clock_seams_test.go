@@ -345,7 +345,7 @@ func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnThatClock(t *testing.T) {
 		t.Fatalf("read the owed document's retry: %v", err)
 	}
 	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); !due.Equal(deps.Clock.Now().Add(wait)) {
+	if due := service.reconcileExcerptPass(ctx); !due.Equal(deps.Clock.Now().Add(wait)) {
 		t.Fatalf("the pass answers its next run at %v, want %v, the fake's reading plus the retry's wait of %v",
 			due, deps.Clock.Now().Add(wait), wait)
 	}

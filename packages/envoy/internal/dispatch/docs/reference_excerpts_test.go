@@ -79,10 +79,10 @@ func TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent(t *testing.
 			t.Fatalf("read %s: %v, want ErrDocNewerContent", document, err)
 		}
 	}
-	if next := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); !next.Equal(fake.Now()) {
+	if next := service.reconcileExcerptPass(ctx); !next.Equal(fake.Now()) {
 		t.Fatalf("a full batch asked to run again at %v, want now (%v)", next, fake.Now())
 	}
-	service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
+	service.reconcileExcerptPass(ctx)
 	if isOwed(t, database, readable) {
 		t.Fatalf("the document after %d documents holding newer content is still owed an excerpt", newer)
 	}
@@ -408,9 +408,8 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	}
 }
 
-// A document that keeps failing is tried again when its retry falls due, each wait twice the one
-// before, with up to a fifth more of jitter. Passes before then leave it alone. Each pass that
-// defers it or finds it not yet due returns the retry as the loop's next due time.
+// A document that keeps failing is tried again only when the loop's one timer reaches the
+// backoff row's due time. The wait doubles after each failure, with up to a fifth more of jitter.
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -419,30 +418,44 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	fake := newExcerptClock()
 	service := newExcerptServiceOn(t, database, persistence, fake)
 	ctx := testwait.Context(t)
-	pass := func(what string, wantReads int) {
-		t.Helper()
-		next := service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
-		if got := persistence.reads.count(failing); got != wantReads {
-			t.Fatalf("%s: the failing document was read %d times, want %d", what, got, wantReads)
-		}
+	waits := observeExcerptLoop(t, service, nil)
+
+	const attempts = 4 // The boot pass and three retries.
+	for attempt := 1; attempt <= attempts; attempt++ {
+		what := fmt.Sprintf("after attempt %d", attempt)
+		report := testwait.Receive(t, "the excerpt loop's wait "+what, waits)
 		var due time.Time
 		if err := database.Pool.QueryRow(ctx, `
 			select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid
 		`, failing).Scan(&due); err != nil {
 			t.Fatalf("%s: read the failing document's retry: %v", what, err)
 		}
-		if !next.Equal(due) {
-			t.Fatalf("%s: the pass asked to run again at %v, want the retry at %v", what, next, due)
+		if !report.armed || !report.at.Equal(due) {
+			t.Fatalf("%s: the excerpt loop reports %+v, want a timer at %v", what, report, due)
 		}
-	}
-
-	pass("the first pass", 1)
-	for retry := 1; retry <= 3; retry++ {
-		wait := referenceExcerptSchedule.retryBase << (retry - 1)
-		fake.Advance(wait - time.Second)
-		pass(fmt.Sprintf("one second short of retry %d's %v backoff", retry, wait), retry)
-		fake.Advance(wait/5 + 2*time.Second)
-		pass(fmt.Sprintf("past retry %d's %v backoff and its jitter", retry, wait), retry+1)
+		if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
+			t.Fatalf("%s: the service's clock has timers due at %v, want only %v", what, armed, due)
+		}
+		// refs.DeferExcerptsAt stamps the deferral from the fake's reading at the time of
+		// the deferral (to database microsecond precision), plus wait * (1 + 0.2 * random()).
+		// The fake stands still throughout each pass at an exact microsecond.
+		wait := referenceExcerptRetryBase << (attempt - 1)
+		now := fake.Now()
+		earliest, latest := now.Add(wait), now.Add(wait+wait/5)
+		if due.Before(earliest) || due.After(latest) {
+			t.Fatalf("%s: the backoff row is due at %v, want a time in [%v, %v]", what, due, earliest, latest)
+		}
+		if got := persistence.reads.count(failing); got != attempt {
+			t.Fatalf("%s: the failing document was read %d times, want %d", what, got, attempt)
+		}
+		if attempt == attempts {
+			break
+		}
+		requireDueAt(t, fake, "the excerpt retry "+what, due)
+		if got := persistence.reads.count(failing); got != attempt {
+			t.Fatalf("one nanosecond before the retry at %v, the failing document was read %d times, want %d", due, got, attempt)
+		}
+		fake.Advance(time.Nanosecond)
 	}
 	if !isOwed(t, database, failing) {
 		t.Fatal("the failing document's mention is no longer owed")
@@ -461,15 +474,15 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	fake := newExcerptClock()
 	service := newExcerptServiceOn(t, database, persistence, fake)
 	ctx := testwait.Context(t)
-	if next := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); !next.Equal(fake.Now()) {
+	if next := service.reconcileExcerptPass(ctx); !next.Equal(fake.Now()) {
 		t.Fatalf("a full batch asked to run again at %v, want now (%v)", next, fake.Now())
 	}
-	service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
+	service.reconcileExcerptPass(ctx)
 	if isOwed(t, database, last) {
 		t.Fatal("the twenty-first document is still owed an excerpt after the second pass")
 	}
 	// Force a later pass without moving the clock. No failing document's retry is due yet.
-	service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
+	service.reconcileExcerptPass(ctx)
 	for _, document := range failing {
 		if attempts := persistence.reads.count(document); attempts != 1 {
 			t.Fatalf("failing document %s was read %d times; want once, its retry not yet due", document, attempts)
@@ -481,10 +494,9 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 }
 
 // Once the reconciliation has stored every owed excerpt, it makes no statement at all - no batch
-// on a timer, no lease attempt - until a later wake, and its last pass asked for no timer. Three
-// steps prove the absence, each for one source of a wake: the loop's rest report for its own
-// timer, the move of the service's clock past every timer armed on it for a timer on that clock,
-// and a window of no statements for a timer off the test's clock.
+// on a timer, no lease attempt - until a later wake. Its rest report rules out the loop's own
+// timer, the fake's pending deadlines rule out any timer on the service's clock, and a window
+// with no statements or wait reports checks for a timer off the test's clock.
 func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -502,16 +514,10 @@ func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 		t.Fatalf("the loop rested with excerpts still owed for %v", owed)
 	}
 
-	// 2. A timer armed on the service's clock fires only when the test moves the fake. Move it
-	// past every such timer: one that wakes the loop runs a pass, whose statements the counter
-	// holds by the loop's next rest.
-	if armed := fake.Armed(); len(armed) > 0 {
-		before := counter.Count()
-		fake.Set(armed[len(armed)-1])
-		requireExcerptRest(t, waits, fmt.Sprintf("the service's clock moved past the timers armed at %v", armed))
-		if made := counter.Count() - before; made != 0 {
-			t.Fatalf("the service's clock moved past the timers armed at %v and the loop made %d statements, want none", armed, made)
-		}
+	// 2. Read the state that would let a timer on the service's clock fire. There must be no
+	// timer armed on the fake at rest, even one that would not wake the loop.
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("at rest the service's clock has timers due at %v, want none", armed)
 	}
 
 	// 3. A timer off the test's clock, such as a wall-clock ticker, leaves nothing the test can read
@@ -528,7 +534,7 @@ func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 		t.Fatalf("the excerpt loop woke with nothing owed and no wake source, and reports a wait (timer armed: %t, at %v)", wait.armed, wait.at)
 	default:
 	}
-	if next := service.reconcileExcerptPass(testwait.Context(t), referenceExcerptSchedule); !next.IsZero() {
+	if next := service.reconcileExcerptPass(testwait.Context(t)); !next.IsZero() {
 		t.Fatalf("a pass with nothing owed asked to run again at %v; want no timer", next)
 	}
 	for _, document := range documents {
@@ -599,7 +605,7 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 		if err := change.leaveOwed(); err != nil {
 			t.Fatalf("%s: %v", change.name, err)
 		}
-		due := fake.Now().Add(referenceExcerptSchedule.minGap)
+		due := fake.Now().Add(referenceExcerptMinGap)
 		wait := testwait.Receive(t, "the excerpt loop to arm its timer after "+change.name, waits)
 		if !wait.armed || !wait.at.Equal(due) {
 			t.Fatalf("after %s the excerpt loop reports %+v, want a timer at %v on the fake clock", change.name, wait, due)
