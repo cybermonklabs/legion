@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -227,11 +229,15 @@ func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpu
 // route omitted would be indistinguishable from one that is covered with nothing lacking, which
 // is what the list stops. The uncovered counts come from the tables that hold those kinds, so
 // they move when those tables do, and they are in no total: the covered kinds' numbers are
-// exactly what they were.
+// exactly what they were. Its document service runs on a fake clock, a clocktest.New one, since no
+// moment the service reads off its clock reaches the database in this test: the settlement the
+// issue's creation armed runs between the two reports (awaitSettledOn), so an unchanged count of
+// document versions says that settlement wrote none, rather than that it had not run yet.
 func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	documentClock := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
 	corpus := seedSearchCorpus(t, handler)
 	// The four window kinds are the block-index tick's to write (INFRA-988), and this test
 	// needs every covered kind complete before it can tell an uncovered one from it.
@@ -258,6 +264,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	}
 
 	seedNotIndexedKinds(t, database, corpus, "SRCH")
+	awaitSettledOn(t, "the settlement the issue's creation armed to run", func() (struct{}, bool) { return struct{}{}, true }, documentClock)
 
 	after := searchCoverageResponse(t, handler)
 	counts := requireNotIndexedCountsItsTables(t, database, after)

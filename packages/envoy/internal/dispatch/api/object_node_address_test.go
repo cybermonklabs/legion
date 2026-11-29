@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -181,9 +182,14 @@ func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 //
 // Its control is the create dated at its transaction's start (now()): its live statement is then
 // dated before the removal's gone one, and a read of the node's state as of now answers gone.
+//
+// Its document service runs on a fake clock nobody moves, a clocktest.New one, since no moment the
+// service reads off its clock reaches the database in this test: the settlements the issue's and
+// the first document's creates armed never run, so none of them queues on the issue's owner lock
+// the test holds, and the lock wait the test waits for is the create's alone.
 func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "CLK", "A document made while its namesake is removed", "The spec.\n")
 	first := emptyDocument(t, handler, issue.Key, "Scratch.md")
@@ -203,7 +209,7 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	}()
 	// The create's own owner lock, which every upload takes before its owner check (issueStatus
 	// under lockIssue): a document settlement queues on the issue's owner lock too, and is never
-	// taken for the create, since it runs no settlement while this test holds the lock.
+	// taken for the create, since no settlement runs on the document service's unmoved clock.
 	waitForLockWait(t, database, `%public.owner_lock(%`, answered)
 	// The create's transaction has begun. The removal states the node gone at its own time and
 	// deletes the row, as removeArtifact does, then commits.

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -216,6 +217,12 @@ type testServerOptions struct {
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
 	// on: nil is clock.Real(), and a test that drives a timer passes a clocktest.Fake.
 	clock clock.Clock
+	// documentClock is the document service's Deps.Clock, which its settle timers run on, and its
+	// other timers with them: a mark's wait (MarkWait), a room query's wait, the compaction queue's
+	// checks, an issue close's settlement budget and Shutdown's drain budget. Nil is clock.Real(),
+	// and a test that waits for a settlement passes a clocktest.Fake it moves through the
+	// settlements armed on it (awaitSettledOn).
+	documentClock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
@@ -404,9 +411,17 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, Clock: options.documentClock,
 	})
 	t.Cleanup(func() {
+		if options.documentClock != nil {
+			// Shutdown's drain budget runs on documentClock, which nobody moves past it, so the
+			// shared wait bounds the shutdown in its place (docstest.Shutdown).
+			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+				t.Errorf("shutdown document service: %v", err)
+			}
+			return
+		}
 		if err := documentService.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
