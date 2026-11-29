@@ -6479,6 +6479,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         await settleReads();
         expect(createComment).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(askBack);
+        expectAnswerBoxReadOnly(scope);
         expect(focus.moved).toHaveLength(0);
       } else {
         expectNativelyDisabled(askBack);
@@ -6539,6 +6540,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
         await settleReads();
         expect(createComment).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(instead);
+        expectAnswerBoxReadOnly(scope);
         expect(focus.moved).toHaveLength(0);
       } else {
         expect(instead.isConnected).toBe(false);

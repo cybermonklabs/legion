@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { focusedName } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type { Agent, AskFollower } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -260,9 +261,7 @@ test.each([
       expect(opener.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(document.activeElement === opener ? action : document.activeElement?.tagName).toBe(
-      action
-    );
+    expect(focusedName(opener, action)).toBe(action);
     expect(opener).toHaveAttribute("aria-disabled", "true");
 
     await page.user.keyboard("{Enter}");

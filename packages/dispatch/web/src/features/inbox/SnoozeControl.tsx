@@ -83,9 +83,7 @@ export function SnoozeControl({
           </span>
         )}
         <button
-          aria-label={
-            pendingLabel === undefined ? `Un-snooze ${label}` : `${pendingLabel} ${label}`
-          }
+          aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={secondaryButtonCompact}
           {...heldPress(write.pending, () => write.submit(null))}
           type="button"

@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { focusedName } from "../../__tests__/held-press";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -103,9 +104,7 @@ test("Name keeps the focus once its dialog closes while the version is named", a
     await user.keyboard("Tightened the intro{Enter}");
     expect(saved).toEqual(["Tightened the intro"]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(document.activeElement === opener ? "Name" : document.activeElement?.tagName).toBe(
-      "Name"
-    );
+    expect(focusedName(opener, "Name")).toBe("Name");
     expect(opener).toHaveAttribute("aria-disabled", "true");
 
     await user.keyboard("{Enter}");

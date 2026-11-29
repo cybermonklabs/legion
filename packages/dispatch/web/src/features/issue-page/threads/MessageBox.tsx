@@ -118,6 +118,7 @@ export function MessageBox({
   const field = useRef<HTMLTextAreaElement>(null);
   const { sending, sendingNow } = useSending(sendKey);
   const held = useHeldThroughAnswer(sending);
+  const sendHeld = () => held || sendingNow();
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
   const target = address?.thread?.target;
@@ -145,7 +146,7 @@ export function MessageBox({
   }, [autoFocus]);
   const words = body.trim();
   const send = () => {
-    if (words === "" || held || sendingNow() || address === undefined) return;
+    if (words === "" || sendHeld() || address === undefined) return;
     write.mutate({ body, input: messageInput(words, address) });
   };
   return (
@@ -170,12 +171,12 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            if (held || sendingNow()) return;
-            if (event.key === "Escape" && onLeave !== undefined && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              event.stopPropagation();
-              onLeave();
-            }
+            if (event.key !== "Escape" || onLeave === undefined || event.nativeEvent.isComposing)
+              return;
+            if (sendHeld()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onLeave();
           }}
           ref={field}
           rows={1}
@@ -214,7 +215,7 @@ export function MessageBox({
           <button
             className={`font-medium underline ${pageMutedText}`}
             onClick={() => {
-              if (!held && !sendingNow()) write.retry();
+              if (!sendHeld()) write.retry();
             }}
             type="button"
             {...pageChrome}

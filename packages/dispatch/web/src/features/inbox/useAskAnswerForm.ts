@@ -153,7 +153,7 @@ export interface AskAnswerForm {
   readonly answerText: string;
   readonly askChanged: boolean;
   /** Whether Answer is refused for want of something to send, read from the form as a refusal
-   *  found it while the form refuses (`refusedWhileOut`). */
+   *  found it while the form refuses (`refusing`). */
   readonly cannotAnswer: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
@@ -184,8 +184,6 @@ export interface AskAnswerForm {
   readonly reasonRequired: boolean;
   /** Whether picking the option of this label makes the answer box stand for a reason. */
   readonly requiresReason: (label: string) => boolean;
-  /** `aria-disabled` for controls held by the form, or undefined while the form is free. */
-  readonly refusedWhileOut: true | undefined;
   /** Whether the form refuses a press: a write of it is out, or, inside `NoTooltips`, the read of
    *  the thread after its landing is not yet drawn. */
   readonly refusing: boolean;
@@ -737,7 +735,6 @@ export function useAskAnswerForm({
   }
   // Every held control and each way to submit reads the same refusal.
   const refusing = isSubmitting || awaitingRead;
-  const refusedWhileOut = refusing || undefined;
   // What a refused control is drawn from, recorded while rendering as the landing is, in the
   // first render that refuses: the press, before the landing empties the box.
   const formNow = {
@@ -746,7 +743,7 @@ export function useAskAnswerForm({
     nothingToAskBack: trimmedAnswer === "",
   };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
-  const held = refusedWhileOut ? (heldForm ?? formNow) : null;
+  const held = refusing ? (heldForm ?? formNow) : null;
   if (held !== heldForm) setHeldForm(held);
   // What the refusing controls are drawn from: the press as the refusal found it while it
   // refuses, else the form now.
@@ -785,7 +782,6 @@ export function useAskAnswerForm({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
-    refusedWhileOut,
     refusing,
     selectRealOption,
     selected,

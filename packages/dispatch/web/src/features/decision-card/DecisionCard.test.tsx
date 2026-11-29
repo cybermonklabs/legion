@@ -379,7 +379,9 @@ async function decisionPressHeld(kind: "keep" | "change") {
     }
     const button = view.getByRole("button", { name });
     await pressHeld(user, button, { name, sent: () => send.mock.calls.length });
-    expect(button).toHaveAccessibleName(kind === "keep" ? "Keeping…" : "Sending…");
+    expect(button).toHaveAccessibleName(
+      kind === "keep" ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.sending_change
+    );
   } finally {
     await act(async () => answer.resolve());
     view.unmount();

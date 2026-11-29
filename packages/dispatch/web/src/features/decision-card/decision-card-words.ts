@@ -56,7 +56,11 @@ export const DECISION_ACT_WORDS = Object.freeze({
    *  indicator): "Change to <heading>", the words today's Decisions tab named it by on `main`. */
   change_to: "Change to",
   keep: "Keep",
+  /** On Keep while its write is out. */
+  keeping: "Keeping…",
   send_change: "Send change",
+  /** On Send change while its write is out. */
+  sending_change: "Sending…",
   /** What the card says of a write the reader stopped (`stoppedWriteNote`): the write, what it
    *  may have done, and what the control does now. These are the words today's Decisions tab
    *  said on `main`. */

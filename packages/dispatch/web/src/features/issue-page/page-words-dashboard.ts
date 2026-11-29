@@ -130,7 +130,7 @@ const {
   stopped: declineStopped,
   ...declineWords
 } = ASK_DECLINE_WORDS;
-const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
+const { keeping, sending_change, stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 
 /**
  * The ask body's words that it draws wherever it draws the part that holds them, which is on
@@ -171,9 +171,13 @@ export const DECISION_CARD_WORDS = freeze({
   state: DECISION_STATE_WORDS,
 } as const);
 
-/** The decision card's words for a Keep or a Change that stopped on its way, which it says only
- *  after the reader's act. */
-export const DECISION_CARD_ANSWERS = freeze({ stopped: decisionStopped } as const);
+/** The decision card's words for a Keep or a Change still out or stopped on its way, which it
+ *  says only after the reader's act. */
+export const DECISION_CARD_ANSWERS = freeze({
+  keeping,
+  sending_change,
+  stopped: decisionStopped,
+} as const);
 
 export default {
   add: {

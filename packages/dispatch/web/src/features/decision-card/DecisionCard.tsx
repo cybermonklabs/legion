@@ -533,7 +533,7 @@ function DecisionActs({
             type="button"
             {...marks?.pageChrome}
           >
-            {keep.pending ? "Keeping…" : DECISION_ACT_WORDS.keep}
+            {keep.pending ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.keep}
           </button>
         )}
         {change === undefined ? null : (
@@ -644,7 +644,7 @@ function ChangeForm({
           type="submit"
           {...marks?.pageChrome}
         >
-          {change.pending ? "Sending…" : DECISION_ACT_WORDS.send_change}
+          {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
         </button>
         <button className={tones.secondary} onClick={onDone} type="button" {...marks?.pageChrome}>
           {DECISION_ACT_WORDS.cancel}

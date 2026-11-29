@@ -43,6 +43,15 @@ const SCHEMA_REFUSAL =
 const UNLOADABLE_REFUSAL =
   "the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document";
 
+const rebuiltReport: ArtifactRebuildReport = {
+  head: 1,
+  removed_checkpoints: 0,
+  removed_snapshots: 0,
+  removed_updates: 3,
+  source_version: 1,
+  validation_error: "decode live document: unexpected end of input",
+};
+
 async function pendingEditCount(artifactId: string): Promise<number> {
   const store = await openPendingEdits(artifactId, -1);
   if (store === undefined) {
@@ -373,14 +382,7 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue({
-    head: 1,
-    removed_checkpoints: 0,
-    removed_snapshots: 0,
-    removed_updates: 3,
-    source_version: 1,
-    validation_error: "decode live document: unexpected end of input",
-  });
+  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
@@ -423,14 +425,7 @@ test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async 
     expect(confirm).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => {
-      answer.resolve({
-        head: 1,
-        removed_checkpoints: 0,
-        removed_snapshots: 0,
-        removed_updates: 3,
-        source_version: 1,
-        validation_error: "decode live document: unexpected end of input",
-      });
+      answer.resolve(rebuiltReport);
     });
     view.unmount();
     confirm.mockRestore();

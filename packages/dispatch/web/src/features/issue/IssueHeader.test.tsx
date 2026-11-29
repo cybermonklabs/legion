@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -218,9 +218,7 @@ test("the Status select keeps the focus while the status write runs", async () =
     await waitFor(() =>
       expect(view.patch).toHaveBeenCalledWith(issue.key, { status: "todo" }, keyedAttempt)
     );
-    expect(document.activeElement === select ? "Status" : document.activeElement?.tagName).toBe(
-      "Status"
-    );
+    expect(focusedName(select, "Status")).toBe("Status");
     expect(select).toHaveAttribute("aria-disabled", "true");
 
     await view.user.selectOptions(select, "backlog");
@@ -327,9 +325,7 @@ test.each([
     await waitFor(() => expect(view.patch).toHaveBeenCalledWith(issue.key, input, keyedAttempt));
     expect(saveButton).not.toBeInTheDocument();
     const next = view.q.getByRole("button", { name: reopened });
-    expect(document.activeElement === next ? reopened : document.activeElement?.tagName).toBe(
-      reopened
-    );
+    expect(focusedName(next, reopened)).toBe(reopened);
   } finally {
     stopFocusFixup();
     await view.finish();
