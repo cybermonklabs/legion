@@ -294,6 +294,57 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 	}
 }
 
+// CheckPod prints no provider_keys variable that holds a token's run, in any case: providerVarName
+// takes capitals, so an upper-case token pasted where the variable goes, such as an access key's id,
+// passes the loader. Each refusal that names a variable runs twice: with such a token, which it
+// names as a variable that holds a token's run, and with an ordinary variable, which it names as
+// written.
+func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
+	t.Parallel()
+	// Joined so that no scanner of this file reads an access key id in it.
+	const pasted = "AKIA" + "MADEUP0123456789"
+	const ordinary = "OPENAI_API_KEY"
+	for _, tc := range []struct {
+		name string
+		// env is the operator's pod env for the variable, nil for none.
+		env func(variable string) map[string]string
+		// key is the key of the providers Secret the variable reads.
+		key string
+		// want is the refusal, where {variable} is the variable as named and {pointer} its pointer.
+		want string
+	}{
+		{"the pod's env sets it", func(v string) map[string]string { return map[string]string{v: "x"} }, "openai",
+			"provider_keys names {variable}, which runtime.kubernetes.pod.env sets: a provider key must name a variable nothing else in the pod sets"},
+		{"the pod's env sets its pointer", func(v string) map[string]string { return map[string]string{v + "_FILE": "/var/run/operator/key"} }, "openai",
+			"provider_keys names {variable}, whose pointer {pointer} runtime.kubernetes.pod.env sets: the shim skips a key whose pointer the pod sets"},
+		{"it reads a providers secret's key", nil, "NATS_NKEY_SEED",
+			"provider_keys names {variable} from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as {variable}"},
+		{"it reads the session database's URL", nil, "SESSION_DSN",
+			"provider_keys names {variable} from the providers Secret's key SESSION_DSN, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as {variable}"},
+	} {
+		for _, run := range []struct{ label, variable, shown, pointer string }{
+			{"a token", pasted, "a variable that holds a token's run", "(its name and _FILE)"},
+			{"an ordinary name", ordinary, ordinary, ordinary + "_FILE"},
+		} {
+			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
+				var pod Pod
+				if tc.env != nil {
+					pod.Env = tc.env(run.variable)
+				}
+				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
+				err := CheckPod(pod, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
+					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+				if err == nil || err.Error() != want {
+					t.Fatalf("CheckPod = %v, want %q", err, want)
+				}
+				if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(pasted)) {
+					t.Errorf("the refusal prints the variable pasted from a token: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // CheckPod accepts only DISPATCH_PUBLIC_URL values the agents' dispatch command accepts: both read
 // packages/contracts/fixtures/dispatch-public-url.json, where boot accepts `valid` alone and the
 // agents' test accepts `valid` and `agentsOnly`, so a value the daemon lets through at load never

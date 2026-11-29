@@ -1340,6 +1340,24 @@ func TestAMissingKeyNamesEveryVariableThatReadsIt(t *testing.T) {
 	}
 }
 
+// The image probe's refusal and the pod events print no provider_keys variable that holds a token's
+// run, in any case: providerVarName takes capitals, so an upper-case token pasted where the
+// variable goes, such as an access key's id, passes the loader. They name it as a provider_keys
+// variable that holds a token's run, and an ordinary variable as written.
+func TestTheProbeNamesATokenShapedProviderVariableByNoText(t *testing.T) {
+	t.Parallel()
+	// Joined so that no scanner of this file reads an access key id in it.
+	const pasted = "AKIA" + "MADEUP0123456789"
+	const shown = "a provider_keys variable that holds a token's run"
+	r := &Runtime{providerKeys: map[string]string{pasted: "shared", "OPENAI_API_KEY": "shared"}}
+	if got, want := r.providersEntries(), []string{shown, "provider_keys.OPENAI_API_KEY"}; !slices.Equal(got, want) {
+		t.Errorf("providersEntries = %q, want %q", got, want)
+	}
+	if got, want := r.providersMountFault(missingSecretKey+"shared"), "the kubelet reports the Secret holds no key for "+shown+" and provider_keys.OPENAI_API_KEY"; got != want {
+		t.Errorf("providersMountFault = %q, want %q", got, want)
+	}
+}
+
 // An operator volume the kubelet cannot mount — a ConfigMap or Secret runtime.kubernetes.pod.volumes
 // gives the pod — leaves the probe pod Pending, never Failed: a FailedMount event saying the
 // ConfigMap or Secret, or one of the keys the volume asks of it, is missing is the answer, a
