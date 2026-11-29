@@ -878,26 +878,52 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 	}
 }
 
+// ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
+// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
+// implementation role, so the key is the plan's cause.
+func ownerKeyedSteps(role string, typ plan.Type) string {
+	if typ == plan.TypeImplementation {
+		return role + ":owner reviewer"
+	}
+	return "implementer " + role + ":owner"
+}
+
 // Each plan this release does not carry out yet is refused through register_plan with 409
 // PLAN_REFUSED, each reason saying it does not carry it out yet, and no fact is recorded: one plan
 // for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
-// (b1) acceptance with no key, (b2) acceptance with another key, (c) no step implementer, (d) a
-// review step before any implementer and (f) an acceptance with no step before it. The part of
-// dispatch://INFRA-4382 that takes the owner's plans turns this list into the plans taken.
+// one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
+// that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
+// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
+// acceptance with no step before it. Family (a) has no row of a role of the deployment or of a
+// role a plan defines: this release's configuration defines no role, and plan.Supported refuses
+// every role block, so no plan defines one. The part of dispatch://INFRA-4382 that takes the
+// owner's plans turns this list into the plans taken.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.
 func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	families := []struct{ name, steps string }{
-		{name: "a key owner on a role but acceptance", steps: "implementer:owner reviewer"},
-		{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
-		{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
-		{name: "no step implementer", steps: "tester"},
-		{name: "a review step before any implementer", steps: "reviewer implementer"},
-		{name: "an acceptance with no step before it", steps: "acceptance"},
+	type family struct{ name, steps string }
+	roles := plan.BuiltinRoles()
+	names := make([]string, 0, len(roles))
+	for name := range roles {
+		names = append(names, name)
 	}
+	slices.Sort(names)
+	var families []family
+	for _, name := range names {
+		if name != "acceptance" {
+			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, roles[name].Type)})
+		}
+	}
+	families = append(families,
+		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
+		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
+		family{name: "no step implementer", steps: "tester"},
+		family{name: "a review step before any implementer", steps: "reviewer implementer"},
+		family{name: "an acceptance with no step before it", steps: "acceptance"},
+	)
 	for i, family := range families {
 		statuses.givePlan(planDoc, i+1, taskBlock("a", family.steps))
 	}

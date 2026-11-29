@@ -2133,7 +2133,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return nil
+		return r.ownerStepEnded(ctx, row.Issue, payload.OwnerStep)
 	}
 	if err != nil {
 		return err
@@ -2197,7 +2197,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if !runs {
 			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
-			return nil
+			return r.ownerStepEnded(ctx, row.Issue, payload.OwnerStep)
 		}
 	}
 	notice, key := payload.Published(row.ID)
@@ -2210,7 +2210,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return nil
+		return r.ownerStepEnded(ctx, row.Issue, payload.OwnerStep)
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -2295,19 +2295,43 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 
 // ownerStepTold records on the run step names whom its owner-step reached
 // (record.Store.MarkOwnerStepTold), in a transaction of its own before the row is finished, by the
-// one rule of told (ownerToldMark). A published row is deleted, so this is what the owner's
-// catch-up at a later ready reads to tell the acceptance only to a session that was not given it
-// (workflow's claimReady): between the publish and the row's deletion the row itself is still
-// queued, which that ready reads as the acceptance being told already.
+// one rule of told (ownerToldMark), and the outbox's now as the end of that notice. A published
+// row is deleted, so this is what the owner's catch-up at a later ready reads to tell the
+// acceptance only to a session that was not given it (workflow's claimReady): between the publish
+// and the row's deletion the row itself is still queued, which that ready reads as the acceptance
+// being told already. A mark that names nobody records the end alone (ownerStepEnded).
 func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
 	mark, ok := ownerToldMark(told, recipient)
 	if !ok {
+		return r.ownerStepEnded(ctx, issue, &step)
+	}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.MarkOwnerStepTold(ctx, tx, issue, step, mark, r.now())
+	}); err != nil {
+		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
+	}
+	return nil
+}
+
+// ownerStepEnded records the outbox's now as the end of the owner-step of the run step names, a
+// row that finishes with no telling (record.Store.MarkOwnerStepEnded), in a transaction of its own
+// before the row is finished. The owner's silence runs from that end (workflow.OwnerSilenceFrom),
+// so the periodic pass tells the owner once more after the bound, once whatever refused or ended
+// the notice has cleared. The write is bound to the notice's run, so the late end of a notice of
+// an earlier run writes nothing. step is nil for every other notice, which records nothing. The
+// ends that call it are each finish of an owner-step row undelivered: the last copy of a
+// receipt_timeout re-send and a copy whose architect stopped with its finished tree (reholdNotice);
+// a holder that refuses the delivery mode, a forward NATS denies, and no holder where the
+// architect will not hold its role again (noticeAnswered); and an issue with no architect, an
+// architect stopped with its finished tree, and a run that no longer runs (deliverNotice).
+func (r *outbox) ownerStepEnded(ctx context.Context, issue string, step *record.NoticeStep) error {
+	if step == nil {
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.MarkOwnerStepTold(ctx, tx, issue, step, mark)
+		return r.records.MarkOwnerStepEnded(ctx, tx, issue, *step, r.now())
 	}); err != nil {
-		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
+		return fmt.Errorf("record the end of the owner-step of %s: %w", issue, err)
 	}
 	return nil
 }

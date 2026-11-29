@@ -101,13 +101,16 @@ func noteIssueWrite(ctx context.Context, key string) {
 // that write (Kept), the record's identity, which the end of a run no step of its walk holds
 // writes again (workflow's endOffWalk). Each writer of a row keeps the write with the count in its
 // own transaction (RaiseStepStarts, OpenUncountedStep), so a committed row names one; the 0 that a
-// row with none reads as is the read's default alone.
+// row with none reads as is the read's default alone. NoticeEndedAt is the moment the last
+// owner-step of the run ended, told (MarkOwnerStepTold) or not (MarkOwnerStepEnded), zero where
+// none has: the owner's silence runs from the later of its last step and that moment.
 type IssueStepRun struct {
 	Issue string
 	Place StepPlace
 	StepStart
-	Generation uint64
-	Kept       StepRecord
+	Generation    uint64
+	Kept          StepRecord
+	NoticeEndedAt time.Time
 }
 
 // StepRuns is every row of starts of each of issues, by issue and place, in one read of the
@@ -118,7 +121,7 @@ func (s *Postgres) StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select issue, task, kind, place, starts, agent, started_at, run,
-		coalesce((record->>'generation')::bigint, 0), record from step_starts where issue = any($1) order by issue, kind, place`, issues)
+		coalesce((record->>'generation')::bigint, 0), record, owner_notice_ended_at from step_starts where issue = any($1) order by issue, kind, place`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the runs of %v: %w", issues, err)
 	}
@@ -126,13 +129,16 @@ func (s *Postgres) StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	var runs []IssueStepRun
 	for rows.Next() {
 		var run IssueStepRun
-		var at *time.Time
+		var at, ended *time.Time
 		var kept []byte
-		if err := rows.Scan(&run.Issue, &run.Place.Task, &run.Place.Kind, &run.Place.Place, &run.Starts, &run.Agent, &at, &run.Run, &run.Generation, &kept); err != nil {
+		if err := rows.Scan(&run.Issue, &run.Place.Task, &run.Place.Kind, &run.Place.Place, &run.Starts, &run.Agent, &at, &run.Run, &run.Generation, &kept, &ended); err != nil {
 			return nil, fmt.Errorf("read the runs of %v: %w", issues, err)
 		}
 		if at != nil {
 			run.StartedAt = at.UTC()
+		}
+		if ended != nil {
+			run.NoticeEndedAt = ended.UTC()
 		}
 		if kept != nil {
 			if err := json.Unmarshal(kept, &run.Kept); err != nil {

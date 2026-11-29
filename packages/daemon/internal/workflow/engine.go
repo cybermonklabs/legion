@@ -1346,6 +1346,19 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
+		// A root's own architect is the owner of the root's acceptance as a child's is of the
+		// child's, so its failure there starts it again at once, each time, and the controller is
+		// told each time (restartFailedRootOwner).
+		if fact.Role == claim.RoleArchitect && noStartOfItsOwn(fact) == "" && !stoppedAtAcceptance(*issue) {
+			restarted, err := e.restartFailedRootOwner(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if restarted {
+				died.Reason = fmt.Sprintf("%s's own architect failed at its acceptance, which only it is told: the daemon starts it again now. "+
+					"To stop it, stop its task with stop_task, or move %s to backlog", issue.Key, issue.Key)
+			}
+		}
 		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
@@ -1358,7 +1371,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		// The architect above stopped the child's task at its acceptance (stop_task), which is how
 		// it stops an owner that fails at each start (restartFailedOwner): a later failure of the
 		// owner's claim starts nothing and tells nothing.
-		if hold := issue.Hold; hold != nil && hold.Reason == record.HoldTaskStopped && hold.From == phase.Accepting {
+		if stoppedAtAcceptance(*issue) {
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
 		}

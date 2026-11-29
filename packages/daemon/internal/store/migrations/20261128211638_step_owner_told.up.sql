@@ -1,5 +1,6 @@
 -- 20261128211638_step_owner_told.up.sql — the launch and the session of the owner's claim that
--- the owner-step of a step's run reached (record's step_starts.go).
+-- the owner-step of a step's run reached, and the moment that run's last owner-step ended (record's
+-- step_starts.go).
 --
 -- step_starts.owner_told_session is the session the listener forwarded the owner-step of the
 -- place's open run to when it was last published, and step_starts.owner_told_launch the launch
@@ -13,8 +14,17 @@
 -- loss or in the same launch where its resume of the session failed. Each start of the place begins
 -- a run no owner-step has reached (record.Postgres.RaiseStepStarts, OpenUncountedStep), 0 and ''.
 --
--- Every row the table already holds takes the defaults, 0 and '': no publish was recorded, so the
--- next launch of each owner at an acceptance that is still owed tells it the acceptance, once.
+-- step_starts.owner_notice_ended_at is the moment the last owner-step of the place's open run
+-- ended: told, as the publish the listener took (record.Postgres.MarkOwnerStepTold), or not, as the
+-- outbox finished its row undelivered (record.Postgres.MarkOwnerStepEnded), each written only for
+-- the open run the notice names, so the late end of a notice of an earlier run writes nothing. The
+-- owner's silence runs from the later of its last step and this moment (the daemon's ownersSilent,
+-- workflow's ownerSilent and ownerBackstopFired), so a notice that reached no turn opens a silence
+-- of its own, and the periodic pass tells the owner once more after the bound. Null is no end: a
+-- start of the place resets it.
+--
+-- Every row the table already holds takes the defaults, 0, '' and null: no publish was recorded, so
+-- the next launch of each owner at an acceptance that is still owed tells it the acceptance, once.
 --
 -- The release before this one names each column it reads and writes of step_starts, so it
 -- neither reads nor writes these, and every row it inserts takes the defaults. After a rollback
@@ -22,7 +32,8 @@
 -- started may name the launch and the session an earlier run of the place reached: a launch in
 -- that session is not told the newer run's acceptance at its ready, and the owner hears of it from
 -- its catch-up, which names the acceptance, and from the periodic pass over an owner idle past the
--- silence bound (workflow's ownerSilent).
+-- silence bound (workflow's ownerSilent). Such a run may also carry the moment an earlier run's
+-- notice ended, which delays that pass by at most the bound.
 --
 -- This release also queues notices of the kind owner-step, which the release before does not
 -- decode: docs/kubernetes.md, "Rolling back below the release whose owner does a step", gives the
@@ -35,11 +46,13 @@
 -- columns: the delete of this migration's row is what makes the version the store reports that
 -- release's own again, and the drop is what lets this file run again at the roll-forward, which
 -- then adds the columns at their defaults. What the drop costs is the marks: after the
--- roll-forward the next launch of each owner at an acceptance tells it the acceptance once more.
+-- roll-forward the next launch of each owner at an acceptance tells it the acceptance once more,
+-- and the owner's silence runs from its last step alone until a notice of the run ends again.
 --
 -- begin;
--- alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session;
+-- alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session, drop column if exists owner_notice_ended_at;
 -- delete from schema_version where version = 20261128211638;
 -- commit;
 alter table step_starts add column owner_told_launch bigint not null default 0,
-  add column owner_told_session text not null default '';
+  add column owner_told_session text not null default '',
+  add column owner_notice_ended_at timestamptz;

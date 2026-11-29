@@ -410,16 +410,19 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 	}
 }
 
-// The record of a member of a tree: a child's acceptance is the work of the architect that owns
-// the child when its step starts, so the record of its step 5 names that architect, with the
-// session its claim holds and the model that answered it last. The child stands in reviewing under
-// the walk's root, on a pull request of its own; a person's approval moves it to accepting.
+// The record of a member of a tree: a child's acceptance is the work of the child's own architect,
+// the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
+// its step 5 names that architect, with the session its claim holds and the model that answered it
+// last (dispatch://INFRA-4382, part P1). The child stands in reviewing under the walk's root, on a
+// pull request of its own; a person's approval moves it to accepting.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
 //     request: the request waited for the child architect's stream, which the record names.
-//   - The control: the child's own architect was never started, so it holds no role, the tree's
-//     architect owns the child, and it signs the child off.
+//   - The child's own architect was never started, so it holds no role. The record still names it,
+//     with no session and no model, since it has no claim to read them from, and the tree's
+//     architect, which keeps its sign_off, signs the child off. Before P1 the record named the
+//     tree's architect here, the architect that owned the child while its own held no role.
 func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
 	t.Parallel()
 	acceptance := func(r *stepRecordsRig, child string, agent claim.Token, session, model string) {
@@ -464,12 +467,11 @@ func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
 		r.waitPhaseOf(child, phase.Retro)
 		acceptance(r, child, own, architect.session, "stand-in/child-architect-second")
 	})
-	t.Run("control: the child's own architect was never started", func(t *testing.T) {
+	t.Run("the child's own architect was never started", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		child := r.childInAccepting()
 		r.signOff(child)
-		architect := r.worker(claim.RoleArchitect)
-		acceptance(r, child, r.token(claim.RoleArchitect), architect.session, stepRecordsModel)
+		acceptance(r, child, r.tokenOf(child, claim.RoleArchitect), "", "")
 	})
 }
 

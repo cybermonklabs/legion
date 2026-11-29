@@ -61,13 +61,14 @@ type StepStart struct {
 // startStep) — which the roll forward of a rollback ends the record under where an earlier
 // release ended the run (store migration 20261117064152_step_starts_roll_forward). It clears the
 // start totals the run before kept (KeepStartTotals): the new run's end counts from its own start.
-// The new run starts with no owner-step of it told to any claim (MarkOwnerStepTold). It is called
-// in the transaction that writes the start's record.
+// The new run starts with no owner-step of it told to any claim (MarkOwnerStepTold) and no
+// owner-step of it ended (MarkOwnerStepEnded). It is called in the transaction that writes the
+// start's record.
 func (s *Postgres) RaiseStepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (StepRecord, error) {
 	var starts int64
 	if err := tx.QueryRow(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run) values ($1, $2, $3, $4, 1, '', 'open')
 		on conflict (issue, task, kind, place) do update set starts = step_starts.starts + 1, run = 'open', start_totals = null,
-		owner_told_launch = 0, owner_told_session = ''
+		owner_told_launch = 0, owner_told_session = '', owner_notice_ended_at = null
 		returning starts`, issue, place.Task, place.Kind, place.Place).Scan(&starts); err != nil {
 		return StepRecord{}, fmt.Errorf("count a start of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
 	}
@@ -139,16 +140,44 @@ type OwnerTold struct {
 }
 
 // MarkOwnerStepTold records that the owner-step of the run step names reached told, for the
-// publish the listener took (the daemon's ownerStepTold, which says what told names). It writes
-// only while that run is the place's open run, so a notice of a run that ended, or of a run a
-// later start replaced, marks nothing. A published row is deleted, so this is the one record that
-// a session holds the notice, which the owner's catch-up at a launch reads (workflow's claimReady,
-// OwnerStepTold).
-func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error {
-	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $6, owner_told_session = $7
+// publish the listener took at the moment at (the daemon's ownerStepTold, which says what told
+// names), and that at is the end of that notice (MarkOwnerStepEnded): a telling ends the notice as
+// the finish of an undelivered row does. It writes only while that run is the place's open run, so
+// a notice of a run that ended, or of a run a later start replaced, marks nothing. A published row
+// is deleted, so this is the one record that a session holds the notice, which the owner's
+// catch-up at a launch reads (workflow's claimReady, OwnerStepTold).
+func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold, at time.Time) error {
+	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $6, owner_told_session = $7, owner_notice_ended_at = $8
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
-		issue, step.Task, step.Kind, step.Place, step.Starts, int64(told.Launch), storetext.Text(told.Session)); err != nil {
+		issue, step.Task, step.Kind, step.Place, step.Starts, int64(told.Launch), storetext.Text(told.Session), at.UTC()); err != nil {
 		return fmt.Errorf("record the owner-step of %s %s/%s/%d told: %w", issue, step.Task, step.Kind, step.Place, err)
+	}
+	return nil
+}
+
+// MarkOwnerStepEnded records at as the moment the owner-step of the run step names ended with no
+// telling: the outbox finished its row undelivered (the daemon's ownerStepEnded). It is bound to
+// that run as MarkOwnerStepTold is: it writes only while the run is the place's open run at the
+// count of starts step names, so the late end of a notice of an earlier run leaves the moment of
+// the run open now as it is. The owner's silence runs from the later of its last step and this
+// moment (IssueStepRun.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
+func (s *Postgres) MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, at time.Time) error {
+	if _, err := tx.Exec(ctx, `update step_starts set owner_notice_ended_at = $6
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
+		issue, step.Task, step.Kind, step.Place, step.Starts, at.UTC()); err != nil {
+		return fmt.Errorf("record the end of the owner-step of %s %s/%s/%d: %w", issue, step.Task, step.Kind, step.Place, err)
+	}
+	return nil
+}
+
+// ForgetOwnerStepTold clears whom the owner-step of the run step names reached (MarkOwnerStepTold),
+// bound to that run as that write is, and leaves the moment its notice ended as it is: the
+// workflow's forgetOwnerTold, at a failure of the owner's claim, so the next launch is told again.
+func (s *Postgres) ForgetOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
+	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = 0, owner_told_session = ''
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
+		issue, step.Task, step.Kind, step.Place, step.Starts); err != nil {
+		return fmt.Errorf("forget whom the owner-step of %s %s/%s/%d reached: %w", issue, step.Task, step.Kind, step.Place, err)
 	}
 	return nil
 }
@@ -234,7 +263,8 @@ func (s *Postgres) EndStepStart(ctx context.Context, tx pgx.Tx, issue string, pl
 // one opened it.
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, run func(starts int64) StepRecord) (bool, error) {
 	var starts int64
-	err := tx.QueryRow(ctx, `update step_starts set starts = starts + 1, run = 'open', start_totals = null, owner_told_launch = 0, owner_told_session = ''
+	err := tx.QueryRow(ctx, `update step_starts set starts = starts + 1, run = 'open', start_totals = null, owner_told_launch = 0, owner_told_session = '',
+		owner_notice_ended_at = null
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'uncounted'
 		returning starts`, issue, place.Task, place.Kind, place.Place).Scan(&starts)
 	if errors.Is(err, pgx.ErrNoRows) {

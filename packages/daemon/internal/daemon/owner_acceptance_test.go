@@ -27,12 +27,12 @@ import (
 // ownerBound is the silence bound of the owner's tests below (config.Config.WorkerSilence).
 const ownerBound = 30 * time.Minute
 
-// ownerRig is LEGION-208, a root of its own, standing at its acceptance on the default steps with
-// the run of step 5 open since started, and its own architect's claim, the owner of the
+// acceptanceRig is LEGION-208, a root of its own, standing at its acceptance on the default steps
+// with the run of step 5 open since started, and its own architect's claim, the owner of the
 // acceptance, in the state the case gives it, its last step at stepped and its report's next
 // reminder at reminder. task is the task the plan's rows name, "default" for a run with no plan
 // rows.
-type ownerRig struct {
+type acceptanceRig struct {
 	t       *testing.T
 	ctx     context.Context
 	pool    *store.Pool
@@ -52,7 +52,7 @@ type ownerAt struct {
 	planRows         bool
 }
 
-func newOwnerRig(t *testing.T, at ownerAt) *ownerRig {
+func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -62,7 +62,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *ownerRig {
 		LastDispatchSeq: 1}
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Key)
-	r := &ownerRig{t: t, ctx: ctx, pool: pool, records: records, st: st, issue: issue,
+	r := &acceptanceRig{t: t, ctx: ctx, pool: pool, records: records, st: st, issue: issue,
 		token: mustClaimToken(t, issue.Key, claim.RoleArchitect), task: "default"}
 	if at.planRows {
 		r.task = "a"
@@ -85,7 +85,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *ownerRig {
 
 // seedPlan writes the default steps as the plan rows of LEGION-208's run, task a, running at its
 // acceptance, step 5.
-func (r *ownerRig) seedPlan() {
+func (r *acceptanceRig) seedPlan() {
 	r.t.Helper()
 	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: r.token, GivenAt: time.Now().UTC()}
@@ -107,7 +107,7 @@ func (r *ownerRig) seedPlan() {
 	}
 }
 
-func (r *ownerRig) exec(sql string, args ...any) {
+func (r *acceptanceRig) exec(sql string, args ...any) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, sql, args...); err != nil {
 		r.t.Fatalf("exec %q: %v", sql, err)
@@ -116,7 +116,7 @@ func (r *ownerRig) exec(sql string, args ...any) {
 
 // engine is the workflow engine of the daemon over the rig's store at the moment at, with the
 // pod tables, as the daemon builds it (engineConfig), and ownerBound as worker_silence_minutes.
-func (r *ownerRig) engine(at time.Time) *workflow.Engine {
+func (r *acceptanceRig) engine(at time.Time) *workflow.Engine {
 	r.t.Helper()
 	tables, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {
@@ -127,7 +127,7 @@ func (r *ownerRig) engine(at time.Time) *workflow.Engine {
 }
 
 // release arms the backstops the release of LEGION-208's pod arms (outbox.armBackstops).
-func (r *ownerRig) release() {
+func (r *acceptanceRig) release() {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", trees: r.st,
 		log: quietLogger(), backstop: time.Hour, now: time.Now}
@@ -137,7 +137,7 @@ func (r *ownerRig) release() {
 }
 
 // backstops is each open backstop of the owner, by id, with the moment it comes due.
-func (r *ownerRig) backstops() map[int64]time.Time {
+func (r *acceptanceRig) backstops() map[int64]time.Time {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, due_at from pod_wake_backstops where issue = $1 and role = 'architect' and not fired`, r.issue.Key)
 	if err != nil {
@@ -158,7 +158,7 @@ func (r *ownerRig) backstops() map[int64]time.Time {
 
 // fire applies the fire of the owner's one open backstop at the moment at, as the wake tick does
 // (fireDueBackstops), and answers the moment it was due.
-func (r *ownerRig) fire(at time.Time) time.Time {
+func (r *acceptanceRig) fire(at time.Time) time.Time {
 	r.t.Helper()
 	open := r.backstops()
 	if len(open) != 1 {
@@ -176,7 +176,7 @@ func (r *ownerRig) fire(at time.Time) time.Time {
 
 // told is how many owner-steps of LEGION-208 the outbox holds, and wakes how many starts of its
 // architect a backstop's wake queued.
-func (r *ownerRig) told() (told, wakes int) {
+func (r *acceptanceRig) told() (told, wakes int) {
 	r.t.Helper()
 	if err := r.pool.QueryRow(r.ctx, `select
 		(select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'),
@@ -214,8 +214,10 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	}
 	clock := &heldClock{at: start.Add(ownerBound / 2)}
 	var minted []sweptFact
+	// The supervisor's store answers the tester's read of the issues waiting on another issue
+	// (issuesReleasedForWait), none here.
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: clock},
+		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, isolatedOutboxPool(t))},
 		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
 			minted = append(minted, facts...)
 			return nil
@@ -417,17 +419,17 @@ func TestAnAcceptanceInFlightAtTheUpgradeIsToldOnce(t *testing.T) {
 func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
-	ready := func(r *ownerRig, id string, launch uint64) {
+	ready := func(r *acceptanceRig, id string, launch uint64) {
 		t.Helper()
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", id, intake.ClaimReady{Issue: r.issue.Key, Role: claim.RoleArchitect, Launch: launch},
 			r.engine(base)); err != nil {
 			t.Fatalf("apply the owner's ready %s: %v", id, err)
 		}
 	}
-	mark := func(r *ownerRig, told record.OwnerTold) {
+	mark := func(r *acceptanceRig, told record.OwnerTold) {
 		t.Helper()
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.MarkOwnerStepTold(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}, told)
+			return r.records.MarkOwnerStepTold(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}, told, base)
 		}); err != nil {
 			t.Fatalf("mark the owner-step told: %v", err)
 		}
@@ -490,7 +492,7 @@ func ownerToldMarkOf(launch uint64, session string) record.OwnerTold {
 	return told
 }
 
-// ownerToldMigration is the migration that adds the two told columns of step_starts.
+// ownerToldMigration is the migration that adds the three told columns of step_starts.
 const ownerToldMigration = 20261128211638
 
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
@@ -586,7 +588,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.MarkOwnerStepTold(ctx, tx, "LEGION-208", record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1},
-			record.OwnerTold{Launch: 1, Session: "ses-owner"})
+			record.OwnerTold{Launch: 1, Session: "ses-owner"}, now)
 	}); err != nil {
 		t.Fatalf("mark the owner-step told on the migrated columns: %v", err)
 	}

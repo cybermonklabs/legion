@@ -23,10 +23,11 @@ import (
 // the notice owner-step (tellOwnersAcceptance), beside the reviewer's phase-finished, and so does
 // a parent's return from awaiting_children to its acceptance (ReturnFromChildren).
 //
-// One notice can reach no turn: it can be dropped, or delivered to an agent that died or lost its
-// session before it read it, and the release of the owner's pod then leaves the acceptance waiting
-// with nothing that will tell anyone. So the daemon tells the step again, with one owner-step,
-// where no turn of the owner heard it, by four paths, each through one writer (tellOwedStep):
+// One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
+// agent that died or lost its session before it read it, and the release of the owner's pod then
+// leaves the acceptance waiting with nothing that will tell anyone. So the daemon tells the step
+// again, with one owner-step, where no turn of the owner heard it, by four paths, each through one
+// writer (tellOwedStep):
 //
 //   - the owner's catch-up at each ready of its claim, to a session the told mark says was not
 //     told (claimReady, toldThisSession): a fresh session, a launch that does not resume the
@@ -35,12 +36,15 @@ import (
 //     silence sweep mints for an architect idle over an open run of its issue;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
 //     (ownerBackstopFired), which wakes the owner too;
-//   - and, through the catch-up, the boot's repair of an owner the release before released with
-//     no backstop (the daemon's armMissedOwnerBackstops).
+//   - and the fire of the backstop that the first wake tick after the boot arms for an owner the
+//     release before released with none (the daemon's armMissedOwnerBackstops), which then acts
+//     as the backstop above.
 //
 // No path tells while an owner-step of the same run waits to go (owedOwnersStep), and a path that
 // finds the owner's last report explaining its wait tells nothing until that report's bound has
-// passed (ReportExplainsQuiet).
+// passed (ReportExplainsQuiet). The owner's silence runs from the later of its last step and the
+// end of the run's last owner-step, told or not (record.IssueStepRun.NoticeEndedAt), so a notice
+// that reached no turn opens a silence of its own.
 
 // ownersAcceptance is the owner's acceptance issue stands in on w, the walk of its run: the step
 // of accepting (standingStep), unheld, of an issue in the workflow. Every acceptance a plan this
@@ -208,17 +212,39 @@ const (
 	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 )
 
+// OwnerSilenceFrom is the moment an owner's silence over run runs from: the later of lastStep, the
+// owner's last step, and the end of the run's last owner-step, told or not
+// (record.IssueStepRun.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
+// The daemon's sweep keys the owner's silence on it (ownersSilent), and the handlers below judge
+// the bound from it, or from the run's start where that is later.
+func OwnerSilenceFrom(lastStep time.Time, run record.IssueStepRun) time.Time {
+	if run.NoticeEndedAt.After(lastStep) {
+		return run.NoticeEndedAt
+	}
+	return lastStep
+}
+
+// laterOf is the later of a and b.
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
 // ownerSilent applies one intake.WorkerSilent of an architect's claim (the daemon's
-// tellSilentPhaseWorkers mints one for an architect idle past the silence bound since both its
-// last step and the start of the open run of its issue, keyed on that run): the owner of an
-// acceptance that started and has not ended (owedOwnersStep) is told that acceptance again, once
-// for each such silence. It decides on the record read inside the fact's own transaction, as
-// workerSilent does. The claim is the issue's own architect (record.OwnerClaim), the one the
-// notice goes to: up and between turns, in no update round, with no step after the one the sweep
-// read and no report of its own session explaining its quiet, which leaves the fact unspent as
-// workerSilent leaves it. A run that started within the bound (SilenceBound over the bound the
-// fact carries) is another run than the one the sweep read: the start told that one, and its own
-// silence is a later fact's.
+// tellSilentPhaseWorkers mints one for an architect idle past the silence bound since its last
+// step, the end of the last owner-step of the open run of its issue and that run's start, keyed on
+// that run and that end): the owner of an acceptance that started and has not ended
+// (owedOwnersStep) is told that acceptance again, once for each such silence. It decides on the
+// record read inside the fact's own transaction, as workerSilent does. The claim is the issue's
+// own architect (record.OwnerClaim), the one the notice goes to: up and between turns, in no
+// update round, with no step after the one the sweep read and no report of its own session
+// explaining its quiet, which leaves the fact unspent as workerSilent leaves it. An owner-step of
+// the run still queued tells nothing (owedOwnersStep), and its end starts the next silence. A run
+// that started within the bound (SilenceBound over the bound the fact carries), or whose last
+// notice ended within it, is another silence than the one the sweep read: that start or that
+// notice told the owner, and the silence after it is a later fact's.
 func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -245,7 +271,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	if started := owed.run.StartedAt; !started.IsZero() && !PastBound(started, SilenceBound(*issue, fact.Bound), now) {
+	if since := laterOf(owed.run.StartedAt, owed.run.NoticeEndedAt); !since.IsZero() && !PastBound(since, SilenceBound(*issue, fact.Bound), now) {
 		return intake.Result{}, nil
 	}
 	return intake.Result{}, e.tellOwedStep(ctx, tx, *issue, owed, toldByPass)
@@ -261,10 +287,11 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // has nothing for the backstop to do, and an owner woken for nothing would hold its pod open. An
 // owed acceptance is told by the silence rule the periodic pass reads (ownerSilent), on the
 // owner's claim as the store holds it whole (record.Store.RoleRun: the released claim the pod
-// tables read carries no report and no step): where the owner's last report explains its wait, nothing is told and the
-// backstop is armed again at the end of that wait, the report's next reminder; where the owner's
-// last step, or the start of the acceptance's run if later, is within the bound (WorkerSilence,
-// SilenceBound), nothing is told and the backstop is armed again where that bound ends. Otherwise
+// tables read carries no report and no step): where the owner's last report explains its wait,
+// nothing is told and the backstop is armed again at the end of that wait, the report's next
+// reminder; where the owner's silence (OwnerSilenceFrom), or the start of the acceptance's run if
+// later, is within the bound (WorkerSilence, SilenceBound), nothing is told and the backstop is
+// armed again where that bound ends. Otherwise
 // the owner is silent: the backstop queues one owner-step and the wake of the owner's claim
 // (wakeReleased), whose start brings it back with the task that says why.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
@@ -278,20 +305,18 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		return nil
 	}
 	now := e.now()
-	nextReminder, since := released.ActivityNextReminderAt, released.Step.LastStep()
+	nextReminder, lastStep := released.ActivityNextReminderAt, released.Step.LastStep()
 	run, err := e.store.RoleRun(ctx, tx, released.Token, issue.Key, claim.RoleArchitect, issue.Generation)
 	if err != nil {
 		return err
 	}
 	if run.Claim != nil {
-		nextReminder, since = run.Claim.ActivityNextReminderAt, run.Claim.Step.LastStep()
+		nextReminder, lastStep = run.Claim.ActivityNextReminderAt, run.Claim.Step.LastStep()
 	}
 	if nextReminder.After(now) {
 		return e.armOwnerBackstopAgain(ctx, tx, *issue, nextReminder, "its last report explains its wait")
 	}
-	if owed.run.StartedAt.After(since) {
-		since = owed.run.StartedAt
-	}
+	since := laterOf(OwnerSilenceFrom(lastStep, owed.run), owed.run.StartedAt)
 	if bound := SilenceBound(*issue, e.cfg.WorkerSilence); bound > 0 && !since.IsZero() && !PastBound(since, bound, now) {
 		return e.armOwnerBackstopAgain(ctx, tx, *issue, since.Add(bound), "its silence is not past its bound")
 	}
@@ -359,12 +384,58 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 		"To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move %s to backlog", issue.Key, issue.Key), nil
 }
 
+// restartFailedRootOwner starts again the architect of issue, a tree's root, whose claim failed
+// while the root stands at its own acceptance, and answers whether it did (claimFailed). That
+// architect is the owner of the root's acceptance (record.OwnerClaim), as a child's own architect
+// is of the child's (restartFailedOwner), and nothing else starts it while the root waits in
+// accepting: the start is at once, each time, with no count, and the controller, told of each
+// failure, stops a failing owner by stopping the root's task or moving it to backlog, which leaves
+// the root at no acceptance. The start is the plain one (childArchitectStart), which a start
+// already queued stands for; the root's catch-up at its ready tells it the acceptance again where
+// no owner-step of the run reached that session (claimReady). A root that is out of the workflow,
+// or stands at no acceptance of its owner's, starts nothing.
+func (e *Engine) restartFailedRootOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if !record.InWorkflow(issue) {
+		return false, nil
+	}
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := ownersAcceptance(w, issue); !ok {
+		return false, nil
+	}
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return false, nil
+	}
+	run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	if !architectStartQueued(run, issue.Phase) {
+		if err := e.enqueue(ctx, tx, issue.Key, childArchitectStart(issue)); err != nil {
+			return false, err
+		}
+	}
+	e.logOnCommit(ctx, "workflow: a root's own architect that failed at its acceptance starts again", "issue", issue.Key)
+	return true, nil
+}
+
+// stoppedAtAcceptance is whether issue's task was stopped at its acceptance (stop_task), which is
+// how the architect above, or the controller for a root, stops an owner that fails at each start:
+// a later failure of the owner's claim starts nothing.
+func stoppedAtAcceptance(issue record.Issue) bool {
+	hold := issue.Hold
+	return hold != nil && hold.Reason == record.HoldTaskStopped && hold.From == phase.Accepting
+}
+
 // forgetOwnerTold clears whom the owner-step of issue's open acceptance reached
-// (record.Store.MarkOwnerStepTold with the zero OwnerTold), at the failure of the owner's claim
-// (claimFailed). The launch that follows a failure, the daemon's restart (restartFailedOwner) or
-// the operator's retry, is then told the acceptance once at its ready, whatever session it
-// resumes: the failed process may have died before it read the notice. An issue at no acceptance
-// of its owner's clears nothing.
+// (record.Store.ForgetOwnerStepTold), at the failure of the owner's claim (claimFailed). The
+// launch that follows a failure, the daemon's restart (restartFailedOwner) or the operator's
+// retry, is then told the acceptance once at its ready, whatever session it resumes: the failed
+// process may have died before it read the notice. An issue at no acceptance of its owner's clears
+// nothing.
 func (e *Engine) forgetOwnerTold(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if issue.Phase != phase.Accepting {
 		return nil
@@ -381,5 +452,5 @@ func (e *Engine) forgetOwnerTold(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	return e.store.MarkOwnerStepTold(ctx, tx, issue.Key, stepRun(step.place, start.Starts), record.OwnerTold{})
+	return e.store.ForgetOwnerStepTold(ctx, tx, issue.Key, stepRun(step.place, start.Starts))
 }
