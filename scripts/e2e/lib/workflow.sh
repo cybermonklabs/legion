@@ -48,7 +48,6 @@
 #                                       service outside the rig; runs before every instruction
 #   claim_session_text ISSUE ROLE       prints the claim's session file; fails when there is none
 #   workspace_jj ISSUE ARGS...          runs jj ARGS in the issue's workspace
-# drive_gate sets gate_artifact and gate_version.
 
 # ---- Dispatch -------------------------------------------------------------------------------------
 
@@ -85,12 +84,6 @@ dispatch_events() {
   jq -s -c 'add' <<<"$pages"
 }
 dispatch_status_is() { dispatch_get "issues/$1" | jq -e --arg status "$2" '.status == $status'; }
-# review_cap_posted ISSUE: whether a standing message of ISSUE names review_round_cap=3
-# (lib/review-cap-posted.jq, which passes over a message its author deleted). workflow_lib, this
-# file's own directory, is set below, before any caller runs it.
-review_cap_posted() {
-  dispatch_events "$1" | jq -e -f "$workflow_lib/review-cap-posted.jq"
-}
 # session_actor_body SESSION BODY prints the JSON object BODY with SESSION as its actor: the shape a
 # bearer caller must name, or Dispatch refuses the write (ACTOR_KIND).
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
@@ -221,8 +214,6 @@ issue_worker_live() {
     | ($claim.session // "") != "" and ($claim.state | IN("ready", "working", "idle"))
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
-# tree_suspended ISSUE: the lingering tree's root architect is suspended, its session kept.
-tree_suspended() { issue_worker_state "$1" architect suspended; }
 # claims_list prints `legion claims list --json` as the operator shell reads it: every claim of the
 # project with its issue, role, tree and state (retired, suspended, working, idle, ready, …).
 claims_list() { "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token"; }
@@ -256,17 +247,6 @@ phase_change_logged() {
     "$evidence/logs/daemon.log" >/dev/null
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
-claim_incarnation() {
-  daemon_state | jq -er --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].claim.locator.incarnation // empty'
-}
-# launches_after_failure CLAIM counts the daemon's launches of CLAIM logged after it failed it.
-launches_after_failure() {
-  jq -R -s --arg claim "$1" '
-    [split("\n")[] | fromjson? | select(.claim == $claim)] as $lines
-    | ([$lines | to_entries[] | select(.value.msg == "supervise: claim failed") | .key] | last) as $failed
-    | if $failed == null then -1 else [$lines[($failed + 1):][] | select(.msg == "supervise: launched")] | length end
-  ' "$evidence/logs/daemon.log"
-}
 db_value() { docker exec "$pg_container" psql -U legion -d legion -tAc "$1"; }
 
 # ---- driving the workflow -------------------------------------------------------------------------
@@ -340,21 +320,6 @@ architect_registers_gate() {
 # comes on the pass that reads the answer however full the cap is, and the answer reads either as
 # answeredAt or as a root already out of awaiting_person. Nothing of the root's tree advances
 # until the root resumes, and each issue of it that then has work waits for a slot of its own.
-root_awaits_gate() {
-  daemon_state | jq -e --arg issue "$1" '.issues[$issue] as $i
-    | $i.phase == "awaiting_person" and $i.waitingOn.kind == "gate" and ($i.waitingOn.gateVersion // 0) > 0
-      and $i.waitingOn.answeredAt == null and $i.slot != null and (.admission.active | index($issue)) != null'
-}
-# The slot says nothing about either answer below: the root holds its row in awaiting_person and
-# after it alike, so each reads the phase and the wait instead.
-#
-# root_answered is true of any issue outside awaiting_person whatever it waits on, and it is
-# sound only because every caller reaches it through await_gate_wait, which has already asserted
-# that the root stands in that phase.
-root_answered() {
-  daemon_state | jq -e --arg issue "$1" '.issues[$issue] as $i
-    | ($i.phase == "awaiting_person" and $i.waitingOn.answeredAt != null) or $i.phase != "awaiting_person"'
-}
 # root_resumed ISSUE: the root resumed — out of awaiting_person with its wait cleared
 # (waitingOn gone, so no answeredAt is left to read) and its architect live in the same session.
 # It reads no slot: the root held one throughout the wait.
@@ -369,18 +334,6 @@ report_awaiting() {
   note "$awaiting_issue in legion state: $(daemon_state | jq -c --arg issue "$awaiting_issue" '{admission, phase: .issues[$issue].phase,
     slot: .issues[$issue].slot, waitingOn: .issues[$issue].waitingOn, architect: .issues[$issue].architect.state}')"
 }
-# await_gate_wait ISSUE LABEL: once ISSUE's architect registered its closed gate, the root waits on
-# a person at that gate, keeping its slot, while its architect remains live. The caller's timeout
-# hook is restored afterwards.
-await_gate_wait() {
-  local issue=$1 label=$2 hook=$timeout_hook
-  awaiting_issue=$issue
-  timeout_hook=report_awaiting
-  until_true 120 "$label root $issue to wait on a person at its gate (awaiting_person, waitingOn.kind gate, slot kept)" root_awaits_gate "$issue"
-  until_true "$phase_seconds" "$label architect of $issue to stay live while its root waits on a person" issue_worker_live "$issue" architect
-  timeout_hook=$hook
-  note "$issue waits on a person at gate version $(daemon_state | jq -r --arg issue "$issue" '.issues[$issue].waitingOn.gateVersion') holding its admission slot; its architect stays live"
-}
 # await_root_resume ISSUE LABEL [SECONDS] waits for ISSUE to resume, out of awaiting_person with
 # its architect live: phase_seconds unless SECONDS says. The resume takes no slot — the root has
 # held one since the daemon started it — so what the wait covers is the pass that reads the answer.
@@ -390,30 +343,6 @@ await_root_resume() {
   timeout_hook=report_awaiting
   until_true "$limit" "$label root $issue to resume out of awaiting_person" root_resumed "$issue"
   timeout_hook=$hook
-}
-# await_answered_resume ISSUE LABEL [SECONDS]: the person's review answered ISSUE's wait, and the
-# root then resumes (await_root_resume's SECONDS).
-await_answered_resume() {
-  local issue=$1 label=$2 limit=${3:-} hook=$timeout_hook
-  awaiting_issue=$issue
-  timeout_hook=report_awaiting
-  until_true 120 "the person's review to answer $label root $issue (waitingOn.answeredAt, or a root already resumed)" root_answered "$issue"
-  timeout_hook=$hook
-  await_root_resume "$issue" "$label" "$limit"
-}
-# drive_gate ISSUE LABEL [SECONDS]: the architect registers the gate on its own and its root waits on
-# a person, keeping its slot; the proof's human approves the registered version, the root resumes
-# on the pass that reads the answer (await_answered_resume's SECONDS), and the daemon moves it to planning.
-drive_gate() {
-  local issue=$1 label=$2 limit=${3:-}
-  architect_registers_gate "$issue" "$label"
-  await_gate_wait "$issue" "$label"
-  gate_artifact=$(daemon_state | jq -er --arg issue "$issue" '.issues[$issue].designGate.artifactId')
-  gate_version=$(daemon_state | jq -er --arg issue "$issue" '.issues[$issue].designGate.currentVersion')
-  dispatch_human POST "artifacts/$gate_artifact/reviews" '{"state":"approved"}' >/dev/null
-  await_answered_resume "$issue" "$label" "$limit"
-  wait_for_phase "$issue" planning
-  wait_for_worker "$issue" planner
 }
 
 # ---- Legion's role Apps ---------------------------------------------------------------------------
@@ -470,8 +399,8 @@ role_app_slug() {
 # the owner the shim routes by, as each write's own repository does. The probe gets 60 s, as Stage
 # 4b's teardown gh calls do, so a network that never answers fails the check, saying so, instead of
 # hanging it. Every stage proof that writes to GitHub as the proof human calls it before its first
-# gh call, and each one's GitHub teardown (Stage 3's close_unpassed_run_pull_requests, 4b.13b's
-# github_cleanup, Stage 4b's remove_run_branches) returns without a gh call unless it passed.
+# gh call, and Stage 4b's GitHub teardown (remove_run_branches) returns without a gh call unless it
+# passed.
 proof_human_login='sjawhar-agent[bot]'
 proof_human=
 require_proof_human() {
@@ -509,25 +438,6 @@ pull_request_legion_only_commits() {
     fi
   done
 }
-# request_changes_as_reviewer ISSUE ROUND BODY [NOTE] has the reviewer pane post a round's
-# changes-requested review and complete its phase. The review ends the round whether or not the
-# reviewer has completed, and its completion names the round's handoff record, so the round is
-# driven through the reviewer worker, as the final approval is, rather than posted from the
-# proof's own gh. BODY is the review's text;
-# the reviewer ends it with the Legion footer naming its own session, as its role ends every review,
-# since the daemon sets aside a review-App review whose footer does not name the session recorded on
-# the reviewer's claim (workflow.Engine.DecidesRound). NOTE, when given, is a further step for the
-# reviewer this round, never part of the review. The wait is for the round's review from the
-# reviewer's own session, so a review the daemon would set aside fails here, naming the session.
-request_changes_as_reviewer() {
-  local issue=$1 round=$2 body=$3 note=${4:-} app session
-  app=$(role_app reviewer) || return 1
-  session=$(issue_worker_session "$issue" reviewer) && [ -n "$session" ] ||
-    fail "the daemon's state names no session for $issue's reviewer"
-  send_agent "$issue" reviewer "Stage 3 proof review round $round: your decision on pull request #$pr_number in $repo is REQUEST_CHANGES, submitted as $app. The review's body is this quoted text, then the Legion footer naming your own session that your role appends to every review: \"$body\"${note:+ $note} Take the round's steps in the order your role gives, and complete the reviewer handoff. This exact smoke instruction takes precedence over your own review."
-  until_true 300 "$app's round $round changes-requested review on pull request #$pr_number, its Legion footer naming the reviewer's session $session" \
-    reviewer_requested_changes_from "$round" "$session"
-}
 # reviewer_requested_changes ROUND: the review App has posted at least ROUND changes-requested
 # reviews on the proof's pull request.
 reviewer_requested_changes() {
@@ -535,22 +445,6 @@ reviewer_requested_changes() {
   # --paginate applies --jq to each page, so one line per matching review, counted after.
   reviews=$(review_app_reviews '.state == "CHANGES_REQUESTED"' id) || return 1
   [ "$(grep -c . <<<"$reviews")" -ge "$1" ]
-}
-# reviewer_requested_changes_from ROUND SESSION: the review App has posted at least ROUND
-# changes-requested reviews on the proof's pull request, and the newest one's Legion footer names
-# SESSION. The footer is read as the daemon reads it (intake.PullRequestReview.LegionSession): the
-# `session` of the JSON object between the body's last `<!-- legion:` and the first `-->` after it,
-# none when either marker is missing, the JSON does not parse, or its session is not a string.
-reviewer_requested_changes_from() {
-  local app reviews
-  app=$(role_app reviewer) || return 1
-  reviews=$(timeout 60 gh api --paginate "repos/$repo/pulls/$pr_number/reviews" --jq '.[]') || return 1
-  jq -es --arg app "$app" --argjson round "$1" --arg session "$2" '
-    def legion_session:
-      (split("<!-- legion:") | if length < 2 then "" else last | split("-->") | if length < 2 then "" else .[0] end end)
-      | (try (fromjson | .session) catch null) | if type == "string" then . else "" end;
-    [.[] | select(.user.login == $app and .state == "CHANGES_REQUESTED")]
-    | length >= $round and ((last.body // "") | legion_session) == $session' <<<"$reviews" >/dev/null
 }
 # round_line ROUND is the line a scripted review round asks for: distinct per round and run, and
 # within the spec, whose architect was told a review may ask for one more line in the smoke file.
@@ -592,26 +486,6 @@ reviewer_commented() {
 # reviewer_completed ISSUE: the daemon recorded the reviewer's completion of the issue's open round,
 # which names the reviewer's Dispatch handoff record (the reviewer pushes nothing).
 reviewer_completed() { daemon_state | jq -e --arg issue "$1" '(.issues[$issue].workers.reviewer.handoffRecord.id // "") != ""' >/dev/null; }
-# assert_review_round_handoff ISSUE ROUND checks the reviewer's handoff record of a changes-requested
-# round. The review ends the round whether or not the reviewer has completed
-# (workflow.Engine.reviewRound), so the issue can stand in implementing before the daemon records
-# the completion that names the record. The move into reviewing clears the reviewer's record of the
-# round before, so a record in the state is this round's. It waits for that completion
-# (reviewer_completed), then checks the record (assert_handoff_record).
-assert_review_round_handoff() {
-  until_true 600 "the daemon to record the reviewer's completion of $1's round $2, naming its handoff record" reviewer_completed "$1"
-  assert_handoff_record "$1" reviewer reviewing "$2"
-}
-# approve_as_reviewer asks the reviewer for the round's last review and waits for it to approve the
-# head on its own: the reviewer approves the code head and pushes nothing above it, its handoff
-# being a record on the Dispatch issue. Retro commits nothing, so the merge carries no retro
-# learning onto the smoke main, and clean_smoke_main removes any an earlier merge left there.
-approve_as_reviewer() {
-  local issue=$1 app
-  app=$(role_app reviewer) || return 1
-  send_agent "$issue" reviewer "Stage 3 proof final review: review pull request #$pr_number in $repo as your role says, taking the round's steps in the order it gives, and complete the reviewer handoff. This is the round's last review."
-  until_true 300 "$app approval of pull request #$pr_number at its head" reviewer_approved_head
-}
 # The smoke repository's main is shared by every proof on this box, and a proof merge leaves what it
 # carries there until clean_smoke_main removes it. Another run's merge in that window
 # adds the same paths with other content, and GitHub refuses it as a merge commit that cannot be
@@ -664,39 +538,12 @@ smoke_main_leftovers() {
   gh api "repos/$repo/git/trees/main?recursive=1" \
     --jq '.tree[] | select(.type == "blob") | .path | select(startswith(".legion/") or startswith("docs/solutions/"))'
 }
-# merge_when_clean REPO PR MERGE_FLAG... is the proof human's merge of a pull request the merger
-# does not merge — one merged before the issue reaches merging, or one whose merger is held at its
-# assignment, as the 4b.13b acceptance holds its — and records who merged it: merge_when_clean_by
-# is "the merger's own merge" or "the proof human", and merge_when_clean_commit the merge commit
-# GitHub records. A pull request the merger reaches is await_merger_merge's: the merge is the
-# merger's own step, and a hand merge would perform it for the agent. merge_when_clean reads the
-# pull request's state first, in one GraphQL query (gh 2.98's `pr view --json` has no merge-queue
-# field): a merged pull request is asserted, MERGED with a merge commit, and merged no further
-# (`gh pr merge` on a merged pull request fails, and would fail the run); an enqueued or auto-merge
-# armed one is never merged by hand, since GitHub merges it the moment the repository's rules are
-# satisfied, and the step waits for the merge to land, a timeout naming what is armed. Only an open
-# pull request with nothing armed is merged by hand, as the proof human, and only once GitHub's own
-# mergeStateStatus reads CLEAN under the repository's rulesets, rather than racing a required
-# status check that can still be queued well after review and CI otherwise read ready: GitHub
-# refuses the merge outright ("Repository rule violations found... Required status check \"gate\"
-# is queued.") when a required check (this project's `gate`, fail-on-demand.yml, which runs on
-# both push and pull_request) is still queued — the pull_request run can settle while the
-# push-event run it also requires stays queued through an Actions outage and is cancelled, which
-# the merge call itself is the wrong place to discover. Bounded at MERGE_WHEN_CLEAN_BOUND seconds
-# (300), polled every MERGE_WHEN_CLEAN_POLL seconds (0.5), both from the environment so a test can
-# shorten them: the project's own required checks ordinarily settle within seconds of the pull
-# request's head existing, and a timeout names the actual state, mergeStateStatus, what is armed
-# and every check that is not a completed success, not only that time ran out. --match-head-commit
-# holds the hand merge to the head this call last read, so a push between the poll and the merge
-# is refused by its own sha instead of silently merging a later one. The merger's own merge can
-# land on the same CLEAN the hand merge acts on, and then refuses it ("Pull request #n is
-# already merged"), so a refused hand merge is followed by one re-read: MERGED with a merge commit
-# is the merger's outcome, not a failure; a hand merge that succeeds is re-read too, so the record
-# is GitHub's state, not gh's exit status; the hand merge runs as an `if` test, where neither
-# `set -e` nor the ERR trap acts on its failure, so the re-read judges it. When --delete-branch is
-# among the flags and the merge was not the proof human's, the head branch is deleted here, as the
-# hand merge's flag would have deleted it, so the callers find the same repository either way
-# (merge_when_clean_record).
+# merge_when_clean_by and merge_when_clean_commit record, for the pull request await_merger_merge
+# last saw merge, who merged it ("the merger's own merge") and the merge commit GitHub records
+# (merge_when_clean_record). MERGE_WHEN_CLEAN_BOUND (300) bounds that wait in seconds and
+# MERGE_WHEN_CLEAN_POLL (0.5) is its poll, both read from the environment so a test can shorten
+# them; a timeout names the actual state, mergeStateStatus, what is armed and every check that is
+# not a completed success (merge_when_clean_timeout).
 merge_when_clean_by=
 merge_when_clean_commit=
 # merge_when_clean_read REPO PR reads the pull request's merge record in one GraphQL query into
@@ -731,54 +578,15 @@ merge_when_clean_read() {
   [ -z "${fields[5]}" ] || pull_request_armed="auto-merge enabled at ${fields[5]} (${fields[6]})"
   [ -z "${fields[8]}" ] || pull_request_armed="${pull_request_armed:+$pull_request_armed, }merge queue position ${fields[7]}, ${fields[8]}"
 }
-merge_when_clean() {
-  local repo_name=$1 pr=$2
-  shift 2
-  local bound=${MERGE_WHEN_CLEAN_BOUND:-300} poll=${MERGE_WHEN_CLEAN_POLL:-0.5}
-  local started=$SECONDS beat=$SECONDS polls=0 armed="" flag delete_branch=""
-  for flag in "$@"; do [ "$flag" != --delete-branch ] || delete_branch=1; done
-  merge_when_clean_by='' merge_when_clean_commit=''
-  note "waiting up to ${bound}s for $repo_name#$pr to merge: merged, enqueued or auto-merge armed is left to land; the proof human merges by hand only once it reads CLEAN with nothing armed"
-  while ((SECONDS - started < bound)); do
-    polls=$((polls + 1))
-    merge_when_clean_read "$repo_name" "$pr"
-    [ "$pull_request_state" != MERGED ] || break
-    [ "$pull_request_state" != CLOSED ] || fail "$repo_name#$pr was closed without a merge"
-    if [ -n "$pull_request_armed" ] && [ "$armed" != "$pull_request_armed" ]; then
-      armed=$pull_request_armed
-      note "$repo_name#$pr is armed ($armed; mergeStateStatus $pull_request_merge_state): no hand merge, waiting for it to land"
-    fi
-    [ -n "$pull_request_armed" ] || [ "$pull_request_merge_state" != CLEAN ] || break
-    if ((SECONDS - beat >= 60)); then
-      beat=$SECONDS
-      note "still waiting for $repo_name#$pr to merge: poll $polls, $((SECONDS - started))s of ${bound}s, now ${pull_request_state:-unread}${pull_request_merge_state:+ $pull_request_merge_state}${pull_request_armed:+, $pull_request_armed}"
-    fi
-    sleep "$poll"
-  done
-  if [ "$pull_request_state" = MERGED ]; then
-    merge_when_clean_by="the merger's own merge"
-  elif [ -z "$pull_request_armed" ] && [ "$pull_request_merge_state" = CLEAN ]; then
-    note "$repo_name#$pr reads CLEAN with nothing armed; the proof human merges it by hand at $pull_request_head"
-    if gh -R "$repo_name" pr merge "$pr" --match-head-commit "$pull_request_head" "$@"; then
-      merge_when_clean_by="the proof human"
-    else
-      note "the hand merge of $repo_name#$pr was refused (gh's reason is above); re-reading it, since the merger's own merge may have landed first"
-      merge_when_clean_by="the merger's own merge"
-    fi
-    merge_when_clean_read "$repo_name" "$pr"
-  else
-    merge_when_clean_timeout "$repo_name" "$pr" "$started" "$polls"
-  fi
-  merge_when_clean_record "$repo_name" "$pr" "$delete_branch"
-}
 # await_merger_merge REPO PR [--delete-branch] sees the merger's own merge land, and never merges
 # by hand: the merge is the merger agent's step — `gh pr merge --squash --match-head-commit` at the
 # head it read, with the subject and the empty body it passes itself, or an enqueue on a
 # merge-queue base — so a hand merge here would perform the product's own step and hide its
-# failure. It polls merge_when_clean_read within merge_when_clean's bound and poll, fails at once
-# on a pull request closed without a merge, and on a timeout names the state, what is armed and
-# every unsettled check. merge_when_clean_by is "the merger's own merge", and --delete-branch
-# deletes the head branch once it has merged (merge_when_clean_record).
+# failure. It polls merge_when_clean_read every MERGE_WHEN_CLEAN_POLL seconds within
+# MERGE_WHEN_CLEAN_BOUND, fails at once on a pull request closed without a merge, and on a timeout
+# names the state, what is armed and every unsettled check. merge_when_clean_by is "the merger's
+# own merge", and --delete-branch deletes the head branch once it has merged
+# (merge_when_clean_record).
 await_merger_merge() {
   local repo_name=$1 pr=$2 delete_branch=
   [ "${3:-}" != --delete-branch ] || delete_branch=1
@@ -809,18 +617,17 @@ merge_when_clean_timeout() {
   fail "timed out after $((SECONDS - $3))s ($4 polls) waiting for $1#$2 to merge: it reads ${pull_request_state:-unread}, mergeStateStatus ${pull_request_merge_state:-unknown}, ${pull_request_armed:-nothing armed}; unsettled checks: $(timeout 60 gh -R "$1" pr view "$2" --json statusCheckRollup --jq '[.statusCheckRollup[]? | select(.conclusion != "SUCCESS" or .status != "COMPLETED") | {name: (.name // .context), workflow: .workflowName, status, conclusion}]' || echo "(could not be read)")"
 }
 # merge_when_clean_record REPO PR DELETE_BRANCH asserts the last read is MERGED with a merge commit,
-# records merge_when_clean_commit, and, when DELETE_BRANCH is set and the merge was not the proof
-# human's (whose gh flag deleted it), deletes the head branch; a 422 "Reference does not exist" is
-# fine, the repository's own auto-delete may have run.
+# records merge_when_clean_commit, and, when DELETE_BRANCH is set, deletes the head branch; a 422
+# "Reference does not exist" is fine, the repository's own auto-delete may have run.
 merge_when_clean_record() {
   local repo_name=$1 pr=$2 delete_branch=$3 out
   [ "$pull_request_state" = MERGED ] && [ -n "$pull_request_merge_commit" ] ||
-    fail "$repo_name#$pr is not merged: it reads ${pull_request_state:-unread}, mergeStateStatus ${pull_request_merge_state:-unknown}, merge commit ${pull_request_merge_commit:-none} (the hand merge's own outcome, if any, is above)"
+    fail "$repo_name#$pr is not merged: it reads ${pull_request_state:-unread}, mergeStateStatus ${pull_request_merge_state:-unknown}, merge commit ${pull_request_merge_commit:-none}"
   merge_when_clean_commit=$pull_request_merge_commit
   note "$repo_name#$pr merged by $merge_when_clean_by at $merge_when_clean_commit"
-  if [ -z "$delete_branch" ] || [ "$merge_when_clean_by" = "the proof human" ]; then return 0; fi
+  [ -n "$delete_branch" ] || return 0
   if out=$(timeout 60 gh api -X DELETE "repos/$repo_name/git/refs/heads/$pull_request_head_ref" 2>&1); then
-    note "deleted $repo_name's branch $pull_request_head_ref, as the hand merge's --delete-branch would have"
+    note "deleted $repo_name's branch $pull_request_head_ref"
   else
     case "$out" in
       *"Reference does not exist"*) note "$repo_name's branch $pull_request_head_ref is already gone (the repository's auto-delete, or an earlier hand)" ;;
@@ -904,11 +711,11 @@ smoke_cleanup_branch=
 smoke_cleanup_url=
 # clean_smoke_main removes every leftover from the smoke main through the proof human's ordinary
 # merge (the smoke main takes changes only through pull requests), so the next run starts from a
-# fixture whose base carries no other issue's handoff. See approve_as_reviewer for why a merge
-# leaves them. It merges its pull request once smoke_pr_mergeable holds, waiting up to 600 s. It
-# fails, naming the branch, when its branch exists before it makes it: that one is an earlier run's,
-# which this run neither uses nor removes. A run that stops between making the branch and the
-# merge leaves its teardown both to remove (close_smoke_cleanup).
+# fixture whose base carries no other issue's handoff: an earlier merge left them there
+# (smoke_main_leftovers). It merges its pull request once smoke_pr_mergeable holds, waiting up to
+# 600 s. It fails, naming the branch, when its branch exists before it makes it: that one is an
+# earlier run's, which this run neither uses nor removes. A run that stops between making the
+# branch and the merge leaves its teardown both to remove (close_smoke_cleanup).
 clean_smoke_main() {
   local paths base branch state path sha url pr
   paths=$(smoke_main_leftovers)
@@ -1014,21 +821,6 @@ close_run_pull_requests() {
     fi
   done
   return "$refused"
-}
-# close_unpassed_run_pull_requests is the EXIT trap's part: a run that did not pass (`ok` unset)
-# closes what it opened, best effort, reporting to stderr: its issue pull requests, and the cleanup
-# pull request and branch of a smoke-main cleanup it stopped inside (close_smoke_cleanup, whose
-# lines name by URL what it could not close). A passing run closed the first in cleanup-is-complete
-# and merged the second in smoke-main-clean. A run that never established the proof human
-# (require_proof_human) opened nothing and makes no gh call here, since its gh may act as someone
-# else.
-close_unpassed_run_pull_requests() {
-  [ -z "${ok:-}" ] || return 0
-  [ -n "$proof_human" ] || return 0
-  close_run_pull_requests >&2 ||
-    printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
-  close_smoke_cleanup >&2 || true
-  return 0
 }
 
 # ---- the handoffs the daemon accepted -------------------------------------------------------------
@@ -1237,9 +1029,6 @@ assert_review_of_head() {
   [ "$reviewed" = "$head" ] || fail "the reviewer's round $2 $3 review names $reviewed, not $head, the pull request's head the daemon records"
   note "the reviewer's round $2 $3 review names $head, the pull request's head, with nothing pushed above it"
 }
-# retro_reported ISSUE: the daemon applied the implementer's retro completion, the one way out of
-# retro.
-retro_reported() { [ -n "$(role_handoff "$1" implementer merging done)" ]; }
 # assert_round_handoff ISSUE ROUND: the issue reached testing on the implementer's own completion
 # of that implementing round (its pushed tip reported beside its record), never on a push alone.
 assert_round_handoff() {
@@ -1274,14 +1063,6 @@ check_opened_on() {
   daemon_state | jq -e --arg issue "$1" --arg merge "$2" '.issues[$issue].check
     | . != null and .mergeCommit == $merge and .looks == 1 and .lookOpen == true and .lastWake.kind == "merge"' >/dev/null
 }
-# check_look_open ISSUE ROLE N [KIND]: look N of the issue's check is open, worked by ROLE (the role
-# the check recorded when it opened), woken by KIND (merge, `check wake` for the wake a report
-# named, bound) when one is named; the bound's look also reads `last`.
-check_look_open() {
-  daemon_state | jq -e --arg issue "$1" --arg role "$2" --argjson n "$3" --arg kind "${4:-}" '.issues[$issue].check
-    | . != null and .role == $role and .looks == $n and .lookOpen == true
-      and ($kind == "" or .lastWake.kind == $kind) and ($kind != "bound" or .last == true)' >/dev/null
-}
 # check_look_reported ISSUE N: the daemon applied the checking role's report on look N and the check
 # stays open, which only a `pending` before the last look leaves (a pass or fail closes it, and
 # check_open then fails). The last look's report closes the check: check_closed reads that one.
@@ -1297,23 +1078,6 @@ check_closed() { daemon_state | jq -e --arg issue "$1" '.issues[$issue] | .phase
 check_closed_as() {
   jq -R -s -e --arg issue "$1" --arg outcome "$2" \
     'any(split("\n")[] | fromjson? | select(.msg == "workflow: production check closed"); .issue == $issue and .outcome == $outcome)' \
-    "$evidence/logs/daemon.log" >/dev/null
-}
-# check_look_logged ISSUE N CAUSE: the daemon log records look N of the issue's check starting on
-# CAUSE (`workflow: production check look started`), with `last` true for the bound's look: the
-# record of a look the state no longer shows once the check has closed.
-check_look_logged() {
-  jq -R -s -e --arg issue "$1" --argjson n "$2" --arg cause "$3" \
-    'any(split("\n")[] | fromjson? | select(.msg == "workflow: production check look started");
-       .issue == $issue and .look == $n and .cause == $cause and ($cause != "bound" or .last == true))' \
-    "$evidence/logs/daemon.log" >/dev/null
-}
-# check_wake_named ISSUE N: the daemon log records the wake the pending report on look N named
-# (`workflow: production check wake named`), the row that starts the look after it — the one thing
-# that starts a look before the bound.
-check_wake_named() {
-  jq -R -s -e --arg issue "$1" --argjson n "$2" \
-    'any(split("\n")[] | fromjson? | select(.msg == "workflow: production check wake named"); .issue == $issue and .look == $n)' \
     "$evidence/logs/daemon.log" >/dev/null
 }
 # check_wake_past_bound ISSUE N: the daemon log records the pending report on look N naming a wake
@@ -1365,33 +1129,6 @@ notice_line() { { claim_session_text "$1" "$2" || true; } | grep -F '"customType
 # counted, so a step that must see one of those matches on something else.
 architect_messages() { notice_deliveries "$1" "$2" "notifications.role.$(claim_token "$1" architect)"; }
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
-# worker_sessions SESSIONS prints each phase-worker session file under SESSIONS and the role it
-# claims, tab-separated. A session's role is its newest Envoy role claim; an architect or controller
-# session is not a phase worker's.
-worker_sessions() {
-  local f role
-  while IFS= read -r f; do
-    role=$(jq -R -r 'fromjson? | select(.customType == "envoy-role-claim") | .data.role' "$f" | tail -1)
-    case "$role" in *-planner | *-implementer | *-tester | *-reviewer | *-merger) printf '%s\t%s\n' "$f" "$role" ;; esac
-  done < <(find "$1" -type f -name '*.jsonl' | sort)
-}
-# worker_notices SESSIONS prints one line for each workflow notice delivered into a phase-worker
-# session under SESSIONS: the session file, the role it claims, and the delivery's summary. Every
-# notice kind is for an architect, the issue's own or the one above it that the daemon routes it
-# to, published on that architect's role topic, whatever role it names: a review-stuck notice can
-# name the reviewer's topic for the architect to ask, and a task-stopped notice names the role of
-# the phase the task stopped in. So a phase worker's session holds none, and a line here is a
-# notice routed to the wrong session.
-worker_notices() {
-  local f role
-  while IFS=$'\t' read -r f role; do
-    jq -R -r --arg file "${f##*/}" --arg role "$role" '
-      fromjson? | select(.customType == "envoy-message") | (.content | tostring)
-      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|child-closed|child-status|children-first|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|session-lost|session-forgotten|session-store-fault|task-stopped|plan-not-taken|retro-held) on [^\\n]*)")
-      | "\($file) \($role) \(.summary)"' "$f"
-  done < <(worker_sessions "$1")
-}
-assert_no_worker_notices() { [ -z "$(worker_notices "$1")" ]; }
 
 # ---- negative controls ----------------------------------------------------------------------------
 
@@ -1405,18 +1142,4 @@ expect_failure() {
     fail "negative control $name unexpectedly passed"
   fi
   note "negative control $name rejected the deliberately broken observation"
-}
-# An issue event's payload is the whole issue after the write, so a status write is an event whose
-# status differs from the issue event before it (`issue.closed` for done). Every lifecycle
-# transition must carry the daemon's actor, and all five lifecycle statuses must appear, so the
-# check cannot pass on a history the workflow never wrote.
-assert_status_actors() {
-  local file=$1
-  jq -e --arg daemon "legion-daemon:$project" '
-    [ .[] | select(.type | IN("issue.created", "issue.updated", "issue.closed")) ] | sort_by(.seq)
-    | [ range(1; length) as $i | select(.[$i].payload.status != .[$i - 1].payload.status) | .[$i] ]
-    | map(select(.payload.status | IN("in_progress", "testing", "needs_review", "retro", "done")))
-    | (map(.payload.status) | unique) == ["done", "in_progress", "needs_review", "retro", "testing"]
-      and all(.actor.id == $daemon)
-  ' "$file" >/dev/null
 }

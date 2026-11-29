@@ -214,7 +214,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own.
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -479,8 +479,8 @@ type stepModelsTurn struct {
 }
 
 // readStepModelsTurn reads a Messages request's body. What asks for this answer is every message
-// after the request's last assistant message (turnOf), as completionStandin reads a turn. The host
-// and the plugins may put messages of their own beside a task or a tool's result. A reminder or a
+// after the request's last assistant message (turnOf, in live_agent_proof_test.go). The host and
+// the plugins may put messages of their own beside a task or a tool's result. A reminder or a
 // background job's notice is among them. A turn whose blocks carry a tool's result goes on with the
 // turn it belongs to, whatever text the host put beside the result.
 func readStepModelsTurn(body []byte) stepModelsTurn {
@@ -1243,7 +1243,7 @@ func (r *stepModelsLive) startRuntime() {
 }
 
 // initWorkspace makes the issue's panes' working directory its jj workspace as its implementer
-// leaves a pushed round. late_completion_live_test.go's initWorkspace makes it the same way. The
+// leaves a pushed round. The
 // workspace is a colocated repository whose `@-` is the implementer's commit, on `legion/<issue>`
 // of an origin of the run's own. `legion/<issue>@origin` is at that commit. That commit is the pull
 // request's head, which every record names and each implementer's completion is held to. Every
@@ -1633,7 +1633,7 @@ func (r *stepModelsLive) driveTurns() {
 
 // writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
 // claim's session. That is the session the pane registered. The record has a body naming the pull
-// request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
+// request's head. Each step has a record of its own,
 // since a completion that names a record an earlier completion named is refused.
 func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()

@@ -86,3 +86,51 @@ func TestEveryTaskAgentARolePromptDispatchesIsShipped(t *testing.T) {
 		}
 	}
 }
+
+// The implementer, the tester and the reviewer that work from a planner's plan build from, test
+// against and review against the plan at the newest version the plan review approved, and not at
+// the version the planner's handoff names or at a newer revision no review approved. A one-time
+// run on a real model measured which wording a worker follows (#3108, the plan-pointer drive of
+// dispatch://INFRA-2038, whose stale `Handoff:` pointer this rule answers); this holds that
+// wording in the prompt each of the three roles is launched with. The prompt is composed as a
+// launch composes it (New, then Compose, then the parts read in order from the snapshot), so the
+// rule is read where the role reads it: the role's own part says to read that version first where
+// a planner step comes before the role's or the task has no `Task:` line, and the daemon's part
+// every worker shares says the version a `Handoff:` line names is a receipt and not the plan, how
+// to find the approved one, to build from it rather than from a newer one, and to read it again
+// before each task. The match runs over a body whose whitespace is collapsed to one space, since
+// a part hard-wraps.
+func TestTheWorkersThatBuildFromThePlanAreToldToReadItsNewestApprovedVersion(t *testing.T) {
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rule := []string{
+		"Read the plan first: where a planner step comes before yours, or your task has no `Task:` line, it is the issue's `plan.md` at the newest version the plan review approved",
+		"So the plan version your task names, in a `Handoff:` or a `reported:` line, is a receipt for the record the daemon accepted, not the plan",
+		"The plan you build from is `plan.md` at the newest version the plan review approved",
+		"makes the newer version a revision that the plan review has not approved. Build from the approved version and not from that one",
+		"Read `plan.md` again before each task of the plan you begin and before you write your handoff",
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		parts, err := composer.Compose(role, false)
+		if err != nil {
+			t.Fatalf("Compose(%s): %v", role, err)
+		}
+		var prompt strings.Builder
+		for _, path := range parts.RolePromptPaths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read the %s prompt part %s: %v", role, path, err)
+			}
+			prompt.Write(body)
+			prompt.WriteByte('\n')
+		}
+		text := strings.Join(strings.Fields(prompt.String()), " ")
+		for _, sentence := range rule {
+			if !strings.Contains(text, sentence) {
+				t.Errorf("the %s prompt does not carry %q", role, sentence)
+			}
+		}
+	}
+}

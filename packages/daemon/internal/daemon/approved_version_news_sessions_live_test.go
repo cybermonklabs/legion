@@ -201,6 +201,11 @@ const sessionsDefaultModel = "claude-opus-5-5"
 // sessionsThinking is the thinking level every session runs at, the fleet's own.
 const sessionsThinking = "xhigh"
 
+// promptWord is the Oh My Pi flag a role's whole system prompt rides in, in the argv a pane is
+// started with (omplaunch.SystemPromptArgument, and the argv localruntime_live_test.go's launch
+// builds). Oh My Pi applies the last occurrence alone, so a launch carries exactly one.
+const promptWord = "--append-system-prompt"
+
 // sessionsRunBound bounds a run from its daemon's boot to its verdict. A run still waiting at its
 // bound fails, and its sessions are ended with it, so an agent that wanders spends no more than
 // this.
@@ -650,7 +655,7 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, mark str
 }
 
 // launchedPrompt is the prompt token's Oh My Pi was started with: the contents of the file its one
-// `--append-system-prompt` word names, read from /proc as role_prompt_rule_live_test.go reads it.
+// `--append-system-prompt` word names, read from /proc (parentOf finds the shim's child there).
 // The pid the locator carries is the shim's, whose child is Oh My Pi, and the launch writes that
 // file before the process starts and never while it runs (runtime.WriteSystemPrompt). A file that
 // cannot be read stops the run, since Oh My Pi would then have taken the path as the prompt's text.
@@ -694,6 +699,22 @@ func (r *sessionsRun) launchedPrompt(token claim.Token) string {
 	}
 	t.Fatalf("the shim of %s (pid %d) has no Oh My Pi child launched with %s", token, shim, promptWord)
 	return ""
+}
+
+// parentOf is the PPid a /proc/<pid>/status holds, or 0 when it holds none.
+func parentOf(status string) int {
+	for _, line := range strings.Split(status, "\n") {
+		rest, found := strings.CutPrefix(line, "PPid:")
+		if !found {
+			continue
+		}
+		parent, err := strconv.Atoi(strings.TrimSpace(rest))
+		if err != nil {
+			return 0
+		}
+		return parent
+	}
+	return 0
 }
 
 // deliver gives role on member task through the operator's route, as `legion claims deliver`

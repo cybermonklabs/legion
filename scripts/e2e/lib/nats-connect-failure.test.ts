@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { nkeys } from "nats";
 
-// The operator's NATS helpers given a server URL that holds a credential, and a connect that
-// fails: each names the failure and exits 1, and the credential reaches its output neither in the
+// The operator's NATS helper, nats-stream.ts, given a server URL that holds a credential, and a
+// connect that fails: it names the failure and exits 1, and the credential reaches its output neither in the
 // server it names (a log names a server by the setting or argument that holds it, never by its
 // text) nor in nats.js's own error text. No server runs: port 99999 does not parse, nothing
 // listens on 127.0.0.1:1, and the other hosts do not resolve.
@@ -63,19 +63,4 @@ describe.each(cases)("a failed NATS connect at %s", (_, url, named, secret) => {
     expect(result.output).toContain(`nats-stream: could not connect to NATS at ${named}: `);
     expect(result.output.toLowerCase()).not.toContain(secret.toLowerCase());
   });
-
-  for (const [command, ...rest] of [
-    ["publish", "subject", "data"],
-    ["envelope", "session", "message-id", "1"],
-  ]) {
-    test(`dispatch-user-turns ${command} names it and never prints the credential`, () => {
-      const [subjectOrSession, ...more] = rest;
-      const result = run("dispatch-user-turns.ts", command, url, subjectOrSession, ...more);
-      expect(result.exitCode).toBe(1);
-      expect(result.output).toContain(
-        `dispatch-user-turns: could not connect to NATS at ${named}: `
-      );
-      expect(result.output.toLowerCase()).not.toContain(secret.toLowerCase());
-    });
-  }
 });

@@ -8,8 +8,8 @@
 #
 # It is written for bash 3.2 (as macOS ships it) and later, and sources outside-agent-lib.sh from
 # beside it, what both legs share. It drives what the outside person installs and runs: Oh My Pi
-# (`omp`) in tmux, as packages/pi-envoy/scripts/smoke-delivery.sh runs it, the `dispatch` command
-# the plugin ships, and curl; and, after P10, outside-agent-codex.sh beside it, which runs the
+# (`omp`) in tmux, the `dispatch` command the plugin ships, and curl; and, after P10,
+# outside-agent-codex.sh beside it, which runs the
 # Codex CLI with the codex-envoy plugin under P2's device login (rows C0-C7). Calls that carry the
 # agent's broker credential, which only the holder of its key can sign, go through
 # outside-agent-probe.ts beside this file, run with bun.

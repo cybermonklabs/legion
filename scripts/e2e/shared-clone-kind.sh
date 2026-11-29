@@ -31,16 +31,13 @@
 # `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which
 # `.github/workflows/worker-image.yaml` publishes for a pull request's head, and fails naming the
 # tag when the registry has none. The image's own `legion` runs the pods' workspace-init, so the
-# image must be built from the commit under proof. That is why
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, and never on a label's merge commit, for which no image is built, or the
-# nightly's main, whose image release.yaml builds only for a push whose paths call it, so the
-# nightly cannot rely on its tag existing yet. The cluster is lib/kind-sandbox.sh's, the run's own, and every kubectl call
-# names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
-# deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and
-# printed) keeps the transcript, the legion.yaml and both issue pods' manifests as the API server
-# holds them.
+# image must be built from the commit under proof: run it at a branch whose head the registry
+# already holds an image of, never at a merge commit, for which no image is built. No CI job and
+# no nightly runs it; a person runs it by hand. The cluster is lib/kind-sandbox.sh's, the run's
+# own, and every kubectl call names its kubeconfig and context, so the caller's kubeconfig is never
+# read. The cluster is deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp
+# directory, kept and printed) keeps the transcript, the legion.yaml and both issue pods' manifests
+# as the API server holds them.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

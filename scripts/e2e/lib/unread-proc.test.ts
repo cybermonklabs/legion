@@ -26,10 +26,8 @@ const root = join(e2e, "..", "..");
 const dir = temporaryDirectory("unread-proc-test");
 // perl: three rows start a process in a group of its own through ownGroup (lib/own-group.ts); a
 // host without perl skips them by name outside CI and fails them by name under GITHUB_ACTIONS
-// (hostGate). The first of them also runs stop_agent_daemons over a broker.pid, which it reads with
-// jq, so that row is gated on jq as well.
+// (hostGate).
 const perl = hostGate({ programs: ["perl"] });
-const perlAndJq = hostGate({ programs: ["perl", "jq"] });
 
 const killed: number[] = [];
 afterEach(() => {
@@ -41,25 +39,22 @@ afterEach(() => {
 });
 
 // The probe runs each walk in a shell with the rigs' helpers sourced, the skill-scenario rig's two
-// and parked-decision-devbox.sh's stop_agent_daemons taken from their scripts, and prints one line a
-// walk: its name, its exit status, and the first line it wrote on stderr. `fail` is a driver's, here
-// one that prints and returns, so refuse_leftovers' report reaches the line. The two port walks ask
-// for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp and
-// each walk goes on to the processes it must read; a port nothing listens on ends them earlier, with
-// 1, at "0 sockets listen".
+// taken from its script, and prints one line a walk: its name, its exit status, and the first line
+// it wrote on stderr. `fail` is a driver's, here one that prints and returns, so refuse_leftovers'
+// report reaches the line. The two port walks ask for PORT, a port this test listens on
+// (heldPort), so the socket is found in /proc/net/tcp and each walk goes on to the processes it
+// must read; a port nothing listens on ends them earlier, with 1, at "0 sockets listen".
 const probe = `set -u
 root=${JSON.stringify(root)} timeout_hook=
 work=$(mktemp -d "$SCRATCH/work.XXXXXX")
 evidence=$work
-mkdir -p "$work/state/broker-a" "$work/runs/r1"
-printf '{"pid": 12345}\\n' >"$work/state/broker-a/broker.pid"
+mkdir -p "$work/runs/r1"
 note() { :; }
 fail() { echo "fail: $*" >&2; return 1; }
 export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
 . "$root/scripts/e2e/lib/leftovers.sh"
 eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/,/^}/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
-eval "$(sed -n '/^stop_agent_daemons() {/,/^}/p' "$root/scripts/e2e/parked-decision-devbox.sh")"
 walk() {
   local name=$1 status=0 said
   shift
@@ -74,7 +69,6 @@ walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
 walk refuse_leftovers refuse_leftovers legion-e2e-unread
-walk stop_agent_daemons stop_agent_daemons
 `;
 
 type Walk = { name: string; status: number; said: string };
@@ -96,7 +90,7 @@ function heldPort(): number {
   return listener.port;
 }
 
-perlAndJq.test(
+perl.test(
   "over a proc root that lists no process, every walk fails with 2 and says it read nothing",
   () => {
     const scratch = mkdtempSync(join(dir, "empty-root-"));
@@ -121,7 +115,6 @@ perlAndJq.test(
       "held_only_by",
       "run_env_pids",
       "refuse_leftovers",
-      "stop_agent_daemons",
     ]);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
@@ -135,9 +128,6 @@ perlAndJq.test(
         /lists no process's fd directory/
       );
     }
-    expect(got.find((walk) => walk.name === "stop_agent_daemons")?.said).toMatch(
-      /could not be read \(run_processes\)/
-    );
   }
 );
 
@@ -200,7 +190,7 @@ walk stop_tree stop_tree 4242`,
     );
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
-    expect(got).toHaveLength(12);
+    expect(got).toHaveLength(11);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }

@@ -185,8 +185,8 @@ readonly repo_root
 readonly drivers="${script_dir}/role-takeover"
 readonly channel_server="${repo_root}/packages/claude-envoy/bin/envoy-channel.ts"
 
-# The loopback stack this smoke shares with smoke-registration-stall.sh (--local-stack): the two
-# builds, what each service is run as, when it is up and the ports it reports it bound.
+# The loopback stack (local-stack.sh): the two builds, what each service is run as, when it is up
+# and the ports it reports it bound.
 # shellcheck source=packages/pi-envoy/scripts/local-stack.sh
 source "${script_dir}/local-stack.sh"
 

@@ -116,7 +116,7 @@ images:
 
   # The busybox of the kind proofs (scripts/e2e/lib/kind-sandbox.sh's kind_busybox): their gvisor
   # check pod, and the container shared-clone-kind.sh runs its launch driver in, on the kind
-  # network. e2e.yaml runs shared-clone-kind.sh on a dispatch.
+  # network. No CI job runs shared-clone-kind.sh; a person runs it by hand.
   - upstream: docker.io/library/busybox:1.37
     tag: busybox-1.37-a7dbc319
     digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec

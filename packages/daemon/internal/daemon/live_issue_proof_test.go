@@ -2,9 +2,8 @@
 
 // The harness of this package's live proofs of one issue on an open pull request, whose roles the
 // fake runtime launches and the driver plays over the daemon's worker stream and HTTP routes:
-// behind_entry_fence_live_test.go, conflict_no_takeover_live_test.go,
-// conflict_merger_live_test.go, phase_entry_converge_live_test.go and parent_waits_live_test.go,
-// each built with `-tags e2e` by the script under scripts/e2e/ that bears its name. Each driver
+// conflict_no_takeover_live_test.go and conflict_merger_live_test.go, each built with `-tags e2e`
+// by the script under scripts/e2e/ that bears its name. Each driver
 // embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed
 // and the daemon's boot over the fake runtime; the reads of a claim's token, its launch and the
 // issue's state; each role's agent, as the registered session it is over HTTP (liveSession) and as
@@ -453,8 +452,7 @@ func (c *liveClaimant) endTurn() {
 // pull request. It also answers what a launch and a disarm read: any repository, with
 // the proof's base as its default branch. Anything else is answered 404 unless the proof's also
 // answers it, so a read the proof did not foresee fails the step that waited on it rather than
-// reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
-// whose panes are real, starts one of its own.
+// reaching github.com. A liveIssueProof starts it with serveGitHub.
 type liveGitHub struct {
 	t      *testing.T
 	url    string

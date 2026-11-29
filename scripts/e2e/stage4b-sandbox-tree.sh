@@ -2779,9 +2779,9 @@ fixture_markers() {
 # assignment (the daemon's task, a user message) its worker answered with the legion tool's
 # handoff_complete, the calls that got no result, how many results succeeded, and how many phase
 # reminders came after the result that succeeded and before the next assignment; and how many
-# phase reminders came after the session's last successful completion. It is the 4b.13b
-# acceptance's stall check (stage3-4b13b-acceptance.sh, phase-stall-follow-up) for a pod's session:
-# a worker stopped while its handoff_complete call runs leaves that call with no result (LEGION-283),
+# phase reminders came after the session's last successful completion. It is a stall check for a
+# pod's session: a worker stopped while its handoff_complete call runs leaves that call with no
+# result (LEGION-283),
 # and a worker resumed from such a session may report the phase again. The reminder comes at the
 # end of every turn for as long as the daemon answers that the claim owes work, and none at all once
 # the daemon has the completion, which is what the counts after a success read. The reminder is
@@ -6339,8 +6339,8 @@ controller_token=legion-${project,,}-controller
 role_answer() { curl -sS --max-time 20 -o "$work/controller-role.json" -w '%{http_code}' -H "@$work/envoy-auth-header" "$envoy_url/v1/roles/$controller_token" 2>/dev/null; }
 role_unheld() { [ "$(role_answer)" = 404 ]; }
 role_held_by() { [ "$(role_answer)" = 200 ] && jq -e --arg s "$1" '.holder == $s' "$work/controller-role.json" >/dev/null; }
-# The operator's controller quits as a person quits it (controller-start-tmux.sh): Ctrl-C ends a
-# turn and asks again, and Ctrl-D on the empty editor quits. It runs while the pid its window
+# The operator's controller quits as a person quits it: Ctrl-C ends a turn and asks again, and
+# Ctrl-D on the empty editor quits. It runs while the pid its window
 # recorded runs the run's legion (recorded_pid, lib/process-tree.sh), never by a search of the machine's
 # processes for its command line.
 operator_controller_runs() { recorded_pid "$evidence/logs/controller.pid" "$work/legion" >/dev/null; }

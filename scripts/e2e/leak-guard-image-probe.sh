@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The probe of scripts/e2e/leak-guard-image-job.sh, run inside the worker image by a Kubernetes
+# The probe of the worker image's leak guard, run inside the worker image by a Kubernetes
 # Job. One argument: the arm — `head` for the image under test, whose guard runs the private-name
 # rule file LEGION_PRIVATE_NAME_RULES_FILE names and no rule of its own, `control` for the base
 # branch's published image, built before that change, which carries the same wrappers and runs the

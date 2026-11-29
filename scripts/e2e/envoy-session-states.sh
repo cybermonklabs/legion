@@ -7,8 +7,7 @@
 # It is not a CI job. It drives real agent sessions of both plugin hosts — Oh My Pi on this
 # checkout's @sjawhar/pi-envoy and Claude Code on this checkout's packages/claude-envoy — against
 # an Envoy listener and a NATS server built from this checkout, so it needs a model route, which a
-# Legion pod has and a hosted runner does not. Its row in .github/e2e-scripts.json is therefore
-# under `elsewhere`.
+# Legion pod has and a hosted runner does not. No nightly runs it; a person runs it by hand.
 #
 #   LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_FILE=… LEGION_E2E_MODEL_ID=anthropic/… \
 #     LEGION_E2E_CLAUDE_MODEL=… ENVOY_SESSION_STATES_PG_DSN=… \

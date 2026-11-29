@@ -2,8 +2,8 @@
   "action": "completed",
   "workflow_run": {
     "id": 46014564776,
-    "name": "E2E proofs",
-    "path": ".github/workflows/e2e.yaml",
+    "name": "Nightly proofs",
+    "path": ".github/workflows/nightly-proofs.yaml",
     "event": "schedule",
     "head_branch": "main",
     "head_sha": "e3cb409d2ae4c463022653a8612b80a9a029100e",
