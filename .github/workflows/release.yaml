@@ -1169,11 +1169,11 @@ jobs:
 
       # why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
       - name: "legion: Check build's archives and write SHA256SUMS"
-        timeout-minutes: 46
+        timeout-minutes: 91
         id: legion_assets
         if: ${{ !cancelled() && steps.legion_download.outcome == 'success' }}
         env:
-          STEP_TIMEOUT_MINUTES: 46
+          STEP_TIMEOUT_MINUTES: 91
           VERSION: ${{ needs.legion_build.outputs.version }}
         run: |
           git checkout --force --detach "$GITHUB_SHA"

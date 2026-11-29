@@ -133,8 +133,8 @@ jobs:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-notices-jobs-budget
-    # 5400 + 2160 = 7560 s -> 127 min.
-    timeout-minutes: 127
+    # 5400 + 3750 = 9150 s -> 153 min.
+    timeout-minutes: 153
     outputs:
       # The key this job saved, named by its architecture as the other fills' outputs are.
       go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
@@ -182,10 +182,10 @@ jobs:
       # warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         # why: .github/ci-notes/ci-caches.md#the-notices-step-whose-script-the-gate-does-not-read
-        # 674 + 1050 = 1724 s -> 29 min.
-        timeout-minutes: 29
+        # 674 + 1050 + 2700 = 4424 s -> 74 min.
+        timeout-minutes: 74
         env:
-          STEP_TIMEOUT_MINUTES: 29 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 74 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Delete the build cache's entries the builds did not use

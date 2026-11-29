@@ -12,7 +12,10 @@ GATE = gate("envoy_go_race", "envoy-go-race",
      runs=[ceiling_run(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)]
      + [forced_order_run(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY, ENVOY_FORCED_ORDER_TEST_PKGS,
                          ENVOY_RACE_FILE)]
-     + [forced_order_run(ENVOY_RACE_LEGS_JOB, envoy_forced_order_step(server), ENVOY, pkgs, ENVOY_RACE_FILE)
+     # Each server's go test cites the step that reads both hooked trees first
+     # (forced-order.sh -download), which runs the script and starts no go test of its own.
+     + [forced_order_run(ENVOY_RACE_LEGS_JOB, envoy_forced_order_step(server), ENVOY, pkgs, ENVOY_RACE_FILE,
+                         download=ENVOY_FORCED_ORDER_DOWNLOAD_STEP)
         for server, pkgs in ENVOY_FORCED_ORDER_PKGS.items()],
      exact=[
          # check-ci-filters.sh reduces only a one-line go test, so the legs' race step is pinned

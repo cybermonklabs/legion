@@ -846,9 +846,10 @@ arm64 Bun runs on no x64 runner, and an x64 runner restores the baseline build w
 avx2 and the other build where it does. A leg deletes its own architecture's old entries only once
 its own new key is listed, so an arm64 leg that failed leaves arm64's old entry for the next run,
 as refill-superseded leaves a family's. The x64 leg fills the variant of the runner it lands on
-and names nothing of the other: a rule that reached the other variant's entries would have to
-work that variant's key out a second time, beside the bun-pin step that works it out now, so they
-stay until an x64 leg lands on a runner of that variant, or GitHub drops them.
+and deletes that variant's old entries alone, since R4 of dispatch://INFRA-1545 sets the scope:
+"the job that saves an entry deletes the entries of its architecture and variant that an older
+version left". The other variant's old entries stay until an x64 leg lands on a runner of that
+variant, or GitHub drops them.
 
 oven-sh/setup-bun's own cache, which this repository's jobs wrote before they passed that action
 `no-cache: true` on every ref, is keyed bun- and the base64 SHA-1 of the release asset's URL (its
@@ -1031,10 +1032,15 @@ Budget (the Budgets note of .github/ci-budgets.md): 5400 s, the 90 minutes the d
 carried for this build while it filled this family, and this job carries since main's
 #4308 gave the family a job of its own — the notices build is the long one: it writes the
 notices of, and cross-compiles, every release target of three modules on a cold module
-cache — plus its slowest retried step alone: the notices download's two calls,
-2 x (5 x 180 + 150) = 2100 s. That arithmetic is a whole number of minutes, so the step's own
-budget takes one more and this job takes it too: 5400 + 2160 = 7560 s -> 127 min, the
-whole minute above a sum that is itself a whole number of minutes.
+cache — plus its slowest retried step alone: the notices step, whose retried calls are the
+go-licenses install's 1050 s and one run of release-push.sh, 2700 s, 3750 s together
+(#the-notices-step-whose-script-the-gate-does-not-read), above the notices download's two calls,
+2 x (5 x 180 + 150) = 2100 s. The 5400 s hold the step's own build, so its measured 674 s is not
+added again. 5400 + 3750 = 9150 s -> 153 min. The second sum is below it: main's runs of this job
+carry no download step, so it counts at its 2100 s, and the steps they ran before the notices step
+took at most 99 s together over the six notices jobs of ci-caches.yaml's runs on main from run
+46224212989 to run 46234529241 (job 141246503500); with the notices step's 74 minutes that is
+99 + 2100 + 4440 = 6639 s.
 
 ## The envoy-smoke job's budget
 
@@ -1079,4 +1085,11 @@ most over the 2 runs of the step in the 100 successful runs of this workflow cre
 2026-11-19T12:04Z to 2026-11-21T09:04Z (job 136376790855 of run 44762031448; every other run then
 found the key and skipped it). Since main's #5141 the step runs on every push, on the family's
 newest entry, where it compiles only what changed since that fill, so the cold figure is the most
-a run of it takes. 674 + 1050 = 1724 s -> 29 min, under the job's 127.
+a run of it takes.
+
+The script also runs `.github/scripts/release-push.sh legion-targets` (main's #5206) for the list
+of legion targets its first loop builds, so the step carries that script's whole arithmetic, as
+.github/ci-budgets.md#the-budgets-note prices a step whose `run:` reaches a script: its leak-guard
+fetch at every one of `leak_guard`'s six call sites, 6 x (5 x 60 + 150) = 2700 s, as every other
+step that runs release-push.sh carries it (.github/ci-notes/release.md#the-release-jobs-budgets).
+674 + 1050 + 2700 = 4424 s -> 74 min, under the job's 153.

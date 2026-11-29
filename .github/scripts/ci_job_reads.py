@@ -969,6 +969,10 @@ ENVOY_FORCED_ORDER_PKGS = {
 }
 DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
 DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
+# The step before each job's forced-order steps that runs forced-order.sh -download, under the
+# retry, for every nats-server version those steps hook.
+DAEMON_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server version forced-order.sh hooks"
+ENVOY_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
 # The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
@@ -985,11 +989,18 @@ def envoy_forced_order_step(server):
         "Forced-order tests on the hooked nats-server the module links"
 
 
-def forced_order_run(job, step, workdir, pkgs, workflow=""):
+def forced_order_run(job, step, workdir, pkgs, workflow="", download=""):
     """The go test forced-order.sh starts in `job`'s `step`, over `pkgs` of the module at `workdir`,
     in `workflow` when the job's steps are not in its own called file (daemon-go-legs', in
-    ci-job-daemon-go.yaml)."""
-    return script_run(FORCED_ORDER, FORCED_ORDER_GO_TEST, f"run by {at(job, step, workflow)}", workdir, pkgs,
+    ci-job-daemon-go.yaml). `download` names the step of that job that runs the script with
+    -download first: that run makes the script's checks and reads the hooked nats-server's tree
+    with go list -m -json, or go mod download where no cache holds it, and starts no go test, so
+    the go test the tree serves is the Run that cites it (rule 4's script half)."""
+    started_by = f"run by {at(job, step, workflow)}"
+    if download:
+        started_by += (f", on the nats-server tree {at(job, download, workflow)} reads with "
+                       f"forced-order.sh -download, which starts no go test")
+    return script_run(FORCED_ORDER, FORCED_ORDER_GO_TEST, started_by, workdir, pkgs,
                       tags="odatrace", race=True)
 
 

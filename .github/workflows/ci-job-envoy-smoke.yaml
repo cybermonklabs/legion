@@ -32,27 +32,25 @@ env:
 jobs:
   envoy-smoke:
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 1200 s, the 20 minutes this job carried, above its
-    # 691 s measured maximum, which holds its two image builds (203 s and 11 s in job
-    # 133743044741), plus its slowest retried step alone. That is the listener image's build
-    # step, priced at the longest single ladder of the Dockerfile it builds, since a build runs
-    # its fetches one after another and pays a fault window once, through the first fetch that
-    # meets it (.github/scripts/check-download-retry.sh, rule 10): the `bun install` and the
-    # `go mod download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each;
-    # the held-port image's `go mod download` is the same 3150 s. Both are above the ci-ok
-    # report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), the Go module
-    # download, whose two calls for packages/envoy and packages/envoy/infra are
-    # 2 x (5 x 180 + 150) = 2100 s, install-pulumi's 1708 s, the docker provider plugin's
-    # 1708 s and install-gotestsum's one `ci_tools_fetch`, 1708 s. The first sum is
-    # 1200 + 3150 = 4350 s. The steps before the listener image's build took 66 s in main's
-    # merge-group run 46174465045 (job 141071417114), whose 0 s gotestsum install counts at its
-    # 1708 s, and the Go module download step was not in that run, so its two calls count at
-    # their 2100 s; the build carries no `timeout-minutes` of its own, so it counts at the next
-    # whole minute above its 3150 s, 53 minutes, 3180 s, and the second sum is the larger.
-    # 66 + 1708 + 2100 + 3180 = 7054 s -> 118 min.
-    timeout-minutes: 118
+    # Budget (ci-budgets.md's Budgets note, in the form round 83 of dispatch://INFRA-1545 gives a
+    # job whose slowest step is a build that carries its own work): the larger of two sums. This
+    # job's 691 s measured maximum holds its two image builds (203 s and 11 s in job
+    # 133743044741), and each build step's limit below is that measured build plus its
+    # Dockerfile's longest single ladder. Its slowest retried step is the listener image's build,
+    # 203 + 3150 = 3353 s, above the held-port image's build, 11 + 3150 = 3161 s, the ci-ok report,
+    # 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), the Go module download, whose two
+    # calls for packages/envoy and packages/envoy/infra are 2 x (5 x 180 + 150) = 2100 s,
+    # install-pulumi's 1708 s, the docker provider plugin's 1708 s and install-gotestsum's one
+    # `ci_tools_fetch`, 1708 s. The first sum is 1500 + 3353 = 4853 s: the 1200 s, the 20 minutes
+    # this job carried, held the builds, so it is not added on top of a step figure that holds
+    # them again. The steps before the listener image's build took 66 s in main's merge-group run
+    # 46174465045 (job 141071417114), whose 0 s gotestsum install counts at its 1708 s, and the Go
+    # module download step was not in that run, so its two calls count at their 2100 s; the build
+    # counts at its own limit, 56 minutes, 3360 s, and this second sum is the larger.
+    # 66 + 1708 + 2100 + 3360 = 7234 s -> 121 min.
+    timeout-minutes: 121
     env:
-      JOB_TIMEOUT_MINUTES: 118 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 121 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
@@ -141,6 +139,13 @@ jobs:
       # publishes no image to match. The pull step above put the base images in the daemon's
       # store, which the default `docker` driver reads.
       - name: Build the listener image the smoke test runs against
+        # Its own limit (ci-budgets.md's Budgets note): the build's own work, its measured maximum,
+        # 203 s in job 133743044741, plus the longest single ladder of the Dockerfile it builds,
+        # since a build runs its fetches one after another and pays a fault window once, through
+        # the first fetch that meets it: the `bun install`, the go-licenses install and the
+        # `go mod download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s
+        # each. 203 + 3150 = 3353 s -> 56 min.
+        timeout-minutes: 56
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # This build never pushes, and its Metadata log is confirmed empty of both an
@@ -165,6 +170,10 @@ jobs:
       # pulled, so this build reads only files the envoy_smoke filter names. The smoke test keeps
       # running the smoke image itself.
       - name: Build the held-port listener image the envoy-infra live tests run
+        # Its own limit, as the build's above: its measured maximum, 11 s in job 133743044741, plus
+        # the one ladder of packages/envoy/infra/host/heldportwrapper/Dockerfile, its
+        # `go mod download` at 5 x 600 + 150 = 3150 s. 11 + 3150 = 3161 s -> 53 min.
+        timeout-minutes: 53
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # As the smoke image's build above.

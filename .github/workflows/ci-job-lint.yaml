@@ -53,15 +53,24 @@ jobs:
   lint:
     runs-on: ubuntu-24.04-arm
     # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carried, above its
-    # 1050 s measured maximum, plus its slowest retried step alone — setup-bun's two
-    # `ci_tools_fetch` calls, 3416 s, above the Go module download, whose three calls are
-    # 3 x (5 x 180 + 150) = 3150 s, the workspace install's, the lockfile install's and the NATS
-    # floor's module download's 1050 s each and the ci-ok report's 2460 s.
-    # 1800 + 3416 = 5216 s -> 87 min. The pull request's text is checked in the `pr-title` job now, so that job carries
+    # 1050 s measured maximum, plus its slowest retried step alone — main's "Check the legion
+    # release's version paths cover every package the binary links", whose
+    # .github/scripts/check-legion-release-paths.sh runs release-push.sh twice, 2 x 2700 = 5400 s
+    # (that step's own limit is dispatch://INFRA-6158's). That is above the notices step's
+    # 1050 + 2700 = 3750 s, setup-bun's two `ci_tools_fetch` calls, 3416 s, the Go module
+    # download, whose three calls are 3 x (5 x 180 + 150) = 3150 s, the changelog fragment check's
+    # one run of release-push.sh, 2700 s, the ci-ok report's 2460 s and the workspace install's,
+    # the lockfile install's and the NATS floor's module download's 1050 s each. The first sum is
+    # 1800 + 5400 = 7200 s. The steps before the version-path check took at most 286 s in the
+    # three of ci.yaml's five merge-group runs from run 46229285590 to run 46234424303 that ran
+    # it (job 141246796785), which hold neither of this job's two module download steps, so those
+    # count at their 1050 s and 3150 s; the check counts at the whole minute strictly above its
+    # 5400 s, 91 minutes, 5460 s, and this second sum is the larger.
+    # 286 + 1050 + 3150 + 5460 = 9946 s -> 166 min. The pull request's text is checked in the `pr-title` job now, so that job carries
     # check-pr-text.sh's and post-check-run.sh's arithmetic.
-    timeout-minutes: 87
+    timeout-minutes: 166
     env:
-      JOB_TIMEOUT_MINUTES: 87 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 166 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -371,10 +380,10 @@ jobs:
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
-        # 132 + 1050 = 1182 s -> 20 min.
-        timeout-minutes: 20
+        # 132 + 1050 + 2700 = 3882 s -> 65 min.
+        timeout-minutes: 65
         env:
-          STEP_TIMEOUT_MINUTES: 20 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 65 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Keep the bun test reports

@@ -2,7 +2,8 @@
 # Tests for cache-superseded.sh's version mode, which ci-caches.yaml's bun-superseded job runs once
 # a leg of the bun job has saved or restored the bun entry of its architecture and variant, and
 # through it for the rules every mode of that script shares: nothing is deleted unless KEEP is among
-# this ref's entries, and a run deletes three entries at most and warns of the rest.
+# this ref's entries, a run deletes three entries at most and warns of the rest, and an id the list
+# gives that is not a number fails the run before `gh cache delete` gets it.
 #
 # Each case runs the real script with a stand-in `gh` first on PATH. It answers `gh cache list`
 # with the case's fixture list, as `--json id,key,ref` prints one, logs every call and logs the id
@@ -171,6 +172,20 @@ check "the first three the list gave" \
   "$(is "$(deleted 62)$(deleted 63)$(deleted 64)" 111)"
 check "it warns that the other two stay for the next run" \
   "$(contains "$out" '^::warning::2 more bun entries, .* stay for the next run to delete')"
+
+echo "case: an id the list gives that is not a number fails and deletes nothing more"
+# The id is JSON text, as a list GitHub did not write could give one, of an entry the version mode
+# selects; the entry after it is one the mode selects too, so the case shows the loop stops there.
+fresh
+lists 81 bun-Linux-X64-1.4.4 "$main" \
+  '"12; --all"' bun-Linux-X64-1.4.3 "$main" \
+  83 bun-Linux-X64-1.4.2 "$main"
+run_version bun-Linux-X64-1.4.4
+check "the script exits 1" "$(is "$status" 1)"
+check "it names the id that is not a number" \
+  "$(contains "$out" '^::error::the cache list gave an id that is not a number')"
+check "it calls no gh cache delete" "$(is "$(calls 'cache delete')" 0)"
+check "it deletes nothing" "$(is "$(deletes)" 0)"
 
 echo "case: the version mode without its family exits 2 naming the usage"
 fresh

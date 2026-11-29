@@ -110,20 +110,30 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   step there. 600 + 3416 = 4016 s -> 67 min.
 - `docker`: 4800 s, the 80 minutes this job carried, which holds its builds (over both legs of
   this workflow's 15 runs from run 43834530574 to run 43983059481 the smoke build took 134 to
-  234 s and the publish build 7 to 11 s), plus its slowest retried step alone: setup-bun's two
-  `ci_tools_fetch` calls, 2 x 1708 = 3416 s. That is above the smoke image's build, priced at the
-  longest single ladder of the Dockerfile it builds, since a build runs its fetches one after
-  another and pays a fault window once, through the first fetch that meets it: the `bun install`
-  and the `go mod download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s
-  each. The publish
-  build after it reuses that build's layers from the same builder, so its RUN lines fetch nothing
-  again. It is above `Check this job holds no credential (tripwire)` too, which runs
+  234 s and the publish build 7 to 11 s; over both legs of its 5 runs from run 46217687433 to run
+  46231182753 the smoke build took 144 to 213 s and the publish build 7 to 25 s, the 25 s in job
+  141248134998), plus its slowest retried step alone: setup-bun's two `ci_tools_fetch` calls,
+  2 x 1708 = 3416 s. Each build step carries a limit of its own, the build's own work, its
+  measured maximum above, plus the longest single ladder of packages/envoy/docker/Dockerfile,
+  since a build runs its fetches one after another and pays a fault window once, through the
+  first fetch that meets it: the `bun install`, the go-licenses install and the `go mod download`
+  that Dockerfile runs, at 5 x 600 + 150 = 3150 s each. The smoke build's is
+  234 + 3150 = 3384 s -> 57 min. The publish build after it reuses that build's layers from the
+  same builder, so its RUN lines fetch nothing again while the builder holds them; round 83 of
+  dispatch://INFRA-1545 prices each build step at its own work plus that ladder all the same, so
+  its limit is 25 + 3150 = 3175 s -> 53 min. setup-bun's 3416 s is above both, and above
+  `Check this job holds no credential (tripwire)` too, which runs
   `.github/scripts/release-push.sh` and so holds that script's leak-guard fetch at every one of
   its call sites, 6 call sites of one 450 s fetch = 2700 s, and above the Go module download and
-  the workspace install at 5 x 180 + 150 = 1050 s each. 4800 + 3416 = 8216 s -> 137 min. The
-  eight job keys a reviewer of dispatch://INFRA-1545 raised by hand did not hold this one, and
-  round 28 of that issue found it from the step arithmetic rather than from the figures a comment
-  names.
+  the workspace install at 5 x 180 + 150 = 1050 s each. The first sum is 4800 + 3416 = 8216 s,
+  and it counts no build twice, since setup-bun's figure holds none. The second sum is the
+  larger of two readings over the 5 runs above: the steps before setup-bun took at most 51 s
+  (job 141213745688), plus its 57 minutes, 51 + 3420 = 3471 s; the steps before the smoke build,
+  whose limit is the same 57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Both are
+  below the first sum, and so is 1500 + 3416 = 4916 s, the sum round 83 gives a job whose slowest
+  step is a build. 4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
+  dispatch://INFRA-1545 raised by hand did not hold this one, and round 28 of that issue found it
+  from the step arithmetic rather than from the figures a comment names.
 - `release_build`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step
   alone: the leak-guard fetch of the release-push.sh steps, 6 call sites of one 450 s fetch =
   2700 s, above every other retried step there. 600 + 2700 = 3300 s -> 56 min, which carries the

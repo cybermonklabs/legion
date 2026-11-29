@@ -264,6 +264,9 @@ jobs:
       # its layers.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own
       - name: Build the listener image the smoke test runs against
+        # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
+        # 234 + 3150 = 3384 s -> 57 min.
+        timeout-minutes: 57
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # This build never pushes, so it publishes no attestation; the metadata-file's copy of the
@@ -290,6 +293,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: build
+        # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
+        # 25 + 3150 = 3175 s -> 53 min.
+        timeout-minutes: 53
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # mode=min attaches the SLSA provenance the deployment reads to map a digest to its

@@ -541,6 +541,10 @@ release-push.sh handed refuses a version that is not X.Y.Z and an artifact that 
 those archives, each a regular file, and prints the tag. SHA256SUMS is then written over them,
 and the tag and the explicit lists go to the steps after it, from "legion: Tag release" on.
 
+The step runs release-push.sh twice, as `legion-targets` and as `handed` (main's #5206 added the
+first), so it carries 91 minutes, the whole minute above 2 x 2700 = 5400 s
+(#the-release-jobs-budgets), and its STEP_TIMEOUT_MINUTES is the same 91.
+
 ## Why the deploy key reaches legion's tag step alone
 
 The only legion step that holds the deploy key. release-push.sh push-tag writes it to a
@@ -671,10 +675,13 @@ gh-read.sh's wait for a spent API budget stays within (check-workflow-files.sh h
 - claude_envoy_build: 900 s, the measured 15 minutes it carried, plus the same setup-bun step,
   3416 s. 900 + 3416 = 4316 s -> 72 min.
 - publish: 600 s, the measured 10 minutes it carried, plus its slowest retried step alone,
-  "Check the plugin pair npm carries" or "legion: Tag release", each running release-push.sh
-  twice, 2 x 2700 = 5400 s, above every other retried step there. 600 + 5400 = 6000 s -> 101
-  min, which carries the whole minute that note gives a step whose own arithmetic is a whole
-  number of minutes (those two steps' 91).
+  "Check the plugin pair npm carries", "legion: Check build's archives and write SHA256SUMS" or
+  "legion: Tag release", each running release-push.sh twice, 2 x 2700 = 5400 s, above every other
+  retried step there. 600 + 5400 = 6000 s -> 101 min, which carries the whole minute that note
+  gives a step whose own arithmetic is a whole number of minutes (those three steps' 91). The
+  second sum is below it: the steps before the last of the three, "legion: Tag release", took at
+  most 175 s over release.yaml's five runs on main from run 46222140862 to run 46232295411 (job
+  141227291823), and with its 91 minutes that is 175 + 5460 = 5635 s.
 - worker_image_release: 600 s, the measured 10 minutes it carried, plus its slowest retried step
   alone, "Name the worker image on the legion release", which runs release-push.sh once,
   2700 s. 600 + 2700 = 3300 s -> 56 min.

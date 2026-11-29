@@ -39,8 +39,7 @@ description: >-
   dispatch://INFRA-1545 read this description against the callers). The `key` output is the key
   the bun-cache step looked up, the one that save writes: each leg of the bun job names it by its
   architecture, and `.github/workflows/ci-caches.yaml#bun-superseded` then deletes that ref's
-  entries of the same architecture and variant under any other version, so each architecture and
-  variant keeps one entry, the pinned version's
+  entries of the leg's own architecture and variant under another version
   (.github/ci-notes/ci-caches.md#what-bun-superseded-deletes).
 
   ci.yaml's tool-fallback and tool-fallback-arm jobs restore nothing: both prove what an install

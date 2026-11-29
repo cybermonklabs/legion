@@ -15,7 +15,19 @@ for every release target in three modules. That script installs go-licenses thro
 `$tool` is not already executable. The tool's directory is named by the go-licenses version and
 the host's Go version, and the three modules name one Go, 1.27.3, so every call after the first
 finds that build and fetches nothing, and the step waits for one ladder.
-The budget is derived by hand: the ladder beside the
+The budget is derived by hand: the ladders beside the
 step's measured duration, 132 s at most over its 28 runs in the 40 successful ci.yaml runs created
 from 2026-11-21T07:52Z to 08:57Z (job 136791133115 of run 44885569301).
-132 + 1050 = 1182 s -> 20 min, under the job's 87.
+
+The script also runs `.github/scripts/release-push.sh legion-targets` (main's #5206) for the list
+of legion targets its first loop builds, so the step carries that script's whole arithmetic, as
+.github/ci-budgets.md#the-budgets-note prices a step whose `run:` reaches a script: its leak-guard
+fetch at every one of `leak_guard`'s six call sites, 6 x (5 x 60 + 150) = 2700 s, as every other
+step that runs release-push.sh carries it (.github/ci-notes/release.md#the-release-jobs-budgets).
+132 + 1050 + 2700 = 3882 s -> 65 min, under the job's 166.
+
+The step before it, `Check the legion release's version paths cover every package the binary
+links` (main's #5206), runs .github/scripts/check-legion-release-paths.sh, which runs
+release-push.sh twice, as `legion-targets` and as `version-paths`, so its arithmetic is
+2 x 2700 = 5400 s, the job's slowest retried step and the term its key counts. Its own limit is
+dispatch://INFRA-6158's, which the steps main added after the split went to.

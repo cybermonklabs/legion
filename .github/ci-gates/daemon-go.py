@@ -30,7 +30,10 @@ DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
 GATE = gate("daemon_go_tests", "daemon-go", runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
-    forced_order_run(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON, DAEMON_FORCED_ORDER_PKGS, DAEMON_FILE),
+    # The forced-order go test cites the step that reads the hooked nats-server's tree first
+    # (forced-order.sh -download), which runs the script and starts no go test of its own.
+    forced_order_run(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON, DAEMON_FORCED_ORDER_PKGS, DAEMON_FILE,
+                     download=DAEMON_FORCED_ORDER_DOWNLOAD_STEP),
     # The race legs size their Postgres for the Dispatch processes internal/daemon's
     # scratch-Dispatch tests start.
     ceiling_run(DAEMON_RACE_LEGS_JOB, DAEMON_FILE),
