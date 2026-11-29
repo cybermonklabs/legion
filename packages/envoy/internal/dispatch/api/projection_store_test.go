@@ -256,7 +256,9 @@ func readProjectionWriters(t *testing.T) *projectionSources {
 	ctx, stop := context.WithCancel(t.Context())
 	var group sync.WaitGroup
 	// The pool is stopped, and then waited for, however the scan ends: a t.Fatal ends it through
-	// runtime.Goexit, which runs these defers as a return does.
+	// runtime.Goexit, which runs these defers as a return does. stop ends the producer when the
+	// scan ends before it has recorded every file, and the producer's close of parses ends the
+	// workers.
 	defer group.Wait()
 	defer stop()
 	workers := runtime.GOMAXPROCS(0)
@@ -293,12 +295,7 @@ func readProjectionWriters(t *testing.T) *projectionSources {
 
 	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
 	for answer := range queued {
-		var parsed parsedFile
-		select {
-		case parsed = <-answer:
-		case <-ctx.Done():
-			t.Fatalf("read the repository's Go sources: %v", ctx.Err())
-		}
+		parsed := <-answer
 		if parsed.err != nil {
 			t.Fatalf("read the repository's Go sources: parse %s: %v", parsed.path, parsed.err)
 		}
@@ -308,9 +305,6 @@ func readProjectionWriters(t *testing.T) *projectionSources {
 		}
 		sources.files++
 		sources.read(fset, parsed.file, name)
-	}
-	if err := ctx.Err(); err != nil {
-		t.Fatalf("read the repository's Go sources: %v", err)
 	}
 	if sources.files < 100 {
 		t.Fatalf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
