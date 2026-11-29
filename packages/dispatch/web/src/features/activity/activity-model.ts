@@ -2,7 +2,11 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
-import { blockInvalidDescription, checkStateSentence, noRoleRecorder } from "../issue/event-description";
+import {
+  blockInvalidDescription,
+  checkStateSentence,
+  noRoleRecorder,
+} from "../issue/event-description";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
