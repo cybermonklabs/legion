@@ -1272,27 +1272,36 @@ A count of what is left reads a listing that reports its own failure (jetstream'
 
 A since read answers only the edges at or below the event log's safe horizon (`getReferences` and
 `sinceHorizon` in `packages/envoy/internal/dispatch/api/references.go`), and waits at most
-`referencesSinceWait`, one second, for a horizon above the events committed before the read. Past
-that wait it answers at the horizon it has and leaves the rest to a later read: the route defers,
-it never loses an edge. Only an event write of Dispatch's own database holds the horizon back
-(`packages/envoy/internal/dispatch/events/horizon.go`, "Costs"): a transaction in another database
-on the server, or one of Dispatch's database that writes no event, holds nothing. In
-`packages/envoy/internal/dispatch/api` the holders are the test's own event writes and those of
-the server under test, which a loaded machine can keep open past that second.
+`referencesSinceWait`, one second on the server's clock (`s.clock()`), for a horizon above the
+events committed before the read. Past that wait it answers at the horizon it has and leaves the
+rest to a later read: the route defers, it never loses an edge. Only an event write of Dispatch's
+own database holds the horizon back (`packages/envoy/internal/dispatch/events/horizon.go`,
+"Costs"): a transaction in another database on the server, or one of Dispatch's database that
+writes no event, holds nothing. In `packages/envoy/internal/dispatch/api` the holders are the
+test's own event writes and those of the server under test, which a loaded machine can keep open
+past that second.
 
-So a read that answered within `referencesSinceWait` was not held back: what it listed is what it
-owed, and a wrong answer fails the test at once. Only a read held past that wait is read again,
-until the answer is whole (the wait of the next section, run as a watch in the test's own process,
-`horizontest.NewWatchInProcess`). The helper is `awaitHorizonRead`, with `awaitSinceRead` for a
-since read (`packages/envoy/internal/dispatch/api/references_test.go`); it takes the read as a
-function, so each call site keeps its own reader. The event log route answers through the same
-horizon (`sinceHorizon`), and its tests read it with the same helper (`events_log_test.go`).
+So a test whose server runs on a `clocktest` fake (`testServerOptions.clock`) that it does not move
+while the read runs reads once: the read is never cut at `referencesSinceWait`, so it waits until
+the horizon passes every event committed before it, what it lists is every edge it owes, and a
+wrong answer fails the test at once (`wholeSinceRead`,
+`packages/envoy/internal/dispatch/api/references_test.go`). A test that needs a read cut at that
+wait, such as one that proves the route defers a mention above an open event, moves the fake to
+the wait's end once the read has armed it (`cutSinceRead`). A test whose server runs on the real
+clock reads again until the answer is whole (`awaitHorizonRead`, with `awaitSinceRead` for a since
+read), under the shared wait and the horizon's watch in the test's own process
+(`horizontest.NewWatchInProcess`, the wait of the next section); it does not judge which of its
+reads the horizon held back, because only the wall clock could tell that, and no verdict reads the
+wall clock. Each helper takes the read as a function, so each call site keeps its own reader. The event
+log route answers through the same horizon (`sinceHorizon`), and its tests read it with the same
+helpers (`events_log_test.go`).
 
-A test that takes one read as final fails under an event write held past that second:
-`TestAnAnsweredAsksPartEdgesAreListedSince` failed about one run in six on main, 7 of 40 measured
-for dispatch://INFRA-592, and in this repository's own pod on 2026-11-02 it failed 15 of 40 runs
-with a transaction held 2 s of every 2.5 s; under that same pulse, reading again, it passed 40 of
-40. Those runs were measured while any transaction on the server held the horizon back.
+A test on the real clock that takes one read as final fails under an event write held past that
+second: `TestAnAnsweredAsksPartEdgesAreListedSince` failed about one run in six on main, 7 of 40
+measured for dispatch://INFRA-592, and in this repository's own pod on 2026-11-02 it failed 15 of
+40 runs with a transaction held 2 s of every 2.5 s; under that same pulse, reading again, it passed
+40 of 40. Those runs were measured while any transaction on the server held the horizon back. It
+now runs on a held fake and reads once.
 
 Prove such a test with the horizon held: hold an event write of the test's own database open with
 `holdEventWrite` (`packages/envoy/internal/dispatch/api/event_horizon_helpers_test.go`), and call
