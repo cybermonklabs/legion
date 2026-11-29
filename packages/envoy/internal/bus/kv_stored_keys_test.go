@@ -255,7 +255,7 @@ func TestHeldEntriesAnswersEveryHeldKeyInTheListsOrder(t *testing.T) {
 // connection receives too, since NATS hands a connection the messages it publishes; the requests
 // are counted once a sentinel published after HeldEntries answered has come back
 // (leaderReadsBefore), so none is still on its way. A HeldEntries that reads each listed key from
-// the leader, as 8fdced00's did, sends six here.
+// the leader sends six here.
 func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries_watched"

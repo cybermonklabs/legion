@@ -70,10 +70,9 @@ type subjectsPage struct {
 // RecordWait, 4 s, while every request answered in the bucket's last seven days still leaves its
 // marker. With 25,000 such markers one watch listed the live requests in 0.3 s, where a read of
 // each listed key from the leader, sixteen at a time, took 1.8 to 1.95 s at 10,000 and did not end
-// within RecordWait at 20,000 (dispatch://INFRA-6356/comment/294ab3e8-7eec-47ef-ac08-a5a3673d09d1).
-// So a key whose newest message is a marker when the list is read costs no read, however many the
-// bucket holds; a key another client deletes during the read costs at most one such read, as a key
-// the watch left out does; and those reads run one after another.
+// within RecordWait at 20,000. So a key whose newest message is a marker when the list is read
+// costs no read, however many the bucket holds; a key another client deletes during the read costs
+// at most one such read, as a key the watch left out does; and those reads run one after another.
 //
 // The keys come from the list and not from the watch, for a read that must see every key the
 // bucket holds. A key another client writes again while the read runs is still listed here, where
@@ -82,9 +81,9 @@ type subjectsPage struct {
 // written again while that runs can lose that message before it is delivered, and its new one can
 // then come after the first delivery has ended. A probe left such a key out of 1,958 of 16,451
 // reads of Keys and 1,438 of 14,231 of the watcher, and the stream's subject list named every key
-// in 41,352 of 41,352 (INFRA-6356). Such a key is listed, left out of the watch's first delivery or
-// delivered as a marker written after the list, and read from the leader. The witness of
-// cireconcile's tests and cistore.Writer.VerifyRequests read the bucket through it.
+// in 41,352 of 41,352. Such a key is listed, left out of the watch's first delivery or delivered as
+// a marker written after the list, and read from the leader. The witness of cireconcile's tests and
+// cistore.Writer.VerifyRequests read the bucket through it.
 //
 // The answer holds every listed key holding a value, or it is an error. A watch whose updates
 // close before its nil entry, because ctx ended or its subscription did, ends the read with an
@@ -247,7 +246,7 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // answers it as no record). No write fails a list, so a bucket of any size that is written to
 // steadily is listed in one pass. A list makes one request per page, and one more for each step
 // back. A page costs each subject's length and 5 bytes more: 3,701,041 bytes for a page of
-// 100,000 subjects of 32 characters, measured against nats-server v2.15.1 in pull request #5181.
+// 100,000 subjects of 32 characters, measured against nats-server v2.15.1.
 //
 // ctx bounds the whole list, every page included. A ctx carrying no deadline is bounded by
 // RequestTimeout, as every other read of a bucket's stream through this handle is. The request is

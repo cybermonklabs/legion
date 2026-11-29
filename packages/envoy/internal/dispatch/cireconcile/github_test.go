@@ -236,8 +236,7 @@ func newFakeGitHub(t *testing.T, clock *clocktest.Fake) *fakeGitHub {
 		w.WriteHeader(http.StatusCreated)
 		f.encode(w, map[string]any{
 			"token": token,
-			// The token's expiry is a stamp on the real clock that no verdict reads, which
-			// INFRA-3149's architect allowed (dispatch://INFRA-3149/comment/3464cf0b-d808-46dd-9c83-35f6649c5a5b).
+			// The token's expiry is a stamp on the real clock that no verdict reads.
 			"expires_at":  time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 			"permissions": permissions,
 		})

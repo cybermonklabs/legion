@@ -279,8 +279,8 @@ func TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest(t *testing.T) 
 
 // VerifyRequests lists every request the bucket holds while the listener writes one of them
 // again, as it does when a request goes unanswered: the jetstream watcher can leave such a request
-// out of a pass (INFRA-6356), whose head then waits for the next one. Here the test writes the
-// request again, with the bytes the bucket holds for it.
+// out of a pass, whose head then waits for the next one. Here the test writes the request again,
+// with the bytes the bucket holds for it.
 func TestVerifyRequestsListsARequestWrittenAgainDuringTheRead(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, reviewerAppID)
@@ -317,13 +317,13 @@ func TestVerifyRequestsListsARequestWrittenAgainDuringTheRead(t *testing.T) {
 // VerifyRequests reads no answered request from the stream's leader. An answered request leaves a
 // delete marker in the bucket until the bucket's TTL (dropRequest deletes it), the list of keys
 // VerifyRequests reads names each such key, and the watch it takes the values from delivers each
-// as a marker, so a pass costs no leader read per request answered in the bucket's last seven days
-// (INFRA-6356). A leader read is a stream message get of the CI bucket's stream, which the
-// connection the reconciler's writer reads through (openWriter) receives too, since NATS hands a
-// connection the messages it publishes; the requests are counted once a sentinel published on that
-// connection after VerifyRequests answered has come back, as one connection's messages reach it in
-// the order the server took them, so none is still on its way. A VerifyRequests that reads each
-// listed key from the leader, as 8fdced00's did, reads all 200.
+// as a marker, so a pass costs no leader read per request answered in the bucket's last seven days.
+// A leader read is a stream message get of the CI bucket's stream, which the connection the
+// reconciler's writer reads through (openWriter) receives too, since NATS hands a connection the
+// messages it publishes; the requests are counted once a sentinel published on that connection
+// after VerifyRequests answered has come back, as one connection's messages reach it in the order
+// the server took them, so none is still on its way. A VerifyRequests that reads each listed key
+// from the leader reads all 200.
 func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, reviewerAppID)

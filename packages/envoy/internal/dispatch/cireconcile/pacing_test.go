@@ -536,11 +536,8 @@ func TestARateLimitLeavesTheCursorAtTheHeadItCutShort(t *testing.T) {
 }
 
 // recordBoundCeiling is the latest the bound of a REST ledger write may fall after the write's
-// moment. boundRecordLimits once read that bound off ctx.Deadline against the wall clock and
-// failed unless it was live and no later than 5 s ("want a live bound no later than 5s"); it now
-// reads the bound off recordClock, and keeps that ceiling. It is a literal rather than
-// githubapp.LimitRecordTimeout: a check that reads the constant passes whatever the constant is
-// set to, so it cannot catch a change of the constant itself.
+// moment. It is a literal rather than githubapp.LimitRecordTimeout: a check that reads the constant
+// passes whatever the constant is set to, so it cannot catch a change of the constant itself.
 const recordBoundCeiling = 5 * time.Second
 
 // boundRecordLimits ends the pass's own bound when a REST limit is recorded, using the caller
