@@ -68,7 +68,8 @@ func emptyStore(t *testing.T) *Store {
 
 	base, err := url.Parse(testDSN(t))
 	if err != nil {
-		t.Fatalf("parse LEGION_TEST_PG_DSN: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
 	adminURL := *base
 	adminURL.Path = "/postgres"
@@ -1110,9 +1111,10 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // outbox_kind_check: it stands above main's 20261126164240, 20261126163320 and 20261126110259,
 // dispatch://INFRA-4730's 20261122154645 and main's 20261122154643, 20261119203047 and
 // 20261119003157, which write it too, and main's 20261111090000, 20261111091500, 20261116144907,
-// 20261123212127, 20261125171320 and 20261127193428 write none. The cache trimmer's two,
-// 20261111090000 and 20261111091500, read no column a version of the list adds either, so neither
-// is in the list, and nor are the four of main's cybermonklabs/legion#3712 (20261112012123,
+// 20261123212127, 20261125171320, 20261127193428 and 20261127204213 write none. The cache
+// trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
+// either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
+// (20261112012123,
 // 20261112215432, 20261118073048 and 20261122212816): none writes outbox_kind_check, and each
 // changes only tables and columns that versions outside the list create (issues, claims,
 // pending_task_deliveries, parked_decisions, phases.entry_verbatim and readmitted_approvals). The

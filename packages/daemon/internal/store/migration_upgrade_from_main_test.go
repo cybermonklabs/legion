@@ -206,10 +206,10 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 6b7b64cf has not
+// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 5dd96109 has not
 // recorded, read off that commit as releaseDatabase says:
 // dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), every one of
-// them below main's newest, 20261127193428, the union of the kind lists that this branch's
+// them below main's newest, 20261127204213, the union of the kind lists that this branch's
 // merge 07a5990c made, which the merge of main 32b3c6c3 renumbered 20261128030241 so that it
 // stands above main's newest, and the decline work key (20261129055642), which stands above it.
 // Every other embedded version is one main's run applied, #4065's two
@@ -217,18 +217,18 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // dispatch://INFRA-3931's state events (20261126163320), dispatch://INFRA-5602's run retros
 // (20261126164240), cybermonklabs/legion#3712's four (20261112012123, 20261112215432,
 // 20261118073048 and 20261122212816), #5204's parent of a plan task (20261124022547), #5894's
-// production check look id (20261127171352), #5908's claim left (20261127193428), #4539's moment
-// a release armed a pod's backstop (20261119232419) and #6006's launches of a claim
-// (20261125171320) among them. 20261122154645 rewrites outbox_kind_check over the rows main's
-// daemon left, and 20261128030241 rewrites it last, as it does on every database this release
-// upgrades. The upgrade applies all five whatever main's newest version is: Store.apply asks each
-// migration whether its own version is recorded.
+// production check look id (20261127171352), #5908's claim left (20261127193428), #5919's design
+// gate verdict (20261127204213), #4539's moment a release armed a pod's backstop (20261119232419)
+// and #6006's launches of a claim (20261125171320) among them. 20261122154645 rewrites
+// outbox_kind_check over the rows main's daemon left, and 20261128030241 rewrites it last, as it
+// does on every database this release upgrades. The upgrade applies all five whatever main's
+// newest version is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	holdsGateVersion: true, issueFactsVersion: true, claimsIssueVersion: true,
 	kindsAfterTheStateEventsVersion: true, declineWorkKeyVersion: true,
 }
 
-// A daemon of this release is also deployed over the database main at 6b7b64cf migrated, and that
+// A daemon of this release is also deployed over the database main at 5dd96109 migrated, and that
 // database's outbox can hold a row of each of main's newest kinds: main's daemon queues a
 // step_record at each start and end of a step, its roll forward (20261117064152) queues one for
 // each run a rollback left open, it queues a plan_record for each retro that rates its plan, a
@@ -248,7 +248,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // merge_holds_changed row, the kind 20261126110259 adds, and a retention_end row, the kind
 // 20261122154645 adds: 20261128030241's list, which names both, is the last word of the check.
 // The upgrade moves the store's schema version from the one main's daemon announced,
-// 20261127193428, to 20261129055642's, this branch's newest above 20261128030241, which the
+// 20261127204213, to 20261129055642's, this branch's newest above 20261128030241, which the
 // release's first boot announces (20261128030241's file says why), so the database main migrated
 // reports a version below 20261128030241 and the upgraded store reports 20261129055642. The
 // negative controls are each of the nine kinds taken out of either of the two lists, where the
@@ -628,6 +628,15 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // production check with its look id and opened generation among its rows, and lacks INFRA-4730's
 // three, below its newest, 20261127193428, and nothing else; its upgrade moves the store's schema
 // version to 20261129055642, above main's newest.
+// The merge of main 5dd96109 brought #5919's design gate verdict (20261127204213): the verdict's
+// columns, told_open, basis_root_version and carried on design_gates, the table
+// design_gate_verdict_boots, and no outbox kind. It stands above the claim left and below the
+// union of the kind lists. No database of an earlier merge recorded it, and it stands above the
+// newest of each: each lacks it, above its newest. One that main at 5dd96109 migrated holds it, a
+// design gate step in hash mode with Dispatch's verdict, its told standing and a carried copy's
+// mark, and a boot with its marker, among its rows, and lacks INFRA-4730's three, below its
+// newest, 20261127204213, and nothing else; its upgrade moves the store's schema version to
+// 20261129055642, above main's newest.
 // Store.Migrate asks each embedded migration whether its own version is recorded (apply) and
 // never compares it with the newest, so each upgrade applies the versions that database lacks,
 // below its newest and above it alike, and leaves every embedded version recorded once.
@@ -668,7 +677,10 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // for it, as #5630's daemon opens one (record's OpenRetroAfterClose), and the upgrade keeps it as
 // it was. Main's database at 6b7b64cf holds an open production check with its look id and opened
 // generation, as #5894's daemon writes it (record's PutProductionCheck), and the upgrade keeps it
-// as it was.
+// as it was. Main's database at 5dd96109 holds a design gate step in hash mode, with Dispatch's
+// verdict on it, the standing its daemon last told and a carried copy's mark, and a boot with its
+// row of design_gate_verdict_boots, as #5919's daemon writes them (record's PutGate and store's
+// RecordWorkflowBoot), and the upgrade keeps them as they were.
 //
 // Each database is built from the migrations numbered up to its own newest alone, but those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -1224,6 +1236,45 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				const checks = `select row(issue, look_id, look_id_look, opened_generation)::text from production_checks order by issue`
 				if got, want := rowsAsText(t, store, checks), []string{"(LEGION-710,LOOKIDOF6B7B64CF0000000001,1,2)"}; !slices.Equal(got, want) {
 					t.Errorf("the production checks after the upgrade (issue, look_id, look_id_look, opened_generation) = %v, want %v, as main's daemon wrote it", got, want)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at 5dd96109",
+			newest: hashGateVersion,
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion},
+			seed: func(t *testing.T, store *Store) {
+				queueMainsKinds(t, store)
+				// #5919's daemon writes Dispatch's verdict on a gated document, the standing it last
+				// told and a carried copy's mark on the step's row (record's PutGate), and each of
+				// its boots with the workflow records its marker beside its daemon_boot row (store's
+				// RecordWorkflowBoot).
+				for _, seed := range []string{
+					`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+						values ('LEGION-711', 'LEGION-711', 'LEGION', 'gated root', 'admitted', 2, 'in_progress', 'A', 7)`,
+					`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
+						ever_opened, latest_digest_version, approval_current, latest_digest, latest_digest_seq, latest_digest_at,
+						approved_digest, told_open, carried)
+						values ('LEGION-711', 'spec', 'doc-711', 3, 2, 21, '2026-11-29T08:00:00Z', true, 3, true, 'sha256:content-3', 30,
+							'2026-11-29T09:00:00Z', 'sha256:approved-2', true, true)`,
+					`with boot as (insert into daemon_boot (project, started_at) values ('LEGION', '2026-11-29T09:30:00Z') returning id)
+						insert into design_gate_verdict_boots (boot) select id from boot`,
+				} {
+					if _, err := store.pool.Exec(ctx, seed); err != nil {
+						t.Fatalf("write a gate in hash mode and a boot's marker as main's daemon at 5dd96109 did: %v", err)
+					}
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				const gates = `select row(issue, approved_version, latest_digest_version, approval_current, digest_owed, told_open, carried)::text
+					from design_gates order by issue`
+				if got, want := rowsAsText(t, store, gates), []string{"(LEGION-711,2,3,t,f,t,t)"}; !slices.Equal(got, want) {
+					t.Errorf("the design gates after the upgrade (issue, approved, verdict version, current, owed, told open, carried) = %v, want %v, as main's daemon wrote it", got, want)
+				}
+				const marked = `select count(*)::text from design_gate_verdict_boots join daemon_boot on daemon_boot.id = boot where project = 'LEGION'`
+				if got := rowsAsText(t, store, marked); !slices.Equal(got, []string{"1"}) {
+					t.Errorf("the boot markers after the upgrade = %v, want the one main's daemon recorded, kept", got)
 				}
 				keepsMainsStateRows(t, store)
 			},

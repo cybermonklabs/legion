@@ -138,7 +138,6 @@ packages/daemon:
       - internal/testbuild
       - internal/testlog
       - internal/testnkeys
-      - internal/testparallel
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
@@ -456,6 +455,7 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - testparallel
       - testpool
       - fileerr
       - githubrate

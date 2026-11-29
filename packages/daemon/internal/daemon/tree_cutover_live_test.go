@@ -631,7 +631,8 @@ func TestTheTreeCutoverLive(t *testing.T) {
 			t.Fatalf("read %s: %v (recorded %t)", a2, err, issue != nil)
 		}
 		hold := &outbox{pool: pool, records: record.NewStore(), gatedSteps: r.cfg.Gates.Steps()}
-		gateRoot, step, stepRegistered, err := hold.mergeHold(t.Context(), *issue)
+		above, step, stepRegistered, err := hold.mergeHold(t.Context(), *issue)
+		gateRoot := above.root
 		if err != nil || gateRoot != a2 {
 			t.Fatalf("the merger's hold of %s reads the design gate of %q (%v), want the gate of %s itself, not of %s", a2, gateRoot, err, a2, a)
 		}

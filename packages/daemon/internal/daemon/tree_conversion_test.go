@@ -674,6 +674,79 @@ func TestALandedHandOverUnderAReservedCleanupStartsAsARootOfItsOwn(t *testing.T)
 	}
 }
 
+// A hand-over whose write landed carries its old root's gate into the root of its own it makes
+// (step 10 of the first boot's conversion, finishHandOver's carriedGate) with Dispatch's verdict
+// as the old root's row held it, the approval's digest and the standing last told, and marks the
+// row a copy (record.DesignGate.Carried, Departure D3 of dispatch://INFRA-6065), so the outbox
+// reads no Dispatch for it before a start. CAPTURE-70 lingers at generation 2 with its spec step
+// in hash mode: a person's approval of 7 that Dispatch reports current for 8, told open.
+// CAPTURE-71, a member of its tree in implementing, was handed over, and the listing shows that
+// the write landed. The old root's own row stays no copy.
+func TestALandedHandOverCarriesTheGateVerdictAsACopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const root, landed = "CAPTURE-70", "CAPTURE-71"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	lingering := conversionIssue(root, root, phase.Done, "done", 2)
+	deadline := time.Now().Add(48 * time.Hour).UTC()
+	lingering.LingerUntil = &deadline
+	for _, issue := range []record.Issue{lingering, conversionIssue(landed, root, phase.Implementing, "in_progress", 1)} {
+		putOutboxIssue(t, pool, records, issue)
+	}
+	seedConversionClaim(t, pool, landed, claim.RoleImplementer, root, "working", "")
+	approvedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	putOutboxGate(t, pool, records, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec-" + root, LatestVersion: 8,
+		ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 10, At: approvedAt}, ApprovedDigest: "sha256:approved-7", EverOpened: true,
+		ToldOpen: new(true), Verdict: &record.GateVerdict{Version: 8, Current: true, Digest: "sha256:content-8",
+			Mark: record.EventMark{Seq: 20, At: approvedAt.Add(time.Hour)}}})
+	for _, statement := range []string{
+		`insert into tree_lifecycles (project, tree, epoch, authority) values ('capture', 'CAPTURE-70', 1, 'workflow')`,
+		`insert into handovers (issue, tree, linger_generation) values ('CAPTURE-71', 'CAPTURE-70', 2)`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed what the release before left: %v", err)
+		}
+	}
+	board := &copyBoard{listing: []map[string]any{
+		conversionSummary(root, "done", 3, ""),
+		conversionSummary(landed, "todo", 3, root, "legion"),
+	}}
+	w := copyRuntime(t, pool, board, 3)
+	w.projectID = "capture"
+	w.consumers = bootClaimConsumers(t, pool)
+	if err := w.convertStore(ctx); err != nil {
+		t.Fatalf("the conversion's steps that read the store: %v", err)
+	}
+
+	var old, carried record.DesignGate
+	var held bool
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		gates, err := records.Gates(ctx, tx, []string{root, landed})
+		if err != nil {
+			return err
+		}
+		old = gates[root][record.DesignStepSpec]
+		carried, held = gates[landed][record.DesignStepSpec]
+		return nil
+	}); err != nil {
+		t.Fatalf("read the gates after the conversion: %v", err)
+	}
+	if old.Carried || old.Verdict == nil {
+		t.Fatalf("the old root's spec step reads %#v, want it in hash mode as written, no copy", old)
+	}
+	if !held || !carried.Carried {
+		t.Fatalf("%s's spec step after the conversion is held %t and reads %#v, want the old root's step carried and marked a copy", landed, held, carried)
+	}
+	if !reflect.DeepEqual(carried.Verdict, old.Verdict) || !reflect.DeepEqual(carried.ToldOpen, old.ToldOpen) || carried.ApprovedDigest != old.ApprovedDigest {
+		t.Fatalf("the carried step's verdict %#v, told standing %v and approved digest %q, want the old root's: %#v, %v, %q",
+			carried.Verdict, carried.ToldOpen, carried.ApprovedDigest, old.Verdict, old.ToldOpen, old.ApprovedDigest)
+	}
+	if !record.GateOpen(carried) || !record.ToldStanding(carried) {
+		t.Fatalf("the carried step reads open %t and told %t, want both open, as the old root's row read", record.GateOpen(carried), record.ToldStanding(carried))
+	}
+}
+
 // A hand-over whose write landed carries its run's plan into its new run (step 10 of the first
 // boot's conversion; main's #4611: an owner's plan picks which steps run). The release before
 // carried such a run into a root of its own at a new generation, in the phase it ran in, so that

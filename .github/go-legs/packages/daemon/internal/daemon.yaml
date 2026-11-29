@@ -38,6 +38,7 @@
   - TestACatchUpLeavesOutWhatAQueuedStartClaims  # 0.1 s
   - TestACatchUpListsAnIssueItsTreeGainedBeforeItsDelivery  # 0.2 s
   - TestACatchUpStatesTheHandOverItsRootRecordsWhenItIsDelivered  # 0.5 s
+  - TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithheld
   - TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved  # 2.2 s
   - TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing  # 0.6 s
   - TestACheckStartOfAReplacedCheckFinishesWithoutActing  # 0.1 s
@@ -161,7 +162,6 @@
   - TestAPersonsOwnTodoIssueOnARepositoryNoRecordNamesAsksGitHubNothing  # 0.2 s
   - TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses  # 0.3 s
   - TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour  # 0.2 s
-  - TestAPhaseNeverWaitsForDispatch  # 11.5 s
   - TestAPlanInAnyOrderRunsToDone  # 18.0 s
   - TestAPlanRecordThatDispatchRefusesEndsWithAWarning  # 1.1 s
   - TestAPodGoneFromAKeptVolumeSaysTheWorkStays  # 1.8 s
@@ -372,6 +372,7 @@
   - TestEveryTestCallsParallelOrSaysWhyNot  # 4.3 s
   - TestGatePublicationExecutorSendsTheSetAndRetriesARefusal  # 0.2 s
   - TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed  # 0.1 s
+  - TestHashGateStartsConfirmWithDispatch
   - TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady  # 0.2 s
   - TestIdleOfAClaimThatOwesNothingArmsNoBackstopForItsRole  # 11.8 s
   - TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder  # 22.1 s
@@ -384,6 +385,7 @@
   - TestNoBootWarningNamesTheTrailerSettingOrARename  # 1.7 s
   - TestNoMergeStateIsReadWithoutAnApprovalStanding  # 0.3 s
   - TestNoOutboxFinishWritesTheRecordsDispatchStatus  # 0.1 s
+  - TestNoPhaseButTheMergeWaitsForDispatch  # 11.5 s
   - TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions  # 0.7 s
   - TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks  # 30.2 s
   - TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed  # 0.4 s
@@ -661,6 +663,7 @@
   - TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole  # 0.1 s
   - TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark  # 0.5 s
   - TestACarriedRunGateAndRetentionLiveOnTheIssue
+  - TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds
   - TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered  # 0.2 s
   - TestACatchUpReadsFromACursorBelowTheLastHandout  # 0.2 s
   - TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed  # 0.2 s
@@ -717,6 +720,7 @@
   - TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask  # 0.2 s
   - TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivered  # 2.5 s
   - TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt  # 0.3 s
+  - TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent
   - TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal  # 0.0 s
   - TestAHelloWithAnIdentityMapsToTheMachinesEvent  # 0.0 s
   - TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce  # 0.1 s
@@ -814,6 +818,7 @@
   - TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt  # 0.6 s
   - TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed  # 0.1 s
   - TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk  # 0.2 s
+  - TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored
   - TestAReconcileWhoseCommitReplyComesAfterTheCancelLogsTheSlotItTook  # 0.6 s
   - TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod  # 0.3 s
   - TestARecoveryHeldWithReleaseWaitsIsToldAtItsBoundNotItsBackoff  # 0.8 s
@@ -1039,6 +1044,8 @@
   - TestGateChangeQueuesItsDispatchPublication  # 0.2 s
   - TestGatedStepsPublishAtBoot  # 0.1 s
   - TestGatedStepsPublishWithoutADispatchClientIsRefused  # 0.0 s
+  - TestHashGateSeedReadDoesNotOutrankALaterApproval
+  - TestHashGateSeedTakesDispatchVerdict
   - TestHeardRepositoriesKeepGitHubsSpellingOverThePairs  # 0.3 s
   - TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace  # 0.1 s
   - TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait  # 0.0 s
@@ -1396,6 +1403,7 @@
   - TestABootThroughASpentRateLimitComesUp  # 4.6 s
   - TestABootWaitsAsLongAsGitHubAsksAtMostTheMaximum  # 2.2 s
   - TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset  # 0.9 s
+  - TestABootWhoseConsumerOpenFailsDoesNotNameTheRefusedEarlierDelete
   - TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit  # 2.9 s
   - TestABootWithOnlyIdleSuspendedClaimsReportsNothing  # 2.2 s
   - TestABreakingDriftOpensARoundAtOnce  # 1.0 s
@@ -1409,6 +1417,7 @@
   - TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowed  # 0.6 s
   - TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued  # 0.2 s
   - TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDeliveredAfter  # 0.2 s
+  - TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld
   - TestAChangeSetIsReadOnceAndReusedByTwoMembers  # 0.1 s
   - TestACheckLookRowOfALaterCheckEndsThatChecksLook  # 0.2 s
   - TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook  # 0.2 s
@@ -1458,6 +1467,7 @@
   - TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause  # 0.8 s
   - TestAHeldPodRecordsTheRulesOwnReason  # 0.6 s
   - TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt  # 0.2 s
+  - TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds
   - TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused  # 2.1 s
   - TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound  # 0.1 s
   - TestAHookPromptForAReleasedPodWakesItAndWaits  # 0.2 s
@@ -1473,6 +1483,7 @@
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome  # 0.3 s
   - TestALandedHandOverCarriesItsPlanIntoItsNewRun
+  - TestALandedHandOverCarriesTheGateVerdictAsACopy
   - TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction  # 0.2 s
   - TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain  # 0.2 s
   - TestALateEffectOfAnEarlierRunOrPhaseEntryDoesNothing
@@ -1549,6 +1560,7 @@
   - TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor  # 0.9 s
   - TestARecoveryWhoseListingFailsPastItsBoundWaitsItsBackoff  # 4.1 s
   - TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses  # 0.2 s
+  - TestARefusedClaimWriteIsToldOnce
   - TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue  # 0.1 s
   - TestAReheldCatchUpNeverFollowsANewerOne  # 0.5 s
   - TestARelaunchParkedOverALiveProcessHoldsNoRow  # 0.3 s
@@ -1656,6 +1668,7 @@
   - TestAWholeAnswerIsRecordedAtItsOwnReadTime  # 0.4 s
   - TestAWorkerLaunchIsOnItsIssuesRecordedRepository  # 0.0 s
   - TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach  # 0.2 s
+  - TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns
   - TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery  # 0.1 s
   - TestAWorkspaceTakenNoticeTheStoreRefusedGoesOutOnceTheStoreTakesIt  # 0.4 s
   - TestAgentModelRefusalReadsTheProbesAnswer  # 0.4 s

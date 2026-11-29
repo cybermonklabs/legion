@@ -172,7 +172,10 @@ func StampReleaseBeforeFences(ctx context.Context, tx pgx.Tx, store Store, proje
 // whether its old root's gate came with it (handed_over_roots, the release before's record of
 // them): Issue.CarriedGeneration and Issue.CarriedGate, which the architect's start and catch-up
 // read (R17 of dispatch://INFRA-3320: how a run started is a fact of the issue). The release
-// before's rows stay, for that release after a rollback. It answers how many records it changed.
+// before's rows stay, for that release after a rollback. It then marks each gate row such a
+// hand-over carried as a copy from those columns (carriedCopies, design_gates.carried), as the
+// boot's reset after an earlier release's boot marks them, since that reset runs before this
+// conversion and reads the columns this writes. It answers how many records it changed.
 func CarryHandedOverRoots(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
 	tag, err := tx.Exec(ctx, `update issues i set carried_generation = h.generation, carried_gate = h.gate_carried
 		from handed_over_roots h
@@ -180,6 +183,9 @@ func CarryHandedOverRoots(ctx context.Context, tx pgx.Tx, project string) (int64
 			and (i.carried_generation, i.carried_gate) is distinct from (h.generation, h.gate_carried)`, project)
 	if err != nil {
 		return 0, fmt.Errorf("carry the handed-over roots of %s onto their records: %w", project, err)
+	}
+	if _, err := tx.Exec(ctx, carriedCopies, project); err != nil {
+		return 0, fmt.Errorf("mark the gate copies the handed-over roots of %s carried: %w", project, err)
 	}
 	return tag.RowsAffected(), nil
 }

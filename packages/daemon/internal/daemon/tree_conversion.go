@@ -731,8 +731,15 @@ func (w *workflowRuntime) finishHandOver(ctx context.Context, tx pgx.Tx, issue r
 // step that waits on an ancestor's open approval request arrives closed with no basis
 // (record.EndPendingBasis); and key rests on each ancestor the old root rested on that is neither
 // done nor accepted.
+//
+// Each step that comes keeps Dispatch's verdict as the old root's row held it (Verdict and
+// ApprovedDigest, dispatch://INFRA-6065 R5) and the standing the daemon last told of it
+// (ToldOpen), so key reads it open or closed, and tells it, by the rule the old root's row read.
+// It is marked a copy (record.DesignGate.Carried): its document is the old root's, whose facts
+// arrive keyed by that root and reach the copy only where they open it (workflow's copyTakes), and
+// the outbox reads no Dispatch for it before a start.
 func (w *workflowRuntime) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate record.DesignGate) (*record.DesignGate, error) {
-	gate.Issue = key
+	gate.Issue, gate.Carried = key, true
 	standing := ""
 	if gate.OnBasis() {
 		standing = gate.Basis.Issue

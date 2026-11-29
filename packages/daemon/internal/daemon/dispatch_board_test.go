@@ -69,6 +69,8 @@ type liveDispatch struct {
 	// logs is each issue's Dispatch event log as a driver published it (logEvent), in sequence
 	// order, which the board serves as Dispatch serves an issue's log (events).
 	logs map[string][]liveDispatchEvent
+	// approvals is the approval of each document a test showed (shownApprovals.approve).
+	approvals shownApprovals
 }
 
 // liveDispatchEvent is one event of an issue's Dispatch event log: its sequence, and the event as
@@ -76,6 +78,53 @@ type liveDispatch struct {
 type liveDispatchEvent struct {
 	seq   int64
 	event json.RawMessage
+}
+
+// approve shows Dispatch's approval of version approved of artifact at its latest version latest.
+func (b *liveDispatch) approve(artifact string, approved, latest int) {
+	b.approvals.approve(artifact, approved, latest)
+}
+
+// shownApprovals is the approval a test shows Dispatch holding of each document, as Dispatch
+// answers GET /api/v1/artifacts/{id} with no hash-gate field: the answer the read before each
+// start the design gate holds (the outbox's designGateStandsInDispatch), and the gate seed, read.
+// A test that opens or closes a gate by writing its row shows the same approval here, as Dispatch
+// would hold it, so the read finds what the record says and a seed changes nothing.
+type shownApprovals struct {
+	mu     sync.Mutex
+	bodies map[string]string
+}
+
+// approve shows the approval of version approved of artifact at its latest version latest: it
+// stands only where approved is latest (dispatch.Approval.Stands).
+func (s *shownApprovals) approve(artifact string, approved, latest int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bodies == nil {
+		s.bodies = map[string]string{}
+	}
+	s.bodies[artifact] = fmt.Sprintf(`{"approval":{"state":"approved","version":%d,"latest_version":%d}}`, approved, latest)
+}
+
+// body is the GET body of artifact the test showed, "" for none.
+func (s *shownApprovals) body(artifact string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bodies[artifact]
+}
+
+// serve answers req with the body of the document it reads where it is a GET of a document the
+// test showed (approve), as Dispatch answers GET /api/v1/artifacts/{id}, and says whether it did;
+// every other request is the caller's. A board serves it ahead of servedBootCall, whose answer for
+// a document is one nobody has asked to approve.
+func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
+	shown := s.body(strings.TrimPrefix(req.URL.Path, "/api/v1/artifacts/"))
+	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") || shown == "" {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, shown)
+	return true
 }
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
@@ -239,6 +288,12 @@ func (b *liveDispatch) handoff(key, word, session string) string {
 }
 
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	// A document's approval the test showed (approve), as Dispatch answers it with no hash-gate
+	// field: the read before each start the design gate holds (the outbox's
+	// designGateStandsInDispatch), the boot's gate seed and the catch-up read it.
+	if b.approvals.serve(w, req) {
+		return
+	}
 	if servedBootCall(b.t, w, req, b.project) {
 		return
 	}

@@ -1,6 +1,7 @@
 -- 20261128030241_outbox_kinds_after_the_state_events.up.sql — the outbox's kind check once more,
 -- above dispatch://INFRA-3931's state events (20261126163320), dispatch://INFRA-5602's run retros
--- (20261126164240, #5630) and dispatch://INFRA-3144's claim left (20261127193428, #5908), with the
+-- (20261126164240, #5630), dispatch://INFRA-3144's claim left (20261127193428, #5908) and
+-- dispatch://INFRA-6065's design gate verdict (20261127204213, #5919), with the
 -- kinds of every list below it: the merge's union of main's state events and retro bound and
 -- dispatch://INFRA-4730's retention end.
 --
@@ -16,20 +17,22 @@
 -- 20261126164240_run_retros, applied after it, whose list is this one. A row of any of those kinds
 -- pending at the upgrade is kept through each of them: the constraint validates every row the
 -- table holds, and a kind left out would fail the upgrade over its pending row.
--- 20261127193428_claim_left writes no kind (it adds issues.claim_left alone), so this list is the
--- same above it as it was above 20261126164240.
+-- 20261127193428_claim_left writes no kind (it adds issues.claim_left alone), and neither does
+-- 20261127204213_design_gate_verdict (it adds the verdict's columns to design_gates and the table
+-- design_gate_verdict_boots), so this list is the same above them as it was above 20261126164240.
 --
 -- Its version is what the merge needs beside the list. Migrate applies every migration a database
 -- has not recorded, below its newest version as above it (store.Migrate), and the store reports
 -- its schema version as the newest it recorded (store.SchemaVersion), which each boot's state
--- event carries (stateevent.Boot). A database main migrated at #5908 records
--- 20261127193428_claim_left as its newest, and dispatch://INFRA-4730's migrations stand below it,
--- so without this one the first boot of the merge would announce the schema version the earlier
--- daemon announced; this version stands above 20261127193428 for that reason, and above every other
--- migration that writes the kind check (20261129055642_idle_release_declines_work_key stands above
--- it and writes no kind check). Dispatch reads a daemon whole at a boot whose schema version differs
--- from the one it read last (its state intake's movesSchema), and at no other boot. The earlier
--- daemon's state events named each issue's tree as its record stored it; this release names the tree
+-- event carries (stateevent.Boot). A database main migrated at #5919 records
+-- 20261127204213_design_gate_verdict as its newest, and dispatch://INFRA-4730's migrations stand
+-- below it, so without this one the first boot of the merge would announce the schema version the
+-- earlier daemon announced; this version stands above 20261127204213 for that reason, and above
+-- every other migration that writes the kind check (20261129055642_idle_release_declines_work_key
+-- stands above it and writes no kind check). Dispatch reads a daemon whole at a boot whose schema
+-- version differs from the one it read last (its state intake's movesSchema), and at no other
+-- boot. The earlier daemon's state events named each issue's tree as its record stored it; this
+-- release names the tree
 -- the Dispatch chain gives (record.ObservedTrees, R22 of dispatch://INFRA-3320). 20261129055642
 -- stands above this version and is the schema version the first boot announces, so the first boot
 -- still reads whole on every database it upgrades, and Dispatch then holds the chain's trees from

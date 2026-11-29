@@ -570,21 +570,31 @@ func (e *Engine) NewRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact
 }
 
 // keepStaleApproval keeps, for the architect start of the issue key a new run is clearing, the
-// person's approval a gate of its holds of a version its document has since moved past: the new
-// generation's architect registers each step again on a cleared gate, and its start task
-// (ParkedDecisionTask) tells it to request approval of the latest version. One approval is kept,
-// read from the first required step whose approved version sits below its latest, because
+// person's approval a gate of its holds that no longer stands for the version its document has
+// since moved to: the new generation's architect registers each step again on a cleared gate, and
+// its start task (ParkedDecisionTask) tells it to request approval of the latest version. One
+// approval is kept, read from the first required step that holds such an approval, because
 // readmitted_approvals keeps one row for each issue; it carries that step, so the task names the
 // document the person reviewed rather than the spec of every deployment. The required steps are
 // the ones the issue's tree is gated on (record.TreeSteps), so a Verification document its
 // architect registered as criteria beside a deployment that gates spec and not criteria is read
 // after the spec, as every other rule of the gate reads it.
 //
+// Whether the approval stands is the gate's own rule (record.GateOpen, dispatch://INFRA-6065 R5),
+// not a comparison of version numbers: with a Dispatch that gives its verdict on the document, an
+// approval of an earlier version that Dispatch reports current for the latest version stands, and
+// nothing is kept for it; one Dispatch reports not current is kept, and so is one whose newer
+// version still owes its digest, since the gate reads closed then (a "request approval" line the
+// digest's opening corrects). Only an approval of a version below the latest is ever kept, which
+// is readmitted_approvals' check: an approval of the latest version that does not stand gives no
+// earlier version to name.
+//
 // The approval read is the person's own (record.DesignGate.ApprovedByPerson), never the version
 // an ancestor's approval opened the step at (dispatch://INFRA-3320, R2 and R3): a step that stands
 // open on a basis at its latest version keeps the person's approval of an earlier version apart,
 // and that is the approval kept, so the new run neither loses it nor names the basis as a person's
-// approval.
+// approval. So the rule reads the step as it stands on that approval, with the basis closed
+// (record.CloseBasis), where the row's verdict is the one on the issue's own document.
 //
 // Where the deployment gates no step, which asks no person, nothing is kept and any pair an
 // earlier new run kept is dropped: no start names one there, so no delivery would forget it.
@@ -608,7 +618,8 @@ func (e *Engine) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string) e
 			unregistered = true
 			continue
 		}
-		if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion {
+		if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
+			!record.GateOpen(record.CloseBasis(gate)) {
 			return e.store.KeepReadmittedApproval(ctx, tx, key, record.KeptApproval{
 				Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
 		}

@@ -12,20 +12,20 @@ const kindsAfterTheStateEventsVersion = 20261128030241
 
 // The merge's union of the state events and the retention end (20261128030241) writes the kind
 // check again with every kind of 20261126163320's list, and its version stands above every other
-// migration that writes the kind check and above main's claim left (20261127193428), so migrating
-// through it moves the store's schema version (SchemaVersion) past main's newest (20261129055642
-// stands above it and is the version the first boot announces; 20261128030241's file says why).
-// The negative control is the version read before the migration, 20261127193428's own. A row of each
-// kind, a state row and a retention_end among them, pending before the migration is kept through
-// it, and once those rows are gone (some kinds hold one row per project or issue) every kind is
-// queued after it; a kind that is none is still refused.
+// migration that writes the kind check and above main's design gate verdict (20261127204213), so
+// migrating through it moves the store's schema version (SchemaVersion) past main's newest
+// (20261129055642 stands above it and is the version the first boot announces; 20261128030241's
+// file says why). The negative control is the version read before the migration, 20261127204213's
+// own. A row of each kind, a state row and a retention_end among them, pending before the
+// migration is kept through it, and once those rows are gone (some kinds hold one row per project
+// or issue) every kind is queued after it; a kind that is none is still refused.
 func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, kindsAfterTheStateEventsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != claimLeftVersion {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's claim left's %d, the version the earlier daemon announces", version, err, claimLeftVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != hashGateVersion {
+		t.Fatalf("the schema version before the migration = %d, %v; want main's design gate verdict's %d, the version the earlier daemon announces", version, err, hashGateVersion)
 	}
 	kinds := []string{
 		"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
@@ -55,7 +55,7 @@ func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) 
 	}
 	migrateThrough(t, store, kindsAfterTheStateEventsVersion)
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheStateEventsVersion {
-		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's claim left's", version, err, kindsAfterTheStateEventsVersion)
+		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's design gate verdict's", version, err, kindsAfterTheStateEventsVersion)
 	}
 	for _, kind := range kinds {
 		var pending int

@@ -64,12 +64,13 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 // the changes requests the outbox holds on it, while that issue's gates still stand
 // (Postgres.forgetKept), naming the issue it clears. It hands over no decision kept on, or
 // request queued on, another issue, its Dispatch parent and its child included (R17 of
-// dispatch://INFRA-3320: a new run is the issue's own), nor the kept approval, which the forget
-// deletes nothing of, nor a queued approval, whose own notice is the person's later word. A
-// request is handed over as the row carries it, a design-changes-requested notice for the
-// architect or its relay to the controller read as the Notice it is, with the version, the mark
-// and the document the forget asks of. The forget asks each of the gates of the issue it was made
-// on, so a set handed over after the gates went would ask a gate that is gone.
+// dispatch://INFRA-3320: a new run is the issue's own), nor the kept approval, a row of another
+// table that the clear's read leaves out, owed to the root's next start, nor a queued approval,
+// whose own notice is the person's later word. A request is handed over as the row carries it, a
+// design-changes-requested notice for the architect or its relay to the controller read as the
+// Notice it is, with the version, the mark and the document the forget asks of. The forget asks
+// each of the gates of the issue it was made on, so a set handed over after the gates went would
+// ask a gate that is gone.
 func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssueItClears(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
@@ -196,7 +197,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssueItClears(t *testing.T) {
 					tc.name, refs, tc.want)
 			}
 			if handed.KeptApproval != (KeptApproval{}) {
-				t.Fatalf("%s handed its forget the kept approval %#v, want none: the forget deletes no approval",
+				t.Fatalf("%s handed its forget the kept approval %#v, want none: a clear hands over the decisions kept, and the kept approval is owed to the root's next start",
 					tc.name, handed.KeptApproval)
 			}
 			got := map[string]Notice{}

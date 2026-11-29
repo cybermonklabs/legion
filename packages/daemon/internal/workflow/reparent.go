@@ -432,7 +432,11 @@ func (e *Engine) reparentArchitects(ctx context.Context, tx pgx.Tx, issue record
 // dispatch://INFRA-3320): the old and the new parent, what goes on, which stays (R17): the phase
 // under way, the slot it holds, and the design-gate steps it holds with their basis; what the
 // architect above it now does with it, where one is (now), as it reads a child's spec; and,
-// where version is set, R1's path on the new parent at that version of its primary document.
+// where version is set, R1's path on the new parent at that version of its primary document, its
+// latest, which a person's approval stands for (dispatch.Approval.Stands, whatever version the
+// person approved, dispatch://INFRA-6065 R5). A step open on a basis is named by the version the
+// ancestor's approval stands for (record.GateBasis.Version), which names no version a person
+// approved.
 func reparentedWords(issue record.Issue, seed record.ReparentSeed, now string, version int) string {
 	parent := func(key string) string {
 		if key == "" {
@@ -457,7 +461,7 @@ func reparentedWords(issue record.Issue, seed record.ReparentSeed, now string, v
 			case step.Pending:
 				stated += fmt.Sprintf(" waiting on the approval of version %d of %s's document", step.BasisVersion, step.Basis)
 			case step.Basis != "" && step.Open:
-				stated += fmt.Sprintf(" open on the approval of version %d of %s's document", step.BasisVersion, step.Basis)
+				stated += fmt.Sprintf(" open on a person's approval of %s's document that stands for its version %d", step.Basis, step.BasisVersion)
 			case step.Open:
 				stated += " open"
 			default:
@@ -472,7 +476,7 @@ func reparentedWords(issue record.Issue, seed record.ReparentSeed, now string, v
 	}
 	if version != 0 {
 		fmt.Fprintf(&words, " %s carries the legion label and marks requirement blocks in its primary document. "+
-			"A person approved version %d of that document, which is its latest version. So the architect of %s can write it as a view on %s. "+
+			"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+
 			"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
 			"with register_gate's basis.", seed.Parent, version, issue.Key, seed.Parent, issue.Key)
 	}

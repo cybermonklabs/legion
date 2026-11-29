@@ -244,7 +244,7 @@ func TestAReparentNoticeNamesR1sPathUnderAnApprovedParent(t *testing.T) {
 		return dispatch.Approval{IssueKey: reparentNewParent, State: "approved", Version: &version, LatestVersion: latest, By: by, At: approvedAt, Primary: true}
 	}
 	path := "LEGION-300 carries the legion label and marks requirement blocks in its primary document. " +
-		"A person approved version 7 of that document, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-300. " +
+		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-300. " +
 		"Then that architect can register the design gate of LEGION-500 on that approval, with no approval of its own, with register_gate's basis."
 	for _, tc := range []struct {
 		name     string
