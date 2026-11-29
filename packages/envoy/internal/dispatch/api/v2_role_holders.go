@@ -17,8 +17,8 @@ import (
 )
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
-const issueRoleHoldersText = "holders in workflow order, [] when " +
-	"no session holds a role"
+const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
+	"deployment defines by name, [] when no session holds a role"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the publication PUT
 // /api/v1/issues/{key}/role-holders makes (putIssueRoleHoldersFrom), once the no-op rule of
