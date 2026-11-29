@@ -175,28 +175,49 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 	return count
 }
 
-// noticeReasons is the reason of every notice of any kind the daemon has queued on key, still in
-// its outbox.
-func (r *personHandoverRig) noticeReasons(key string) []string {
+// queuedNotices is every notice of any kind the daemon has queued on key, still in its outbox,
+// oldest first.
+func (r *personHandoverRig) queuedNotices(key string) []record.Notice {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.t.Context(), `select coalesce(payload->>'reason', '') from outbox where kind = $1 and issue = $2 order by id`,
+	rows, err := r.pool.Query(r.t.Context(), `select payload from outbox where kind = $1 and issue = $2 order by id`,
 		string(record.OutboxKindNotice), key)
 	if err != nil {
 		r.t.Fatalf("read the notices of %s: %v", key, err)
 	}
 	defer rows.Close()
-	var reasons []string
+	var notices []record.Notice
 	for rows.Next() {
-		var reason string
-		if err := rows.Scan(&reason); err != nil {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
 			r.t.Fatalf("scan a notice of %s: %v", key, err)
 		}
-		reasons = append(reasons, reason)
+		var notice record.Notice
+		if err := json.Unmarshal(payload, &notice); err != nil {
+			r.t.Fatalf("decode a notice of %s: %v", key, err)
+		}
+		notices = append(notices, notice)
 	}
 	if err := rows.Err(); err != nil {
 		r.t.Fatalf("read the notices of %s: %v", key, err)
 	}
-	return reasons
+	return notices
+}
+
+// openOnBasisRow fails unless root's spec row stands open on parent's approval of basisVersion at
+// root's own version rootVersion, on root's own document, with no person's approval of that
+// version: the record the design-approved notice of the opening and the message on root are
+// written from (workflow's tellOpened, basisOpenedMessage). It answers the row.
+func (r *personHandoverRig) openOnBasisRow(root, parent scratchIssue, rootVersion, basisVersion int) record.DesignGate {
+	t := r.t
+	t.Helper()
+	gate := r.gates(root.Key)[record.DesignStepSpec]
+	person := gate.ApprovedByPerson()
+	if !gate.OnBasis() || gate.ArtifactID != root.PrimaryArtifactID || gate.LatestVersion != rootVersion || gate.Basis.Issue != parent.Key ||
+		gate.Basis.ArtifactID != parent.PrimaryArtifactID || gate.Basis.Version != basisVersion || person != nil && person.Version == rootVersion {
+		t.Fatalf("the spec row of %s = %+v (basis %+v, a person's approval %+v), want it open at its version %d on version %d of %s's primary document, with no person's approval of version %d",
+			root.Key, gate, gate.Basis, person, rootVersion, basisVersion, parent.Key, rootVersion)
+	}
+	return gate
 }
 
 // basisMessages is every message on key whose first line is basisOpenedLine.
@@ -239,12 +260,12 @@ func (r *personHandoverRig) latestCatchUp(key string) record.Notice {
 	return caught[len(caught)-1]
 }
 
-// toldResting fails unless the daemon recorded that it told the architect of ancestor event of
-// root's rest on ancestor's approval ("opened", "closed", ...): the mark workflow's tellRestingRoot
-// writes in the resting-root notice's own transaction, once for each root, generation, ancestor and
-// event (processed_events, source resting-root-told). It is the structured record of what that
-// notice tells.
-func (r *personHandoverRig) toldResting(root, ancestor, event string) {
+// restingTold says whether the daemon recorded that it told the architect of ancestor event of
+// root's rest on ancestor's approval ("opened", "closed", "pending:<ask>", "ended:<ask>"): the
+// mark workflow's tellRestingRoot writes in the resting-root notice's own transaction, once for
+// each root, generation, ancestor and event (processed_events, source resting-root-told). It is
+// the structured record of what that notice tells.
+func (r *personHandoverRig) restingTold(root, ancestor, event string) bool {
 	t := r.t
 	t.Helper()
 	id := fmt.Sprintf("%s:%d:%s:%s", root, r.record(root).Generation, ancestor, event)
@@ -252,8 +273,16 @@ func (r *personHandoverRig) toldResting(root, ancestor, event string) {
 	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'resting-root-told' and event_id = $1)`, id).Scan(&told); err != nil {
 		t.Fatalf("read whether the daemon told the architect of %s %s: %v", ancestor, id, err)
 	}
-	if !told {
-		t.Fatalf("the daemon recorded no resting-root notice %s to the architect of %s", id, ancestor)
+	return told
+}
+
+// toldResting fails unless the daemon recorded that it told the architect of ancestor event of
+// root's rest on ancestor's approval (restingTold).
+func (r *personHandoverRig) toldResting(root, ancestor, event string) {
+	t := r.t
+	t.Helper()
+	if !r.restingTold(root, ancestor, event) {
+		t.Fatalf("the daemon recorded no resting-root notice %s:%d:%s:%s to the architect of %s", root, r.record(root).Generation, ancestor, event, ancestor)
 	}
 }
 
@@ -274,49 +303,46 @@ func catchUpGate(t *testing.T, notice record.Notice) record.CatchUpGate {
 
 // linkUnder sets parent as root's Dispatch parent, as the person does at the dashboard. Where the
 // daemon records parent in a live tree (live), it waits for the daemon to tell root and parent's
-// architect that root stays a tree of its own, and requires those words to name R1's path, the
-// view on parent, and not that root's work reaches parent's tree only through its own issues.
-// Where it records parent in none, it waits only for the daemon to apply the link: that the link
-// told nobody is read once root's step has opened (untoldAtTheLink).
+// architect that root stays a tree of its own: a message posted on root and a child-status notice
+// queued for parent's architect, which the re-parent seed's read posts once root's record names
+// parent as the parent it was told under (record.Issue.ToldParent, workflow's tellReparented and
+// reparentRead). Which words they carry, R1's path or the tree's own issues, is the composer's
+// (reparentedWords). Where it records parent in none, it waits only for the daemon to apply the
+// link: that the link told nobody is read once root's step has opened (untoldAtTheLink).
 func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool) {
 	t := r.t
 	t.Helper()
+	posted := len(r.messages(root.Key))
 	r.patch(root.Key, asPerson, map[string]any{"parent": parent.Key})
 	if !live {
 		r.quiet(root.Key)
 		return
 	}
-	path := fmt.Sprintf("So the architect of %s can write it as a view on %s.", root.Key, parent.Key)
-	names := func(words string) bool {
-		return strings.Contains(words, path) && strings.Contains(words, "with register_gate's basis.") &&
-			!strings.Contains(words, "only through that tree's own issues")
-	}
-	testwait.Eventually(t, "the daemon to tell "+root.Key+" that it can be written as a view on "+parent.Key, func() bool {
-		return slices.ContainsFunc(r.messages(root.Key), names)
+	testwait.Eventually(t, "the daemon to tell "+root.Key+" and the architect of "+parent.Key+" that "+root.Key+" stays its own tree", func() bool {
+		return len(childStatusNotices(t, r.pool, parent.Key)) > 0 && len(r.messages(root.Key)) > posted
 	})
-	if notices := childStatusNotices(t, r.pool, parent.Key); !slices.ContainsFunc(notices, names) {
-		t.Fatalf("the child-status notices to the architect of %s = %q, want one naming R1's path (%q)", parent.Key, notices, path)
+	if told := r.record(root.Key).ToldParent; told != parent.Key {
+		t.Fatalf("%s's record names %q as the parent it was told under, want %s", root.Key, told, parent.Key)
 	}
-	t.Logf("%s, set under %s, and the architect of %s were told R1's path: %q", root.Key, parent.Key, parent.Key, path)
+	t.Logf("%s, set under %s, was told it stays its own tree, and so was the architect of %s", root.Key, parent.Key, parent.Key)
 }
 
-// untoldAtTheLink fails unless the link of root under parent, whose tree is not live, posted no
-// message on root and queued no notice to an architect of parent's tree: such a tree has no
-// architect to tell (workflow's tellReparented). It is read once root's step has opened and the
-// outbox has finished every Dispatch row of root (dispatchRowsDone), so a re-parent seed the link
-// queued would have run and its message been posted by now. A child-status notice keyed by
-// parent, the root of parent's tree, is read where it stands in the outbox and in the daemon's
-// log, where the outbox writes one line for a notice it finishes undelivered: a tree with no
-// architect finishes it so (notice_routing.go), and the row is gone by the time this reads it.
+// untoldAtTheLink fails unless the link of root under parent, whose tree is not live, told nobody:
+// root's record names no parent it was told under (record.Issue.ToldParent, which workflow's
+// tellReparented writes only for a live tree, before the read that posts the message on root), and
+// no notice is queued to an architect of parent's tree: such a tree has no architect to tell. It
+// is read once root's step has opened and the outbox has finished every Dispatch row of root
+// (dispatchRowsDone), so a re-parent seed the link queued would have run by now. A child-status
+// notice keyed by parent, the root of parent's tree, is read where it stands in the outbox and in
+// the daemon's log, where the outbox writes one line for a notice it finishes undelivered: a tree
+// with no architect finishes it so (notice_routing.go), and the row is gone by the time this reads
+// it.
 func (r *personHandoverRig) untoldAtTheLink(root, parent scratchIssue) {
 	t := r.t
 	t.Helper()
 	r.dispatchRowsDone(root.Key)
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch", root.Key, parent.Key)
-	for _, body := range r.messages(root.Key) {
-		if strings.Contains(body, stays) {
-			t.Fatalf("the daemon posted on %s at its link under %s, whose tree is not live: %q", root.Key, parent.Key, body)
-		}
+	if told := r.record(root.Key).ToldParent; told == parent.Key {
+		t.Fatalf("%s's record names %s, whose tree is not live, as the parent it was told under", root.Key, parent.Key)
 	}
 	if notices := childStatusNotices(t, r.pool, parent.Key); len(notices) != 0 {
 		t.Fatalf("the child-status notices queued for an architect of %s's tree = %q, want none: the tree is not live", parent.Key, notices)
@@ -326,15 +352,16 @@ func (r *personHandoverRig) untoldAtTheLink(root, parent scratchIssue) {
 			t.Fatalf("the outbox ran a child-status notice for an architect of %s's tree, which is not live: %v", parent.Key, line)
 		}
 	}
-	t.Logf("the link of %s under %s, whose tree is not live, posted no message on %s and queued no notice to an architect of %s's tree",
+	t.Logf("the link of %s under %s, whose tree is not live, told %s nothing and queued no notice to an architect of %s's tree",
 		root.Key, parent.Key, root.Key, parent.Key)
 }
 
 // openedOnBasis is what every opening of root's spec step on parent's approval reads, once its
 // registration answered 200: the state shows the step open on the basis at the root's version,
 // the root leaves admitted for planning, its architect is queued one design-approved notice that
-// names parent's document and version as the basis and the person, and the root holds one
-// message recording the opening. It answers the state and that message.
+// names parent's document and version as the basis and the person, the spec row that notice and
+// the message on root are written from stands open on that basis (openOnBasisRow), and the root
+// holds one message recording the opening. It answers the state and that message.
 func (r *personHandoverRig) openedOnBasis(root, parent scratchIssue, rootVersion, basisVersion int) (api.State, string) {
 	t := r.t
 	t.Helper()
@@ -355,12 +382,11 @@ func (r *personHandoverRig) openedOnBasis(root, parent scratchIssue, rootVersion
 	if len(approved) != 1 {
 		t.Fatalf("design-approved notices of %s = %+v, want one", root.Key, approved)
 	}
-	if notice := approved[0]; notice.Version != basisVersion || notice.Actor != "user:smoke" || notice.Ref != "dispatch://"+parent.Key+"/spec" ||
-		!strings.Contains(notice.Reason, "No person approved that version.") ||
-		!strings.Contains(notice.Reason, fmt.Sprintf("registered version %d of its own", rootVersion)) {
-		t.Fatalf("the design-approved notice of %s = %+v, want version %d of dispatch://%s/spec approved by user:smoke as its basis, and no person's approval of version %d",
-			root.Key, notice, basisVersion, parent.Key, rootVersion)
+	if notice := approved[0]; notice.Version != basisVersion || notice.Actor != "user:smoke" || notice.Ref != "dispatch://"+parent.Key+"/spec" {
+		t.Fatalf("the design-approved notice of %s = %+v, want version %d of dispatch://%s/spec approved by user:smoke as its basis",
+			root.Key, notice, basisVersion, parent.Key)
 	}
+	r.openOnBasisRow(root, parent, rootVersion, basisVersion)
 	return state, r.oneBasisMessage(root.Key)
 }
 
@@ -383,15 +409,15 @@ type ancestorOpening struct {
 
 // readAncestorOpening is what every case of k1 reads once root's registration on parent's approval
 // answered 200: the first case's steps 7 and 8, which each repeat reads whole. The opening
-// (openedOnBasis) and its message, line by line; no ask on root; the state's treeRuns and the view
-// fact, which each phase task of root is written from (workflow's viewSentence); root's catch-up
-// naming the basis and no person's approval; parent's architect told once that root rests on it
-// (the daemon's record of that telling, and the record of the roots that rest on parent); parent's
-// catch-up listing parent in the workflow while that record names root, and parent's first phase
-// waiting while root is open; no notice queued on root or on parent, and no role message of root's
-// tree, saying a person approved root's document, nor, where a person approved an older version of
-// it, naming that version; and, root taken to done, parent's architect told so and parent's first
-// phase started.
+// (openedOnBasis), and the spec row its message on root is written from: the basis the person's
+// approval gave, when Dispatch recorded it, the requirement root's checks serve, the session that
+// registered it and its reason; no ask on root; the state's treeRuns and the view fact, which each
+// phase task of root is written from (workflow's viewSentence); root's catch-up naming the basis
+// and no person's approval; parent's architect told once that root rests on it (the daemon's
+// record of that telling, and the record of the roots that rest on parent); parent's catch-up
+// listing parent in the workflow while that record names root, and parent's first phase waiting
+// while root is open; no record of a person's approval of root's document (approvedByNobody); and,
+// root taken to done, parent's architect told so and parent's first phase started.
 func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	t := r.t
 	t.Helper()
@@ -402,24 +428,15 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	}
 	state, message := r.openedOnBasis(root, parent, c.rootVersion, c.approval.Version)
 	t.Logf("%s opened at version %d on %s's approval of version %d and plans; the message on it:\n%s", root.Key, c.rootVersion, parent.Key, c.approval.Version, message)
-	p2 := specBlock(parent.Key, "p2")
-	for _, want := range []string{
-		"- The step is spec.",
-		fmt.Sprintf("- The primary document of %s for this step is dispatch://%s/spec (%s).", root.Key, root.Key, root.PrimaryArtifactID),
-		fmt.Sprintf("- The architect of %s registered version %d of this document.", root.Key, c.rootVersion),
-		fmt.Sprintf("- No person approved version %d of this document.", c.rootVersion),
-		fmt.Sprintf("- The ancestor is %s.", parent.Key),
-		fmt.Sprintf("- The primary document of %s for this step is dispatch://%s/spec (%s).", parent.Key, parent.Key, parent.PrimaryArtifactID),
-		fmt.Sprintf("- A person approved version %d of this document.", c.approval.Version),
-		"- The person is user:smoke.",
-		"- Dispatch recorded this approval at " + c.approval.CreatedAt.UTC().Format(time.RFC3339) + ".",
-		fmt.Sprintf("  - %s@v%d", p2, c.approval.Version),
-		fmt.Sprintf("- The architect session %s registered this step.", r.architects[root.Key].session),
-		"> " + c.reason,
-	} {
-		if !strings.Contains(message, want) {
-			t.Errorf("the message on %s does not say %q:\n%s", root.Key, want, message)
-		}
+	// The message on root is written from the spec row (workflow's basisOpenedMessage), which
+	// openedOnBasis read open at root's version on parent's approval; this reads the rest of what
+	// the row holds of the basis.
+	served := fmt.Sprintf("%s@v%d", specBlock(parent.Key, "p2"), c.approval.Version)
+	if basis := r.gates(root.Key)[record.DesignStepSpec].Basis; basis == nil || basis.Approver != "user:smoke" ||
+		basis.Approval.At.UTC().Format(time.RFC3339) != c.approval.CreatedAt.UTC().Format(time.RFC3339) || !slices.Equal(basis.Serves, []string{served}) ||
+		basis.Session != r.architects[root.Key].session || basis.Reason != c.reason {
+		t.Fatalf("the basis of %s's spec row = %+v, want user:smoke's approval Dispatch recorded at %s, serving %s, registered by session %s with the reason %q",
+			root.Key, basis, c.approval.CreatedAt.UTC().Format(time.RFC3339), served, r.architects[root.Key].session, c.reason)
 	}
 	if asks := r.asks(root.Key); len(asks) != 0 {
 		t.Fatalf("%s holds asks %+v, want none: nobody is asked to approve a step a basis opened", root.Key, asks)
@@ -484,60 +501,9 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	// The first registration of a step moves no standing gate, which an unregistered step leaves
 	// standing open (classify.StandingGate), so it sends the tree's roles nothing; the opening that
 	// follows a close is read in TestBasisGateRefusals. Whatever is queued, on R for its architect,
-	// on P for P's architect or to a role of R's tree, nothing says a person approved R's
-	// document: in R's own words "its" is R, and P's words would name R. The phrase read in R's
-	// words keeps its subject, so the daemon's own "No person approved version N of its spec
-	// document" (workflow's gate messages) is not read as an approval.
-	versions := []int{c.rootVersion}
-	if c.ownApproval != 0 {
-		versions = append(versions, c.ownApproval)
-	}
-	var ofItsOwn, namingRoot []string
-	for _, version := range versions {
-		ofItsOwn = append(ofItsOwn, fmt.Sprintf("a person approved version %d of its", version))
-		namingRoot = append(namingRoot, fmt.Sprintf("approved version %d of the primary document of %s", version, root.Key),
-			fmt.Sprintf("approved %s's spec document at version %d", root.Key, version))
-	}
-	for index, phrase := range namingRoot {
-		namingRoot[index] = strings.ToLower(phrase)
-	}
-	rootNotices, parentNotices, roleMessages := r.noticeReasons(root.Key), r.noticeReasons(parent.Key), r.roleMessages(root.Key)
-	// saysApproved fails when one of said holds one of phrases, all lower case, in any case.
-	saysApproved := func(whose string, said, phrases []string) {
-		for _, words := range said {
-			lowered := strings.ToLower(words)
-			for _, phrase := range phrases {
-				if strings.Contains(lowered, phrase) {
-					t.Fatalf("%s says a person approved %s's own document (%q): %q", whose, root.Key, phrase, words)
-				}
-			}
-		}
-	}
-	saysApproved("a notice queued on "+root.Key+" or a role message of its tree", slices.Concat(rootNotices, roleMessages), slices.Concat(ofItsOwn, namingRoot))
-	saysApproved("a notice queued on "+parent.Key+" for its architect", parentNotices, namingRoot)
-	t.Logf("none of the %d notices queued on %s, the %d queued on %s and the %d role messages of %s's tree says a person approved %s's document: role messages %q",
-		len(rootNotices), root.Key, len(parentNotices), parent.Key, len(roleMessages), root.Key, root.Key, roleMessages)
-	if c.ownApproval != 0 {
-		// R holds the person's approval of an older version of its own document, and the step stands
-		// open at R's latest on P's approval: no reader names that older version, as the step's
-		// approval or beside the version the step opened at.
-		older := fmt.Sprintf("version %d", c.ownApproval)
-		view, err := json.Marshal(state.Issues[root.Key])
-		if err != nil {
-			t.Fatalf("encode the state of %s: %v", root.Key, err)
-		}
-		if strings.Contains(string(view), fmt.Sprintf(`"approvedVersion":%d`, c.ownApproval)) || strings.Contains(message, older) {
-			t.Fatalf("a reader names %s, the person's approval, as the step's approval at version %d: state %s, message:\n%s", older, c.rootVersion, view, message)
-		}
-		for _, words := range slices.Concat(rootNotices, roleMessages) {
-			if strings.Contains(words, older) {
-				t.Fatalf("a notice queued on %s or a role message of its tree names %s, the person's approval, beside the step open at version %d: %q",
-					root.Key, older, c.rootVersion, words)
-			}
-		}
-		t.Logf("neither the state, the message, the %d notices queued on %s nor the %d role messages of its tree name %s, the person's approval: notices %q",
-			len(rootNotices), root.Key, len(roleMessages), older, rootNotices)
-	}
+	// on P for P's architect or to a role of R's tree, is written from records that hold no
+	// person's approval of R's document (approvedByNobody).
+	r.approvedByNobody(root, parent, c.ownApproval, state)
 	if c.whileOpen != nil {
 		c.whileOpen()
 	}
@@ -554,6 +520,48 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		return s.Issues[parent.Key].Phase == phase.Planning
 	})
 	t.Logf("%s is done, %s's architect was told so, and %s plans", root.Key, parent.Key, parent.Key)
+}
+
+// approvedByNobody fails unless no record says a person approved root's own document: no notice
+// queued on root or on parent refers to root's own document, the reference of every notice that
+// tells a decision on it; root's spec row records no person's approval of the version it stands
+// open at (openOnBasisRow, which openedOnBasis read); and, where a person approved an older
+// version ownApproval, the row holds that approval apart (record.DesignGate.KeptPerson), the state
+// serves it as no approval of the step, and no notice queued on root carries its version. The
+// notices, the message on root and the role messages of root's tree are written from these
+// records, so the proof reads them and not their words.
+func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownApproval int, state api.State) {
+	t := r.t
+	t.Helper()
+	own := "dispatch://" + root.Key + "/spec"
+	for _, key := range []string{root.Key, parent.Key} {
+		for _, notice := range r.queuedNotices(key) {
+			if notice.Ref == own {
+				t.Fatalf("a %s notice queued on %s refers to %s's own document: %+v", notice.Kind, key, root.Key, notice)
+			}
+		}
+	}
+	if ownApproval == 0 {
+		t.Logf("no notice queued on %s or %s refers to %s's own document", root.Key, parent.Key, root.Key)
+		return
+	}
+	if kept := r.gates(root.Key)[record.DesignStepSpec].KeptPerson; kept == nil || kept.Version != ownApproval {
+		t.Fatalf("the spec row of %s holds apart the person's approval %+v, want version %d", root.Key, kept, ownApproval)
+	}
+	view, err := json.Marshal(state.Issues[root.Key])
+	if err != nil {
+		t.Fatalf("encode the state of %s: %v", root.Key, err)
+	}
+	if strings.Contains(string(view), fmt.Sprintf(`"approvedVersion":%d`, ownApproval)) {
+		t.Fatalf("the state serves version %d, the person's approval of %s, as the step's approval: %s", ownApproval, root.Key, view)
+	}
+	for _, notice := range r.queuedNotices(root.Key) {
+		if notice.Version == ownApproval {
+			t.Fatalf("a %s notice queued on %s carries version %d, the person's approval it holds apart: %+v", notice.Kind, root.Key, ownApproval, notice)
+		}
+	}
+	t.Logf("no notice queued on %s or %s refers to %s's own document; its row holds the person's approval of version %d apart, and no notice on %s carries it",
+		root.Key, parent.Key, root.Key, ownApproval, root.Key)
 }
 
 // registrationPause holds the register_gate call of one issue between its Dispatch reads and its
