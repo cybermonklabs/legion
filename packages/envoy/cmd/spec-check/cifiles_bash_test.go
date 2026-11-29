@@ -568,23 +568,41 @@ spec-check tree`)
 // the file, calls spec-check file, lets the process call spec-check background, and waits for that
 // call: the test runs over every batch the machine allows (everyBatch), at most maxBatches, so one
 // of those scripts is in that batch, after the first script. So that script records file,
-// background and tree, each other one tree alone, and the first script nothing. A driver that took
-// the file away, or waited for a script's background processes, fails here; the bound of each
-// wait, 6,000 rounds of 10 ms, only turns such a driver's wait, which never ends, into a failure,
-// where an honest one ends as soon as the next script of the batch starts.
+// background and tree, each other one tree alone, and the first script nothing. Each of the two
+// waits reads a line from a FIFO, begun or called, that the other side writes, and the test holds
+// both FIFOs open for reading and writing until it ends, so that a read waits for its line, with
+// no pace and no bound in the script, and a write never waits for a reader. A driver that took the
+// file away, or waited for a script's background processes, leaves a read that never ends, and the
+// test fails at the test binary's deadline. The test's descriptors close as its process ends,
+// which ends every such read with no line, so no process is left waiting on a FIFO.
 func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		skipOutsideCI(t, fmt.Sprintf("bash is not on PATH, so no script can run in it: %v", err))
 	}
+	fifos := t.TempDir()
+	begun, called := filepath.Join(fifos, "begun"), filepath.Join(fifos, "called")
+	// mkfifo makes the FIFOs, not syscall.Mkfifo, which does not build for Windows, as this file does.
+	if out, err := exec.Command("mkfifo", "-m", "600", begun, called).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v: %s", err, out)
+	}
+	for _, fifo := range []string{begun, called} {
+		held, err := os.OpenFile(fifo, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = held.Close() })
+	}
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'" }
 	scripts := []string{`: >"kept-$$"
-(for ((i = 0; i < 6000; i++)); do [[ -e begun-$$ ]] && break; sleep 0.01; done; spec-check background; : >"called-$$") &`}
+(read <` + quote(begun) + ` && spec-check background && echo >` + quote(called) + `) &`}
 	for range maxBatches {
 		scripts = append(scripts, `if [[ -e kept-$$ && ! -e begun-$$ ]]; then
 	spec-check file
 	: >"begun-$$"
-	for ((i = 0; i < 6000; i++)); do [[ -e called-$$ ]] && break; sleep 0.01; done
+	echo >`+quote(begun)+`
+	read <`+quote(called)+`
 fi
 spec-check tree`)
 	}
