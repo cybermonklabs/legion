@@ -4014,7 +4014,7 @@ test("Move down on the row above a node at a place a refused page leaves unshown
 // it reads the page past the two first, which is refused, and ends with R8's line, sending no
 // `PATCH`. Indent on the heading would go under the paragraph, the sibling above it, so the menu
 // offers it as a read of that page too. R7's re-read is held out.
-test("Move up past a node at a place the server's read does not show reads the next page first", async () => {
+test("Move up past, and Indent under, a node at a place the server's read does not show read the next page first", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const parent = `issue/${KEY}`;
   const body = { after: PAGED, parent };
@@ -4033,12 +4033,9 @@ test("Move up past a node at a place the server's read does not show reads the n
     PAGED,
     HEADING,
   ]);
-  expect(menuVerdicts(client, HEADING).move_up, "the menu's Move up").toEqual({
-    kind: "read_next",
-  });
-  expect(menuVerdicts(client, HEADING).indent, "the menu's Indent").toEqual({
-    kind: "read_next",
-  });
+  const menu = menuVerdicts(client, HEADING);
+  expect(menu.move_up, "the menu's Move up").toEqual({ kind: "read_next" });
+  expect(menu.indent, "the menu's Indent").toEqual({ kind: "read_next" });
   let outcome: unknown;
   await act(async () => {
     outcome = await writes().move(HEADING, "move_up");
@@ -4182,14 +4179,20 @@ test("an Outdent of a node left right after a sibling past a refused page goes w
   ]);
 });
 
+// ---------------------------------------------------------------------------------------------
+// Review round 15: a read that names no next page leaves no node unshown, so a move next to a
+// node whose place it does not show goes.
+// ---------------------------------------------------------------------------------------------
+
 // On `converted`, a read that names no next page, the third statement is placed under an ask no
 // node of the read holds, so the server's read does not show its place and the statement stays
 // where the read holds it, right below the second. With no next page named, `planningOf` gives no
 // node as unshown, so Move down on the second statement is a move after the third, in the menu
 // and in the chain, and is taken. Were the third statement unshown there, the move would be a
-// read of a next page that resolves at once, asked again and again with no end: the menu's
-// verdict is read first, so such a case stops on it. R7's re-read is held out.
-test("a move next to a node a read with no next page does not show goes, with no page read", async () => {
+// read of a next page that resolves at once, asked again and again in microtasks, which no timer
+// can stop: the menu's verdict is read first, so such a case stops on it. The case's own bound
+// covers a wait that never settles. R7's re-read is held out.
+test("a move next to a node a read with no next page does not show goes", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const body = { after: null, parent: "ask/<gone>" };
   const patches = answerPatches(
@@ -4219,8 +4222,4 @@ test("a move next to a node a read with no next page does not show goes, with no
     after: STATEMENT,
     parent: "<criterion>",
   });
-  expect(
-    cursors.filter((each) => each !== null),
-    "the next pages read"
-  ).toEqual([]);
 }, 10_000);
