@@ -50,9 +50,15 @@ const (
 	// id is rotated by a prompt retry.
 	outboxDeliveryPrefix = "outbox:"
 	// outboxLease is how long a claim holds a row, and the sweep's default interval
-	// (sweepInterval, outbox_lanes.go): a running row renews its lease every third of it, so a
-	// lease lapses only on a run that ended without its finish or retry recorded, and a sweep at
-	// most this far apart finds the lapsed row within one more.
+	// (sweepInterval, outbox_lanes.go): a running row renews its lease every third of it, and a
+	// sweep at most this far apart finds a lapsed row within one more. A lease lapses on a run that
+	// ended without its finish or retry recorded, and it can lapse while the database answers too,
+	// on a run whose renewals are held back past it, as in a process the scheduler stalls. Such a
+	// run still goes on to its settle. One that ends after the last lease its renewal committed (the
+	// claim's own if none did) is logged at Warn (runRow); a lapse that a later renewal heals is not
+	// logged, since a renewal matches on the token alone (record.Store.RenewOutboxLease) and moves
+	// the lapsed lease ahead again. A drop of the issue's catch-ups keeps a catch-up naming kept
+	// decisions while its claim stands (record.Store.DropCatchUps).
 	outboxLease = 30 * time.Second
 	// outboxSettleTimeout bounds a row's finish or retry once the daemon's stop has cancelled the
 	// lane's context: the row's effect ran, and a settle that waits for the stop's context would
@@ -169,7 +175,8 @@ type outbox struct {
 	// files (workspace.Remove).
 	remove func(context.Context, workspace.Workspace, sync.Locker) error
 	// checkedOut is whether a workspace on the daemon's host finished its checkout
-	// (workspace.CheckedOut): a launch provisions one that did not (ensureWorkspace).
+	// (workspace.CheckedOut): a launch provisions one that did not, and one that did but still
+	// carries a checkout marker (unprovisioned, ensureWorkspace).
 	checkedOut func(context.Context, workspace.Workspace) (bool, error)
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
@@ -543,6 +550,33 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+// redueRequeued makes a role-holders publication due again at once, and wakes its board lane,
+// where the row was queued again while its run was in its send: the queue marked the
+// run's lease (store.EnqueueRoleHolders), so the settle's finish or retry matched nothing, and
+// the row stands for a set this run did not send. runRow calls it once the settle has recorded
+// what the run came to, and it changes nothing where no change came during the run. The rule and
+// why it is this kind's alone are store.RedueRoleHolders'. A read that fails is logged, and the
+// row runs again once its lease lapses, as it would have before the rule.
+func (r *outbox) redueRequeued(ctx context.Context, row record.OutboxRow) {
+	if row.Kind != record.OutboxKindRoleHoldersPublish {
+		return
+	}
+	var redue bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		redue, err = store.RedueRoleHolders(ctx, tx, row.ID, row.LeaseToken, r.now().UTC())
+		return err
+	}); err != nil {
+		r.log.Error("outbox role-holders publish not read for a change queued during its send; such a change is published once the row's lease lapses",
+			"row", row.ID, "issue", row.Issue, "error", err)
+		return
+	}
+	if redue {
+		r.log.Debug("outbox role-holders publish queued again during its send; it runs again now", "row", row.ID, "issue", row.Issue)
+		r.wake(row.Issue, row.Kind)
+	}
 }
 
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
@@ -2486,6 +2520,41 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 	return nil
 }
 
+// retireLookTask runs a `retire_look` row (record.SuperviseRequest): the workflow ended a look of
+// the issue's production check — a report of it, its bound, a hold its start met, a failed claim,
+// a close of the check, a re-entry or a re-admission of its issue (workflow's retireLook) — and the
+// task of that look goes from the claim of the check's role (supervise.Machine.RetireLookTask), in
+// whatever state that claim stands, suspended and failed included. It stops nothing and starts
+// nothing. The machine's look fence alone decides: the claim's pending task goes only when it is
+// that look's and its look no longer holds (record.LookHolds), a task a turn has taken is left to
+// that turn's end, and every other task stays where it is. A Reported row also counts the look
+// served by the claim and starts its prompt budgets again, whatever the claim holds.
+//
+// A claim this daemon does not supervise holds no task to retire, and the row finishes. A task
+// on its way to the agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once
+// the send has settled. The lines name the look by its number alone, never the look id or the
+// task (R3 of dispatch://INFRA-3518).
+func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
+	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	if err != nil {
+		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	machine, found := r.supervisor.Machine(token)
+	if !found {
+		r.log.Info("outbox look retirement finished without acting: this daemon supervises no claim of the check's role", "row", row.ID,
+			"issue", issue.Key, "role", payload.Role, "look", payload.CheckLook)
+		return nil
+	}
+	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
+	retired, err := machine.RetireLookTask(ctx, look, payload.Reported)
+	if err != nil {
+		return fmt.Errorf("retire the task of look %d of %s's production check from its %s: %w", payload.CheckLook, row.Issue, payload.Role, err)
+	}
+	r.log.Info("outbox ran the retirement of an ended production check look's task", "row", row.ID, "issue", issue.Key, "role", payload.Role,
+		"look", payload.CheckLook, "reported", payload.Reported, "retired", retired)
+	return nil
+}
+
 // hookPrompt publishes the words of a hook-prompt row (record.HookPrompt) to the Envoy topic of
 // the role the deployment's hook named, the claim of that role on the row's issue, and to nothing
 // else. The row is the daemon's own facts of the firing — the hook, the move back and the counts —
@@ -3143,14 +3212,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if (payload.Op == "suspend" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
 		return r.stopInLeftTree(ctx, row, payload, issue)
 	}
+	// A look's retirement names a look that has ended, of a check that may have closed since or of
+	// an issue running again at a later generation, on a claim in any state: it is decided here,
+	// above the look's start fence (checkLookHolds) and the generation and tree checks below, each of
+	// which would finish it unrun. The claim's look fence decides what it retires (retireLookTask).
+	if payload.Op == "retire_look" {
+		return r.retireLookTask(ctx, row, payload, issue)
+	}
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
-	// row names — and its look (checkLookHolds) where a phase start is fenced on the generation and
-	// the phase. So are the two starts of the retro Legion runs after a close (INFRA-5602): the
-	// start of the retro's agent (RetroRun), its task's or the wake of the agent the idle release
-	// released, is fenced on the run's open retro and its agent (retroHolds), and the wake of a tree
-	// root's architect for a finding that retro publishes (RetroWake) on the tree's open retros
-	// (retroWakeHolds).
+	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
+	// generation and the phase. So are the two starts of the retro Legion runs after a close
+	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
+	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
+	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
+	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
 	retroStart := payload.RetroRun > 0 || payload.RetroWake
 	switch {
@@ -3334,13 +3410,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A suspension that holds — the operator's or the controller's — holds its
 		// claim until a resume lifts it: the start, and the task it gives, wait on the row's
-		// backoff. StartedBy refuses the same in the claim's own decision. A check start does not
-		// wait: its look cannot run, and ends, its cause naming the holder (checkLookHeld). A
-		// retro's start waits as a phase start does: should the hold last to the retro's bound,
-		// the bound ends the retro, and the row's next try finishes (retroHolds).
+		// backoff. StartedBy refuses the same in the claim's own decision. A check start of a new
+		// look does not wait: its look cannot run, and ends, its cause naming the holder
+		// (checkLookHeld). The boot's new task of a look that is open already
+		// (record.SuperviseRequest.LookReissue, workflow's RepairOpenChecks) waits as a phase start
+		// does: it starts no look, so the hold ends none, and a last look's end would close the
+		// check as not run (R6 of dispatch://INFRA-3518). The look's own bound still ends the look
+		// while the row waits, and the row then finishes at its fence (checkLookHolds). A retro's
+		// start waits as a phase start does: should the hold last to the retro's bound, the bound
+		// ends the retro, and the row's next try finishes (retroHolds).
 		if found {
 			if held := machine.Claim(); held.RuleHolds() {
-				if payload.CheckLook > 0 {
+				if payload.CheckLook > 0 && !payload.LookReissue {
 					return r.checkLookHeld(ctx, row, payload, *check, held.Holder())
 				}
 				return fmt.Errorf("start %s of %s: %w", payload.Role, issue.Key, held.RuleHoldError())
@@ -3379,12 +3460,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// entry queues no second task of it (supervise.Claim.GivenEntry). A start that hands
 		// the role the work of the entry its row already names travels with the mark that
 		// says so (record.SuperviseRequest.ResendEntry), and the claim takes its task though
-		// it was given that entry. A check start's look and check instance travel the same way,
-		// and attribute a report that names its check to the look this task gave the worker
-		// (supervise.Claim.ServingCheck, api/handoff.go), and so does a retro start's run, which
-		// says a completion this task's turn reports that names no check is the report of the
-		// retro after the close of that run (supervise.Claim.ServingRetro). The row travels as
-		// well: the claim writes it with the delivery, so a retry of this row (a
+		// it was given that entry. A check start's look and check instance travel the same way:
+		// the claim serves that look once a turn takes the task (supervise.Claim.ServingCheck, which
+		// the owed route reads), and the look fence holds the task to it (supervise's lookHolds).
+		// The look's id travels with them: the look's task gives it to the worker, and the claim
+		// keeps it with the delivery, where the fence reads it
+		// (record.SuperviseRequest.LookID, supervise.Delivery.LookID). A retro start's run travels
+		// the same way, and says a completion this task's turn reports that names no check is the
+		// report of the retro after the close of that run (supervise.Claim.ServingRetro). The row
+		// travels as well: the claim writes it with the delivery, so a retry of this row (a
 		// settle or a ClaimReady below that failed, a crash before the row finished) queues the
 		// task again neither while it is pending nor once the claim has retired it
 		// (supervise.Claim.DeliveredRows), and that same record is what says, when the row
@@ -3437,8 +3521,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
-				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
+				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
+				RetroRun: supervise.RetroRun(payload.RetroRun),
+				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
@@ -4696,16 +4781,21 @@ func (r *outbox) provisionWorkspace(ctx context.Context, issue record.Issue) err
 	return r.provisionIn(ctx, issue.Key, repo, issue.DefaultBranch, false)
 }
 
-// ensureWorkspace provisions key's workspace when a launch finds it missing or not checked out on
-// the daemon's host (the launch's spec, specs.ensureWorkspace): a claim resumed, relaunched or
-// recovered rather than created, whose workspace this host never had — its issue ran in another
-// runtime's pods before — or no longer has, or whose checkout failed or was cut short (a provision
-// registers a workspace with no files and checks it out after, workspace.Provision), where the pane
-// would start in an empty working copy. A whole workspace is left as it is. Provisioning checks out
-// the issue's branch legion/<KEY> when GitHub has it, and starts at defaultBranch otherwise; on a
-// workspace already there it finishes the checkout (workspace.Provision). The workspace is read
-// under the issue's turn (provisionIn), so a launch never reads one the issue's provision is still
-// making.
+// ensureWorkspace provisions key's workspace when a launch finds it missing, not checked out, or
+// whole with a checkout marker left on it on the daemon's host (the launch's spec,
+// specs.ensureWorkspace): a claim resumed, relaunched or recovered rather than created, whose
+// workspace this host never had — its issue ran in another runtime's pods before — or no longer
+// has, or whose checkout failed or was cut short (a provision registers a workspace with no files
+// and checks it out after, workspace.Provision), where the pane would start in an empty working
+// copy, or whose provision stopped after its checkout ended and before it removed the workspace's
+// checkout marker (workspace.HasCheckoutMarker). A pane must not start beside that marker: an
+// agent's later clear of the workspace's sparse patterns would then read to the next provision as a
+// checkout that never finished, which it resets, the agent's files and the issue's bookmark with
+// it. A whole workspace with no marker is left as it is. Provisioning checks out the issue's branch
+// legion/<KEY> when GitHub has it, and starts at defaultBranch otherwise; on a workspace already
+// there it finishes the checkout, or removes the marker a whole one still carries
+// (workspace.Provision). The workspace is read under the issue's turn (provisionIn), so a launch
+// never reads one the issue's provision is still making.
 func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string) error {
 	if r.podsProvision() {
 		return nil
@@ -4714,8 +4804,11 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or
-// "" when it is whole: its directory is absent from the daemon's host ("missing"), or its checkout
-// never finished ("not checked out", checkedOut).
+// "" when it is whole and carries no checkout marker: its directory is absent from the daemon's host
+// ("missing"), its checkout never finished ("not checked out", checkedOut), or its checkout
+// finished and the marker its provision removes after that is still there ("checkout marker left",
+// workspace.HasCheckoutMarker), which the provision then removes before the pane starts, as an
+// issue pod's provision at each pod start removes it.
 func (r *outbox) unprovisioned(ctx context.Context, key string, working workspace.Workspace) (string, error) {
 	if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
 		return "missing", nil
@@ -4726,22 +4819,30 @@ func (r *outbox) unprovisioned(ctx context.Context, key string, working workspac
 	if err != nil {
 		return "", fmt.Errorf("read whether the workspace of %s finished its checkout: %w", key, err)
 	}
-	if whole {
-		return "", nil
+	if !whole {
+		return "not checked out", nil
 	}
-	return "not checked out", nil
+	marked, err := workspace.HasCheckoutMarker(working.Dir)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace of %s kept a checkout marker: %w", key, err)
+	}
+	if marked {
+		return "checkout marker left", nil
+	}
+	return "", nil
 }
 
 // provisionIn provisions key's workspace in repo, at defaultBranch for an issue with no branch, as
-// the implement App for repo's owner; with onlyMissing, only when the workspace is still missing or
-// not checked out once this provision's turn comes (unprovisioned), so two launches that both need
-// it provision it once. Provisions of one issue take turns; once it has its turn, a provision runs
-// beside other issues' provisions, handed its repository's store lock (provisionLocks.stores) and
-// the wait for one of the provisionConcurrency checkout places (provisionLocks.slot), which
-// workspace.Provision takes for the checkout alone, once it has let the store lock go. The order is
-// issue turn, store lock, checkout place, and nothing that holds a place waits on a store lock, so
-// the three never wait in a cycle, and a provision waiting on its repository's store lock holds no
-// place another repository's checkout needs.
+// the implement App for repo's owner; with onlyMissing, only when the workspace is still missing,
+// not checked out, or whole with a checkout marker left on it once this provision's turn comes
+// (unprovisioned), so two launches that both need it provision it once, and the provision removes
+// a leftover marker before the launch's pane starts. Provisions of one issue take turns; once it
+// has its turn, a provision runs beside other issues' provisions, handed its repository's store
+// lock (provisionLocks.stores) and the wait for one of the provisionConcurrency checkout places
+// (provisionLocks.slot), which workspace.Provision takes for the checkout alone, once it has let
+// the store lock go. The order is issue turn, store lock, checkout place, and nothing that holds a
+// place waits on a store lock, so the three never wait in a cycle, and a provision waiting on its
+// repository's store lock holds no place another repository's checkout needs.
 func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string, onlyMissing bool) error {
 	located, err := workspace.Location(r.stateDir, repo, key)
 	if err != nil {
@@ -4756,7 +4857,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		if err != nil || found == "" {
 			return err
 		}
-		r.log.Warn("provisioning the workspace a claim's launch found missing or not checked out", "issue", key, "repository", repo.String(), "found", found)
+		r.log.Warn("provisioning the workspace a claim's launch found missing, not checked out or still marked", "issue", key, "repository", repo.String(), "found", found)
 	}
 	if r.tokens == nil {
 		return errors.New("supervise executor has no GitHub App token manager")
@@ -5214,31 +5315,25 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 
 // checkLookHolds is the production check a check start row still has a look to start in, nil for
 // none: its issue's production check is open, the one the row names (record.ProductionCheck.NamedBy),
-// at the look the row names, with that look open, and the issue out of the workflow. A check closed
-// since (a report, its last look), a check a later merge replaced, a look its bound or a hold ended,
-// a later look's start, or an issue running again (reopened inside its linger since the row was
-// queued: a look would resume the check's own role and relaunch the Sandbox under the run; the look ends
-// at its own bound) leave the row nothing to start, and it finishes without acting, logged with why.
+// at the look the row names, with that look open, the issue out of the workflow, and the row's
+// look id the one the check holds for that look (record.ProductionCheck.CurrentLookID). A check
+// closed since (a report, its last look), a check a later merge replaced, a look its bound or a
+// hold ended, a later look's start, or an issue running again (reopened inside its linger since the
+// row was queued: a look would resume the check's own role and relaunch the Sandbox under the run;
+// the look ends at its own bound) leave the row nothing to start, and so does a row with no look id
+// (an older daemon queued it, and its task gives no id) or with an id that is not the look's own
+// (the check holds none for this look, or another start of the look took its place): it finishes
+// without acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects
+// it for). The line names the look by its number, and never the id or the task (R3 of
+// dispatch://INFRA-3518).
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
 	check, err := r.productionCheck(ctx, row.Issue)
 	if err != nil {
 		return nil, err
 	}
-	var why string
-	switch {
-	case check == nil:
-		why = "the issue has no production check"
-	case record.InWorkflow(issue):
-		why = fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
-	case !check.Open():
-		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	case !check.NamedBy(payload.CheckOpenedAt):
-		why = fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
-	case check.Looks != payload.CheckLook:
-		why = fmt.Sprintf("the check is at look %d", check.Looks)
-	case !check.LookOpen:
-		why = "the look has ended"
-	default:
+	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
+	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
+	if why == "" {
 		return check, nil
 	}
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
@@ -5372,15 +5467,17 @@ func (r *outbox) runRetro(ctx context.Context, issue string, run uint64) (*recor
 	return retro, nil
 }
 
-// checkLookHeld is a check start that met a hold of the check's own role: a suspension of the
-// operator's or the controller's (supervise.Claim.RuleHolds), holds naming whose
+// checkLookHeld is the start of a new look that met a hold of the check's own role: a suspension
+// of the operator's or the controller's (supervise.Claim.RuleHolds), holds naming whose
 // (supervise.Claim.Holder). A phase start waits for the resume that lifts it, but a look cannot
 // run while the role is held, and its bound would end it anyway, so the look ends now as one
 // nobody reported (intake.CheckLookEnded, of check, the one checkLookHolds read) and the row
 // finishes without acting. Its cause names the holder — `operator hold` or `controller hold` —
 // so the retry the look names says whose resume it waited on. The event is the
 // issue, the check (record.ProductionCheck.ID) and the look: the same look held twice is one
-// fact, and a later check's look 1 another than the replaced check's.
+// fact, and a later check's look 1 another than the replaced check's. The boot's new task of a
+// look that is open already (record.SuperviseRequest.LookReissue) never comes here: it waits for
+// the resume as a phase start does.
 func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, check record.ProductionCheck,
 	holds supervise.SuspendSource) error {
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,

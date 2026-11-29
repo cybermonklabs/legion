@@ -99,10 +99,11 @@ func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text s
 	return peer
 }
 
-// requireEnds fails unless peer's socket is closed by its room.
+// requireEnds fails unless the room closes peer's socket, waiting for that through the shared
+// wait (testwait.Receive).
 func requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	testwait.Receive(t, "the room to close the browser's socket ("+what+")", peer.Ended)
+	testwait.Receive(t, fmt.Sprintf("the room to close the browser's socket (%s)", what), peer.Ended)
 }
 
 // residentRoomMarkdown is what service's resident room of artifactID renders, "" with none resident.

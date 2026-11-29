@@ -412,23 +412,27 @@ each tool states. Not pmdoc/schema, the
 block schema those generated types are the shape of: this job generates that Go from
 packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 
-## dispatch_api_types: The two files the Dispatch API types are rendered from
+## dispatch_api_types: The files the Dispatch API types are rendered from
 
-packages/contracts/src/dispatch-api.generated.ts, the Dispatch API's TypeScript types,
-is in no commit: every `bun install` renders it from schemas/dispatch-openapi.json
-with scripts/gen-api.ts (the root package.json's postinstall), and so does the
-`typecheck` script of each package that compiles it, so two pull requests
+packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
+Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit: every
+`bun install` renders each from its document, schemas/dispatch-openapi.json and
+schemas/dispatch-openapi-v2.json, with scripts/gen-api.ts (the root package.json's
+postinstall, which removes both when that render fails), and so does the
+`typecheck` script of each package that compiles one, so two pull requests
 that each add a route never edit one generated file; every CI typecheck runs after
-the job's install. Only a type check reads it:
-dispatch-api.ts re-exports it with `export type *` and every other import of it is
-an `import type`, so Bun, `bun build`, Vite and Astro erase each of them. A change
-to what a typecheck compiles there is a change to one of those two files, so the gate
-of every job whose tsc program holds the module declares both
-(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives the two
-in the module's place (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
-gate to them. The contracts gate takes the whole package. The Go the document is
+the job's install. Only a type check reads them:
+dispatch-api.ts and dispatch-api-v2.ts re-export them with `export type *` and every other
+import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase each of them.
+A change to what a typecheck compiles there is a change to one of those files, so the gate
+of every job whose tsc program holds the /api/v1 module declares them
+(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
+a module's document and the generator in the module's place
+(`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
+gate to them. The contracts package's own program holds the /api/v2 module, and the
+contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
-`openapi --check`, whose gate declares both that Go and the document.
+`openapi --check`, whose gate declares that Go and both documents.
 
 ## guide_layout_files: The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
 
@@ -795,11 +799,11 @@ workspace's module files are not on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch
 
-The text checks of the three Go modules, the Dispatch API's eleven static source
+The text checks of the three Go modules, the Dispatch API's static source
 checks, and the two pure pins of packages/daemon's supervise table: the tests whose
 subject is a file's words. Their job runs packages/envoy/internal/textcheck,
 packages/envoy/infra/internal/textcheck and packages/daemon/internal/textcheck,
-which the three Go lanes leave out of their own runs, those checks' twenty-four tests
+which the three Go lanes leave out of their own runs, those checks' tests
 by name, and those two pins by name, which the daemon-go plain step skips.
 packages/envoy stays a wide
 root: file_copy_test.go walks every .go file under it (infra included), the API's
@@ -1458,11 +1462,14 @@ merge group reads, unless it asks for every job
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
+naming the release before that one, and that run selects the two-build job alone
+(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input, and the two inputs this file reads, `migration-base` and `every-job`, are a
-dispatch's.
+It passes no input, and the three inputs this file reads, `migration-base`, `every-job` and
+`two-builds-previous`, are a dispatch's.
 
 ## What a dispatched run of a branch selects, and when to ask for every job
 
@@ -1489,11 +1496,13 @@ gets its result from the pull request's run and the merge group, and needs no di
 The changes job's step "Read whether this run selects every job" decides it, and writes
 every_job=true only on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
 `every-job` input is true, or whose ref is no branch: a tag's checkout can hold a tag named main,
-which paths-filter would read as its `base` and diff the commit with itself, so a tag dispatch
-keeps every job as before. On every other run it writes every_job empty, which an expression
+which paths-filter would read as its base and diff the commit with itself, so a tag dispatch
+keeps every job as before. It never does so on a dispatch that names `two-builds-previous`, which
+selects the two-build job alone (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+On every other run it writes every_job empty, which an expression
 reads as false; it never writes `false`, a non-empty string an expression reads as true. Every
 output opens with `steps.scope.outputs.every_job && 'true' ||`, and the filter step runs on `${{
-!steps.scope.outputs.every_job }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
+!steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
 changes job without the step and an output that does not open with that term, so main's older
 `github.event_name == 'workflow_dispatch' && 'true' ||` term, which a merge can carry back, fails
 the check rather than selecting every job on every dispatch of a branch.
@@ -1531,6 +1540,48 @@ input of the browser image's recipe hash (.github/scripts/ci_images.py's recipe_
 edit of its text, a comment included, moves the hash off the pinned image's label and fails
 ci-images until the image is rebuilt: the header is corrected with the next change that rebuilds
 the image.
+
+## A dispatch that names a previous build runs the two-build job alone
+
+`gh workflow run ci.yaml --ref <tag or branch> -f two-builds-previous=<commit or tag>` runs the
+dispatch-two-builds job alone, with that commit as its previous build in place of the newest
+legion-envoy-v* release in main's history. release-envoy-listener.yaml's release_publish
+dispatches it at each legion-envoy-v* tag it pushes, naming the release before that one
+(.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed),
+so every release commit carries a run that paired it with the release before it. The deployment
+repository's move of Dispatch from one release to the next reads that run: a ci.yaml run at the
+new release's commit that concluded success, whose job dispatch-two-builds passed and whose log
+prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Build the previous
+build".
+
+Without it no run held that proof for most releases. Of the 20 legion-envoy-v* releases from
+v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-builds job was skipped
+by its filter at 9 release commits, and at 3 more it passed beside an older release than the one
+before (its group's base predated that release's tag): legion-envoy-v35.50.0 beside v35.48.1,
+v35.51.0 beside v35.49.0, v35.42.0 beside v35.41.0. A dispatch at a release's commit without the
+input cannot pair it either: once the release is tagged it is the newest release in its own
+history, so `--previous-release`, the resolve the job runs without the input, names the release itself
+(workflow_dispatch run 46190613120 at legion-envoy-v35.53.0's commit 66566668d5 named 66566668d5),
+and a tag dispatch selects every job, about 100 of them, any of which can fail the run.
+
+The changes job's scope step writes two_builds_alone=true and every_job empty on a
+workflow_dispatch that names the input. The filter step and the step "Say what decided each slow
+suite on this run" are skipped, so every output reads as its job not selected, but
+dispatch_two_builds and dispatch_two_builds_go, which read `steps.scope.outputs.two_builds_alone &&
+'true' ||` right after the every-job term; rule 19 of .github/scripts/check-ci-filters.sh lets
+those two alone read it. lint, priority-conflicts, `pr-title (dispatch)` and `ci-ok (dispatch)`
+run as on any dispatch off main, and the base step and the filter generation run too, so the run
+keeps its ci-filters artifact. The step refuses the input on a dispatch of main, whose ci-ok is
+the bypass check's and sets every other ci-ok on main's head, and beside `every-job`, which asks
+for the opposite. ci-router-outputs.test.sh holds all of this, and copies of ci.yaml without each
+term fail it.
+
+ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
+run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
+--commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
+legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
+one ci-caches.yaml saved in main's scope when that release was tagged. dispatch-two-builds-same
+runs only on a merge group and an approval, so the run skips it.
 
 ## The commit a change is measured against
 
@@ -1636,7 +1687,7 @@ only to stop a merge-group run the queue has already thrown away, so it runs onl
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
 and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but these four. `pr-title` is the other check main's ruleset requires, carried by that
+file but the exempt jobs. `pr-title` is the other check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -1645,6 +1696,12 @@ and a required check is the repository owner's to change, so it carries no repor
 the verdict waits for nothing of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job
 says the rest).
+`changelog-fragments` gives pull request authors warnings and never gates a merge.
+It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
+Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
+The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
+In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
+The step log lists every finding, including findings past GitHub's annotation limit.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -2771,7 +2828,7 @@ env). In envoy-go-checks they are queued right after the Go cache restore and th
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-thirteen stack suites the same way, after the contracts build they all import and the build of the
+fourteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
@@ -3087,7 +3144,11 @@ are a slow suite the merge queue runs, and the build and checks beside them stay
 The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
 restore), so no harness loses a tool it reads. Each step queues its harness through the harness
 pool (#the-harness-pool), so they run beside each other, and the job's last step but the ci-ok
-report is their verdict.
+report is their verdict. The minter check's harness
+(packages/envoy/infra/scripts/operator-token-minters.test.sh) runs as one pool entry for each of
+its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
+runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
+one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
 
 ## What the envoy-go job runs
 
@@ -3139,13 +3200,20 @@ product. Two kinds, each built from a list in `.github/scripts/ci_job_reads.py`,
 texts and the legs' `-skip` are both built from:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (`UNIT_ALONE_TESTS`, thirty-eight tests in twelve packages, by the rule of
+  slowest reading (`UNIT_ALONE_TESTS`, forty-five tests in twelve packages, by the rule of
   dispatch://INFRA-1075 that #2733 applied over its paired runs), one package and one test at a
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
-  package of the module;
+  package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
+  its package's own `-run`, built from that list, so a row added there and missing from the step
+  fails the ci-filters job naming the step;
 - the rows of the plain run the race build cannot make that measure time
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, the API's 200 ms
-  bound on the issue list and the auth service's restart storm.
+  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
+  window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
+  from; the API's 200 ms bound on the issue list; and the auth service's restart storm, whose five
+  hundred connections must all be admitted within the callout's deadline. The documents package's
+  line runs under Go's cleanup detector and with `-v`, as its line in envoy-go-race-impossible
+  does, and each line's `-run` is derived from the race lane's packages and their files'
+  `//go:build !race` and `raceEnabled`, as that step's are.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
@@ -3247,10 +3315,10 @@ job's notices step.
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
 The checks whose subject is text: each module's internal/textcheck package, the Dispatch API's
-eleven static source checks, which read the module's own source, and the two pure pins of
+static source checks, which read the module's own source, and the two pure pins of
 packages/daemon's supervise table. None of them opens a database or starts a container, so the
 job carries no service and no `bun install`, and the three Go lanes (daemon-go, envoy-go and envoy-infra-build) leave those
-packages, those twenty-four tests and those two pins out of their own runs
+packages, those tests and those two pins out of their own runs
 (.github/scripts/ci_job_reads.py builds both sides). Its filter names the trees those tests
 walk, so it is selected often, which is why the job is kept this cheap: five `go test` calls —
 the four that preceded the supervise pins take 4 minutes 4 seconds with an empty build cache,
@@ -3412,7 +3480,8 @@ socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at
 build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
-legion-envoy-v* release in the history of origin/main; build-dispatch-build.sh resolves it,
+legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
@@ -3630,7 +3699,9 @@ the session state rig 88 s, claude-envoy's stall 77 s, the broker credential tes
 mention 17 s, the design-gate advice 9 s, the keyed resend 8 s and the moved-approval advice 7 s.
 The three that joined the job after that probe are placed by their walls in job 140859710731:
 the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topics 16.4 s and the
-refused result 17.0 s, queued after the comment mention.
+refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
+after that job and has no wall measured in the pool yet; it is queued last, after the
+moved-approval advice, the suite whose rows it is built like.
 
 ## What the refill live proof shows
 
@@ -3847,9 +3918,8 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 ## The verdict, and one of the two checks main's ruleset requires of
 
 The verdict, and one of the two checks main's ruleset requires of this router. It needs every
-job of this file but itself, `cancel-started` and `pr-title`
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting says why those three are outside
-ci-ok's accounting), runs under `always()` so that a failed,
+job of this file but the jobs outside its accounting
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
 skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
 verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
@@ -3873,11 +3943,9 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. Every other job of this file is skipped on a
-draft pull request: `changes` carries `!github.event.pull_request.draft`, the jobs its
-outputs gate skip with it, and lint, priority-conflicts, typecheck, test, tooling-checks, daemon-go,
-plugin-pack, step-models-chain, private-names-port, sessions-script, text-checks and `pr-title`,
-whose `if:`s do not wait on `changes`, carry that term themselves.
+This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
+job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
@@ -3890,10 +3958,9 @@ concludes the failure: the two refusal steps, "Refuse a draft pull request" and 
 attempt above the first. `pr-title`, the other job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too.
 
-So on a draft this job is the whole run: every other job is skipped, there is nothing to
-judge, and the failure of its draft refusal is what keeps a draft from carrying a passing
-ci-ok. That failure names the remedy — marking the pull request ready for review starts a run
-that selects by the same diff and concludes a real verdict over it.
+On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
+carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests
+by the same diff and gives a verdict.
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
@@ -3913,9 +3980,9 @@ it needs.
 
 ## Why a draft pull request is refused in a step
 
-A draft pull request has asked for no test: every other job of this file is skipped
-there, by the draft term `changes` carries or one of its own, so what this job would
-judge is a run of nothing but skips. The refusal is a step and not a term of this job's
+A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
+each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
+judge it. The refusal is a step and not a term of this job's
 `if:`, as .github/ci-notes/ci.md#the-verdict-and-one-of-the-two-checks-mains-ruleset-requires-of
 says: the `if:` would skip the job, and a skipped
 job's check run is a passing required check, so the draft would carry a green ci-ok
