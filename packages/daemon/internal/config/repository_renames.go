@@ -133,14 +133,15 @@ func checkCommitIssueTrailerRenames(cfg *Config) error {
 		return nil
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		project := projectField(key, cfg.Projects[key])
 		repos := cfg.Projects[key].CommitIssueTrailerRepos
 		for index, repo := range repos {
 			for earlier, named := range repos[:index] {
 				if !cfg.RepositoryRenames.Same(named.String(), repo.String()) {
 					continue
 				}
-				earlierAt, earlierName := trailerEntry(key, earlier, named)
-				laterAt, laterName := trailerEntry(key, index, repo)
+				earlierAt, earlierName := trailerEntry(project, earlier, named)
+				laterAt, laterName := trailerEntry(project, index, repo)
 				return fmt.Errorf("%s and %s name one repository: %s makes %s and %s one repository, so the list names it twice; name it once",
 					earlierAt, laterAt, repositoryRenamesKey, earlierName, laterName)
 			}
@@ -149,12 +150,12 @@ func checkCommitIssueTrailerRenames(cfg *Config) error {
 	return nil
 }
 
-// trailerEntry is the entry at index of project key's `commit_issue_trailer_repos`, repo, as
-// checkCommitIssueTrailerRenames places it and names its repository: the entry's place followed by
-// the repository in parentheses, and the repository, where a refusal may name it
-// (repositoryNamed), and the place alone for both otherwise.
-func trailerEntry(key string, index int, repo ghrepo.Repository) (place, name string) {
-	field, repository := fmt.Sprintf("projects.%s.commit_issue_trailer_repos[%d]", key, index), repo.String()
+// trailerEntry is the entry at index of the `commit_issue_trailer_repos` of project, the project's
+// path (projectField), repo, as checkCommitIssueTrailerRenames places it and names its repository:
+// the entry's place followed by the repository in parentheses, and the repository, where a
+// refusal may name it (repositoryNamed), and the place alone for both otherwise.
+func trailerEntry(project string, index int, repo ghrepo.Repository) (place, name string) {
+	field, repository := fmt.Sprintf("%s.commit_issue_trailer_repos[%d]", project, index), repo.String()
 	if !repositoryNamed(repository) {
 		return field, field
 	}

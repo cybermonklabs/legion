@@ -171,7 +171,8 @@ beforeAll(() => {
   ];
   writeFileSync(keyedLog, `${reads.join("\n")}\n`);
   // The settings give the keyed agent's own role, the implementer, omp, and the tester sonnet. A
-  // second file gives the tester another model.
+  // second file gives the tester another model, and a third gives the agent its own role's model
+  // alone, as a file that forgot the tester's would.
   for (const [name, testerModel] of [
     ["keyed", sonnet],
     ["keyed-tester-fallback", fallback],
@@ -188,6 +189,10 @@ beforeAll(() => {
       })
     );
   }
+  writeFileSync(
+    agentsFile("keyed-own-role"),
+    JSON.stringify({ [keyed]: { harness: "omp", transcript: keyedSession, setModel: omp } })
+  );
 });
 
 const readOf = fakeDispatchRead(script, dir, []);
@@ -894,5 +899,23 @@ describe("step-models-check.sh", () => {
     );
     expect(other.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: FAIL"]);
     expect(other.code).toBe(0);
+  });
+
+  test("a keyed agent's step of a role its agents file gives no model is UNKNOWN", () => {
+    // The file gives the keyed agent the model of its own role alone. K1, the implementer's step,
+    // is held to it. K2, the tester's step in the same claim, is held to no model, since the
+    // implementer's model is not the tester's: held to it, a K2 that kept the implementer's model
+    // would pass. Its counts hold, so it is UNKNOWN and fails nothing.
+    const run = check({ [K]: [K1, K2] }, agentsFile("keyed-own-role"), { log: keyedLog });
+    expect(run.stdout).toContain(
+      `PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`
+    );
+    expect(run.stdout).toContain(
+      `UNKNOWN: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: the agents file gives ${keyed} no model of the role tester`
+    );
+    expect(run.stdout).not.toContain("FAIL");
+    expect(run.stdout).not.toContain(`PASS: live-at-both-reads`);
+    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+    expect(run.code).toBe(0);
   });
 });

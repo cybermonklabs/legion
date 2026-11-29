@@ -81,6 +81,9 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// over builds the runtime each boot gives the daemon over that boot's fake (fakeRuntime): a
+	// test's runtime built over it, which newOwnerStepsRigOver sets. It is nil for the fake itself.
+	over func(*fake.Runtime) runtime.Runtime
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -266,10 +269,10 @@ func (r *stepRecordsRig) seed(rank string, seq int64) {
 	writePrompt(t, r.cfg, architect)
 }
 
-// boot starts the whole daemon on the store as it stands, over a fake runtime of its own. Every
-// boot writes to one log and bounds its reads of an agent's calls by one clock. The first boot
-// makes both, so the rigs built by a literal of their own (newOwnerStepsRig, inFlightRig) get
-// them too.
+// boot starts the whole daemon on the store as it stands, over a fake runtime of its own, or the
+// runtime over builds over that fake where the rig has one. Every boot writes to one log and bounds
+// its reads of an agent's calls by one clock. The first boot makes both, so the rigs built by a
+// literal of their own (newOwnerStepsRig, inFlightRig) get them too.
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -285,7 +288,11 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
-	o := fakeRuntime(r.rt, r.built)
+	var rt runtime.Runtime = r.rt
+	if r.over != nil {
+		rt = r.over(r.rt)
+	}
+	o := fakeRuntime(rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {

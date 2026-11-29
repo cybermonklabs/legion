@@ -311,8 +311,13 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (askAgain). The ready is a fact (intake.ClaimReady) the daemon applies once for each launch of a
 // claim (claimReady), and it names the role the claim's step has now: one agent can work the asked
 // role's step and the step of the role the ready names, as the steps of one key make it, so the
-// ready of that claim asks again whichever of its roles it names (dispatch://INFRA-4112 R5). The
-// ready of a claim no merge forward asks reads nothing more.
+// ready of that claim asks again whichever of its roles it names (dispatch://INFRA-4112 R5). token
+// is the claim of the worker on the role the ready names (record.WorkerClaim), which claimReady
+// reads and holds the ready's own claim to, so the ready of another claim of that role reaches no
+// ask: its launch is no launch of the agent the row would go to, and naming it on the row
+// (record.MergeForwardMessage.SentLaunch) could leave that agent's later launches untold. askAgain
+// sends the ask only where token is also the claim of the asked role's worker, so the ready of a
+// claim no merge forward asks sends nothing.
 //
 // The asked role's claim can end while the ask is owed: it fails (claimFailed), an operator stops
 // it, or its agent reports its own exit (supervise's stop and exit, which write no workflow fact).
@@ -334,28 +339,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 // the merger's launch whose ready came while the issue stood outside merging is told at the move
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody.
-func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady) error {
-	project, rows, err := e.workerRows(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	token, err := record.WorkerClaim(project, issue.Key, fact.Role, rows)
-	if err != nil {
-		return err
-	}
-	// An ask names the implementer or the merger (record.MergeForward.Asked), so the ready of a
-	// claim that works neither one's step is owed no ask (askAgain) and reads nothing more.
-	asked := false
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleMerger} {
-		worker, err := record.WorkerClaim(project, issue.Key, role, rows)
-		if err != nil {
-			return err
-		}
-		asked = asked || worker == token
-	}
-	if !asked {
-		return nil
-	}
+func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token) error {
 	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, fact.Role, token, fact.Launch, e.now())
 	if err != nil || pr == nil {
 		return err
@@ -447,7 +431,8 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.I
 // earlier hold reached, and a worker a move starts, which the move's hold (mergeForwardOnEntry) and
 // its launch's ready each hold once, both reaching the launch's one session. The asked role is
 // never held (heldWorker), and a pull request that is not open holds nobody
-// (record.OpenMergeForward).
+// (record.OpenMergeForward). The ready of another claim of role holds nobody (claimReady): that
+// claim does not work role's step, and a hold reaches the claim that does.
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
 	if !record.InWorkflow(issue) {
 		return nil
@@ -773,7 +758,11 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 // names each claim once within one message's recipients), and one agent that works the worker's
 // step and the reviewer's, as the steps of one key make it, gets both (dispatch://INFRA-4112 R5).
 // The reviewer that is itself the worker the landed reaches is told the review alone, which names
-// the new head as the landed does.
+// the new head as the landed does. The review has the reviewer tell what it decided to the worker
+// of the phase beside the architect (record.MergeForwardMessage.Tells), save where one agent works
+// that worker's step and the reviewer's (oneAgent): that tell would go to the agent's own topic, so
+// the row records it (record.MergeForwardMessage.OneAgent), and the reviewer tells the architect
+// alone.
 //
 // The daemon records no decision outside reviewing, so that review is the roles' to hold to the
 // head they merge. The architect and the role asked are told nothing more: the architect's
@@ -810,6 +799,13 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 		toReviewer.Role, toReviewer.Step = claim.RoleReviewer, record.MergeForwardReview
 		if at == phase.Step {
 			toReviewer.Worker = worker
+		}
+		if tells := toReviewer.Tells(); tells != "" {
+			one, err := e.oneAgent(ctx, tx, issue, tells, claim.RoleReviewer)
+			if err != nil {
+				return err
+			}
+			toReviewer.OneAgent = one
 		}
 		messages = append(messages, toReviewer)
 	}

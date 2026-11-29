@@ -140,7 +140,7 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s entry %d: %s", key, i/2+1, why)
 		}
 		if name == runtime.SpendAttributesVariable {
-			if why := runtime.SpendAttributesRefusal(read); why != "" {
+			if why := spendAttributesRefusal(read); why != "" {
 				return nil, fmt.Errorf("%s names %s with %s: %s", key, name, spendAttributesRule, why)
 			}
 		}

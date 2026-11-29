@@ -36,13 +36,14 @@
 -- in flight back as the role each of its tokens names, the token's last part (claim.Token.Cut),
 -- each once, in the order the stops recorded them, since the release before reads the set as roles
 -- and finds the claim of a role by the token it builds from that role. The role a claim stores is
--- not that role where this release moved the claim to the step its key works
--- (supervise.Machine.Rerole writes claims.role): it is the step's role, the last part of another
--- claim's token. This way back runs before 20261128145833's, which puts each claim back in its
--- token's role. It then drops pod_releases.claims and deletes this migration's version row, which
--- is what makes the version the store reports that release's own again, and is owed to the
--- roll-forward, which then runs this file again. What the way back costs is the claims each record
--- named, which the roles it keeps stand for.
+-- not that role where this release moved the claim to the role of the step its key works, or of the
+-- production check's look it is started for (supervise.Machine.Rerole writes claims.role): it is
+-- the role of that step or look, the last part of another claim's token. This way back runs before
+-- 20261128145833's, which puts each claim back in its token's role. It then drops
+-- pod_releases.claims and deletes this migration's version row, which is what makes the version the
+-- store reports that release's own again, and is owed to the roll-forward, which then runs this
+-- file again. What the way back costs is the claims each record named, which the roles it keeps
+-- stand for.
 --
 -- begin;
 -- update issue_releases m set suspended = coalesce((select array_agg(r.role order by r.first) from (select substring(t.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') as role, min(t.n) as first from unnest(m.suspended) with ordinality t(token, n) group by 1) r where r.role is not null), '{}');
