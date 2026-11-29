@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The production shape of spec R7 of dispatch://INFRA-6470, taken from dispatch://INFRA-3862 on
-// 2026-11-29: a spec of 45,793 bytes, and 152 comments that write a `#` candidate, half a block
-// id (`#q2`) and half a pull-request number (`#6224`). That spec holds no question block, so the
-// shape adds a second spec of the same size with the three of productionQuestionBlocks.
+// The production shape the benchmark reads: a spec of 45,793 bytes, and 152 comments that write a
+// `#` candidate, half a block id (`#q2`) and half a pull-request number (`#6224`). That spec holds
+// no question block, so the shape adds a second spec of the same size with the three of
+// productionQuestionBlocks.
 const (
 	productionSpecBytes  = 45_793
 	productionCandidates = 152

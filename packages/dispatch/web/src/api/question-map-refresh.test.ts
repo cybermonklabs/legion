@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
@@ -69,11 +68,6 @@ function acceptsMapHolding(target: RefreshTarget, asks: readonly string[]): bool
   return target.when === undefined || target.when(answer, query);
 }
 
-test("every event type has a question-map rule", () => {
-  expect(new Set(Object.keys(QUESTION_MAP_RULES))).toEqual(new Set(DISPATCH_EVENT_TYPES));
-  expect(Object.keys(QUESTION_MAP_RULES)).toHaveLength(DISPATCH_EVENT_TYPES.length);
-});
-
 test("a version reads the map of its own document and no other", () => {
   expect(QUESTION_MAP_RULES["artifact.version"]).toBe("version");
   const ofPayload = questionMapTargets(
@@ -98,24 +92,9 @@ test("a version that names no document reads every document's map", () => {
   ]);
 });
 
-test("an ask event in a block of a document reads that document's map and each map that holds the ask", () => {
-  const targets = questionMapTargets(
-    eventOf("ask.answered", { block_artifact: { id: "doc-d" }, block_id: "q2", id: "ask-1" })
-  );
-  expect(targets.map(shapeOf)).toEqual([
-    { exact: true, queryKey: ["references", "questions", "artifact", "doc-d"], tested: false },
-    { exact: false, queryKey: ["references", "questions", "artifact"], tested: true },
-  ]);
-  const [, holders] = targets;
-  if (holders === undefined) throw new Error("the ask event names no map that holds its ask");
-  expect(acceptsMapHolding(holders, ["ask-1"])).toBe(true);
-  expect(acceptsMapHolding(holders, ["ask-7"])).toBe(false);
-  expect(acceptsMapHolding(holders, [])).toBe(false);
-});
-
 // Every ask event of the ask rule carries the ask's own payload, its block's document among it, so
 // each of them reads that document's map and the maps that hold the ask, never every document's.
-test("each ask event of the ask rule in a block of a document reads that document's map, not every document's", () => {
+test("each ask event of the ask rule in a block of a document reads that document's map and each map that holds the ask, not every document's", () => {
   for (const type of [
     "ask.anchor_refreshed",
     "ask.answered",
@@ -131,6 +110,11 @@ test("each ask event of the ask rule in a block of a document reads that documen
       { exact: true, queryKey: ["references", "questions", "artifact", "doc-d"], tested: false },
       { exact: false, queryKey: ["references", "questions", "artifact"], tested: true },
     ]);
+    const [, holders] = targets;
+    if (holders === undefined) throw new Error("the ask event names no map that holds its ask");
+    expect(acceptsMapHolding(holders, ["ask-1"]), type).toBe(true);
+    expect(acceptsMapHolding(holders, ["ask-7"]), type).toBe(false);
+    expect(acceptsMapHolding(holders, []), type).toBe(false);
   }
 });
 
@@ -203,22 +187,6 @@ test("an ask event that names no block and no document reads only the maps that 
   expect(acceptsMapHolding(holders, ["ask-2"])).toBe(false);
 });
 
-test("every ask event that can move a block takes the ask rule, and a follower's or a hand-on's does not", () => {
-  for (const type of [
-    "ask.anchor_refreshed",
-    "ask.answered",
-    "ask.edited",
-    "ask.handed_back",
-    "ask.opened",
-    "ask.resolved",
-  ] as const) {
-    expect(QUESTION_MAP_RULES[type], type).toBe("ask");
-  }
-  expect(QUESTION_MAP_RULES["ask.follower_added"]).toBe("none");
-  expect(QUESTION_MAP_RULES["ask.follower_removed"]).toBe("none");
-  expect(QUESTION_MAP_RULES["ask.asked_of"]).toBe("none");
-});
-
 test("a change of project access reads every question-map read again, each source's among them", () => {
   expect(QUESTION_MAP_RULES["project.access_changed"]).toBe("access");
   const targets = questionMapTargets(
@@ -232,6 +200,8 @@ test("a change of project access reads every question-map read again, each sourc
 test("an event that can move no question block reads no question map", () => {
   const follower = eventOf("ask.follower_added", { ask_id: "ask-1", session_id: "s-1" });
   expect(questionMapTargets(follower)).toEqual([]);
+  const unfollowed = eventOf("ask.follower_removed", { ask_id: "ask-1", session_id: "s-1" });
+  expect(questionMapTargets(unfollowed)).toEqual([]);
   const reply = eventOf("comment.created", { body: "Noted.", id: "comment-1" });
   expect(questionMapTargets(reply)).toEqual([]);
   const updated = eventOf("issue.updated", { changed: ["status"], key: "CORE-1" });

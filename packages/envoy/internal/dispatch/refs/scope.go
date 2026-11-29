@@ -458,8 +458,8 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 // resolver's read (Reader.Questions), which answers no reader. Its order:
 //
 //  1. A text this transaction queued is parsed first, and one that declares no question block is
-//     answered nil with no statement: the read of every write that indexes a text with a `#`
-//     candidate, which costs what it cost when each part below was a statement of its own.
+//     answered nil with no statement, so a write that indexes such a text with a `#` candidate
+//     sends nothing for this read.
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
 //     owner columns its asks' addresses read, the markdown of its latest version that has

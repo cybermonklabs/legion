@@ -1522,13 +1522,9 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 func TestStaticHandlerSendsAnAssetInTheEncodingTheCallerTakes(t *testing.T) {
 	t.Parallel()
 	asset := bytes.Repeat([]byte("console.log(1);\n"), 128)
-	// asset in brotli as precompressed-assets.ts writes it (node:zlib, quality 11, text mode), which
-	// node:zlib's brotliDecompressSync reads back to asset. Go's standard library reads no brotli,
-	// so a brotli answer is checked to be these bytes as they are.
-	brotli, err := hex.DecodeString("1bff07f81d09766cc9d66c8f512bc4ecb0499494b77239ab427cab0178f156dd6701")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The server sends a brotli copy as the build wrote it and never decodes it, so the copy here
+	// is marker bytes, and a brotli answer is checked to be these bytes as they are.
+	brotli := []byte("index-abc.js in brotli")
 	var gzipped bytes.Buffer
 	compressor := gzip.NewWriter(&gzipped)
 	if _, err := compressor.Write(asset); err != nil {

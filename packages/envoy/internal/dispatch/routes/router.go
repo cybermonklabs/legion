@@ -781,7 +781,7 @@ func isRetainedAssetPath(normalized string) bool {
 // serveRetainedAsset answers a local asset miss — a file of another build than this process's —
 // from the asset store, through the process's cache of what the store has answered (r.assets).
 // It asks the store in one call for each compressed copy of the file the request accepts, best
-// first, then for the file itself (retainedAssetKeys), so a build published before it wrote copies
+// first, then for the file itself (acceptedAssetKeys), so a build published before it wrote copies
 // costs one store call, as one that wrote them does. The cache and the read are keyed by that
 // whole list, so a second request with the same list asks the store nothing. A cached object is
 // served at once, with no reservation below: it is in memory whichever request holds it. On a miss
@@ -807,7 +807,7 @@ func isRetainedAssetPath(normalized string) bool {
 // the request until that read ends: a client that abandons each request the moment it reaches
 // the store cannot hold more store reads at once than the cap has room for.
 func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, key string) {
-	keys := retainedAssetKeys(key, req.Header.Get("Accept-Encoding"))
+	keys := acceptedAssetKeys(key, req.Header.Get("Accept-Encoding"))
 	list := strings.Join(keys, "\x00")
 	if answered, asset, ok := r.assets.lookup(list, keys); ok {
 		writeRetainedAsset(w, req, key, assetEncodingOf(key, answered), asset)
@@ -908,9 +908,7 @@ func (r *router) readRetainedAsset(ctx context.Context, list string, keys []stri
 func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding string, asset []byte) {
 	w.Header().Set("Cache-Control", assetCacheControl)
 	w.Header().Set("Content-Type", contentType(key))
-	if compressibleAsset(key) {
-		w.Header().Add("Vary", "Accept-Encoding")
-	}
+	varyOnAssetEncoding(w.Header(), key)
 	if encoding != "" {
 		w.Header().Set("Content-Encoding", encoding)
 	}
@@ -1034,24 +1032,18 @@ func CompressedCopyOf(key string) (asset string, ok bool) {
 	return "", false
 }
 
-// serveAsset serves path, a file of this process's build under /assets/. A compressible one goes
-// out as the first compressed copy beside it that the request accepts (assetEncodings), else as
-// itself, under its own type either way and with `Vary: Accept-Encoding`, so a cache between the
-// browser and Dispatch keeps one answer for each encoding. The build writes no copy of a file under
-// 1 KiB, so such a file goes as it is. Any other file goes as serveFile serves it. A copy the
-// filesystem fails to open is a 500, as a failed stat of the asset itself is (staticHandler).
+// serveAsset serves path, a file of this process's build under /assets/: as the first compressed
+// copy beside it that the request accepts (acceptedAssetKeys), under path's own type, or, where
+// the request accepts none or the build wrote none (a file under 1 KiB, or one that is not
+// JavaScript, CSS or SVG), as serveFile serves path. Either way the answer carries the Vary a
+// cache needs to keep one answer for each encoding (varyOnAssetEncoding). A copy the filesystem
+// fails to open is a 500, as a failed stat of the asset itself is (staticHandler).
 func serveAsset(w http.ResponseWriter, req *http.Request, path string) {
-	if !compressibleAsset(path) {
-		serveFile(w, req, path)
-		return
-	}
-	w.Header().Add("Vary", "Accept-Encoding")
-	accepted := req.Header.Get("Accept-Encoding")
-	for _, encoding := range assetEncodings {
-		if !api.AcceptsEncoding(accepted, encoding.coding) {
-			continue
-		}
-		file, err := os.Open(path + encoding.suffix)
+	varyOnAssetEncoding(w.Header(), path)
+	keys := acceptedAssetKeys(path, req.Header.Get("Accept-Encoding"))
+	// The last key is path itself, which serveFile serves.
+	for _, copied := range keys[:len(keys)-1] {
+		file, err := os.Open(copied)
 		if isMissingFile(err) {
 			continue
 		}
@@ -1067,17 +1059,29 @@ func serveAsset(w http.ResponseWriter, req *http.Request, path string) {
 			return
 		}
 		w.Header().Set("Content-Type", contentType(path))
-		w.Header().Set("Content-Encoding", encoding.coding)
+		w.Header().Set("Content-Encoding", assetEncodingOf(path, copied))
 		http.ServeContent(w, req, path, info.ModTime(), file)
 		return
 	}
 	serveFile(w, req, path)
 }
 
-// retainedAssetKeys lists the store keys a request for key, an asset of another build, accepts,
-// best first: for a compressible asset, each compressed copy the request's Accept-Encoding takes
-// (assetEncodings), then key itself.
-func retainedAssetKeys(key, acceptEncoding string) []string {
+// varyOnAssetEncoding adds `Vary: Accept-Encoding` to the answer for asset when it is a file the
+// build writes compressed copies of (compressibleAsset), so a cache between the browser and
+// Dispatch keeps one answer for each encoding. The header goes by the kind of file, not by whether
+// a copy exists, so a JavaScript, CSS or SVG file under 1 KiB carries it too. Any other file is
+// the same bytes for every request and varies on nothing.
+func varyOnAssetEncoding(header http.Header, asset string) {
+	if compressibleAsset(asset) {
+		header.Add("Vary", "Accept-Encoding")
+	}
+}
+
+// acceptedAssetKeys lists the names a request for key, an asset, accepts, best first: for a
+// compressible asset, each compressed copy the request's Accept-Encoding takes (assetEncodings),
+// then key itself, always last. The key is a file path of this process's build (serveAsset) or a
+// store key of another build's asset (serveRetainedAsset).
+func acceptedAssetKeys(key, acceptEncoding string) []string {
 	keys := make([]string, 0, len(assetEncodings)+1)
 	if compressibleAsset(key) {
 		for _, encoding := range assetEncodings {
@@ -1089,7 +1093,7 @@ func retainedAssetKeys(key, acceptEncoding string) []string {
 	return append(keys, key)
 }
 
-// assetEncodingOf is the coding of answered, one of the keys retainedAssetKeys lists for key: the
+// assetEncodingOf is the coding of answered, one of the keys acceptedAssetKeys lists for key: the
 // coding whose suffix it adds to key, or none when it is key itself.
 func assetEncodingOf(key, answered string) string {
 	suffix, _ := strings.CutPrefix(answered, key)

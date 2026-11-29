@@ -1,7 +1,6 @@
 /**
  * The question-map load of one open issue, measured in a real browser on the real server: how
- * many `GET /api/v1/references/questions` requests the page makes for each event, by event class
- * (dispatch://INFRA-6470/spec, R1, R3, R6 and R7).
+ * many `GET /api/v1/references/questions` requests the page makes for each event, by event class.
  *
  * The page is the Conversation of issue A (`/issues/<A>/conversation`), on the issue page a
  * reader has unless they chose the new one: it draws every comment, asks and messages list whole,
@@ -10,10 +9,10 @@
  * makes no such request to count.
  *
  * The data has a shape, named by `DISPATCH_E2E_QUESTION_MAP_SHAPE` (`SHAPES` below): `ci`, the
- * default, which the browser lane runs; `production`, the shape of R7, which the measurement runs
- * at the base and the head; and `empty`, whose comments write no `#` candidate, so the load
- * reads no question map of a source and the row says UNKNOWN rather than passing on a page that
- * made no request it could count.
+ * default, which the browser lane runs; `production`, the shape of a large issue in production,
+ * which a measurement runs on the build before a change and the build after it; and `empty`, whose
+ * comments write no `#` candidate, so the load reads no question map of a source and the row says
+ * UNKNOWN rather than passing on a page that made no request it could count.
  *
  * Each class window opens and closes the same way, and no wait in it is a fixed time. It opens
  * with the page clock moved `SETTLE_MS` on, so no fetch of the window before holds a query inside
@@ -30,23 +29,26 @@
  * whose answer names no document fails the window. The window's requests to each document are
  * then held to the window's events whose question-map rule names that document
  * (`questionMapTargets`: a version's document, and a block ask's event's document, which no event of
- * an ask on no block names; `eventDocumentOf` mirrors it): R1 allows one request for each such
- * event and none for any other document.
+ * an ask on no block names; `eventDocumentOf` mirrors it): the bound allows one request for each
+ * such event and none for any other document.
  *
  * The clock stands still while the events arrive so that every event of one class write lands in
  * one batch of the event feed (`BATCH_WINDOW_MS`), whenever the server delivers it and whatever
- * else the page's main thread is doing: with the clock flowing, an answer's two events fell into
- * one batch or two from run to run on the production shape, so its window counted 152 or 304 on
- * the base build. A count that holds still says what the events are and not when each frame came.
+ * else the page's main thread is doing: with the clock flowing, an answer's two events fall into
+ * one batch or two from run to run, and the window's count changes with them. A count that holds
+ * still says what the events are and not when each frame came.
  * In production the settlement comes 2 s after the answer (the document service's default), so
  * there the two land in two batches, and a page that reads once for each event reads twice,
  * which the per-event bound allows.
  *
  * The row prints one line, `question-map-load {json}`, before it asserts anything, so a build
- * that breaks a bound prints its counts too. The bounds are R1's for each event, R3's for a hidden
- * page, and R6's for the entry chunk: `br`, with a `Vary` that names `Accept-Encoding`.
+ * that breaks a bound prints its counts too. The bounds are the one above for each event; for a
+ * hidden page, no request while it is hidden and one read of A's spec once it shows; and for the
+ * entry chunk, `br`, with a `Vary` that names `Accept-Encoding`.
  */
 
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import {
   answerAsk,
   createAsk,
@@ -78,10 +80,10 @@ interface Shape {
   readonly timeoutMs?: number;
 }
 
-/** `production` is dispatch://INFRA-3862 on 2026-11-29 (R7): 463 comments, 152 of which write a
+/** `production` is the shape of a large issue in production: 463 comments, 152 of which write a
  *  `#` candidate, 60 asks - the 57 below and the spec's three block asks - and a spec of 45,793
- *  bytes, with three question blocks added so the events of a block can be measured. Its row took
- *  84 to 102 s on the base build, against 6 to 9 s at `ci`, so it takes a budget of its own. */
+ *  bytes, with three question blocks added so the events of a block can be measured. It seeds and
+ *  writes far more than `ci`, so its row takes a budget of its own. */
 const SHAPES: Readonly<Record<string, Shape>> = {
   ci: { asks: 4, candidates: 12, comments: 24, repeats: 2, specBytes: 4_096 },
   empty: { asks: 4, candidates: 0, comments: 24, repeats: 2, specBytes: 4_096 },
@@ -96,11 +98,9 @@ const SHAPES: Readonly<Record<string, Shape>> = {
 };
 
 /** The page time after the closing comment's frame by which every refresh the events before it
- *  asked for has started, and past which each window opens: the feed's batch window
- *  (`BATCH_WINDOW_MS`, 100 ms, `web/src/api/event-feed.ts`), plus the scheduler's interval between
- *  two fetches of one query (`MIN_REFETCH_INTERVAL_MS`, 1,000 ms, `web/src/api/query-refresh.ts`),
- *  plus 1. */
-const SETTLE_MS = 1_101;
+ *  asked for has started, and past which each window opens: the feed's batch window, plus the
+ *  scheduler's interval between two fetches of one query, plus 1. */
+const SETTLE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1;
 
 const BOB = { login: "bob" } as const;
 
@@ -346,9 +346,9 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
 }
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
-// it, and each of twelve class windows and the hidden and shown steps waits for real writes, their
-// frames and the page's refreshes, and runs the page clock past the refresh interval twice: 6 to
-// 9 s at `ci` on the base build with the eight windows of the first four classes.
+// it, and each of the twelve windows of the six classes at `ci` and the hidden and shown steps
+// waits for real writes, their frames and the page's refreshes, and runs the page clock past the
+// refresh interval twice.
 test("question-map requests for each event, by event class, and the entry chunk in brotli", async ({
   browser,
 }) => {
@@ -451,7 +451,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
       throw new Error(unknown);
     }
 
-    // The class windows, `repeats` rounds of the four classes in their order.
+    // The class windows, `repeats` rounds of the six classes in their order.
     const specA = a.primary_artifact_id;
     const specB = b.primary_artifact_id;
     const writes: Record<EventClass, (round: number) => Promise<readonly ExpectedEvent[]>> = {
@@ -629,7 +629,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
         `${entry}'s vary`
       )
       .toContain("accept-encoding");
-    // R1, for each event: each window's requests to one document are at most its events whose
+    // For each event: each window's requests to one document are at most its events whose
     // question-map rule names that document, and a request whose answer names no document breaks
     // the window. B's events name no document the page shows, so a B window makes no request at
     // all.

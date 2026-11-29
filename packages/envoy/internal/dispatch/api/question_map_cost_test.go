@@ -49,9 +49,9 @@ func questionBlockText(id, question string) string {
 // Postgres: whether the reader may see the document, its latest version and the asks of its
 // blocks the reader may see. It sends a second statement only for a block copied from another
 // document, whose ask it reads there, and the read of a comment's map adds the one statement that
-// finds the comment's document. Each read's answer is the one the route has always given, for
-// alice, who may see every ask, and for bob, from whom q2's ask is reserved for its author: his
-// map holds no q2, nor the copy of it.
+// finds the comment's document. Each read answers the questions of its document the reader may
+// see: alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2,
+// nor the copy of it.
 func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

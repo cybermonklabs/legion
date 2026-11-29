@@ -477,12 +477,11 @@ func (q queuedDocument) PendingAsk(id string) (PendingBlockAsk, bool) {
 
 // A write that indexes a text reads the question map of its document for no person
 // (Reader.Questions) while the version it writes, and the asks settlement makes for that
-// version's blocks, are only queued (Pending). That read costs what it cost before the route's
-// read became one statement: none for a queued text that declares no question block, one for the
-// blocks of a stored document, and two for a document whose row the same write creates and whose
-// text copies a block, whose ask is read from the document it was copied from. A queued ask wins
-// over the stored ask of its block, and an ask counts only for a block the queued text declares
-// and only on a document whose row is stored, as the read's join with that row always held it. A
+// version's blocks, are only queued (Pending). That read sends no statement for a queued text that
+// declares no question block, one for the blocks of a stored document, and two for a document
+// whose row the same write creates and whose text copies a block, whose ask is read from the
+// document it was copied from. A queued ask wins over the stored ask of its block, and an ask
+// counts only for a block the queued text declares and only on a document whose row is stored. A
 // read that answered nothing for a document with no stored row would lose the copy's ask, the
 // `#id` a new document's own text writes.
 func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
