@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -404,16 +405,27 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	`, author).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	ticks := clocktest.New(start)
+	// The lease pool is opened here, on the test goroutine, where its failure may stop the test.
+	leases := sweepLeases(t, database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunMaintenanceSweep(ctx, database.Pool, 50*time.Millisecond, sweepLeases(t, database), served.resumeOwedDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 	}()
-	waitUntil(t, "the maintenance loop's send of the owed attempt", func() bool { return len(keysOf(sends)) > 0 })
+	// The loop's first pass is one interval after its start, on the clock the test moves.
+	first := start.Add(MaintenanceSweepInterval)
+	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	ticks.Set(first)
+	testwait.Until(t, "the maintenance loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
+		keys := keysOf(sends)
+		return keys, len(keys) > 0
+	})
 	stop()
-	<-done
-	served.detached.wait()
+	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}
