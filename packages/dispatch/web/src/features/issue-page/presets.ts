@@ -760,8 +760,8 @@ function heldFilterView(
   };
   const children = amongView(top, liftedTop, drawTop).flatMap((part) => part.rows);
   // The view says by its own read alone whether nodes remain to read (`TreeNode.moreToRead`),
-  // never by the outline read's mark on the root.
-  const { moreToRead: _outline, ...issueNode } = root;
+  // never by the outline read's marks on the root.
+  const { decisionsHeld: _decisions, moreToRead: _outline, ...issueNode } = root;
   return {
     context,
     lines: viewLines(answer, treeNodeOf, drawnIds),
@@ -959,7 +959,9 @@ export interface PresetSignal {
    *  the checks that failed, the decisions waiting for the reader's review. */
   readonly flag?: { readonly count: number; readonly word: keyof typeof FILTER_SIGNAL_WORDS };
   /** Whether the read the count is read from holds nodes no page read yet holds, so the count is
-   *  of the nodes loaded and carries "+" (R15, `TreeNode.moreToRead`). */
+   *  of the nodes loaded and carries "+" (R15, `TreeNode.moreToRead`); for Decisions, only while
+   *  the tree it counts may lack an ask or a decision a page not read yet brings in
+   *  (`TreeNode.decisionsHeld`). */
   readonly more?: true;
   /** The noun the count is drawn in, where the picture draws one ("13 steps"). */
   readonly unit?: keyof typeof FILTER_SIGNAL_WORDS;
@@ -977,12 +979,17 @@ function countOf(root: TreeNode, type: NodeType, counts: (node: TreeNode) => boo
   return found.size;
 }
 
-/** The signal each filter's control draws under `query`, which its count follows. A count read
- *  from a read that names a next page carries "+" (`PresetSignal.more`): the held view's own read
- *  for a filter whose view is held, and the tree's for every other. */
+/** The signal each filter's control draws under `query`, which its count follows. Decisions'
+ *  count is read from `decisionsRoot`, the tree the Decisions view draws (`useIssueTree`'s
+ *  `decisionsRoot`), so the control counts the entries that view's list draws; every other
+ *  filter's from `root`. A count read from a read that names a next page carries "+"
+ *  (`PresetSignal.more`): the held view's own read for a filter whose view is held, and the
+ *  tree's for every other, but for Decisions' over a tree that holds every ask and decision that
+ *  view draws (`TreeNode.decisionsHeld`), which no page left to read adds to. */
 export function filterSignals(
   root: TreeNode,
-  query: string
+  query: string,
+  decisionsRoot: TreeNode = root
 ): Readonly<Record<Filter, PresetSignal>> {
   const view = (filter: Filter) => presetView(root, filter, query);
   const more = (answer: TreeAnswer | undefined): Pick<PresetSignal, "more"> =>
@@ -1009,7 +1016,7 @@ export function filterSignals(
     ).size;
   };
   const verification = view("verification");
-  const decisions = view("decisions");
+  const decisions = presetView(decisionsRoot, "decisions", query);
   // A check's state is the page's one reading of it, as the server reads its results
   // (`tree-drafts.ts`'s `checkStanding`), so this flag and the Verification body count the same
   // checks as failed.
@@ -1026,7 +1033,9 @@ export function filterSignals(
     decisions: {
       count: decisions.matches,
       ...(toReview === 0 ? {} : { flag: { count: toReview, word: "to_review" } }),
-      ...more(undefined),
+      ...(decisionsRoot.moreToRead === true && decisionsRoot.decisionsHeld !== true
+        ? { more: true }
+        : {}),
     },
     plan: { count: count("plan"), ...more(root.views?.plan), unit: "steps" },
     spec: { count: count("spec"), ...more(root.views?.spec) },

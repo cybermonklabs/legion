@@ -5,29 +5,46 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { issueResultsQuery } from "../../../api/queries";
-import type { Comment, ReferenceTarget } from "../../../api/types";
+import {
+  issueAskThreadsQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+  whoAmIQuery,
+} from "../../../api/queries";
+import type { Comment, IssueCoverage, IssueDecisions, ReferenceTarget } from "../../../api/types";
 import * as viewport from "../../margin/margin-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import {
   decision,
+  decisionNode,
   decisionsRead,
   issueDetails,
   KEY,
+  type MadeDecision,
   SPEC_DOCUMENT,
   SPEC_SLUG,
+  shaped,
+  specRef,
 } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import type { TreeNode } from "../issue-tree";
-import { TWO_THREADS } from "../outline-fixtures";
+import { buildIssueTree, type TreeNode } from "../issue-tree";
+import { TWO_THREADS, waitInAct } from "../outline-fixtures";
 import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
-import type { Filter } from "../presets";
+import { type Filter, filterSignals } from "../presets";
 import { commentNode, treeAnswer, treeNode } from "../tree-read/tree-fixtures";
-import { type TreeAnswer, type TreeAnswerNode, viewQuery } from "../tree-read/tree-read";
+import {
+  outlineQuery,
+  type TreeAnswer,
+  type TreeAnswerNode,
+  viewQuery,
+} from "../tree-read/tree-read";
 import { ViewReadProvider } from "../tree-read/view-read";
+import { issueMessagesQuery } from "../useIssueTree";
 import { ProvidersSlot } from "./providers";
+import { StageSlot } from "./stage";
+import { AppProviders, inDocument, stubReads } from "./stage-fixtures";
 import { ViewRowSlot, viewRowSignals } from "./view-row";
 
 /**
@@ -565,7 +582,13 @@ test("a filter loaded cold with no outline read draws its own count from its vie
       })
     ),
   ]);
-  const cold = { filter: "", namesHeld: true, readsHeld: false, viewer: "alice" } as const;
+  const cold = {
+    decisionsRoot: coldRoot(),
+    filter: "",
+    namesHeld: true,
+    readsHeld: false,
+    viewer: "alice",
+  } as const;
   expect(
     viewRowSignals({ ...cold, preset: "spec", root: coldRoot(spec) }),
     "Spec loaded cold does not count its view answer's statements"
@@ -583,4 +606,241 @@ test("a filter loaded cold with no outline read draws its own count from its vie
     viewRowSignals({ ...cold, preset: "conversation", root: coldRoot(spec) }),
     "Conversation draws a count with the outline's reads out"
   ).toBeUndefined();
+});
+
+/** Two decisions of the spec as the decisions read answers them, each waiting for review and tied
+ *  to the statement `s1`, which places both in the Decisions view's review list. */
+const TIED: readonly MadeDecision[] = ["older", "newer"].map((block) =>
+  decision(block, { links: [shaped(specRef("s1"))] })
+);
+
+/** The coverage read of the statement `s1` alone, which places a decision tied to it in the review
+ *  list before the statement's page lands, as the header's count reads it (decision 579). */
+const S1_COVERAGE: IssueCoverage = {
+  gaps: [],
+  has_plan: false,
+  issue: KEY,
+  requirements: [
+    {
+      block_id: "s1",
+      checks: 0,
+      gaps: [],
+      plan_tasks: 0,
+      ref: specRef("s1"),
+      text: "The statement.",
+    },
+  ],
+  spec_artifact_id: SPEC_DOCUMENT.id,
+};
+
+/** Conversation's first page of an issue that has converted: the reader's two threads, and a
+ *  next page named (`cursor`), which holds the statement and both decisions (`TIED_PAGE`); no
+ *  older comment page is left. */
+const CONVERTED_FIRST: TreeAnswer = {
+  ...treeOf(TWO_THREADS, []),
+  comments_before: null,
+  converted: true,
+  cursor: "page-2",
+};
+
+/** Conversation's next page of that issue, its last: the statement `s1` and each decision of
+ *  `TIED` as its own node, at its place in the spec. */
+const TIED_PAGE: TreeAnswer = treeAnswer(
+  [
+    specBlock("s1", "requirement", 0, "The statement."),
+    ...TIED.map((made, at) =>
+      treeNode(made.block_id, "decision", KEY, {
+        decision: made,
+        ...inDocument(SPEC_DOCUMENT, at + 1),
+        text: made.text,
+      })
+    ),
+  ],
+  [],
+  { converted: true }
+);
+
+/** Answers every read the view row and the Decisions view reach (`stubReads`): the decisions read
+ *  with `decisions`, the coverage with `S1_COVERAGE`, Conversation's read with `CONVERTED_FIRST`
+ *  and its next page with `next`, and each view of it and each older comment page never. Hands
+ *  back the spies to restore, and how many next pages were asked for. */
+function answerConvertedReads(
+  decisions: Promise<IssueDecisions>,
+  next: Promise<TreeAnswer>
+): { readonly nextPages: () => number; readonly stubs: readonly { mockRestore(): void }[] } {
+  const stubs = stubReads();
+  spyOn(api, "getIssueDecisions").mockReturnValue(decisions);
+  spyOn(api, "getIssueCoverage").mockResolvedValue(S1_COVERAGE);
+  const tree = spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
+    if (query.view !== undefined || query.comments_before !== undefined) {
+      return Promise.withResolvers<never>().promise;
+    }
+    return query.cursor === undefined ? CONVERTED_FIRST : next;
+  });
+  return {
+    nextPages: () => tree.mock.calls.filter(([, query]) => query?.cursor !== undefined).length,
+    stubs,
+  };
+}
+
+/** The view row over the stage of the fixtures' issue at Decisions' own address, under the page's
+ *  providers as the page draws them (`IssueOutlinePage.tsx`): the row's Decisions control and the
+ *  Decisions view's list, drawn from one page's reads. */
+function renderRowOverDecisions(client: QueryClient) {
+  const issue = issueDetails();
+  const route = { key: issue.key, kind: "decisions" } as const;
+  return render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "decisions")]}>
+      <AppProviders client={client}>
+        <ProvidersSlot issue={issue} route={route}>
+          <ViewRowSlot issue={issue} route={route} />
+          <StageSlot issue={issue} route={route} />
+        </ProvidersSlot>
+      </AppProviders>
+    </MemoryRouter>
+  );
+}
+
+/** The count the Decisions control draws, its "+" included; undefined while it draws none. */
+function decisionsCount(container: HTMLElement): string | undefined {
+  return container.querySelector('[data-preset-count="decisions"]')?.textContent ?? undefined;
+}
+
+/** The node of each entry the Decisions view's list draws, in the order it draws them. */
+function listedEntries(container: HTMLElement): string[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-decisions-body] [data-node-row]")].map(
+    (row) => row.dataset.nodeId ?? ""
+  );
+}
+
+/** Each count the Decisions control draws, from its first, each once until it changes, recorded
+ *  until `disconnect`. */
+function recordDecisionsCounts(container: HTMLElement): {
+  readonly disconnect: () => void;
+  readonly drawn: readonly string[];
+} {
+  const drawn: string[] = [];
+  const watch = new MutationObserver(() => {
+    const now = decisionsCount(container);
+    if (now !== undefined && drawn.at(-1) !== now) drawn.push(now);
+  });
+  watch.observe(container, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  return { disconnect: () => watch.disconnect(), drawn };
+}
+
+// Decision 619 (5): on an issue that has converted, while Conversation's read names a next page,
+// the Decisions view drafts each decision at once, and the outline leaves one whose node stands on
+// that page to it. The Decisions control counts the tree the Decisions view draws: at its first
+// drawing its count is the number of entries the list draws, both decisions among them, with no
+// "+", since that tree holds every decision the decisions read lists and no page left can add an
+// entry (`TreeNode.decisionsHeld`); and the count stays as it was when that page lands.
+test("on a converted issue whose tree read holds back its next page, the Decisions control counts the entries the Decisions list draws, with no +, and keeps that count when the page lands", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const client = newClient();
+  const next = Promise.withResolvers<TreeAnswer>();
+  const reads = answerConvertedReads(Promise.resolve(decisionsRead(TIED)), next.promise);
+  const view = renderRowOverDecisions(client);
+  const counts = recordDecisionsCounts(view.container);
+  try {
+    await waitFor(() => expect(reads.nextPages(), "the next page was not read").toBe(1));
+    await waitFor(() =>
+      expect(decisionsCount(view.container), "the Decisions control drew no count").toBeDefined()
+    );
+    const listed = listedEntries(view.container);
+    expect([...listed].sort(), "the Decisions list does not draw both decisions").toEqual([
+      decisionNode("newer").id,
+      decisionNode("older").id,
+    ]);
+    expect(
+      decisionsCount(view.container),
+      "at its first drawing the Decisions control does not count the entries its list draws, with no +"
+    ).toBe(String(listed.length));
+
+    await act(async () => next.resolve(TIED_PAGE));
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryData<TreeAnswer>(outlineQuery(KEY, "conversation").queryKey)
+          ?.nodes?.some((node) => node.block_id === "s1"),
+        "the next page was not merged"
+      ).toBe(true)
+    );
+    await waitInAct(20);
+    expect(listedEntries(view.container), "the list once the next page landed").toHaveLength(2);
+    expect(
+      decisionsCount(view.container),
+      "the Decisions control's count once the next page landed"
+    ).toBe("2");
+    expect(counts.drawn, "the Decisions control drew another count once drawn").toEqual(["2"]);
+  } finally {
+    counts.disconnect();
+    view.unmount();
+    restoreMatchMedia();
+    for (const stub of reads.stubs) stub.mockRestore();
+  }
+});
+
+// The Decisions count names no "+" only once the tree the Decisions view draws holds every
+// decision. While the decisions read has not answered, that tree holds none of its decisions and
+// cannot be known to hold them all: the row draws no count, as it draws none while any read the
+// tree is built from is out, and the signal that tree gives is the one the outline's gave, "+"
+// included. Once that read answers, the next page still out, the count is the list's, with no "+".
+test("while the decisions read has not answered, the Decisions control draws what it drew before, and its count with no + once that read has answered", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const client = newClient();
+  const decisions = Promise.withResolvers<IssueDecisions>();
+  const reads = answerConvertedReads(decisions.promise, Promise.withResolvers<never>().promise);
+  const view = renderRowOverDecisions(client);
+  try {
+    await waitFor(() =>
+      expect(
+        [
+          outlineQuery(KEY, "conversation").queryKey,
+          issueCoverageQuery(KEY).queryKey,
+          issueResultsQuery(KEY).queryKey,
+          issueAskThreadsQuery(KEY).queryKey,
+          issueMessagesQuery(KEY).queryKey,
+          whoAmIQuery().queryKey,
+        ].every((key) => client.getQueryData(key) !== undefined),
+        "a read the tree is built from, other than the decisions read, has not answered"
+      ).toBe(true)
+    );
+    expect(
+      client.isFetching({ queryKey: ["decisions", KEY] }),
+      "the decisions read is not out"
+    ).toBe(1);
+    expect(drawnCounts(view.container), "the row drew a count with the decisions read out").toEqual(
+      {}
+    );
+    // The signal of the tree the Decisions view draws before that read answers, beside the one
+    // the outline's tree gave the Decisions control before this count read that view's tree.
+    const unread = { issue: issueDetails(), tree: CONVERTED_FIRST };
+    const outline = buildIssueTree(unread);
+    expect(
+      filterSignals(outline, "", buildIssueTree(unread, true)).decisions,
+      "with the decisions read out, the Decisions signal is not the one the outline's tree gave"
+    ).toEqual(filterSignals(outline, "").decisions);
+    expect(filterSignals(outline, "").decisions).toEqual({ count: 0, more: true });
+
+    await act(async () => decisions.resolve(decisionsRead(TIED)));
+    await waitFor(() =>
+      expect(
+        decisionsCount(view.container),
+        "once the decisions read answered, the Decisions control does not count both decisions with no +"
+      ).toBe("2")
+    );
+    expect(listedEntries(view.container), "the list once the decisions read answered").toHaveLength(
+      2
+    );
+    expect(reads.nextPages(), "the next page was not read").toBe(1);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    for (const stub of reads.stubs) stub.mockRestore();
+  }
 });

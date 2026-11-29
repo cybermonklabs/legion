@@ -72,6 +72,9 @@ export interface OutlineReads {
    *  answered holds no place again while it runs again (a Retry, an event's refresh): its row
    *  draws no counts until a read of it answers. */
   readonly coverageOut: boolean;
+  /** The tree the Decisions view draws, before the names (`IssueTreeView.decisionsRoot`), which
+   *  the view row's Decisions control counts, so its count is that view's list on every route. */
+  readonly decisionsRoot: TreeNode;
   /** The line of each read the tree's rows come from that stands failed (`standsFailed`), and
    *  the names' line while it stands (`IssueTreeView.namesFailure`), in the order the reads are
    *  given: the five reads beside the tree read (`reads`), and the names last, as the tree reads
@@ -239,7 +242,8 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
 /**
  * The issue's tree, the reads the outline waits on, and the line of each that stands failed, the
  * names' as the tree says it (`failed`): for whatever draws or lands on the outline, and for the
- * view row, which counts each view's nodes once every read holds its answer (`readsHeld`), and
+ * view row, which counts each view's nodes - the Decisions view's from that view's own tree
+ * (`decisionsRoot`) - once every read holds its answer (`readsHeld`), and
  * under a words filter once the names are held too (`namesHeld`), and draws no line. One place
  * for those reads and how they are kept fresh, so every caller reads each of them under the one
  * key and with the one freshness, and two callers on one page cost no request more than one. A
@@ -270,6 +274,7 @@ export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = fal
   const {
     blocksHeld,
     blocksOf,
+    decisionsRoot,
     failed: treeFailed,
     namesFailure,
     namesHeld,
@@ -321,6 +326,7 @@ export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = fal
   return {
     blocksOf,
     coverageOut: own.coverageOut,
+    decisionsRoot,
     failed,
     names,
     namesHeld,

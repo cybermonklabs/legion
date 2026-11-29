@@ -20,10 +20,11 @@ import { useIssueKeymap } from "../useIssueKeymap";
 
 /**
  * The view row (R2, R11): Conversation with no count, the four filter controls with signals
- * from the issue's tree, Graph with no count, and Keys (`IssuePresets.tsx`). Below 1024 px, in
- * Conversation, each filter and Graph (R13), the Outline control stands beside the one control
- * (`contents-frame.tsx`'s `drawsContents`). The row binds the views' chords
- * (`useIssueKeymap.ts`).
+ * from the issue's tree - Decisions' from the tree the Decisions view draws (`decisionsRoot`), so
+ * its count is the entries that view's list draws on every route - Graph with no count, and Keys
+ * (`IssuePresets.tsx`). Below 1024 px, in Conversation, each filter and Graph (R13), the Outline
+ * control stands beside the one control (`contents-frame.tsx`'s `drawsContents`). The row binds
+ * the views' chords (`useIssueKeymap.ts`).
  *
  * Signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves nodes
  * missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
@@ -43,13 +44,14 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { decisionsRoot, namesHeld, readsHeld, root } = useOutlineReads(issue);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // What each control draws after its name (`viewRowSignals`).
   const signals = useMemo(
     () =>
       viewRowSignals({
+        decisionsRoot,
         filter: address.filter,
         namesHeld,
         preset: address.preset,
@@ -57,7 +59,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         root,
         viewer,
       }),
-    [address.filter, address.preset, namesHeld, readsHeld, root, viewer]
+    [address.filter, address.preset, decisionsRoot, namesHeld, readsHeld, root, viewer]
   );
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
@@ -84,7 +86,10 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
  * What each control of the view row draws after its name: a filter's count of its main kind and
  * what of it asks something of the reader, and nothing for Conversation or Graph. Each follows
  * the words filter (`filter`, `?q=`), and carries "+" while the read it is read from holds nodes
- * no page read yet holds (R15). None while the reads (`readsHeld`) or the reader's login
+ * no page read yet holds (R15). Decisions' is read from the tree the Decisions view draws
+ * (`decisionsRoot`), which drafts every decision of the decisions read at once, and so carries
+ * "+" only while that tree may lack an ask or a decision a page not read yet brings in
+ * (`TreeNode.decisionsHeld`). None while the reads (`readsHeld`) or the reader's login
  * (`viewer`) do not hold, nor under a words filter while the names do not (`namesHeld`). Plan's
  * control draws none either while the plan's tasks are still to be read (`planTasksOut`): the
  * outline read holds none of them, so its count would read 0 for what the page has not read
@@ -96,6 +101,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
  * draws that count alone, and every other control none.
  */
 export function viewRowSignals({
+  decisionsRoot,
   filter,
   namesHeld,
   preset,
@@ -103,6 +109,7 @@ export function viewRowSignals({
   root,
   viewer,
 }: {
+  decisionsRoot: TreeNode;
   filter: string;
   namesHeld: boolean;
   preset: Preset;
@@ -112,7 +119,7 @@ export function viewRowSignals({
 }): Readonly<Record<Filter, PresetSignal | undefined>> | undefined {
   if (!namesHeld && filter !== "") return undefined;
   if (readsHeld && viewer !== undefined) {
-    const signals = filterSignals(root, filter);
+    const signals = filterSignals(root, filter, decisionsRoot);
     return planTasksOut(root, preset) ? { ...signals, plan: undefined } : signals;
   }
   const cold = TREE_FILTERS.find((one) => one === preset);

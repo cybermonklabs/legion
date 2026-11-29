@@ -35,6 +35,14 @@ import { useLineRefusals } from "./useLineRefusals";
  *  built from what that read holds, and keeps standing on it through a refetch that fails. */
 export interface IssueTreeView
   extends Pick<TreeRead, "blocksHeld" | "blocksOf" | "blocksRead" | "failed" | "pending"> {
+  /** The tree the Decisions view draws, before the names, which add no node to it: every
+   *  decision of the decisions read drafted at once, those the outline leaves to a page not read
+   *  yet among them (`buildIssueTree`'s `draftsUnreadDecisions`), and the outline's own tree
+   *  before the names wherever no decision can stand on such a page (`builtTree`). It is the tree
+   *  the names are asked for from (`useIssueTree`), so every caller is handed it built once, and
+   *  the view row counts the Decisions view's entries from it on every route without a read or a
+   *  tree of its own (`slots/view-row.tsx`). */
+  readonly decisionsRoot: TreeNode;
   /** The names line's state while the names stand failed (`useLineRefusals`), and none while
    *  they do not: what a view reads to draw the page's line that the names failed. The names
    *  are the batched names read's (`useIssueTree`); they stand failed from a failure of that read
@@ -283,7 +291,8 @@ function builtTree(reads: IssueTreeReads, draftsUnreadDecisions = false): TreeNo
  * `draftsUnreadDecisions` builds `root` drafting at once each decision that stands on a page of
  * the outline read not read yet (`buildIssueTree`), for the Decisions view. The names read is
  * asked for every decision either way (`drafted`), so the view asks for the one set every other
- * caller asks for and sends no read of its own.
+ * caller asks for and sends no read of its own. Every caller is handed that tree before the names
+ * (`IssueTreeView.decisionsRoot`), which the view row's Decisions control counts.
  */
 export function useIssueTree(issue: IssueDetails, draftsUnreadDecisions = false): IssueTreeView {
   const key = issue.key;
@@ -389,6 +398,8 @@ export function useIssueTree(issue: IssueDetails, draftsUnreadDecisions = false)
   // yet among them: `unnamed` itself but while such a page stands (`builtTree`). The names are
   // asked for from it, so a caller that draws it (`draftsUnreadDecisions`) and one that draws the
   // outline ask for one set, and a decision the outline draws once its page lands is named then.
+  // Every caller is handed it (`IssueTreeView.decisionsRoot`), so the view row counts the
+  // Decisions view's tree and builds none.
   const drafted = useMemo(() => builtTree(reads, true), [reads]);
   const refs = useMemo(() => treeReferences(drafted, asks.data), [drafted, asks.data]);
   // One request for every name, not one per read that landed. Each of these reads adds to the
@@ -552,6 +563,7 @@ export function useIssueTree(issue: IssueDetails, draftsUnreadDecisions = false)
       blocksHeld: read.blocksHeld,
       blocksOf: read.blocksOf,
       blocksRead: read.blocksRead,
+      decisionsRoot: drafted,
       failed: read.failed,
       namesFailure,
       namesHeld,
@@ -563,6 +575,7 @@ export function useIssueTree(issue: IssueDetails, draftsUnreadDecisions = false)
       read.blocksHeld,
       read.blocksOf,
       read.blocksRead,
+      drafted,
       read.failed,
       namesFailure,
       namesHeld,
