@@ -173,9 +173,11 @@ func TestCreateIssueForcedPastNothingRecordsNothing(t *testing.T) {
 // was made. The bound is spent before the read starts: context.WithTimeout given a duration of
 // zero or less answers a context already ended (duplicateGate), so the gate's read fails at its
 // first step with context.DeadlineExceeded, no timer is armed and no statement reaches Postgres.
-// The create then goes in unchecked whatever the machine does. The path where Postgres ends a
-// running read through statement_timeout is proven by
-// TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound (duplicates_test.go).
+// The create then goes in unchecked whatever the machine does. That the bound's end leaves a
+// create unchecked is proven by TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound
+// (duplicates_test.go), which holds the read until its context ends, and that a read Postgres ends
+// mid-statement (SQLSTATE 57014) counts as the bound's end by
+// TestNearCopyChecksRecordTheStepAReadWaitedAt (near_copy_checks_test.go).
 const spentGateBound = -time.Nanosecond
 
 func TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList(t *testing.T) {

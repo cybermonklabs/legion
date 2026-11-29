@@ -61,7 +61,7 @@ func RunMaintenanceSweep(
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep and the answer run sweep, in that
 // order, then the owed deliveries' resume where resumeDeliveries is not nil. Each sweep's failure
 // is logged and the next still runs. A test triggers one pass by calling it, rather than running
-// the loop on an interval shortened to bring a tick sooner (INFRA-3149's R4).
+// the loop on an interval shortened to bring a tick sooner.
 func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)

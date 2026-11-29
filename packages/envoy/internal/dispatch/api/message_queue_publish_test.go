@@ -73,8 +73,8 @@ func awaitBackoff(
 	testwait.Until(t, "the sender's wait before its next try, armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
 		select {
 		case response := <-answered:
-			t.Fatalf("the request answered %d %s %v after its first try, inside the take-over window of %v",
-				response.Code, response.Body.String(), at.Sub(first), listenerTakeoverWindow)
+			t.Fatalf("the request answered %d %s with the fake %v after its first try, before its try at %v, inside the take-over window of %v",
+				response.Code, response.Body.String(), fake.Now().Sub(first), at.Sub(first), listenerTakeoverWindow)
 		default:
 		}
 		armed := fake.Armed()
@@ -417,50 +417,68 @@ func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T
 }
 
 // A sender queues a message only while it still holds the attempt. Here the session answers the
-// attempt while the sender waits between its tries, so the sender's renew finds the attempt no
-// longer its own: it publishes nothing, since the session already has the message, and the
-// attempt reads as the session's answer made it.
+// attempt inside the sender's renew, on the renew's own read of the registry, after the renew
+// began and before it takes the claim again, so the renew finds the attempt no longer its own: it
+// publishes nothing, since the session already has the message, and the attempt reads as the
+// session's answer made it. The server runs production's take-over window on a fake the test
+// moves to the sender's first backoff, which is where the renew begins.
 func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	t.Parallel()
+	var handler http.Handler
+	var database *store.Store
+	var mu sync.Mutex
+	var reads int
+	var replied *httptest.ResponseRecorder
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/s1" {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		// The second read is the renew's, before it takes the claim again: the session answers
+		// the attempt it was handed then.
+		if reads++; reads == 2 {
+			var messageID string
+			if err := database.Pool.QueryRow(context.Background(), `
+				select message_id::text from message_deliveries where session_id = 's1' and state = 'pending'
+			`).Scan(&messageID); err != nil {
+				t.Errorf("read the attempt the session was handed: %v", err)
+			} else {
+				replied = bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Already on it.",
+				})
+			}
+		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
 	}))
 	t.Cleanup(listener.Close)
-	handler, database, deps, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
+	var deps Deps
+	var fake *clocktest.Fake
+	handler, database, deps, fake = newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL})
 
 	first := fake.Now()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- postAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
 	}()
-	// The sender sleeps its first backoff between try 1 and its renew; the session answers the
-	// pending attempt while it waits, so the renew finds the claim no longer its own.
+	// The sender sleeps its first backoff after try 1; the move to its end starts the renew,
+	// whose registry read is the stand-in's second.
 	nextTry := first.Add(takeoverFirstBackoff)
 	awaitBackoff(t, fake, answered, first, nextTry)
-
-	var messageID string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select message_id::text from message_deliveries where session_id = 's1' and state = 'pending'
-	`).Scan(&messageID); err != nil {
-		t.Fatalf("read the attempt the session was handed: %v", err)
-	}
-	replied := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Already on it.",
-	})
-	if replied.Code != http.StatusCreated {
-		t.Fatalf("the session's answer between the tries = %v, want it posted", replied)
-	}
 	fake.Set(nextTry)
 
-	created := testwait.Receive(t, "the message's answer once the session replied between its tries", answered)
+	created := testwait.Receive(t, "the message's answer once the session replied inside its renew", answered)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
+	}
+	mu.Lock()
+	reply := replied
+	mu.Unlock()
+	if reply == nil || reply.Code != http.StatusCreated {
+		t.Fatalf("the session's answer between the tries = %v, want it posted", reply)
 	}
 	attempt := decodeBody[model.Message](t, created).Deliveries
 	if len(attempt) != 1 || attempt[0].State != "sent" || attempt[0].ReplyID == nil {
