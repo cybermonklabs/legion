@@ -57,8 +57,9 @@ type Querier interface {
 // the issue. WaitingReason is "" where the issue waits on nothing, which the column holds as
 // null, and Repo is "" where no repository resolves, which the column holds as null too.
 // WorkFirstAt and WorkLastAt are nil until the issue has measured work. Bars holds every one of
-// the seven bars and IdleByRole every one of the six roles. UpdatedAt is when the row was
-// written, never when it was read.
+// the seven bars, and the bar of each role the deployment defines whose step the issue worked, and
+// IdleByRole every one of the six roles. UpdatedAt is when the row was written, never when it was
+// read.
 //
 // The facts are closed at AsOf, the newest input the issue's facts read: every part of the issue
 // still running at it - its current phase, its current segment, its current wait - began at or

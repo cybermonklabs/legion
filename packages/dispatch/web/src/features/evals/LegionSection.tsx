@@ -8,6 +8,7 @@ import { IssuesLink, readIssueKeys } from "./issue-links";
 import { CutPicker, NoData, SectionNoData, TILE, TileGrid } from "./sectionBoxes";
 import {
   type Cut,
+  chartRoles,
   type DayChart,
   heldCharts,
   inCut,
@@ -57,6 +58,7 @@ function useLegionChart(
       const roleLinks = chart.links;
       const series = model.series[0];
       if (roleLinks === undefined || series === undefined) return none;
+      const roles = chartRoles(chart, item, cut);
       const counts = new Map(
         series.points.map((point) => [point.x, point.values[roleLinks.statistic]?.value ?? 0])
       );
@@ -65,7 +67,7 @@ function useLegionChart(
         model,
         rowLink: {
           cell: (x: string) => {
-            const role = chart.roles.find((candidate) => inCut(candidate.name, cut) === x);
+            const role = roles.find((candidate) => inCut(candidate.name, cut) === x);
             if (role === undefined) return null;
             return (
               <IssuesLink
@@ -122,7 +124,7 @@ function useLegionChart(
         header: "Open",
       },
     };
-  }, [answer, chart, cut, model, project, repos, window]);
+  }, [answer, chart, cut, item, model, project, repos, window]);
 }
 
 /** One Legion eval's chart, in a box of its own naming the eval (`data-eval`): "no data" where

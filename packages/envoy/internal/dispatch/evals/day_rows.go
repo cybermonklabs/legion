@@ -250,12 +250,17 @@ func checkProjectDay(what string, day ProjectDay, slugs, families []string) erro
 }
 
 // writeDayRowsIn writes, in tx, days' rows of the evals slugs names as writeProjectDay writes them:
-// each upserted where a value moved (upsertDays), and each project's stored rows of each of its
-// days of those evals that day does not hold deleted (deleteStaleDays), the statements of every
-// day at once.
+// first the series of each bar of a role the deployment defines that a row of legion-phase-time
+// names and its eval does not hold (registerStepBars), so every row it writes names a series of
+// its eval; then each row upserted where a value moved (upsertDays), and each project's stored
+// rows of each of its days of those evals that day does not hold deleted (deleteStaleDays), the
+// statements of every day at once.
 func writeDayRowsIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, slugs []string, builtBy string) error {
 	if len(days) == 0 {
 		return nil
+	}
+	if err := registerStepBars(ctx, tx, days); err != nil {
+		return err
 	}
 	var rows []DayRow
 	for _, day := range days {

@@ -336,7 +336,7 @@ func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
 		first, takeover := taken[ids[i]]
 		unwritten := takeover && !missing && !setByPerson(existing.SetByPerson, fieldDocText, fieldDocBlock) &&
 			holdsRegistrationSentence(markdown, blocks, existing.DocBlock, first)
-		series := seriesToWrite(ids[i], entry.series, current[ids[i]], seededSeries[ids[i]])
+		series := seriesToWrite(ids[i], entry, current[ids[i]], seededSeries[ids[i]])
 		if has && seeded && !missing && len(series) == 0 && entry.definition.Computation.same(last.Computation) {
 			continue
 		}
@@ -481,15 +481,15 @@ func holdsRegistrationSentence(markdown string, blocks []model.ArtifactBlock, id
 	return found && sameMethod(held, registrationSentence(first.WrittenVia, first.WrittenBy, first.CreatedAt))
 }
 
-// seriesToWrite is the versions of the series of eval id a seed writes: version 1 of each series
-// of the catalogue the eval does not hold, and the next version of each one the seed never wrote
-// or whose SeriesComputation the catalogue states otherwise than the version the seed last wrote
-// of it (seeded), with every field of the catalogue's. The min_n a series holds is carried
-// forward where the seed wrote the series, so the version the seed last wrote may hold a
-// person's, which no catalogue change is read against; where it holds one the seed never wrote;
-// and where the series' record says a person set it, whatever value they left, as a definition's
-// target is kept (takeCatalogueFields). A series the seed never wrote that holds no min_n no
-// person set, one a reading or a register write of a logged eval registered, takes the
+// seriesToWrite is the versions of the series of eval id, entry's in the catalogue, a seed writes:
+// version 1 of each series of the catalogue the eval does not hold, and the next version of each
+// one the seed never wrote or whose SeriesComputation the catalogue states otherwise than the
+// version the seed last wrote of it (seeded), with every field of the catalogue's. The min_n a
+// series holds is carried forward where the seed wrote the series, so the version the seed last
+// wrote may hold a person's, which no catalogue change is read against; where it holds one the
+// seed never wrote; and where the series' record says a person set it, whatever value they left,
+// as a definition's target is kept (takeCatalogueFields). A series the seed never wrote that holds
+// no min_n no person set, one a reading or a register write of a logged eval registered, takes the
 // catalogue's, as its eval's target does (the seed's rules above). A series the release did not
 // change is left as it is, whatever a person set on it since.
 //
@@ -498,11 +498,13 @@ func holdsRegistrationSentence(markdown string, blocks []model.ArtifactBlock, id
 // primary, every other field carried forward: the series are the computation's
 // (computationField), a listed series is one every read folds and states, and a series no day
 // builder writes would read "no data" in every window. It stays a row of the registry, as every
-// version does.
-func seriesToWrite(id string, catalogue []Series, current, seeded map[string]Series) []Series {
+// version does. A series the entry keeps beside the catalogue's (catalogueEntry.keeps: a bar of a
+// role the deployment defines, which legion-phase-time's day write registers) is left as it
+// stands: a day builder writes it, and no catalogue can state it.
+func seriesToWrite(id string, entry catalogueEntry, current, seeded map[string]Series) []Series {
 	var writes []Series
-	stated := make(map[string]bool, len(catalogue))
-	for _, want := range catalogue {
+	stated := make(map[string]bool, len(entry.series))
+	for _, want := range entry.series {
 		stated[want.Series] = true
 		existing, has := current[want.Series]
 		last, wasSeeded := seeded[want.Series]
@@ -519,7 +521,7 @@ func seriesToWrite(id string, catalogue []Series, current, seeded map[string]Ser
 	}
 	for _, name := range slices.Sorted(maps.Keys(current)) {
 		existing := current[name]
-		if stated[name] || (!existing.Listed && !existing.IsPrimary) {
+		if stated[name] || entry.keeps(name) || (!existing.Listed && !existing.IsPrimary) {
 			continue
 		}
 		next := existing

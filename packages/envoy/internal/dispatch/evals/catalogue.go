@@ -25,13 +25,16 @@ import (
 // Legion series included, so every stored day row names a series of its eval; and the splitting
 // eval's root figures in their children cut, which no day row holds (metrics.RootFigures count
 // roots alone), so every Legion series has its three cuts and the list read answers that one with
-// no value. A listed series is one the list read folds; pr-ci's job series are not, and are read
-// by the items route alone. A series is a headline one where a card of the eval states it, every
-// cut of a Legion series included (R6: a chart draws the cut it needs, and no toggle picks one),
-// and a control one where it qualifies another (pr-ci's job series). An eval's primary series is
-// the one its target judges, or the one its card leads with; an eval whose series are parts of
-// equal standing (a bar per role, a count per class of filing) has none, and a target set on it
-// names the series it judges.
+// no value. The one series a builder writes that no catalogue can name is legion-phase-time's bar
+// of each role the deployment defines whose step a finished issue worked (metrics.PhaseTimeDay):
+// the eval's day write registers it, in each of its cuts, when a row first names the role
+// (registerStepBars), and the seed keeps it (catalogueEntry.keeps). A listed series is one the list
+// read folds; pr-ci's job series are not, and are read by the items route alone. A series is a
+// headline one where a card of the eval states it, every cut of a Legion series included (R6: a
+// chart draws the cut it needs, and no toggle picks one), and a control one where it qualifies
+// another (pr-ci's job series). An eval's primary series is the one its target judges, or the one
+// its card leads with; an eval whose series are parts of equal standing (a bar per role, a count
+// per class of filing) has none, and a target set on it names the series it judges.
 //
 // The seeded targets are main's (measures.DefaultTargets) where main sets one, and off where it
 // sets none: "at least" is an inclusive target of a higher_better eval, "under" a strict one of a
@@ -53,6 +56,13 @@ type catalogueEntry struct {
 	definition Definition
 	series     []Series
 	body       string
+}
+
+// keeps reports whether the eval holds series name beside the series the catalogue states, and
+// the seed keeps it as it stands rather than unlist it (seriesToWrite): legion-phase-time's bar
+// of a role the deployment defines, in any cut, which its day write registers (registerStepBars).
+func (e catalogueEntry) keeps(name string) bool {
+	return e.definition.Slug == SlugLegionPhaseTime && isStepBar(name)
 }
 
 // methods holds the body of each eval's method block, one file per slug: how the eval is
@@ -133,6 +143,15 @@ func perRole(roles ...string) []Series {
 	}
 	return series
 }
+
+// phaseTimeBars are the roles of legion-phase-time's seven bars, as metric 2 names them
+// (metrics.PhaseTimeDay): Legion's six, then no_role, the hours no role's phase holds. A bar of a
+// role the deployment defines is none of them (isStepBar).
+var phaseTimeBars = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", phaseTimeNoRole}
+
+// phaseTimeNoRole is the role of legion-phase-time's bar of the hours no role's phase holds, which
+// every finished issue's day builds a part of in each cut (metrics.PhaseTimeDay).
+const phaseTimeNoRole = "no_role"
 
 // The units the catalogue's evals and series are in.
 const (
@@ -422,7 +441,7 @@ var catalogue = []catalogueEntry{
 			Unit: unitHours, Direction: DirectionLowerBetter,
 			Kind: KindLegion, Source: SourceFoldPhaseTime,
 		},
-		series: inCuts(perRole("architect", "planner", "implementer", "tester", "reviewer", "merger", "no_role")...),
+		series: inCuts(perRole(phaseTimeBars...)...),
 	},
 	{
 		definition: Definition{
@@ -531,9 +550,11 @@ func byRoleOf(entries []catalogueEntry) map[string]map[string]bool {
 }
 
 // drawnByRole reports whether series, a series of definition's eval, is one its catalogue entry
-// draws by role alone (catalogueByRole): a computed eval's, since only the catalogue marks one.
+// draws by role alone (catalogueByRole): a computed eval's, since only the catalogue marks one. Every
+// series of legion-phase-time is a bar, a bar of a role the deployment defines among them, which
+// the eval's day write registers (registerStepBars) and no catalogue names.
 func drawnByRole(definition Definition, series string) bool {
-	return definition.Computed() && catalogueByRole[definition.Slug][series]
+	return definition.Computed() && (definition.Slug == SlugLegionPhaseTime || catalogueByRole[definition.Slug][series])
 }
 
 // admissionEval is each project's admission eval `<KEY>/admission` (dispatch://INFRA-2918, D18;

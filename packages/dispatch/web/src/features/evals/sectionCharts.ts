@@ -81,7 +81,7 @@ const ROLES: readonly Category[] = [
   { name: "reviewer", label: "Reviewer" },
   { name: "merger", label: "Merger" },
 ];
-/** Phase time's seventh bar: the hours no role's phase holds. */
+/** Phase time's last bar: the hours no role's phase holds. */
 const NO_ROLE: Category = { name: "no_role", label: "No role" };
 
 /** A count of issues a day, as legion-splitting's filings and finished issues are. */
@@ -115,6 +115,9 @@ export interface RoleChart {
   readonly slug: string;
   readonly title: string;
   readonly roles: readonly Category[];
+  /** Phase time's bar of the hours no role's phase holds, drawn after `roles` and after a bar for
+   *  each role the deployment defines whose step the eval holds hours of (`chartRoles`). */
+  readonly noRole?: Category;
   readonly spec: SeriesSpec;
   /** The issues each bar counts: its window figure of `statistic`, and the rows `keep` keeps of
    *  the role's. */
@@ -122,6 +125,28 @@ export interface RoleChart {
     readonly statistic: string;
     readonly keep: (role: string) => (row: EvalItemRow) => boolean;
   };
+}
+
+/**
+ * The bars `chart` draws of `item` in `cut`, in the order metrics.barsOf folds them: its roles;
+ * where it has a no-role bar (phase time), one bar for each role the deployment defines whose step
+ * a finished issue of the cut worked, which is every other series of the eval in the cut that holds
+ * a day row (`data_since`: the eval registers each such role's bar in every cut), by name and
+ * labelled by it; then the no-role bar.
+ */
+export function chartRoles(chart: RoleChart, item: EvalListItem, cut: Cut): readonly Category[] {
+  const { noRole, roles } = chart;
+  if (noRole === undefined) return roles;
+  const own = new Set([...roles, noRole].map(({ name }) => name));
+  const steps = (item.series ?? []).flatMap((values) => {
+    const at = values.series.indexOf(":");
+    const role = at < 0 ? values.series : values.series.slice(0, at);
+    const drawn =
+      values.data_since !== null && !own.has(role) && inCut(role, cut) === values.series;
+    return drawn ? [role] : [];
+  });
+  steps.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return [...roles, ...steps.map((name) => ({ label: name, name })), noRole];
 }
 
 /** The six Legion evals, in order (dispatch://INFRA-2918/artifact/plan-md, D7): work time and
@@ -156,7 +181,8 @@ export const LEGION_CHARTS: readonly (DayChart | RoleChart)[] = [
       keep: (role) => (row) => Number(row.cols?.[`bar_${role}`] ?? 0) > 0,
       statistic: "issues",
     },
-    roles: [...ROLES, NO_ROLE],
+    noRole: NO_ROLE,
+    roles: ROLES,
     slug: "legion-phase-time",
     spec: {
       headline: [],
@@ -315,7 +341,7 @@ export function legionChartModel(
           series: inCut("roles", cut),
           title: chart.title,
         },
-        chart.roles.map((role) => ({ ...role, name: inCut(role.name, cut) })),
+        chartRoles(chart, item, cut).map((role) => ({ ...role, name: inCut(role.name, cut) })),
         chart.spec,
         nowMs
       );

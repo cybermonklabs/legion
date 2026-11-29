@@ -615,7 +615,10 @@ type stagedMember struct {
 }
 
 // stageDays stages what days, one family's days of rb as the rebuild built them, differ from the
-// stored rows and members, in one transaction: it deletes what the rebuild had staged of those days
+// stored rows and members, in one transaction: it first registers the series of each bar of a role
+// the deployment defines that a built row names and its eval does not hold (registerStepBars), as
+// every write of the day rows does, so the flip makes no row visible that names no series of its
+// eval; it deletes what the rebuild had staged of those days
 // (a batch walked again, or a day a page wrote and the flip's pass builds again), of a batch of a
 // walk (progress) every day the batch walked, from where the walk stood to progress.next, the days
 // it built no row of among them (unstageWalked); it stages each built row whose stored row holds
@@ -716,6 +719,9 @@ func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFam
 		}
 	}
 	err := r.store.inTx(ctx, "a rebuild's staged rows", func(tx pgx.Tx) error {
+		if err := registerStepBars(ctx, tx, days); err != nil {
+			return err
+		}
 		if progress != nil {
 			if err := unstageWalked(ctx, tx, rb.id, family, *progress); err != nil {
 				return err

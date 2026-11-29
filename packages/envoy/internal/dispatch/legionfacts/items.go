@@ -55,7 +55,8 @@ const (
 	ColumnHoursPrefix = "hours_"
 	// ColumnBarPrefix starts the columns of one bar of phase time, for the same reason:
 	// `bar_implementer` is the bar's hours and `bar_implementer_in_a_turn` one segment of them,
-	// one of each for every bar the stored row holds, which is all seven.
+	// one of each for every bar the stored row holds: the seven, and one for each role the
+	// deployment defines whose step the issue worked (`bar_<role>`).
 	ColumnBarPrefix = "bar_"
 	// ColumnIdlePrefix starts the column of one role's idle hours, `idle_reviewer`, one for each
 	// of the six roles the stored row holds.
@@ -133,9 +134,10 @@ func ItemRows(rows []Row, repos map[string]string, filings map[string]Filing) []
 }
 
 // itemColumns is one row's facts by column name: the twenty columns every issue's row carries,
-// repo among them, one column for each phase the issue has hours in, six for each of the seven
-// bars (its hours and its five segments) and one for each role's idle hours. A bar's holds_hours
-// is no column: it is what a fold counts a bar's issues by, and no issue list shows it.
+// repo among them, one column for each phase the issue has hours in, six for each of its bars (its
+// hours and its five segments: the seven bars, and one for each role the deployment defines whose
+// step it worked) and one for each role's idle hours. A bar's holds_hours is no column: it is what
+// a fold counts a bar's issues by, and no issue list shows it.
 func itemColumns(row Row, repo string) map[string]any {
 	columns := map[string]any{
 		ColumnOpenedAt:                     row.OpenedAt,

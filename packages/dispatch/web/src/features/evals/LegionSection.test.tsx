@@ -84,7 +84,7 @@ function Landed() {
   return <p data-testid="landed">{`${location.pathname}${location.search}`}</p>;
 }
 
-function renderSection(): void {
+function renderSection(items = LEGION): void {
   render(
     <MemoryRouter initialEntries={["/projects/ACME/evals"]}>
       <Routes>
@@ -93,7 +93,7 @@ function renderSection(): void {
             <LegionSection
               project="ACME"
               repos={["acme/widgets"]}
-              views={[evalsView("legion", LEGION)]}
+              views={[evalsView("legion", items)]}
             />
           }
           path="/projects/:key/evals"
@@ -265,6 +265,88 @@ test("a phase part opens the issues holding hours on its bar", async () => {
   expect(listEvalItems.mock.calls.map(([, slug, query]) => [slug, query?.series])).toEqual([
     ["legion-phase-time", "implementer"],
   ]);
+});
+
+// Main's metric 2 (legion/metrics.barsOf) folds a bar for each role the deployment defines whose
+// step a finished issue worked, between Legion's six and no role, by name: the chart draws each
+// such bar the eval holds in the chosen cut, and its part opens the issues holding hours on it.
+test("phase time draws a bar for each role the deployment defines, between the merger and no role", async () => {
+  const user = userEvent.setup();
+  const listEvalItems = spyOn(api, "listEvalItems").mockResolvedValue(
+    itemsPage([
+      itemRow("ACME-1", "issue", { bar_checker: 2 }),
+      itemRow("ACME-2", "issue", { bar_checker: 0 }),
+    ])
+  );
+  spies.push(listEvalItems);
+  renderSection(
+    LEGION.map((item) =>
+      item.definition.slug === "legion-phase-time"
+        ? evalItem("legion-phase-time", "legion", [
+            bar("implementer", 10, 2),
+            bar("linter", 1, 1),
+            bar("merger", 1, 1),
+            bar("checker", 2, 1),
+            bar("no_role", 3, 1),
+            bar("checker:children", 2, 1),
+            bar("implementer:children", 6, 1),
+          ])
+        : item
+    )
+  );
+  const phase = chart("Phase time by role");
+  expect(
+    [...phase.querySelectorAll('[data-statistic="hours"][data-range="window"]')].map((value) =>
+      value.getAttribute("data-x")
+    )
+  ).toEqual(["implementer", "merger", "checker", "linter", "no_role"]);
+
+  await user.click(within(phase).getByRole("button", { name: "Table" }));
+  const role = within(phase).getByRole("table").querySelector('[data-row="checker"]');
+  if (!(role instanceof HTMLElement)) throw new Error("no checker row");
+  await user.click(within(role).getByRole("button", { name: "Open the issue" }));
+  const address = await landed();
+  expect(address.searchParams.get("only")).toBe("ACME-1");
+  expect(address.searchParams.get("onlyLabel")).toBe(
+    "Phase time by role: checker, 2026-11-01 to 2026-11-03"
+  );
+  expect(listEvalItems.mock.calls.map(([, slug, query]) => [slug, query?.series])).toEqual([
+    ["legion-phase-time", "checker"],
+  ]);
+});
+
+test("phase time draws the bar of a role the deployment defines in each cut that holds a row of it", async () => {
+  const user = userEvent.setup();
+  renderSection(
+    LEGION.map((item) =>
+      item.definition.slug === "legion-phase-time"
+        ? evalItem("legion-phase-time", "legion", [
+            bar("implementer", 10, 2),
+            bar("checker", 2, 1),
+            bar("checker:children", 2, 1),
+            // Registered in every cut, the checker's roots cut holds no row: no root worked its step.
+            evalSeries("checker:roots", "hours", { data_since: null }),
+            bar("implementer:children", 6, 1),
+            bar("implementer:roots", 4, 1),
+            bar("no_role:children", 1, 1),
+            bar("no_role:roots", 1, 1),
+          ])
+        : item
+    )
+  );
+  for (const [cut, bars] of [
+    ["children", ["implementer:children", "checker:children", "no_role:children"]],
+    ["roots", ["implementer:roots", "no_role:roots"]],
+  ] as const) {
+    await user.selectOptions(screen.getByLabelText("Legion issues"), cut);
+    expect(
+      [
+        ...chart("Phase time by role").querySelectorAll(
+          '[data-statistic="hours"][data-range="window"]'
+        ),
+      ].map((value) => value.getAttribute("data-x"))
+    ).toEqual([...bars]);
+  }
 });
 
 test("the section is absent with no daemon", async () => {

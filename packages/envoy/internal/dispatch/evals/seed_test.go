@@ -659,7 +659,7 @@ func TestTheSeedTakesNoCatalogueMinNAPersonSet(t *testing.T) {
 		{"a series a reading registered, which no person set a min_n on", registered, catalogued.MinN},
 		{"a series whose min_n a person set to none", withPersonsMinN(registered), nil},
 	} {
-		writes := seriesToWrite(id, entry.series, map[string]Series{SeriesJobs: test.current}, nil)
+		writes := seriesToWrite(id, entry, map[string]Series{SeriesJobs: test.current}, nil)
 		index := slices.IndexFunc(writes, func(series Series) bool { return series.Series == SeriesJobs })
 		if index < 0 {
 			t.Fatalf("%s: the seed writes no version of %s", test.what, SeriesJobs)
@@ -975,7 +975,12 @@ func TestEverySeriesTheDeliveryDaysWriteIsInTheCatalogue(t *testing.T) {
 // (legion/metrics/testdata/golden_compute), every day's Legion rows and the zero day's are built,
 // and every series they name is a series of its eval in the catalogue; and each catalogue series
 // of the six Legion evals is written, but the children cut of the splitting eval's root figures
-// (metrics.RootFigures), which count roots alone, so that cut holds no issue and no day row.
+// (metrics.RootFigures), which count roots alone, so that cut holds no issue and no day row. Over
+// a history whose implemented children stand at a step of a role the deployment defines
+// (stepHistoryDays), written through the Legion day write, every series its rows name is a series
+// of the catalogue but legion-phase-time's bar of that role, which no catalogue can name: the
+// write registered it in each of its cuts, as the seven bars' series are (registerStepBars), and
+// any other series no catalogue holds fails the test.
 func TestEverySeriesTheLegionDaysWriteIsInTheCatalogue(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -998,6 +1003,41 @@ func TestEverySeriesTheLegionDaysWriteIsInTheCatalogue(t *testing.T) {
 	for _, figure := range metrics.RootFigures {
 		rootChildren = append(rootChildren, metrics.CutSeries(figure, metrics.ScopeChildren))
 	}
-	compared := requireCatalogueHolds(t, written, legionDaySlugs, map[string][]string{SlugLegionSplitting: rootChildren})
+	unwritten := map[string][]string{SlugLegionSplitting: rootChildren}
+	compared := requireCatalogueHolds(t, written, legionDaySlugs, unwritten)
 	t.Logf("%s: %d days, %d day rows built; %d series of %d evals written, each a series of the catalogue", project, days, rows, compared, len(written))
+
+	const stepProject = "STEP"
+	stepDays := stepHistoryDays(t, r, stepProject, time.Date(2026, 11, 11, 2, 0, 0, 0, time.UTC))
+	if err := r.registry.writeProjectDays(t.Context(), legionFamily, stepDays, testBuild, false); err != nil {
+		t.Fatalf("write the Legion days of %s: %v", stepProject, err)
+	}
+	stepWritten := map[string]map[string]bool{}
+	for _, day := range stepDays {
+		storedSeries(stepProject, day.Rows, stepWritten)
+	}
+	phaseID := EvalID(stepProject, SlugLegionPhaseTime)
+	catalogued := seriesNames(entryOf(t, SlugLegionPhaseTime))
+	var bars []string
+	for series := range stepWritten[SlugLegionPhaseTime] {
+		if slices.Contains(catalogued, series) {
+			continue
+		}
+		delete(stepWritten[SlugLegionPhaseTime], series)
+		role, _ := metrics.SplitCutSeries(series)
+		for _, cut := range metrics.Cuts {
+			name := metrics.CutSeries(role, cut)
+			held, err := scanSeries(r.database.Pool.QueryRow(t.Context(), `select `+seriesColumns+` from eval_series_current where eval_id = $1 and series = $2`, phaseID, name))
+			if err != nil || !isStepBar(name) || !held.SeriesComputation.same(stepBar(phaseID, name).SeriesComputation) {
+				t.Errorf("%s: day rows of series %s are written, and the catalogue holds no such series, nor the registry %s as a bar of a role the deployment defines (%+v, %v)",
+					SlugLegionPhaseTime, series, name, held.SeriesComputation, err)
+			}
+		}
+		bars = append(bars, series)
+	}
+	if len(bars) == 0 {
+		t.Errorf("%s wrote no series of %s the catalogue lacks, so no bar of a role the deployment defines was checked", stepProject, SlugLegionPhaseTime)
+	}
+	compared = requireCatalogueHolds(t, stepWritten, nil, unwritten)
+	t.Logf("%s: %d days written; %d series of the catalogue, and %v, which no catalogue names, checked against the registry", stepProject, len(stepDays), compared, bars)
 }
