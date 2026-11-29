@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -15,9 +14,9 @@ import (
 // A `run watch` that `legion gh` runs polls at most once a minute (ghRunWatchFloor). With no
 // interval, or with a last one under 60 seconds in any of pflag's spellings and wherever it
 // stands, the real gh gets `--interval 60` added last (before a `--`) and every argument the
-// caller gave as given, and standard error gets one line naming the interval and the daemon's
-// wake when CI on the role's head settles. A last interval of 60 seconds or more, and any other
-// command (`run view`), reach gh untouched, with nothing on standard error.
+// caller gave as given, and standard error gets one line naming the interval and the limit it
+// spares, and nothing else. A last interval of 60 seconds or more, and any other command
+// (`run view`), reach gh untouched, with nothing on standard error.
 func TestLegionGhRunWatchIntervalFloor(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -60,8 +59,8 @@ func TestLegionGhRunWatchIntervalFloor(t *testing.T) {
 				t.Errorf("legion gh %q = exit %d, argv %q, stderr %q; want exit 0 and argv %q", tc.args, code, stdout, stderr, tc.want)
 			}
 			if tc.raised {
-				if !strings.Contains(stderr, "60 seconds") || !strings.Contains(stderr, "daemon wakes the role when CI on its head settles") || strings.Count(stderr, "\n") != 1 {
-					t.Errorf("stderr = %q; want one line naming 60 seconds and the daemon's CI wake", stderr)
+				if want := "legion gh: run watch polls at most once every 60 seconds, to spare the GitHub App's hourly API limit\n"; stderr != want {
+					t.Errorf("stderr = %q; want the one line %q", stderr, want)
 				}
 			} else if stderr != "" {
 				t.Errorf("stderr = %q; want no interval notice", stderr)
