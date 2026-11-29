@@ -282,7 +282,7 @@ function approvalOf(payload: Record<string, unknown>): CaseApproval {
  * The person's own answer this event records, or null. The rule is Dispatch's own: a user actor,
  * who is the user the answer names, who is this person.
  */
-function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
+export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
   if (event.type !== "ask.answered") return null;
   const actor = event.actor;
   if (actor === null || actor.kind !== "user" || actor.id !== person) return null;

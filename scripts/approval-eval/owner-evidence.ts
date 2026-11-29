@@ -1,0 +1,439 @@
+import { join } from "node:path";
+import { z } from "zod";
+import { type CaseRow, type CaseSeed, caseOf, writeCorpus } from "./build-corpus";
+import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
+import { type PrinciplesHistory, principlesAt } from "./owner-principles";
+import { digest } from "./owner-runtime";
+import { renderChecked } from "./render";
+import { readVersionWith, replayCase } from "./replay";
+import { nearestCases } from "./retrieval";
+import { CACHE_VERSION, cachePath } from "./round-io";
+
+const Event = z.object({
+  id: z.number(),
+  issue_key: z.string().nullable(),
+  project: z.string().nullable(),
+  seq: z.number(),
+  type: z.string(),
+  created_at: z.iso.datetime({ offset: true }),
+  actor: z
+    .object({ kind: z.string(), id: z.string(), owner: z.string().nullable().optional() })
+    .nullable(),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type HistoricalEvent = z.infer<typeof Event>;
+export const BlindInput = z.object({
+  id: z.string(),
+  t: z.iso.datetime({ offset: true }),
+  item: z.string(),
+  bar: z.string(),
+  settled_by: z.string(),
+});
+export type BlindInput = z.infer<typeof BlindInput>;
+export const SealedPacket = z.object({
+  id: z.string(),
+  t: z.iso.datetime({ offset: true }),
+  framing: z.string(),
+  evidence: z.string(),
+  principles: z.object({
+    version: z.number().nullable(),
+    createdAt: z.string().nullable(),
+    entries: z.array(z.object({ text: z.string(), newestAt: z.iso.datetime({ offset: true }) })),
+  }),
+  counts: z.object({
+    issueRecords: z.number(),
+    ownerWords: z.number(),
+    documents: z.number(),
+    github: z.number(),
+    neighbours: z.number(),
+    principles: z.number(),
+  }),
+  newestAt: z.iso.datetime({ offset: true }),
+  manual: z.array(z.string()),
+});
+export type SealedPacket = z.infer<typeof SealedPacket>;
+export interface HistoricalSource {
+  read(path: string): Promise<unknown>;
+}
+export const GithubRecord = z.object({
+  at: z.iso.datetime({ offset: true }),
+  head: z.string().min(7),
+  text: z.string().min(1),
+  source: z.string(),
+});
+export type GithubRecord = z.infer<typeof GithubRecord>;
+
+export function cutRecords(events: readonly HistoricalEvent[], before: string) {
+  const cutoff = Date.parse(before);
+  return events
+    .filter((event) => Date.parse(event.created_at) < cutoff)
+    .map((event) => ({
+      at: event.created_at,
+      type: event.type,
+      actor: event.actor ? { kind: event.actor.kind, id: event.actor.id } : null,
+      payload: event.payload,
+    }));
+}
+
+export function originalFraming(item: BlindInput, tests: readonly { task: string }[]): string {
+  const test = tests.find((test) => test.task.includes(item.item) && test.task.includes(item.t));
+  if (!test) throw new Error(`No original blind framing for ${item.id}`);
+  return test.task
+    .replace(/^Before you decide, read .*guidance[^\n]*\n/gm, "")
+    .replace(
+      /Investigate[\s\S]*?(?=Decide one of:)/,
+      "Use only the sealed evidence below; no live access or credentials are available. "
+    );
+}
+
+export async function readIssueEvents(
+  source: HistoricalSource,
+  issue: string
+): Promise<HistoricalEvent[]> {
+  const result: HistoricalEvent[] = [];
+  let after = 0;
+  while (true) {
+    const page = z
+      .array(Event)
+      .parse(
+        await source.read(
+          `/api/v1/issues/${encodeURIComponent(issue)}/events?after=${after}&limit=200`
+        )
+      );
+    result.push(...page);
+    if (page.length < 200) return result;
+    const next = Math.max(...page.map((event) => event.seq));
+    if (next <= after) throw new Error(`Issue ${issue} history did not advance`);
+    after = next;
+  }
+}
+
+export async function fetchPrinciplesHistory(
+  source: HistoricalSource,
+  artifactPath: string,
+  cuts?: readonly string[]
+): Promise<PrinciplesHistory> {
+  const artifact = z
+    .object({
+      id: z.string(),
+      versions: z.array(
+        z.object({ number: z.number(), created_at: z.iso.datetime({ offset: true }) })
+      ),
+    })
+    .parse(await source.read(artifactPath));
+  const history: PrinciplesHistory = [];
+  const needed = cuts
+    ? new Set(
+        cuts.flatMap((cut) =>
+          artifact.versions
+            .filter((version) => Date.parse(version.created_at) < Date.parse(cut))
+            .sort((a, b) => b.number - a.number)
+            .slice(0, 1)
+            .map((version) => version.number)
+        )
+      )
+    : null;
+  if (needed && artifact.versions.length)
+    needed.add(Math.max(...artifact.versions.map((version) => version.number)));
+  for (const version of artifact.versions) {
+    if (needed && !needed.has(version.number)) continue;
+    const read = await readVersionWith(artifact.id, version.number, (path) => source.read(path));
+    if ("refusal" in read) throw new Error(read.refusal);
+    const recordDates: Record<string, string> = {};
+    for (const match of read.markdown.matchAll(
+      /dispatch:\/\/[A-Z][A-Z0-9]+-\d+\/(?:ask|comment)\/([\da-f-]+)/g
+    )) {
+      const ref = match[0],
+        type = ref.includes("/ask/") ? "asks" : "comments";
+      try {
+        const raw = recordOf(await source.read(`/api/v1/${type}/${match[1]}`));
+        const record = recordOf(raw?.[type === "asks" ? "ask" : "comment"]) ?? raw;
+        const answer = recordOf(record?.answer);
+        const dates = [
+          record?.created_at,
+          record?.updated_at,
+          record?.answered_at,
+          answer?.at,
+        ].filter(
+          (value): value is string =>
+            typeof value === "string" && Number.isFinite(Date.parse(value))
+        );
+        if (dates.length) recordDates[ref] = dates.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+      } catch {
+        console.warn(`Cannot date principles citation ${ref}; entries citing it are excluded`);
+      }
+    }
+    history.push({
+      number: version.number,
+      createdAt: version.created_at,
+      text: read.markdown,
+      recordDates,
+    });
+  }
+  return history;
+}
+
+export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[]): CaseRow {
+  const issue = /\b[A-Z][A-Z0-9]+-\d+\b/.exec(item.item)?.[0];
+  const askId = /dispatch:\/\/[^/]+\/ask\/([\da-f-]+)/.exec(item.item)?.[1] ?? `sealed-${item.id}`;
+  const prior = events.filter((event) => Date.parse(event.created_at) < Date.parse(item.t));
+  const asks = prior
+    .map((event) => event.payload)
+    .filter((payload) => payload.id === askId && typeof payload.question === "string");
+  const ask = asks[0] ?? {};
+  const options = z
+    .array(
+      z.object({
+        id: z.string().nullable().default(null),
+        label: z.string().nullable().default(null),
+        description: z.string().nullable().default(null),
+      })
+    )
+    .parse(ask.options ?? []);
+  const approval = recordOf(ask.approval);
+  const documents = z
+    .array(
+      z.object({
+        artifactId: z.string().nullable().default(null),
+        name: z.string().nullable().default(null),
+        version: z.number().nullable().default(null),
+        requestedVersion: z.number().nullable().default(null),
+      })
+    )
+    .parse([]);
+  for (const value of Array.isArray(approval?.documents)
+    ? approval.documents
+    : approval
+      ? [approval]
+      : []) {
+    const doc = recordOf(value);
+    if (doc)
+      documents.push({
+        artifactId: stringOf(doc.artifact_id),
+        name: stringOf(doc.name),
+        version: typeof doc.version === "number" ? doc.version : null,
+        requestedVersion:
+          typeof doc.requested_version === "number"
+            ? doc.requested_version
+            : typeof doc.version === "number"
+              ? doc.version
+              : null,
+      });
+  }
+  const kind = ask.kind === "approval" ? "approval" : "question";
+  return {
+    caseId: `sealed:${item.id}`,
+    eventId: 0,
+    askId,
+    issueKey: issue ?? null,
+    project: issue?.split("-")[0] ?? null,
+    kind,
+    urgency: null,
+    multiple: ask.multiple === true,
+    question: stringOf(ask.question) ?? item.item,
+    options,
+    selected: [],
+    words: null,
+    hasWords: false,
+    askCreatedAt: stringOf(ask.created_at),
+    answeredAt: item.t,
+    eventCreatedAt: item.t,
+    approval: documents.length ? { documents, artifactSlug: null, artifactPrimary: null } : null,
+    verdict: null,
+    confounds: {
+      version: null,
+      answersThatDayBefore: 0,
+      hourUtc: 0,
+      hourPacific: 0,
+      changesAlreadyRequested: false,
+      priorCasesOnDocument: 0,
+      caseKind: kind,
+    },
+  };
+}
+
+export interface SealOptions {
+  item: BlindInput;
+  framing: string;
+  events: HistoricalEvent[];
+  corpus: CaseRow[];
+  history: PrinciplesHistory;
+  source: HistoricalSource;
+  cache: string;
+  person: string;
+  github?: GithubRecord;
+  manual?: string[];
+  datingRule?: boolean;
+}
+
+/** The same replay, leak checks, evidence cache and lexical retrieval used by C8. */
+export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
+  const { item, events, corpus, source } = options;
+  const dated = options.datingRule !== false;
+  const row = rowForItem(item, events);
+  const records = dated
+    ? cutRecords(events, item.t)
+    : events.map((event) => ({
+        at: event.created_at,
+        type: event.type,
+        actor: event.actor,
+        payload: event.payload,
+      }));
+  const replayed = await replayCase(row, undefined, (path) => source.read(path));
+  if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
+  for (const doc of replayed.documents)
+    if (!doc.versionCreatedAt || (dated && Date.parse(doc.versionCreatedAt) >= Date.parse(item.t)))
+      throw new Error(`Document is not before ${item.id}`);
+  const nearest = await nearestCases(corpus, row, {
+    count: 8,
+    cut: dated ? item.t : "9999-01-01T00:00:00Z",
+    datingRule: dated,
+    source: (path) => source.read(path),
+  });
+  const neighbours = nearest.neighbours.map((value) => value.row);
+  const principles = principlesAt(options.history, item.t, dated);
+  const ownerWords = records.filter(
+    (event) => event.actor?.kind === "user" && event.actor.id === options.person
+  );
+  const rendered = renderChecked(row, replayed.documents, "assert-no-leak", {
+    issueTitle: row.issueKey ?? "",
+  }).text;
+  const evidence = [
+    rendered,
+    "Issue record:",
+    JSON.stringify(records),
+    "Owner's words on this issue:",
+    JSON.stringify(ownerWords),
+    "Nearest answered decisions:",
+    JSON.stringify(
+      neighbours.map((row) => ({
+        at: row.answeredAt,
+        question: row.question,
+        options: row.options,
+        selected: row.selected,
+        words: row.words,
+      }))
+    ),
+    options.github?.text ?? "",
+  ].join("\n\n");
+  const times = [
+    ...records.map((record) => record.at),
+    ...replayed.documents.map((doc) => doc.versionCreatedAt),
+    ...neighbours.map((row) => row.answeredAt),
+    ...principles.entries.map((entry) => entry.newestAt),
+    options.github?.at,
+  ].filter((date): date is string => Boolean(date));
+  const newestAt = times.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  if (!newestAt || (dated && Date.parse(newestAt) >= Date.parse(item.t)))
+    throw new Error(`Packet ${item.id} is empty or contains a record at/after its cut`);
+  await Bun.write(
+    cachePath(options.cache, row.caseId),
+    JSON.stringify({
+      version: CACHE_VERSION,
+      caseId: row.caseId,
+      builtAt: new Date().toISOString(),
+      issueTitle: row.issueKey,
+      documents: replayed.documents,
+      examples: 8,
+      nearest: {
+        ...nearest,
+        neighbours: nearest.neighbours.map((value) => ({
+          caseId: value.row.caseId,
+          place: value.place,
+          score: value.score,
+        })),
+      },
+    })
+  );
+  return {
+    id: item.id,
+    t: item.t,
+    framing: options.framing,
+    evidence,
+    principles,
+    counts: {
+      issueRecords: records.length,
+      ownerWords: ownerWords.length,
+      documents: replayed.documents.length,
+      github: options.github ? 1 : 0,
+      neighbours: neighbours.length,
+      principles: principles.entries.length,
+    },
+    newestAt,
+    manual: options.manual ?? [],
+  };
+}
+
+export function packetText(packet: SealedPacket): string {
+  return `${packet.framing}\n\n# Sealed evidence\n${packet.evidence}\n\n# Dated principles (version ${packet.principles.version ?? "none"}; ${packet.principles.entries.length} entries)\n${packet.principles.entries.map((entry) => `${entry.newestAt}: ${entry.text}`).join("\n")}\n\nNEWEST AVAILABLE RECORD: ${packet.newestAt}`;
+}
+
+export function packetDatingControl(cut: SealedPacket, uncut: SealedPacket) {
+  const later = uncut.principles.entries.find(
+    (entry) =>
+      Date.parse(entry.newestAt) >= Date.parse(cut.t) &&
+      !cut.principles.entries.some((prior) => prior.text === entry.text)
+  );
+  if (!later || !packetText(uncut).includes(later.text) || packetText(cut).includes(later.text))
+    throw new Error(`No genuine later principle exposed for ${cut.id}`);
+  return {
+    laterAt: later.newestAt,
+    text: later.text,
+    cutDigest: digest(packetText(cut)),
+    uncutDigest: digest(packetText(uncut)),
+  };
+}
+
+export async function cachedCliSource(directory: string): Promise<HistoricalSource> {
+  const root = await outDirectory(directory);
+  return {
+    async read(path) {
+      const file = Bun.file(join(root, `${digest(path)}.json`));
+      if (await file.exists()) return file.json();
+      const child = Bun.spawn({
+        cmd: ["dispatch", "api", "--path", path],
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [text, error, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      if (code !== 0)
+        throw new Error(`Historical GET ${path} failed: ${error.trim() || text.trim()}`);
+      const value: unknown = JSON.parse(text);
+      await Bun.write(file, JSON.stringify(value));
+      return value;
+    },
+  };
+}
+
+export async function corpusFromIssues(
+  directory: string,
+  issues: ReadonlyMap<string, HistoricalEvent[]>,
+  person: string
+) {
+  const seeds = new Map<string, CaseSeed>();
+  const all = [...issues.values()].flat();
+  for (const event of all) {
+    const seed = caseOf(event, person);
+    if (seed) seeds.set(seed.caseId, seed);
+  }
+  if (!seeds.size) throw new Error("No earlier owner answers were found for the packet corpus");
+  await writeCorpus(
+    directory,
+    [...seeds.values()],
+    {
+      person,
+      throughEventId: Math.max(...all.map((event) => event.id)),
+      eventsRead: all.length,
+      keptEvents: seeds.size,
+      readStartedAt: new Date().toISOString(),
+      readFinishedAt: new Date().toISOString(),
+      reserveList: null,
+    },
+    { kind: "ended", record: "The reserve has ended" }
+  );
+  return (await readCorpus(directory)).rows;
+}

@@ -1,105 +1,38 @@
-import { createHash } from "node:crypto";
-import { appendFile, copyFile, cp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
-import { parseArgs } from "node:util";
-import { labelKey, type ArmReading as RoundArm, readRound } from "./analyze";
+import { appendFile, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { AgentAnswer, AgentRequest } from "./agent-process";
+import { labelKey, type ArmReading as RoundArm } from "./analyze";
 import type { CaseRow } from "./build-corpus";
 import {
   CannotRunError,
-  type Corpus,
   counted,
-  labelsOfCase,
-  listOf,
   num,
-  outDirectory,
   pool,
-  readCorpus,
   recordOf,
   signed,
   span,
   stringOf,
   UsageError,
   verdictOf,
-  whole,
 } from "./corpus-io";
 import { labelsOf, scrubSecrets, servedModelFault } from "./models";
 import { renderPrompt } from "./recipes";
 import { renderChecked } from "./render";
 import type { ReplayedDocument } from "./replay";
-import { bytesDigestOf, DigestError, executableOf } from "./reserve";
-import {
-  CACHE_VERSION,
-  cachePath,
-  type JudgementRow,
-  readEvidenceCache,
-  readRows,
-  rowsPath,
-} from "./round-io";
 import {
   clopperPearsonInterval,
   type Interval,
   mcnemarExact,
   type PairedComparison,
 } from "./stats";
-import { runC8 } from "./c8";
 
 /**
- * Scores a fresh agent given this checkout's `skills/owner-proxy` against the same agent
- * given no skill at all, over the same cases of the report slice, in one run.
- *
- * This is check C6 of the plan (dispatch://INFRA-2897): the skills carry the answer, and another
- * agent reproduces the number. The round measured, over the 250 approval cases of the report
- * slice, `many-shot-opus-5-5` 0.772 against `bare-opus-5-5` 0.656, a gain of 0.116 for the
- * retrieval recipe, and this asks whether an agent handed the skill, and nothing else, beats an
- * agent handed nothing.
- *
- * **The two arms differ in the skill and in nothing else.** Each arm is the same binary, the same
- * model, the same flags and the same one message. What differs is the profile the agent starts
- * under: one carries `skills/owner-proxy` as its only skill, so `skill://owner-proxy`
- * resolves for it, and one carries no skill, so that read fails. Both profiles are built under
- * `--out` from this checkout, and both carry the models file of the profile this command runs
- * under where that profile has one: `modelsFileOf` finds it and `profilesOf` copies it in. The
- * gateway itself is reached through `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY`, the two
- * variables `environmentOf` hands each child, so an arm under a profile holding no models file
- * still makes its call.
- *
- * **What the agent may read, which is what `--neighbours` chooses.** The prompt is the round's
- * own `bare` prompt over the round's own evidence: the documents of the request at the version
- * it named, read back from the evidence cache of `--round`, rendered by `render.ts` and held to
- * `assertNoLeak`. Nothing is read live, and the agent's environment carries no Dispatch
- * credential, so no arm can reach the record. In the `with` shape, `past-decisions.md` sits
- * beside each case holding the neighbours the round's own retrieval found for it, which is what
- * the round's many-shot arms were shown, and both arms are told of the file in the same words
- * and neither is told to read it. In the `without` shape no such file is written and neither
- * arm is told of one.
- *
- * **Neither shape alone answers the question, which is why both are kept.** With the file, the
- * control reads it unprompted, so the comparison measures the skill's text on top of a recipe
- * both arms run. Without it, the skill arm can read the skill but cannot run the retrieval the
- * skill describes, so the comparison measures the skill's text alone against nothing. The gain
- * the round measured is retrieval over nothing, and no shape reachable from here separates that:
- * `fresh-agent.json` holds both shapes so a reader sees the pair and not one number.
- *
- * **One judgement per case and arm.** The round took five and read the mode; this takes one, so
- * its numbers carry a wider interval than the round's over the same count of cases.
- *
- * The readout is the two agreements with their intervals, the two error kinds apart, the paired
- * difference with its exact McNemar test, and the verdict: the check passes when the skill arm
- * beats the control by more than the interval of the difference, and fails when it does not. The
- * control's number is reported whatever it is.
+ * Historical two-arm result types, reducers and file readers used by pool-runs.ts.
+ * New model judgements run through c6.ts, c7.ts and c8.ts with owner-runtime.ts.
  */
 
 /** The model both arms run on, which is the model the round's numbers were measured on. */
 const MODEL = "claude-opus-5-5";
-
-/** The profile name both arms use, each under its own home, so neither sees the other's state. */
-const PROFILE = "fresh";
-
-/** How many cases both arms are scored over where no `--cases` says otherwise. */
-const DEFAULT_CASES = 100;
-
-/** How many agent runs are in flight at once where no `--concurrency` says otherwise. */
-const DEFAULT_CONCURRENCY = 4;
 
 /**
  * Which shape a run is: whether the neighbours the round's retrieval found sit beside the case
@@ -111,9 +44,6 @@ export type Shape = "with" | "without";
 /** Both shapes, which is what `fresh-agent.json` is keyed by. */
 export const SHAPES: readonly Shape[] = ["with", "without"];
 
-/** The shape a run takes where no `--neighbours` says otherwise, which is the first one run. */
-const DEFAULT_SHAPE: Shape = "with";
-
 /**
  * What a run does where `--out` already holds answers of the shape being run: stop, ask every
  * case again, or keep them and ask only what is missing. Reading them is a measurement this run
@@ -123,15 +53,6 @@ export type AnswersHeld = "refuse" | "re-ask" | "resume";
 
 /** Every choice, in the order the usage names them. */
 export const ANSWERS_HELD: readonly AnswersHeld[] = ["refuse", "re-ask", "resume"];
-
-/** What a run does with answers already under `--out` where no `--answers` says otherwise. */
-const DEFAULT_ANSWERS: AnswersHeld = "refuse";
-
-/** The agent this scores where no `--omp` names another. */
-const DEFAULT_OMP = "/opt/omp/bin/omp";
-
-/** How long one agent run may take before it is killed and counted as a fault. */
-const RUN_TIMEOUT_MS = 300_000;
 
 /** How many characters of an unreadable answer a row and a printed line carry. */
 const DETAIL_CHARS = 400;
@@ -148,47 +69,6 @@ const KIND = "approval";
  */
 const ROUND_SKILL_RECIPE = "many-shot";
 const ROUND_CONTROL_RECIPE = "bare";
-
-/** The check passed: the skill arm beat the control by more than the interval of the difference. */
-const EXIT_PASSES = 0;
-
-/** The check failed, which is a finished run and a reading, not an error. */
-const EXIT_FAILS = 1;
-
-/** The run could not be made at all. */
-const EXIT_CANNOT_RUN = 2;
-
-/**
- * The run finished, and some of its answers carry the `model` fault, so it reads no verdict:
- * neither a pass nor a fail, since another model's answer would count in either.
- */
-const EXIT_NO_VERDICT = 3;
-
-const USAGE = `usage: bun scripts/approval-eval/fresh-agent.ts --corpus <dir> --round <dir> \\
-  --out <dir> [--cases <n>] [--neighbours <with|without>] [--answers <what>] [--omp <path>] \\
-  [--concurrency <n>]
-
-Options:
-  --corpus <dir>       Required. The corpus directory the cases are read from.
-  --round <dir>        Required. A directory run-round.ts wrote: its rows.jsonl names the report
-                       slice's approval cases, and its evidence cache is what the agent reads.
-  --out <dir>          Required. An absolute path outside this workspace. Holds the two profiles,
-                       the case directories, answers-<shape>.jsonl and fresh-agent.json.
-  --cases <n>          How many cases, from the head of the report slice's approval cases sorted
-                       by case id. Default ${DEFAULT_CASES}.
-  --neighbours <shape> with: past-decisions.md sits beside each case and both arms are told of
-                       it. without: no such file, and neither arm is told of one. Default
-                       ${DEFAULT_SHAPE}. Each shape is kept in fresh-agent.json under its name.
-  --answers <what>     What to do where --out already holds answers of the shape being run.
-                       refuse: stop, naming the file, so answers measured before are never
-                       reprinted as this run's own measurement. re-ask: set those answers aside
-                       under a dated name and ask every case again. resume: keep them and ask
-                       only the cases they do not answer. Default ${DEFAULT_ANSWERS}.
-  --omp <path>         The agent binary. Default ${DEFAULT_OMP}.
-  --concurrency <n>    How many agent runs at once. Default ${DEFAULT_CONCURRENCY}.
-
-Exits ${EXIT_PASSES} when the check passes, ${EXIT_FAILS} when it fails, ${EXIT_NO_VERDICT} when answers of the model fault (a run on
-another model than the one asked, or one that reported none) leave it no verdict, and ${EXIT_CANNOT_RUN} when it could not be run.`;
 
 /** The run cannot be made over these cases, or what it read is not what it needs. */
 export class FreshError extends CannotRunError {
@@ -213,31 +93,6 @@ export interface FreshCase {
    * the run wrote for this case; in the `without` shape it holds nothing at all.
    */
   directory: string;
-}
-
-/** One run of the agent, as the deps are asked for it. */
-export interface AgentRequest {
-  arm: ArmName;
-  caseId: string;
-  /** The home the arm's profile lives under: the skill is in one of them and in no other. */
-  home: string;
-  directory: string;
-  prompt: string;
-  model?: string;
-  tools?: string;
-  environment?: Record<string, string>;
-  skillName?: string;
-}
-
-/** What one agent run came back with. */
-export interface AgentAnswer {
-  /** The last text the agent printed, which is where its verdict is read from. */
-  text: string;
-  /** The model the agent reports it ran on, and null where it reported none. */
-  model: string | null;
-  latencyMs: number;
-  /** Why the run gave nothing, and null where it ran. */
-  failure: string | null;
 }
 
 /** What the run reads the world through, so a test can hand it written answers. */
@@ -408,18 +263,6 @@ export interface FreshPlan {
   concurrency: number;
 }
 
-/** The flags, as the command reads them. */
-interface Flags {
-  corpus: string;
-  round: string;
-  out: string;
-  cases: number;
-  answers: AnswersHeld;
-  neighbours: Shape;
-  omp: string;
-  concurrency: number;
-}
-
 /**
  * What both arms are told about the record, in the same words, in either shape: no live
  * document and no way to reach one.
@@ -454,45 +297,6 @@ function rowKey(arm: ArmName, caseId: string): string {
 function oneLine(detail: string): string {
   const line = scrubSecrets(detail).replace(/\s+/g, " ").trim();
   return line.length > DETAIL_CHARS ? `${line.slice(0, DETAIL_CHARS)}…` : line;
-}
-
-/**
- * The last text the agent printed and the model that printed it, read from its JSON event
- * stream. A later assistant message with text replaces an earlier one, so what is left is the
- * answer, and the model is that same message's: a message with no text never changes it, so an
- * answer is never read under the model of another message.
- */
-export function answerOf(stdout: string): { text: string; model: string | null } {
-  let text = "";
-  let model: string | null = null;
-  for (const line of stdout.split("\n")) {
-    if (line.trim() === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const message = recordOf(recordOf(parsed)?.message);
-    if (message === null || message.role !== "assistant") continue;
-    const said = textOfContent(message.content);
-    if (said === "") continue;
-    text = said;
-    model = stringOf(message.model);
-  }
-  return { text, model };
-}
-
-/** The text blocks of one assistant message, joined as the agent printed them. */
-function textOfContent(content: unknown): string {
-  const parts: string[] = [];
-  for (const value of listOf(content)) {
-    const block = recordOf(value);
-    if (block?.type !== "text") continue;
-    const text = stringOf(block.text);
-    if (text !== null) parts.push(text);
-  }
-  return parts.join("\n").trim();
 }
 
 /**
@@ -956,58 +760,6 @@ export function reportLines(report: FreshReport, held: FreshShapes = {}): string
   return lines;
 }
 
-/**
- * One case's evidence, from the round's own cache. A case the cache does not hold stops the
- * run: this reads the round's own cache and never a live document.
- */
-async function evidenceOf(
-  round: string,
-  caseId: string,
-  corpus: Corpus
-): Promise<{ documents: ReplayedDocument[]; issueTitle: string | null; neighbours: CaseRow[] }> {
-  const { cache, miss } = await readEvidenceCache(round, caseId);
-  if (cache === null) {
-    const path = cachePath(round, caseId);
-    throw new FreshError(
-      miss === "no file"
-        ? `${path} could not be read, so the case ${caseId} has no cached evidence: this reads ` +
-            "the round's own cache and never a live document"
-        : `${path} is not the cache of the case ${caseId} at version ${CACHE_VERSION}`
-    );
-  }
-  const neighbours: CaseRow[] = [];
-  for (const one of cache.nearest?.neighbours ?? []) {
-    const row = corpus.byCaseId.get(one.caseId);
-    if (row === undefined) {
-      throw new FreshError(
-        `${cachePath(round, caseId)} names the neighbour ${one.caseId}, which this corpus ` +
-          "does not hold"
-      );
-    }
-    neighbours.push(row);
-  }
-  return { documents: cache.documents, issueTitle: cache.issueTitle, neighbours };
-}
-
-/**
- * The report slice's approval cases, taken from the rows the round wrote and sorted by case id,
- * which is an order a tester drives again from the same round.
- */
-function reportCaseIds(rows: readonly JudgementRow[], round: string): string[] {
-  const ids = new Set<string>();
-  for (const row of rows) {
-    if (row.slice !== SLICE || row.kind !== KIND) continue;
-    ids.add(row.caseId);
-  }
-  if (ids.size === 0) {
-    throw new FreshError(
-      `${rowsPath(round)} names no ${KIND} case of the ${SLICE} slice: --round takes a ` +
-        "directory run-round.ts wrote"
-    );
-  }
-  return [...ids].sort();
-}
-
 /** One round arm's agreement over the cases of this run, which is what it is compared on. */
 function agreementOver(
   arm: RoundArm,
@@ -1071,170 +823,6 @@ export function roundNumbersOf(arms: readonly RoundArm[], caseIds: readonly stri
   };
 }
 
-/**
- * The two profiles, built under `--out`: one carrying this checkout's `skills/owner-proxy`
- * and no other skill, one carrying no skill at all. Both carry the models file of the profile
- * this command runs under, which is the provider and the credential, never a skill.
- */
-async function profilesOf(out: string, omp: string): Promise<Record<ArmName, string>> {
-  const skills = join(out, "skills");
-  await mkdir(skills, { recursive: true });
-  await cp(
-    join(import.meta.dir, "..", "..", "skills", "owner-proxy"),
-    join(skills, "owner-proxy"),
-    {
-      recursive: true,
-    }
-  );
-  const models = await modelsFileOf(omp);
-  const homes: Record<ArmName, string> = {
-    "with-skill": join(out, "home-with-skill"),
-    "no-skill": join(out, "home-no-skill"),
-  };
-  for (const arm of ARMS) {
-    const agent = join(homes[arm], ".omp", "profiles", PROFILE, "agent");
-    await mkdir(agent, { recursive: true });
-    const directories = arm === "with-skill" ? `\n    - ${skills}` : " []";
-    await writeFile(
-      join(agent, "config.yml"),
-      `skills:\n  customDirectories:${directories}\n`,
-      "utf8"
-    );
-    if (models !== null) await copyFile(models, join(agent, "models.yml"));
-  }
-  return homes;
-}
-
-/** The models file of the profile this command runs under, or null where it has none. */
-async function modelsFileOf(omp: string): Promise<string | null> {
-  const child = Bun.spawn({ cmd: [omp, "config", "path"], stdout: "pipe", stderr: "ignore" });
-  const [printed, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-  if (code !== 0)
-    throw new FreshError(`${omp} config path exited ${code}: the agent cannot be run`);
-  const path = join(printed.trim(), "models.yml");
-  return (await Bun.file(path).exists()) ? path : null;
-}
-
-/**
- * What a run that reads the reserve adds to its digest (`reserve.ts`) for the agent it scores,
- * which lives outside the repository: the bytes of the executable, the version it prints, and the
- * bytes of the models file every profile copies. `omp` is the path `readFlags` resolved, the one
- * each case runs; a bare name `PATH` did not find is refused (`DigestError`), since the runtime
- * could still find another executable under it. An upgrade of the agent or a change of its models
- * is then another run, which the reserve's registration does not name.
- */
-async function agentInputsOf(omp: string): Promise<string[]> {
-  if (!isAbsolute(omp)) {
-    throw new DigestError(`${omp} is not found on PATH, so no digest covers the agent`);
-  }
-  const child = Bun.spawn({ cmd: [omp, "--version"], stdout: "pipe", stderr: "ignore" });
-  const [printed, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-  const models = await modelsFileOf(omp);
-  return [
-    `agent ${await bytesDigestOf(omp)}`,
-    `agent version ${code === 0 ? JSON.stringify(printed.trim()) : `exit ${code}`}`,
-    `agent models ${models === null ? "none" : await bytesDigestOf(models)}`,
-  ];
-}
-
-/**
- * The environment one agent run is given: its own home, `PATH`, `TMPDIR` where this process has
- * one, and the two variables the run needs to reach the model gateway, `ANTHROPIC_BASE_URL` and
- * `ANTHROPIC_API_KEY`. So the agent does get this session's model credential, here and in the
- * `models.yml` `profilesOf` copies into that home, which is what lets it make the call it is
- * measured on. What it does not get is everything else of this session's environment: the
- * broker's `TYPESAFE_API_KEY`, which the Jev arms spend, and any Dispatch or GitHub token among
- * it, so the run reaches the gateway and no other service.
- */
-function environmentOf(home: string): Record<string, string> {
-  const kept: Record<string, string> = {
-    HOME: home,
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-  };
-  for (const name of ["TMPDIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"]) {
-    const value = process.env[name];
-    if (value !== undefined) kept[name] = value;
-  }
-  return kept;
-}
-
-/** One agent run's process: its message written to its standard input, its two outputs read. */
-type AgentProcess = Bun.Subprocess<Blob, "pipe", "pipe">;
-
-/**
- * The agent's process for one request, with the message on standard input and never as an
- * argument. `omp -p` with no message argument reads a piped standard input whole and sends it
- * unchanged as the one message, the same text an argument carries, so every case is asked in the
- * same words whatever its length. An argument does not always fit: the kernel refuses one longer
- * than its limit for a single argument (524,288 bytes in the gVisor pods this runs in, 131,072 on
- * a plain Linux kernel), and a case's evidence can render longer than that.
- */
-function spawnAgent(omp: string, request: AgentRequest): AgentProcess {
-  return Bun.spawn({
-    cmd: [
-      omp,
-      "--profile",
-      PROFILE,
-      "--cwd",
-      request.directory,
-      "--model",
-      request.model ?? MODEL,
-      "--tools",
-      request.tools ?? "read",
-      "--thinking", "low", "--no-extensions", "--no-rules", "--no-lsp",
-      ...(request.arm === "no-skill" ? ["--no-skills"] : request.skillName ? ["--skills", request.skillName] : []),
-      "--no-context-files",
-      "--no-session",
-      "--mode",
-      "json",
-      "-p",
-    ],
-    cwd: request.directory,
-    env: request.environment ?? environmentOf(request.home),
-    stdin: new Blob([request.prompt]),
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: RUN_TIMEOUT_MS,
-  });
-}
-
-/**
- * One run of the real agent: its own profile, its own case directory, and one message. A run
- * that cannot be started is that case's failure, as a run that exits with no answer is, so one
- * case never ends the run that holds it.
- */
-export async function askAgent(omp: string, request: AgentRequest): Promise<AgentAnswer> {
-  const startedAt = Date.now();
-  let child: AgentProcess;
-  try {
-    child = spawnAgent(omp, request);
-  } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    return {
-      text: "",
-      model: null,
-      latencyMs: Date.now() - startedAt,
-      failure: `the agent could not be started: ${why}`,
-    };
-  }
-  const [out, error, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  const latencyMs = Date.now() - startedAt;
-  const answer = answerOf(out);
-  if (answer.text === "") {
-    return {
-      text: "",
-      model: answer.model,
-      latencyMs,
-      failure: `the agent exited ${code} with no answer: ${error.trim() || out.trim() || "nothing"}`,
-    };
-  }
-  return { text: answer.text, model: answer.model, latencyMs, failure: null };
-}
-
 /** The shape a `--neighbours` or a `--shape` names, or a refusal naming the two it may be. */
 export function shapeOf(
   value: string | undefined,
@@ -1248,108 +836,6 @@ export function shapeOf(
   throw new UsageError(`${flag} takes with or without, and not ${named}\n\n${usage}`);
 }
 
-/** What an `--answers` names, or a refusal naming the three it may be. */
-function answersOf(value: string | undefined): AnswersHeld {
-  if (value === undefined) return DEFAULT_ANSWERS;
-  const named = value.trim();
-  if (ANSWERS_HELD.includes(named as AnswersHeld)) return named as AnswersHeld;
-  throw new UsageError(`--answers takes ${ANSWERS_HELD.join(", ")}, and not ${named}\n\n${USAGE}`);
-}
-
-function readFlags(argv: readonly string[]): Flags {
-  let values: {
-    corpus?: string;
-    round?: string;
-    out?: string;
-    cases?: string;
-    neighbours?: string;
-    answers?: string;
-    omp?: string;
-    concurrency?: string;
-  };
-  try {
-    ({ values } = parseArgs({
-      args: [...argv],
-      options: {
-        corpus: { type: "string" },
-        round: { type: "string" },
-        out: { type: "string" },
-        cases: { type: "string" },
-        neighbours: { type: "string" },
-        answers: { type: "string" },
-        omp: { type: "string" },
-        concurrency: { type: "string" },
-      },
-      strict: true,
-      allowPositionals: false,
-    }));
-  } catch {
-    // parseArgs names what it refused, so its message is never repeated.
-    throw new UsageError(USAGE);
-  }
-  const corpus = values.corpus?.trim();
-  const round = values.round?.trim();
-  const out = values.out?.trim();
-  if (!corpus || !round || !out) throw new UsageError(USAGE);
-  return {
-    corpus,
-    round,
-    out,
-    cases: whole(values.cases, "--cases", DEFAULT_CASES, 1, USAGE),
-    neighbours: shapeOf(values.neighbours, "--neighbours", DEFAULT_SHAPE, USAGE),
-    answers: answersOf(values.answers),
-    omp: executableOf(values.omp?.trim() || DEFAULT_OMP, process.env.PATH),
-    concurrency: whole(values.concurrency, "--concurrency", DEFAULT_CONCURRENCY, 1, USAGE),
-  };
-}
-
-/**
- * Every case of the run, built once: the prompt, the labels, and the directory it is judged in.
- * The `with` shape writes the round's neighbours beside each case; the `without` shape writes
- * no such file, and its prompt names none.
- */
-async function casesOf(
-  flags: Flags,
-  out: string,
-  corpus: Corpus,
-  ids: readonly string[]
-): Promise<FreshCase[]> {
-  if (ids.length < flags.cases) {
-    throw new FreshError(
-      `--cases asks for ${flags.cases} cases and the ${SLICE} slice holds ${ids.length}`
-    );
-  }
-  const cases: FreshCase[] = [];
-  for (const caseId of ids.slice(0, flags.cases)) {
-    const row = corpus.byCaseId.get(caseId);
-    if (row === undefined) {
-      throw new FreshError(`the round names the case ${caseId}, which this corpus does not hold`);
-    }
-    const evidence = await evidenceOf(flags.round, caseId, corpus);
-    const directory = join(
-      out,
-      "cases",
-      flags.neighbours,
-      createHash("sha256").update(caseId).digest("hex").slice(0, 16)
-    );
-    await mkdir(directory, { recursive: true });
-    if (flags.neighbours === "with") {
-      await writeFile(
-        join(directory, "past-decisions.md"),
-        pastDecisions(evidence.neighbours),
-        "utf8"
-      );
-    }
-    cases.push({
-      row,
-      prompt: await promptOf(row, evidence.documents, evidence.issueTitle, flags.neighbours),
-      labels: labelsOfCase(row),
-      directory,
-    });
-  }
-  return cases;
-}
-
 /** One shape's report added to the shapes the file holds, replacing that shape's and no other. */
 async function writeReport(out: string, report: FreshReport): Promise<void> {
   const shapes: FreshShapes = { ...(await readShapes(out)), [report.neighbours]: report };
@@ -1359,8 +845,8 @@ async function writeReport(out: string, report: FreshReport): Promise<void> {
 /**
  * Refuses a run into a directory whose `fresh-agent.json` keeps a report over a case this corpus
  * does not hold: the command prints every report the file keeps, and such a case is one the
- * reserve left out (`reserve.ts`), whose figure is a figure of INFRA-2897's next final test, or
- * one of another corpus, which nothing here can say is not reserved.
+ * reserve left out (`reserve.ts`), or one from another corpus, which this reader cannot
+ * establish is eligible.
  */
 export function refuseReportsOutside(
   shapes: FreshShapes,
@@ -1377,82 +863,3 @@ export function refuseReportsOutside(
     }
   }
 }
-
-/** The run as the command makes it: the real corpus, the real round and the real agent. */
-async function fresh(flags: Flags): Promise<number> {
-  const log = (line: string): void => {
-    process.stderr.write(`${line}\n`);
-  };
-  const corpus = await readCorpus(flags.corpus, { inputs: () => agentInputsOf(flags.omp) });
-  const out = await outDirectory(flags.out);
-  await mkdir(out, { recursive: true });
-  refuseReportsOutside(await readShapes(out), corpus.byCaseId, out);
-  // Before a case directory, a profile or a prompt is built: a run into a directory already
-  // holding this shape's answers stops here, having paid for nothing and read nothing.
-  await settleAnswers(
-    flags.answers,
-    flags.neighbours,
-    answersPath(out, flags.neighbours),
-    Date.now(),
-    log
-  );
-  const { rows } = await readRows(flags.round);
-  const cases = await casesOf(flags, out, corpus, reportCaseIds(rows, flags.round));
-  const caseIds = cases.map((one) => one.row.caseId);
-  const wanted = new Set(caseIds);
-  const roundRead = roundNumbersOf(
-    readRound(
-      rows.filter((row) => wanted.has(row.caseId)),
-      corpus.byCaseId
-    ).arms,
-    caseIds
-  );
-  if (roundRead.modelFaults > 0) {
-    log(
-      `round: ${counted(roundRead.modelFaults, "judgement")} of ${flags.round}'s many-shot and ` +
-        "bare arms over these cases carry the model fault, so no verdict there is tied to the " +
-        "arm's model and the round's numbers are not printed; to ask them again, run " +
-        "run-round.ts on a copy of that round directory, since a resume rewrites the rows it holds"
-    );
-  }
-  const round = roundRead.numbers;
-  const homes = await profilesOf(out, flags.omp);
-  const report = await runFresh(
-    {
-      neighbours: flags.neighbours,
-      cases,
-      out,
-      homes,
-      answers: flags.answers,
-      round,
-      concurrency: flags.concurrency,
-    },
-    {
-      ask: (request) => askAgent(flags.omp, request),
-      now: () => Date.now(),
-      log,
-    }
-  );
-  // The run wrote the file as it ended; this reads it back for the shape it did not make.
-  console.log(reportLines(report, await readShapes(out)).join("\n"));
-  if ((report.modelFaults ?? 0) > 0) return EXIT_NO_VERDICT;
-  return report.verdict.passes ? EXIT_PASSES : EXIT_FAILS;
-}
-
-async function main(argv: readonly string[]): Promise<number> {
-  try {
-    if (argv.includes("--owner-proxy")) {
-      return await runC8(argv.filter(arg => arg !== "--owner-proxy"));
-    }
-    return await fresh(readFlags(argv));
-  } catch (error) {
-    if (error instanceof CannotRunError) {
-      console.error(error.message);
-      return EXIT_CANNOT_RUN;
-    }
-    throw error;
-  }
-}
-
-// Only when run: a test that imports `runFresh` must not run a command.
-if (import.meta.main) process.exit(await main(Bun.argv.slice(2)));

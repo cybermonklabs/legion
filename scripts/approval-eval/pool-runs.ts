@@ -468,9 +468,8 @@ export async function readRun(directory: string, shape: Shape): Promise<RunOutco
     throw new PoolError(
       `${path} holds ${counted(unmodelled.length, "answer")} of the model fault, on ` +
         `${counted(caseIds.length, "case")} (${named(caseIds)}): no record ties those verdicts ` +
-        "to the measured model, so the run is not pooled; to ask them again, run fresh-agent.ts " +
-        "with --answers resume on a copy of the run directory, since a resume rewrites its " +
-        "answers and its copy of the skill"
+        "to the measured model, so the run is not pooled. Missing model provenance cannot " +
+        "be recovered from these result rows; use c8.ts for new measurements."
     );
   }
   const held = outcomesOf(heldRows);
@@ -1070,9 +1069,9 @@ function checkoutLines(record: PooledRecord): string[] {
   }
   lines.push(
     "",
-    "A run records no copy of the command that made it, so which bytes of fresh-agent.ts a run " +
-      "was made against cannot be told from the run itself. This checkout holds " +
-      `${checkout.command === null ? "no fresh-agent.ts to read" : `sha256 ${checkout.command}`}.`
+    "A historical run records no copy of its executable, so its original producer bytes " +
+      "cannot be recovered from the result file. The current result-reader library is " +
+      `${checkout.command === null ? "unavailable" : `sha256 ${checkout.command}`}.`
   );
   return lines;
 }

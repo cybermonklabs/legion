@@ -100,11 +100,19 @@ export interface ReplayedCase {
  * block is read at the version the ask asked about; a question case has no document and is
  * complete as it stands.
  */
-export async function replayCase(row: CaseRow, config?: DispatchConfig): Promise<ReplayedCase> {
-  const resolved = config ?? (await dispatchConfig());
+export async function replayCase(
+  row: CaseRow,
+  config?: DispatchConfig,
+  source?: (path: string) => Promise<unknown>
+): Promise<ReplayedCase> {
+  let read = source;
+  if (!read) {
+    const resolved = config ?? (await dispatchConfig());
+    read = (path) => readJson<unknown>(path, resolved);
+  }
   const documents: ReplayedDocument[] = [];
   for (const document of row.approval?.documents ?? []) {
-    documents.push(await replayDocument(document, resolved));
+    documents.push(await replayDocument(document, read));
   }
   return { row, documents, complete: documents.every((one) => one.refusal === null) };
 }
@@ -124,10 +132,18 @@ export async function readVersion(
   version: number,
   config: DispatchConfig
 ): Promise<VersionRead> {
+  return readVersionWith(artifactId, version, (path) => readJson<unknown>(path, config));
+}
+
+export async function readVersionWith(
+  artifactId: string,
+  version: number,
+  read: (path: string) => Promise<unknown>
+): Promise<VersionRead> {
   const path = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
   let body: unknown;
   try {
-    body = await readJson<unknown>(path, config);
+    body = await read(path);
   } catch (error) {
     if (!(error instanceof DispatchRefusedError)) throw error;
     return { path, refusal: `${error.status} on GET ${path}` };
@@ -142,7 +158,7 @@ export async function readVersion(
 
 async function replayDocument(
   document: ApprovalDocument,
-  config: DispatchConfig
+  source: (path: string) => Promise<unknown>
 ): Promise<ReplayedDocument> {
   const unread: ReplayedDocument = {
     name: document.name,
@@ -160,7 +176,7 @@ async function replayDocument(
   if (document.artifactId === null || document.requestedVersion === null) {
     return { ...unread, refusal: "the case names no artifact and version for this document" };
   }
-  const read = await readVersion(document.artifactId, document.requestedVersion, config);
+  const read = await readVersionWith(document.artifactId, document.requestedVersion, source);
   if ("refusal" in read) return { ...unread, refusal: read.refusal };
   const { markdown, version } = read;
   return {

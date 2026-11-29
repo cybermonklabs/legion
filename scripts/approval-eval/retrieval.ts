@@ -55,6 +55,7 @@ export interface NearestOptions {
   excludeSameDocument?: boolean;
   /** The server and the bearer, read from the environment when the caller hands none. */
   config?: DispatchConfig;
+  source?: (path: string) => Promise<unknown>;
 }
 
 /** One neighbour, and where in the ranking it stood. */
@@ -110,10 +111,10 @@ function sharesGround(
 async function searchPage(
   query: string,
   offset: number,
-  config: DispatchConfig
+  read: (path: string) => Promise<unknown>
 ): Promise<SearchAnswer> {
   const path = `/api/v1/search?q=${encodeURIComponent(query)}&limit=${SEARCH_PAGE}&offset=${offset}`;
-  const answer = recordOf(await readJson<unknown>(path, config));
+  const answer = recordOf(await read(path));
   const hits: SearchHit[] = [];
   for (const value of listOf(answer?.results)) {
     const hit = recordOf(value);
@@ -194,9 +195,13 @@ export async function nearestCases(
   let degraded: string | null = null;
   let pages = 0;
   if (query !== "" && allowed.length > 0) {
-    const config = options.config ?? (await dispatchConfig());
+    let read = options.source;
+    if (!read) {
+      const config = options.config ?? (await dispatchConfig());
+      read = (path) => readJson<unknown>(path, config);
+    }
     for (let page = 0; page < SEARCH_PAGES && neighbours.length < options.count; page += 1) {
-      const answer = await searchPage(query, page * SEARCH_PAGE, config);
+      const answer = await searchPage(query, page * SEARCH_PAGE, read);
       pages += 1;
       degraded = answer.degraded;
       for (const hit of answer.hits) {

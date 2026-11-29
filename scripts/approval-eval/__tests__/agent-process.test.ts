@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AgentRequest, askAgent } from "../fresh-agent";
+import { type AgentRequest, askAgent } from "../agent-process";
 
 /**
  * `askAgent` against a stand-in for the agent: a shell script that keeps the message it was sent

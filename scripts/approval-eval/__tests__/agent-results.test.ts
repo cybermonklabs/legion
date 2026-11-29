@@ -2,15 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type AgentAnswer, type AgentRequest, answerOf } from "../agent-process";
 import { readRound } from "../analyze";
 import type { CaseRow, CaseVerdict } from "../build-corpus";
 import {
-  type AgentAnswer,
-  type AgentRequest,
   type AnswerRow,
   type AnswersHeld,
   type ArmName,
-  answerOf,
   answersPath,
   FILE_NOTE,
   type FreshCase,

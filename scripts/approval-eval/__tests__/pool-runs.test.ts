@@ -655,7 +655,7 @@ describe("a run read back off a disk", () => {
     expect(readRun(directory, "without")).rejects.toThrow("answers one arm and not the other");
   });
 
-  test("a run holding rows of the model fault is refused, naming the count and the resume", async () => {
+  test("a legacy run with model faults is refused with its count and a supported measurement command", async () => {
     const directory = await scratch();
     // Two rows as they were written before rows recorded the agent's own model, and one row of
     // another model: none is the measured model's verdict, so pooling them would print zeros.
@@ -678,7 +678,7 @@ describe("a run read back off a disk", () => {
     const refused = readRun(directory, "without");
     await expect(refused).rejects.toThrow(PoolError);
     await expect(refused).rejects.toThrow("holds 3 answers of the model fault, on 2 cases");
-    await expect(refused).rejects.toThrow("on a copy of the run directory");
+    await expect(refused).rejects.toThrow("use c8.ts for new measurements");
   });
 
   test("a run whose model-fault rows a resume has since answered is pooled", async () => {

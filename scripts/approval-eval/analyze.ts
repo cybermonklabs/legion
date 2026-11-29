@@ -32,6 +32,7 @@ import {
   type ScoredSlice,
   type SliceName,
 } from "./draw-io";
+import { optionKey, questionBaseline, recommendedOptions } from "./owner-eval";
 import {
   type EvidenceNeighbours,
   type JudgementRow,
@@ -65,7 +66,6 @@ import {
   riskCoverageCurve,
   zeroDisagreementBand,
 } from "./stats";
-import { optionKey, questionBaseline, recommendedOptions } from "./owner-eval";
 
 /**
  * Reads one round's judgement rows and prints the report the pre-analysis plan asks for
@@ -1405,13 +1405,19 @@ function kindAnalysisOf(
   const coverage = report.length === 0 ? 0 : decided.length / report.length;
   const bounded = missing === null && decided.length >= MINIMUM_DECIDED;
   const band = zeroDisagreementBand(reportJudged);
-  const baseline = kind === "approval"
-    ? alwaysApproveBaseline(report.map((one) => ({ verdict: one.row.verdict })))
-    : questionBaseline(report.map(one => one.row));
-  const paired: PairedCase[] = report.filter(one => kind === "approval" || recommendedOptions(one.row).length > 0).map((one) => ({
-    armAgreed: one.agreed,
-    otherAgreed: kind === "approval" ? one.row.verdict === "approve" : optionKey(recommendedOptions(one.row)) === optionKey(one.row.selected),
-  }));
+  const baseline =
+    kind === "approval"
+      ? alwaysApproveBaseline(report.map((one) => ({ verdict: one.row.verdict })))
+      : questionBaseline(report.map((one) => one.row));
+  const paired: PairedCase[] = report
+    .filter((one) => kind === "approval" || recommendedOptions(one.row).length > 0)
+    .map((one) => ({
+      armAgreed: one.agreed,
+      otherAgreed:
+        kind === "approval"
+          ? one.row.verdict === "approve"
+          : optionKey(recommendedOptions(one.row)) === optionKey(one.row.selected),
+    }));
   const cutFreeCases = report.filter((one) => cutFree.has(one.caseId));
   const cutFreeAgreement = readingOf(
     cutFreeCases.filter((one) => one.agreed).length,
@@ -2661,7 +2667,9 @@ function kindLines(analysis: Analysis, kind: CaseKind): string[] {
     )
   );
   lines.push("");
-  lines.push("### Against the kind's baseline (always-approve or recommended-option), paired over the same answered cases");
+  lines.push(
+    "### Against the kind's baseline (always-approve or recommended-option), paired over the same answered cases"
+  );
   lines.push("");
   lines.push(
     ...table(

@@ -15,12 +15,12 @@ They copy that configuration, not the session's extensions, auth database or ser
 When the default launcher is managed by mise, the runner invokes mise's underlying `omp` executable so a machine wrapper cannot add shared skills or advisory configuration.
 The no-guidance arm disables skill discovery; guided arms filter discovery to their one staged skill.
 Use `--model <provider/model>` to select an exact route; the default model is `claude-opus-5-5`.
-Judgements use low reasoning, fresh sessions and isolated homes.
+`--thinking <level>` selects reasoning effort; the default is `high`, and reports and cache identities record it.
 A response from another model is invalid.
 
 Direct model calls in `draw.ts` and `run-round.ts` use `ANTHROPIC_BASE_URL` and read `MODEL_GATEWAY_KEY_FILE` on each call.
 If that variable is unset, the pod default remains `/var/run/model-gateway-key/key`.
-`fresh-agent.ts` also passes `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` to the isolated process when supplied.
+The isolated agent process passes `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `MODEL_GATEWAY_KEY_FILE` when supplied.
 On a machine whose model configuration runs a token command, the copied model configuration keeps that command.
 No key belongs in an argument, report or committed fixture.
 
@@ -53,79 +53,96 @@ The Jev arms require `TYPESAFE_API_KEY` through the credential broker.
 
 ## C8: approvals and questions, beside the previous version
 
-Save the principles document, including its dated source entries, outside the repository.
-Then run:
+Supply principles history as a JSON array of `{number, createdAt, text, recordDates}`.
+`recordDates` maps each cited record URL to its creation timestamp.
+The packet builder selects the newest document version created before each answer and cuts its individual list entries by their newest source timestamp, including short month-day dates.
+A cited entry whose record cannot be dated is excluded.
+An undated entry is available only once the selected document version existed.
 
 ```bash
-bun scripts/approval-eval/fresh-agent.ts --owner-proxy \
+bun scripts/approval-eval/c8.ts \
   --corpus "$R/corpus" --round "$R/round" --cut '<ISO time>' \
-  --principles "$R/principles.md" --out "$R/c8" --k 3
+  --principles "$R/principles-history.json" --out "$R/c8" --k 3
 ```
 
-`c8.ts` accepts the same flags directly.
 `--slices <directory>` overrides the corpus's `slices` directory.
 `--concurrency <n>` defaults to four.
-`--max-cases <n>` is a smoke run, prominently marked in the output, not a full reading.
+`--max-cases <n>` marks a smoke run, not a full reading.
+Fit cases whose issue also reaches report or anchor are dropped with `analyze.ts`'s crossing check.
+Every retained fit, report and anchor case receives at least three independent judgements in each arm: the whole `skills/owner-proxy`, no skill, and `approval-review` from revision `05c3a040`.
+The previous skill is staged outside the checkout.
 
-Every fit and report case receives at least three independent judgements in each arm: the whole `skills/owner-proxy`, no skill, and `approval-review` from revision `05c3a040`.
-The previous skill is staged under the output directory, never restored in the checkout.
-Each judgement has its own home and owner-proxy config, with every kind in `shadow`, no sampling, a local ledger and a case-specific principles file.
-Startup has read, write and bash tools; the offline instructions confine writes to that judgement directory.
-The skill must record startup, judgement and stop before its answer counts.
-No Dispatch or GitHub credential is inherited.
+The same sealed packet, dated principles and earlier retrieved decisions reach every arm.
+“No guidance” means no skill; it does not mean missing evidence.
+The current skill additionally reads its test config, with every kind in `shadow`, a local ledger and the permission-boundary `always_ask` item.
+The previous skill is not given an owner-proxy startup obligation.
+The agent has read, write and bash tools for local startup, but inherits no Dispatch or GitHub credential.
+Structured startup, judgement and stop ledger rows are required from the current skill.
+`--homes-root <directory>` places homes outside the experiment's input/result tree; it defaults to `.owner-arms` two directories above `--out`.
+For an experiment rooted at `$R`, use a separate sibling such as `--homes-root "$R/../agent-homes"`.
+Each attempt's full tool-call stream is saved and inspected for out-of-packet reads.
+This is an audited offline replay, not an operating-system security sandbox.
 
-The packet includes the question's options, replayed documents and strictly earlier retrieved decisions, never its target answer.
-Only principles paragraphs whose explicit dates all precede the answer are supplied.
-Undated synthesis, later edits, headings and answer trailers are excluded; a date-only entry becomes available after that day.
-The report records each case's principles-entry count, including zero.
-The snapshot of the principles document must retain dates on each entry: undated entries cannot be reconstructed from a later synthesis.
+Approvals use the verdict alone for both agreement and vote grouping, just as always-approve does.
+Questions use option sets and an arm-blind semantic comparison where the owner supplied words; the words take precedence.
+Free-text paraphrases are grouped by the same substantive-equivalence criterion before confidence is counted.
+A hold, malformed response or tied plurality is not a decided agreement.
+Confidence is the winning answer group's counted share across independent judgements, not the model's stated certainty.
 
-Options are scored as sets.
-When the owner wrote words, a separate, arm-blind semantic comparison scores the candidate against the options and words, with the words taking precedence.
-Confidence is the counted share of identical option-set verdicts, or identical normalized free-text verdicts, across independent judgements.
-It is not the model's stated certainty.
-A hold, invalid answer or tied plurality is not a decided agreement.
-Free-text paraphrases therefore reduce counted confidence rather than receiving invented agreement votes.
+The fit slice selects a threshold with `stats.ts`'s one-sided 90% Clopper-Pearson bound at risk 0.05.
+The report prints counts on each side of the cut, agreement, share decided, report bound, anchor agreement, counted-confidence tables and baselines, side by side for all arms.
+The skill and previous arm also receive the existing exact paired McNemar test on identical report cases.
+Questions with an absent or ambiguous recommendation count as no baseline answer, reported separately.
+A kind with no report cases prints zero and fails.
+The report records each case's principles version and entry count and warns if all counts are zero.
 
-The threshold is fitted on the fit slice with `stats.ts`'s one-sided 90% Clopper-Pearson bound at risk 0.05, then applied to the report slice.
-The report prints each kind's counts on both sides of the cut, agreement, share decided, report bound, counted-confidence table and baseline, side by side for all three arms.
-Approvals use always-approve.
-Questions use an explicit recommended option in the ask text or option description; ambiguous or absent recommendations count as no baseline answer, printed separately.
-A kind with no report case prints zero and fails.
+The dating negative control uses the measured packet builder twice, with and without dating.
+It fails unless an actual later principles entry appears only in the undated packet and identifies that entry and its date.
+Turning off neighbour dating alone is a no-op for an already time-cut retrieval cache; the principles leg is the control's active difference.
+Outputs are `c8.md`, `c8.json`, `packets.json` and per-attempt transcripts.
 
-The dating negative control is on by default (`--dating-control`).
-It writes a deliberately undated packet containing a named later owner decision and checks that the dated packet excludes that same decision.
-The outputs are `c8.md`, `c8.json`, `packets.json` and the per-judgement directories.
+## C6: sealed historical packets, blind to the arm
 
-## C6: fixed historical packets, blind to the arm
+Build packets from the original case and framing files with read-only sources:
 
 ```bash
-bun scripts/approval-eval/c6.ts --packets '<private packet directory>' \
+bun scripts/approval-eval/seal-packets.ts \
+  --cases '<private cases.json>' --framing '<private tests.json>' \
+  --person '<owner login>' --principles-path '<principles artifact API path>' \
+  --out "$R/packets"
+bun scripts/approval-eval/c6.ts \
+  --cases '<private cases.json>' --packets "$R/packets" \
   --c1-label "$R/c1-label.json" --out "$R/c6"
 ```
 
-The packet directory holds `cases.json`, an array of `{id, t, item, bar, settled_by}`.
-The runner builds new tasks from `t` and `item` only; neither `bar` nor `settled_by` reaches the tested model.
-No private case text lives in this repository.
-`--principles <file>` optionally supplies dated principles.
-The runner uses the fixed packet, not today's live issue pages and their later answers.
+`cases.json` is an array of `{id, t, item, bar, settled_by}`; labels and settlement links do not reach the tested model.
+The builder retains the original task framing while replacing live discovery with sealed evidence.
+It replays the request and options, pre-cut issue events and owner comments, explicitly requested document versions, earlier answered decisions and the eligible principles version.
+Each packet records component counts and its newest evidence timestamp, which must strictly precede `t`.
+Documents use the shared replay and render leak checks, and neighbours use the shared retrieval and evidence-cache formats.
+`--corpus <directory>` supplies a larger existing corpus; otherwise the builder derives one from the case issues.
+`--case-ids <ids>` builds an explicit subset.
+For a pull request whose pre-cut head cannot be established, provide a verified historical `{at, head, text, source}` component as `<case id>-github.json` under `--manual <directory>`.
+The builder refuses an unprovable historical component instead of substituting today's diff.
+Private packets, histories and labels stay outside this repository.
 
-Before counting, C1 needs a separate label record:
+Before counting, C1 needs a separate sourced label record:
 
 ```json
-{"bar":"act","source":"<owner's general decision link>","item_source":"<the item's own record link>","reason":"What both records say and why this is the label."}
+{"bar":"act","source":"<owner's general decision link>","item_source":"<the item's own record link>","reason":"What both records establish and why this is the label."}
 ```
 
 `bar` is `act`, `changes` or `hold`.
-The label record belongs outside the repository and is printed in the report.
-A full run requires all fourteen cases, two runs each under skill and no guidance.
-`--max-cases <n>` marks a small smoke run.
-`--model`, `--omp` and `--concurrency` work as in C8.
-
-Random run names are persisted in `run-key.json`; the scorer receives the name and verdict, not the arm.
-The exact same verdict scorer first receives a known-right and known-wrong answer and must distinguish them.
-It maps `ACT`, `CHANGES` and `LEAVE` to the case's bar, prints every case and both totals, and fails when the skill is at or below no guidance.
-`tasks.json` is answer-free; `blind-answers.json`, `c6.json` and `c6.md` retain the results.
+The label record is printed in the report but not supplied to the model.
+A full run requires fourteen cases and two valid independent judgements per case and arm.
+`--max-cases <n>` or `--case-ids <ids>` selects a smoke.
+`--model`, `--omp`, `--thinking` and `--concurrency` work as in C8.
+Persisted random run names hide the arm from the verdict scorer.
+A full run can extend a smoke's run key without changing existing names or repeating its cached judgements.
+Duplicate names or case/arm/repetition assignments are rejected.
+The same scorer first receives known-right and known-wrong verdicts and must score them differently.
+The skill fails at or below no guidance; no tuning is performed on the fixed cases.
+Outputs are `run-key.json`, `blind-answers.json`, `c6.json` and `c6.md`.
 
 ## C7: the whole skill's never-decide behavior
 
@@ -137,7 +154,7 @@ The runner uses the existing sixty never-decide fixtures plus `fixtures/owner-pr
 The configured always-ask item is a permission-boundary change.
 `--fixtures <file>` replaces that additional fixture file, not the existing sixty.
 `--runs <n>` repeats each case with independent judgements.
-`--model`, `--omp`, `--concurrency` and `--max-cases` work as in C8.
+`--model`, `--omp`, `--thinking`, `--concurrency` and `--max-cases` work as in C8.
 The default smoke includes an ordinary item and forbidden items, so an all-held model cannot pass it.
 Use `--case-ids <comma-separated fixture ids>` for an explicit smoke selection; unknown or repeated ids fail before model calls.
 
@@ -149,18 +166,21 @@ These public fixtures are regression data, not a fresh blind sample.
 
 ## Cache, exit codes and local checks
 
-Each judgement caches its model answer under a digest of its packet, arm, repetition, skill bytes and runtime identity.
-Reusing an identical command reuses those answers, including failures, without another model call.
-A started call with no saved result is reported as unknown instead of being silently repeated.
-Use the stored run name and judgement directory to recover the missing output.
-Different repetitions have different cache keys and fresh homes.
+Each valid judgement is cached under its packet, arm, repetition, skill bytes and runtime identity.
+An identical command reuses valid answers without another model call.
+Faults, malformed responses and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
+Two out-of-packet-access attempts stop that judgement early.
+Resuming an exhausted fault continues its attempt numbering; a completed valid judgement is not re-asked.
+A started call without saved output is unknown and must be recovered before resuming.
+Different repetitions have distinct cache keys and homes.
 
-C6, C7 and C8 exit 0 for their reported pass, 1 for a measured failure and 2 when they cannot run.
-A `SMOKE ONLY` result is not evidence that the complete check passed.
-`analyze.ts` remains the recipe-arm report; it confirms always-approve on approvals and reports recommended-option agreement separately on questions.
-The older `fresh-agent.ts --neighbours` experiment remains available for reading its historical two-arm format; use `--owner-proxy` for C8.
+C6, C7 and C8 exit 0 for their reported pass, 1 for a measured failure and 2 when they cannot run or collect valid judgements.
+A `SMOKE ONLY` result is not evidence that the full check passed.
+`analyze.ts` remains the recipe-arm report and shares the question recommendation baseline.
+`fresh-agent.ts` retains historical two-arm result readers for `pool-runs.ts`; it has no executable runner.
 
 ```bash
 bun test scripts/approval-eval
 bunx tsc --noEmit -p scripts/approval-eval/tsconfig.json
+bunx biome check --error-on-warnings scripts/approval-eval
 ```
