@@ -2,7 +2,13 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import {
+  issueCoverageQuery,
+  issueDecisionsQuery,
+  issueQuery,
+  myRepliesKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApproval,
   Decision,
@@ -15,7 +21,6 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
@@ -322,7 +327,7 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+  const decisions = useQuery({ ...issueDecisionsQuery(issueKey), ...EVENT_FRESH }).data;
   const decisionsDocument = decisionsDocumentId(issue?.artifacts, decisions);
   const changes = useQuery({
     ...decisionChangesQuery(issueKey, decisionsDocument ?? ""),

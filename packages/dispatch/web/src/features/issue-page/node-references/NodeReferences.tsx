@@ -3,7 +3,7 @@ import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { referenceTargetsQuery } from "../../../api/queries";
+import { ownerAsksQuery, ownerCommentsQuery, referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl, pageInkText, pageQuietText } from "../../../theme/classes";
 import { markdownClassName } from "../../refs/markdown-engine";
@@ -43,7 +43,8 @@ const NO_TARGETS: readonly ReferenceTarget[] = [];
 /**
  * The words of the comments, messages and questions of the focused row's own issue, by their
  * ids (`issueItemWords`), while the list is open. They come from the reads the outline is drawn
- * from, under their own keys and with their own functions (`useIssueTree.ts`), watched and never
+ * from, under their own keys and with their own functions (`api/queries.ts`'s `ownerAsksQuery`
+ * and `ownerCommentsQuery`, and `useIssueTree.ts`'s messages read), watched and never
  * asked for, so they cost no request; while a read has no answer its items have no words
  * here. A row whose address names no issue has no items to read.
  */
@@ -51,16 +52,9 @@ function useIssueItemWords(
   issueKey: string | undefined,
   open: boolean
 ): ReadonlyMap<string, string> {
-  const asks = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
-  });
-  const comments = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
-  });
+  const owner = issueKey === undefined ? undefined : { issue: issueKey };
+  const asks = useQuery({ ...ownerAsksQuery(owner), enabled: false });
+  const comments = useQuery({ ...ownerCommentsQuery(owner), enabled: false });
   const messages = useQuery({
     enabled: false,
     queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),

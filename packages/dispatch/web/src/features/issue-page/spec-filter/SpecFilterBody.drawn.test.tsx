@@ -23,7 +23,10 @@ import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueCoverageQuery,
+  issueDecisionsQuery,
   issueResultsQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
 import type {
@@ -38,7 +41,6 @@ import type {
 } from "../../../api/types";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -77,12 +79,7 @@ import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
-import {
-  issueAsksQuery,
-  issueCommentsQuery,
-  issueMessagesQuery,
-  treeDocumentIds,
-} from "../useIssueTree";
+import { issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";
@@ -154,9 +151,9 @@ function locationOf(view: RenderResult): string {
  *  so this stands in for the tree above it, which no view takes off the page. */
 function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
   useQuery(issueCoverageQuery(issue.key));
-  useQuery(issueDecisionsQuery(issue.key, true));
+  useQuery(issueDecisionsQuery(issue.key));
   useQuery(issueResultsQuery(issue.key));
-  useQuery(issueAsksQuery(issue.key));
+  useQuery(ownerAsksQuery({ issue: issue.key }));
   useQueries({ queries: treeDocumentIds(issue).map((id) => artifactBlocksQuery(id)) });
   return null;
 }
@@ -1083,13 +1080,13 @@ test("an address naming a statement puts the focus on it", async () => {
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
+  client.setQueryData(issueDecisionsQuery(KEY).queryKey, {
     decisions: [],
     document: null,
     open_questions: [],
   });
-  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
-  client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
+  client.setQueryData(ownerAsksQuery({ issue: KEY }).queryKey, []);
+  client.setQueryData(ownerCommentsQuery({ issue: KEY }).queryKey, [...TWO_THREADS]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
 }
 
@@ -1110,7 +1107,7 @@ test("a failed names read says so in its own line, after the view's own, and its
   // so the view draws a line of its own before the names'.
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   holdTreeReads(client);
-  client.removeQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
+  client.removeQueries({ queryKey: issueDecisionsQuery(KEY).queryKey });
   const decisions = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("offline"));
   const names = spyOn(api, "getReferenceTargets").mockRejectedValue(new Error("offline"));
   const view = drawStage("", { client, issue, preset: "spec" });
@@ -1315,7 +1312,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
     await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
     await act(async () => {
       client.setQueryData(
-        issueCommentsQuery(KEY).queryKey,
+        ownerCommentsQuery({ issue: KEY }).queryKey,
         TWO_THREADS.filter((comment) => comment.id !== "reply-b")
       );
     });
@@ -1327,7 +1324,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
     );
     names.mockReturnValueOnce(new Promise<never>(() => {}) as never);
     await act(async () => {
-      client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
+      client.setQueryData(ownerCommentsQuery({ issue: KEY }).queryKey, [...TWO_THREADS]);
     });
     const words = await waitFor(() => view.getByText(STATE_LINES.names_unreadable));
     expect(words, "the names' line said again a refusal it had counted").not.toHaveAttribute(

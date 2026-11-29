@@ -5,12 +5,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { CommentWithTrees } from "../../api/types";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { IssuePins } from "./IssuePins";
 import { CONTROL_LABELS } from "./page-words";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueMessagesQuery } from "./useIssueTree";
 
 /** The reader's Pinned list (`IssuePins`), drawn over the reads it shares with the outline. */
 
@@ -46,8 +47,8 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   // Every read the list shares with the outline holds its answer, fresh until an event says
   // otherwise, so none is asked for again.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
-  client.setQueryData(issueCommentsQuery(KEY).queryKey, [comment]);
+  client.setQueryData(ownerAsksQuery({ issue: KEY }).queryKey, []);
+  client.setQueryData(ownerCommentsQuery({ issue: KEY }).queryKey, [comment]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const view = render(
     <QueryClientProvider client={client}>

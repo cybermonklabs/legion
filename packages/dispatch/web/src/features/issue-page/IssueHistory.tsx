@@ -9,7 +9,7 @@ import { useNavigationType } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { issueResultsQuery } from "../../api/queries";
+import { issueResultsQuery, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
 import { dateKey } from "../activity/activity-model";
@@ -163,8 +163,7 @@ export function IssueHistory({
   // open of Details reads the cache however long ago the outline read it. The asks tell a reply
   // under a question, the outline's, from one under an approval request.
   const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
+    ...ownerCommentsQuery({ issue: issueKey }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
@@ -173,8 +172,7 @@ export function IssueHistory({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
+    ...ownerAsksQuery({ issue: issueKey }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const issueState = stateForIssue(state, issueKey);

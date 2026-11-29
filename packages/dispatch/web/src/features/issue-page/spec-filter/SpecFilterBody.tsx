@@ -14,7 +14,13 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueCoverageQuery,
+  issueDecisionsQuery,
+  issueResultsQuery,
+  ownerAsksQuery,
+} from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import {
   pageDecisionText,
@@ -30,7 +36,6 @@ import {
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
@@ -89,7 +94,6 @@ import {
   TAB_STOP_ROW,
 } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
-import { issueAsksQuery } from "../useIssueTree";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
@@ -241,8 +245,8 @@ export function SpecFilterBody({
   const specBlocksQuery = artifactBlocksQuery(spec?.id ?? "");
   const resultsQuery = issueResultsQuery(issue.key);
   const checksQuery = artifactBlocksQuery(verification?.id ?? "");
-  const decisionsQuery = issueDecisionsQuery(issue.key, true);
-  const asksQuery = issueAsksQuery(issue.key);
+  const decisionsQuery = issueDecisionsQuery(issue.key);
+  const asksQuery = ownerAsksQuery({ issue: issue.key });
   const coverageRead = useQuery(treeRead(coverageQuery));
   const specBlocksRead = useQuery(treeRead(specBlocksQuery));
   const resultsRead = useQuery(treeRead(resultsQuery));

@@ -35,7 +35,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
-import { issueCoverageQuery, issueResultsQuery, referenceTargetsQuery } from "../../api/queries";
+import {
+  issueCoverageQuery,
+  issueResultsQuery,
+  ownerAsksQuery,
+  referenceTargetsQuery,
+} from "../../api/queries";
 import type {
   Artifact,
   Comment,
@@ -115,7 +120,6 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -11422,7 +11426,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
   const asksOut = Promise.withResolvers<never>();
   try {
     const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails(), [
-      issueAsksQuery(KEY).queryKey,
+      ownerAsksQuery({ issue: KEY }).queryKey,
     ]);
     const { container } = body.view;
     await failedLines(container, 2, "asks and one more names");
@@ -11444,7 +11448,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     // gate; a comment citing the issue the one more read failed on arrives meanwhile.
     asks.mockReturnValueOnce(asksOut.promise as never);
     await act(async () => {
-      void body.client.invalidateQueries({ queryKey: issueAsksQuery(KEY).queryKey });
+      void body.client.invalidateQueries({ queryKey: ownerAsksQuery({ issue: KEY }).queryKey });
     });
     await waitFor(
       () => expect(asks.mock.calls.length, "the asks read did not run again").toBe(2),

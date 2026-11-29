@@ -7,7 +7,7 @@
  */
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import { inboxQuery, issueQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
@@ -185,8 +185,7 @@ export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
-  const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
+  const issue = client.getQueryData(issueQuery(issueKey).queryKey) ?? listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,

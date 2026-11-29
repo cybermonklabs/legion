@@ -10,7 +10,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, ownerAsksQuery, ownerCommentsQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import {
@@ -332,10 +332,10 @@ function ItemControls({
   // The reads the outline is drawn from, under its keys, so the controls cost no request: never
   // stale here, since the outline's own reads and every invalidation keep them current, so
   // the focus landing on a row reads the cache however long ago the outline read it.
+  const commentsQuery = ownerCommentsQuery({ issue: issueKey });
   const comments = useQuery({
+    ...commentsQuery,
     enabled: item.kind === "comment",
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
@@ -345,9 +345,8 @@ function ItemControls({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
+    ...ownerAsksQuery({ issue: issueKey }),
     enabled: item.kind === "ask",
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The items whose action Dispatch has taken while the read of the comments that action set off
@@ -359,7 +358,7 @@ function ItemControls({
       // Drawn before the queue draws the action as no longer out, so that the controls never
       // read idle between the two.
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      void queryClient.invalidateQueries({ queryKey: commentsQuery.queryKey }).finally(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -374,7 +373,7 @@ function ItemControls({
     // Retry reads busy until the page shows what it did.
     onSuccess: () =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+        queryClient.invalidateQueries({ queryKey: commentsQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
       ]),
     write: (delivery: Delivery, bounds) => delivery.retry(bounds),

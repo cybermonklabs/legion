@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { issueDecisionsQuery, liveTextQueryOptions } from "../../api/queries";
 import type {
   Artifact,
   CreateCommentInput,
@@ -9,7 +9,6 @@ import type {
   DisplayTree,
   IssueDecisions,
 } from "../../api/types";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { storedReading } from "./stored-reading";
@@ -177,11 +176,7 @@ export function readChangeAnchor(
   quote: string
 ): Promise<ChangeAnchor> {
   return queryClient
-    .fetchQuery({
-      queryFn: () => api.getArtifactText(documentId),
-      queryKey: ["artifact", documentId, "text"],
-      staleTime: 0,
-    })
+    .fetchQuery({ ...liveTextQueryOptions(documentId), staleTime: 0 })
     .then(
       (text) => text.markdown_tree,
       () => undefined
@@ -190,7 +185,7 @@ export function readChangeAnchor(
       (tree) =>
         changeAnchor(
           decision,
-          queryClient.getQueryData<IssueDecisions>(issueDecisionsQuery(issueKey, true).queryKey)
+          queryClient.getQueryData<IssueDecisions>(issueDecisionsQuery(issueKey).queryKey)
             ?.decisions,
           tree
         ) ?? { quote }

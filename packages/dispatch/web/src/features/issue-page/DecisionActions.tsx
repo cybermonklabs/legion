@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
+import { issueDecisionsQuery } from "../../api/queries";
 import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -36,7 +37,6 @@ import {
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -159,7 +159,11 @@ export function DecisionActions({
   tabStops?: boolean;
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
+  const decisions = useQuery({
+    ...issueDecisionsQuery(issueKey),
+    enabled: issueKey !== "",
+    ...EVENT_FRESH,
+  });
   const decision = (decisions.data?.decisions ?? []).find((row) => row.ref === nodeReference);
   if (decision === undefined || document === undefined || isClosed) return null;
   return (
@@ -222,7 +226,7 @@ function DecisionControls({
     onSuccess: (kept) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
-      const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+      const decisionsKey = issueDecisionsQuery(issueKey).queryKey;
       if (kept === null) {
         void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
         return;

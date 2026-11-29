@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { issueDecisionsQuery } from "../../api/queries";
 import type { Artifact, Decision, DisplayTree, IssueAskRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -347,10 +347,7 @@ export function DecisionsPanel({
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const view = useQuery({
-    queryFn: () => api.getIssueDecisions(issueKey),
-    queryKey: ["decisions", issueKey],
-  });
+  const view = useQuery(issueDecisionsQuery(issueKey));
   // The words of every statement the decisions shaped, from one read of their names. A failed
   // read is shown by `StatementNamesError`, and each statement is still drawn as a link.
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(

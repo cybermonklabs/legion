@@ -15,7 +15,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
-import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { landingReadOf, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { useLiveViews } from "./features/agent-view/live-views";
@@ -55,6 +55,9 @@ import {
   buildInboxPath,
   buildPersonPath,
   buildProjectPath,
+  type IssueRoute,
+  type IssueTab,
+  issueTabForRoute,
   liveViewSessionOf,
   PERSON_PATH,
   parseIssuePath,
@@ -138,16 +141,98 @@ import {
   textTransparent,
 } from "./theme/classes";
 
-const IssuePage = lazy(() =>
-  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
-);
+/** The three route chunks a cold landing can need, each named once: the router's `lazy` below
+ *  and the entry's preload (`preloadRouteChunk`) call the same import, so the chunk the entry
+ *  starts cannot be another than the one the router renders. The Inbox at `/` has no chunk of
+ *  its own - the entry carries it (`InboxPage` below) - so a landing there starts none. */
+const loadIssuePage = () =>
+  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }));
+const loadProjectPage = () =>
+  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }));
+const loadDocumentPage = () =>
+  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }));
 
-const ProjectPage = lazy(() =>
-  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
-);
-const DocumentPage = lazy(() =>
-  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
-);
+const IssuePage = lazy(loadIssuePage);
+const ProjectPage = lazy(loadProjectPage);
+const DocumentPage = lazy(loadDocumentPage);
+
+/** The chunks the live document pulls as it renders, which the route chunk does not carry: the
+ *  editor's own library (`features/doc/editor.ts`, `loadEditorLibrary`) and the Yjs transport it
+ *  connects over (`features/doc/connection.ts`, `loadDocumentTransport`). Each is the import its
+ *  own module names for `ProofDocument`, started here rather than named again, so the preload
+ *  and the render cannot pull different chunks. A landing that draws a document always reaches
+ *  both, so this fetches no byte such a landing does not fetch anyway. */
+const loadDocumentChunks = () =>
+  Promise.all([
+    import("./features/doc/editor").then(({ loadEditorLibrary }) => loadEditorLibrary()),
+    import("./features/doc/connection").then(({ loadDocumentTransport }) =>
+      loadDocumentTransport()
+    ),
+  ]);
+
+/** The issue tabs whose panel draws a live document, and so the tabs that reach the chunks
+ *  above: the Spec, which is the tab a bare `/issues/<key>` opens on, and the two role
+ *  documents, Verification and Plan - each panel renders `ArtifactDocument`
+ *  (`features/issue/IssuePage.tsx`). The Conversation, Children, Activity, Decisions and
+ *  Collaborators panels render none, and a reader who opens one of them must download no
+ *  editor and no transport at all (`e2e/doc.e2e.ts`, "the Conversation tab downloads no editor
+ *  transport; the Spec tab loads it on demand"). */
+const DOCUMENT_TABS: readonly IssueTab[] = ["spec", "verification", "plan"];
+
+/** Whether the issue page at this address draws a live document, read from the address by the
+ *  router's own parse of it (`features/refs/routes.ts`, `issueTabForRoute`) rather than by a
+ *  second rule kept here, which could say one thing while the page drew another.
+ *
+ *  An address naming an artifact - `/issues/<key>/artifact/<slug>` - draws that artifact as a
+ *  document when it is one, and whether it is one is not known until the issue has been read.
+ *  `issueTabForRoute` reads such an address as the Artifacts tab while the artifact is unknown,
+ *  so it is taken here by its own kind instead: the chunks come down for every named artifact,
+ *  which is what the page needs for the documents among them and a prefetch the others do not
+ *  use. */
+function issueDrawsDocument(route: IssueRoute): boolean {
+  return route.kind === "artifact" || DOCUMENT_TABS.includes(issueTabForRoute(route, undefined));
+}
+
+/**
+ * Starts the chunks the address needs, beside the landing read rather than after it.
+ *
+ * `AuthGate` holds the whole tree behind the landing read, so a chunk is asked for only once
+ * that read has answered and the shell has rendered. The page's own reads then wait for those
+ * chunks to arrive and parse - the live editor's admission read of the document's text most of
+ * all (`features/doc/ProofDocument.tsx`) - which puts them in a wave of their own, after the
+ * reads that needed no chunk. Started here, they come down while the landing read is out, and
+ * the page's reads go out in the wave that follows the landing's answer.
+ *
+ * The address is read exactly as the landing read reads it (`landingReadOf`), so one parse
+ * decides which page is coming. The document chunks go to the addresses whose page draws a
+ * document and to no others: a project's document page always draws one, and an issue page
+ * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
+ * issue downloads no editor. The board and the Inbox draw no document and take neither chunk,
+ * and an address that is no page of a cold landing starts nothing. A chunk that fails here is
+ * left to the router: `lazy` asks for the same import again, and a failure there is what
+ * `DeploymentResilience` already decides about (`vite:preloadError`).
+ */
+export function preloadRouteChunk(pathname: string = window.location.pathname): void {
+  const page = landingReadOf(pathname).page;
+  // The tab decides the document chunks of an issue page, not the issue: see
+  // `issueDrawsDocument`. The parse answers for every address the issue arm is reached by, since
+  // that is the arm's own test.
+  const issue = page === "issue" ? parseIssuePath(pathname) : undefined;
+  const chunks =
+    page === "issue"
+      ? issue !== undefined && issueDrawsDocument(issue)
+        ? [loadIssuePage, loadDocumentChunks]
+        : [loadIssuePage]
+      : page === "document"
+        ? [loadDocumentPage, loadDocumentChunks]
+        : page === "board"
+          ? [loadProjectPage]
+          : [];
+  // A failure is swallowed here and nowhere else: the same imports run again under the router,
+  // where the Suspense boundary and the chunk-failure recovery decide what a reader sees.
+  for (const load of chunks) void load().catch(() => undefined);
+}
+
 const PrioritiesPage = lazy(() =>
   import("./features/priorities/PrioritiesPage").then((module) => ({
     default: module.PrioritiesPage,

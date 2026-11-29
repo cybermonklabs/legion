@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 
-import { issueQuery } from "../../api/queries";
+import { issueDecisionsQuery, issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import {
   card,
@@ -25,7 +25,6 @@ import {
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
@@ -211,7 +210,7 @@ export function DecisionList({
   selectedItemId: string | undefined;
 }): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
-  const decisionsRead = useQuery(issueDecisionsQuery(issueKey, false));
+  const decisionsRead = useQuery({ ...issueDecisionsQuery(issueKey), enabled: false });
   const decisionsDocument = isClosed
     ? undefined
     : decisionsDocumentId(issue.data?.artifacts, decisionsRead.data);
