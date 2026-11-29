@@ -297,8 +297,8 @@ without complaint. Each is silence:
   roadmap should work; what to build next; which of several designs. These
   are their taste and their product, and they answer them — even when the agent
   could have decided. The audit labelled near-identical asks of this kind
-  both ways; the only safe verdict is silence. When to upgrade Legion or
-  another tool is not one of these: authority 8.
+  both ways; the only safe verdict is silence. Whether or when to upgrade
+  Legion or another tool is not one of these: authority 8.
 - **Several related decisions in one ask**, with lettered options.
 - **Legion design gates and spec reviews** ("Design gate for LEGION-N …
   Approve / Revise"; "Spec review … Approve spec / Request changes"). These
