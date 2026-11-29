@@ -1093,6 +1093,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   } else if (
     built.building &&
     heldViews.current !== undefined &&
+    heldViews.current.sources.tree !== undefined &&
     heldViews.current.keys === inputHashes &&
     heldViews.current.views !== views &&
     views?.decisions === heldViews.current.views?.decisions &&
@@ -1100,9 +1101,12 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   ) {
     // A filter's view answer that comes while the outline is built again for another read is
     // published at once, over the tree the outline holds and the reads that tree was built from,
-    // so the view the reader pressed draws its first screen from it before that build. An answer
-    // that changes what the tree reads of it - the Plan view's plan tasks, which mark statements,
-    // or the decisions - waits for the build, as above.
+    // so the view the reader pressed draws its first screen from it before that build. Before
+    // the outline holds a tree of the tree read's answer - its first build, the first screen's
+    // prefix and the slices after it - there is no such tree, and the view's tree would be built
+    // from the view's answer alone, to be built again at the publication: the answer waits for
+    // the build. An answer that changes what the tree reads of it - the Plan view's plan tasks,
+    // which mark statements, or the decisions - waits for the build too.
     heldViews.current = { ...heldViews.current, views };
   }
   const drawn = heldViews.current?.keys === inputHashes ? heldViews.current : undefined;
