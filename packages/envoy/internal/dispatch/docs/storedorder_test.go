@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -462,7 +463,18 @@ func assertStoredOrder(t *testing.T, service *Service, artifactID string) Stored
 // settlement left to the test.
 func storedOrderService(t *testing.T) (*Service, string) {
 	t.Helper()
+	return storedOrderServiceResident(t, false)
+}
+
+// storedOrderServiceResident is storedOrderService, with its rooms held resident for the test's
+// run (holdRoomsResident) when resident is true. The hold comes after New and before the seed,
+// whose settlement loads the document's room, so a test cannot hold them once this returns.
+func storedOrderServiceResident(t *testing.T, resident bool) (*Service, string) {
+	t.Helper()
 	service, artifactID := newTestService(t)
+	if resident {
+		holdRoomsResident(t, service)
+	}
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -472,6 +484,14 @@ func storedOrderService(t *testing.T) (*Service, string) {
 // heldAppendService is storedOrderService over a store that holds the room's first browser append
 // until release is closed; entered closes once that append has reached the store.
 func heldAppendService(t *testing.T) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
+	t.Helper()
+	return heldAppendServiceResident(t, false)
+}
+
+// heldAppendServiceResident is heldAppendService, with its rooms held resident for the test's run
+// (holdRoomsResident) when resident is true. The hold comes after New and before the seed, whose
+// settlement loads the document's room, so a test cannot hold them once this returns.
+func heldAppendServiceResident(t *testing.T, resident bool) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID = createDocument(t, database, "# First")
@@ -491,12 +511,18 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 			close(releaseCh)
 		}
 	}
-	testcleanup.Add(t, release)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
+	// Registered after the service, it runs before the service's shutdown (cleanups run last in
+	// first out), so a row that fails while the first browser append is held lets it go rather than
+	// leave the shutdown waiting on it.
+	testcleanup.Add(t, release)
+	if resident {
+		holdRoomsResident(t, service)
+	}
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, enteredCh, release
@@ -524,7 +550,7 @@ func onFirst(room string, do func()) func(string) {
 // update, where the stored updates do not have it.
 func TestStoredOrderHeldBrowserEditUnderAnAgentVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendService(t)
+	service, artifactID, entered, release := heldAppendServiceResident(t, true)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	awaitHeldAppend(t, entered)
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -545,7 +571,7 @@ func TestStoredOrderHeldBrowserEditUnderAnAgentVersion(t *testing.T) {
 // where it changes nothing.
 func TestStoredOrderHeldBrowserEditInAParagraphTheAgentDeletes(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendService(t)
+	service, artifactID, entered, release := heldAppendServiceResident(t, true)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	awaitHeldAppend(t, entered)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Find: "Second, bob."}}, storedOrderAgent, nil); err != nil {
@@ -560,7 +586,7 @@ func TestStoredOrderHeldBrowserEditInAParagraphTheAgentDeletes(t *testing.T) {
 // room and renders his edit at the write's own update, before his append.
 func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	_, token, err := service.TextWithToken(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document token: %v", err)
@@ -602,7 +628,7 @@ func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hoo
 // removal, as a change, and stored after it, where it changes nothing.
 func TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
 	assertStoredOrder(t, service, artifactID)
 }
@@ -612,7 +638,7 @@ func TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph(t *testing.T) {
 // lands after the write's while his class was measured without it.
 func TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	assertStoredOrder(t, service, artifactID)
 }
@@ -623,7 +649,7 @@ func TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph(t *testing.
 // update, and renders the room with his edit in it.
 func TestStoredOrderSettlementOverAnUnstoredEdit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}, storedOrderAgent, nil); err != nil {
 		t.Fatalf("agent's edit: %v", err)
 	}
@@ -650,7 +676,7 @@ func TestStoredOrderSettlementOverAnUnstoredEdit(t *testing.T) {
 // The snapshot holds his edit at a doc_update_version without his update.
 func TestStoredOrderSnapshotOverAnUnstoredEdit(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
 		t.Fatalf("alice's edit: %v", err)
@@ -689,7 +715,7 @@ func TestStoredOrderSnapshotOverAnUnstoredEdit(t *testing.T) {
 // The second update is stored before the one it depends on.
 func TestStoredOrderTwoBrowsersOutOfOrder(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	head := func() persistence.Version {
 		version, err := service.persistence.Head(context.Background(), artifactID)
 		if err != nil {
@@ -716,7 +742,7 @@ func TestStoredOrderTwoBrowsersOutOfOrder(t *testing.T) {
 // the second update.
 func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: storedOrderAgent}, "First", nil); err != nil {
 		t.Fatalf("mark the suggestion: %v", err)
 	}
@@ -745,7 +771,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 // version must name the agent alone.
 func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := storedOrderServiceResident(t, true)
 	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
 	before := latestVersionNumber(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)
@@ -953,6 +979,12 @@ func TestStoredOrderSoak(t *testing.T) {
 		Clock:       settleClock,
 	})
 	watched.service.Store(service)
+	// The peers' sockets end at the test's give-up and not at ygo's spans of the wall clock - the
+	// first read from a socket within thirty seconds of its upgrade, each write to it within ten -
+	// so a peer a loaded machine is slow to serve keeps its socket (socketWriteTimeout). ygo reads
+	// both only once a socket has upgraded, and the server below has served none yet.
+	sockets := socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	service.srv.HandshakeTimeout, service.srv.PeerWriteTimeout = sockets, sockets
 	// The drain budget is on the fake clock, which nothing moves by then, so the shared wait's
 	// context is its end.
 	testcleanup.Add(t, func() {

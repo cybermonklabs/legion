@@ -195,10 +195,14 @@ func forkReadsDocument() string {
 
 // newForkReadsRoom is a service whose settlement waits an hour, holding forkReadsDocument in a
 // room one browser edit has written to, durable. Its test hooks are on, so a case can hold a
-// write at a pause point (ArmLiveWritePause); a hook nothing arms changes nothing.
+// write at a pause point (ArmLiveWritePause); a hook nothing arms changes nothing. Its rooms stay
+// resident for the test's run (holdRoomsResident): the browser's edit is applied to the room
+// directly, and a warm case forks the room it loaded, so a room ygo's idle sweep retired on a slow
+// run would fail the edit or fork the write cold.
 func newForkReadsRoom(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.hooks = newTestHooks()
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, forkReadsDocument())
