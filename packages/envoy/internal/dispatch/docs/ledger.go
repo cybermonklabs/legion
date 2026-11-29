@@ -58,6 +58,10 @@ import (
 type Ledger struct {
 	service *Service
 	tx      pgx.Tx
+	// releaseBound releases the timer of the server's bound on a caller's write, which Join put
+	// on the context its operations run with (boundWriteRequest). Discard runs it, and running it
+	// twice releases once; a ledger Join did not make (queueWrites, a settlement's) holds none.
+	releaseBound func()
 	// writer is the transaction whose writes this ledger queues: the joined transaction, a
 	// writer's own transaction, or a background pass's (queueFor).
 	writer pgx.Tx
@@ -960,9 +964,17 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 
 // Join joins the document operations run with the returned context to tx, recording what they
 // produce in the returned ledger and queueing their writes for its Commit.
+//
+// The context it returns carries the server's bound on a caller's whole document write
+// (WriteRequestBound), which is why the operations take it rather than the request's own: it is
+// the one door every write of a request comes through, so one deadline here bounds the waits and
+// the work alike. The ledger holds what releases that deadline's timer, and Discard, which every
+// caller defers, releases it.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx}
-	return withLedger(ctx, ledger), ledger
+	bounded, release := boundWriteRequest(ctx)
+	ledger.releaseBound = release
+	return withLedger(bounded, ledger), ledger
 }
 
 // inTransaction reports whether the operations recording into l run inside an open database
@@ -1306,7 +1318,21 @@ func flushCapture(flush *RoomFlush) roomCapture {
 // the commit returns, with its error and the states still locked; a capture with no state locks
 // nothing. A commit that fails marks nothing: the room's persistence stores the flushed updates
 // later.
+//
+// A commit whose caller has already gone is not made at all. The caller's context ends when its
+// client closes the connection, and `dispatch` closes at the deadline it gives every call
+// (packages/envoy-client/src/dispatch-http.ts, requestSignal): a write committed after that is
+// an edit the person was told had not landed and may send again, and the second send applies it
+// twice. pgx ends a commit whose context is already done, but the window it leaves is the whole
+// of the transaction's work before it, which under a loaded pod is where the time goes: measured
+// on a burst of 320 concurrent writes, the slowest applied write took 1 m 6.362 s against its
+// caller's 1 m deadline, and that caller read an error while the server answered 200
+// (INFRA-179). So the context is read here, once, immediately before the commit, where
+// everything the transaction waited for is behind it.
 func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("the caller ended before its write committed: %w", err)
+	}
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
 	locked := make([]roomCapture, 0, len(sorted))
@@ -1359,6 +1385,9 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 // authors stay where they were. After Commit only the read-backs and the queued versions (latest)
 // are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
 func (l *Ledger) Discard() {
+	if l.releaseBound != nil {
+		l.releaseBound()
+	}
 	l.sealed = true
 	l.queue = nil
 	l.afterWrites = nil
