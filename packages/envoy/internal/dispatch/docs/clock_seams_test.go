@@ -329,7 +329,7 @@ func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnThatClock(t *testing.T) {
 	ctx := context.Background()
 	document := owedDocuments(t, database, 1)[0]
 	deps := testServiceDeps(database)
-	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
+	deps.Clock = newExcerptClock()
 	service := newSeamService(t, deps)
 	deferred := service.excerptMoment()
 	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 1, deferred)

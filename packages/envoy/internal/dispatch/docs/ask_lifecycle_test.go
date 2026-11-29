@@ -55,14 +55,10 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	if count := asksOn(t, service, copied); count != 1 {
 		t.Fatalf("the copy opened %d asks, want one, its own transport question", count)
 	}
-	sourceDocument := documentAddress(t, service, original)
-	sourceOf := func(askID string) string {
-		return `copied_from="` + askID + `" copied_from_document="` + sourceDocument + `"`
-	}
-	regionCopy := `:::ask{#region urgency="med" multiple="false" state="%s" ` + sourceOf(region.ID) + `}`
+	regionCopy := `:::ask{#region urgency="med" multiple="false" state="%s" ` + copiedFrom(t, service, region.ID, original) + `}`
 	requireCopiedStates(t, service, copied,
 		fmt.Sprintf(regionCopy, "open"),
-		`:::ask{#ship urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected="[&#x22;Yes&#x22;]" `+sourceOf(ship.ID)+`}`,
+		`:::ask{#ship urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected="[&#x22;Yes&#x22;]" `+copiedFrom(t, service, ship.ID, original)+`}`,
 		`:::ask{#transport urgency="med" multiple="false" state="open"}`)
 	asker := model.Actor{Kind: "session", ID: "fresh-asking-session"}
 	writeThroughLedger(t, service, copied, asker, freshBlock, withoutVersion)
@@ -356,22 +352,19 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			closer := model.Actor{Kind: "user", ID: "carol"}
 			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
 			closeTestIssue(t, service)
-			waitFor(t, 30*time.Second, "the closed issue's room state to be released", func() bool {
+			testwait.Until(t, "the closed issue's room state to be released", func() (bool, bool) {
 				state := service.lockExistingState(artifactID)
 				if state == nil {
-					return true
+					return false, true
 				}
 				service.unlockState(artifactID, state)
-				return false
+				return true, false
 			})
 
 			reopenTestIssue(t, service)
 			reopener := model.Actor{Kind: "user", ID: "dave"}
 			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
-			var versionsBefore int
-			if row.version != withSnapshotVersion {
-				versionsBefore = storedVersions(t, service.store, artifactID)
-			}
+			versionsBefore := storedVersions(t, service.store, artifactID)
 			if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
 			}

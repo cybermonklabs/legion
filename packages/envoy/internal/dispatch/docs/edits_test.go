@@ -25,13 +25,8 @@ import (
 
 func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
-	deps.Clock = fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
+	service, artifactID := newTestServiceOnClock(t, fake)
 	seedServiceText(t, service, artifactID, "one two one")
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	first := 0
@@ -45,7 +40,7 @@ func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 		t.Fatalf("applied = %#v, %v", applied, err)
 	}
 	waitForDocumentText(t, service, artifactID, "TWO one\n\n!\n")
-	due := fake.Now().Add(deps.Settle)
+	due := fake.Now().Add(service.settle)
 	fake.AwaitArmedAt(t, "the edit's room settlement", due)
 	fake.Set(due)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)

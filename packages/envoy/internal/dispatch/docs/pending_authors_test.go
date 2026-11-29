@@ -112,8 +112,12 @@ func resendUntilStored(t *testing.T, service *Service, artifactID string, connec
 	ctx := testwait.Context(t)
 	state := crdt.EncodeStateAsUpdateV1(peer, nil)
 	for range 5 {
-		_ = service.waitForPendingUpdates(ctx, artifactID)
-		_ = service.waitForDurableAppends(ctx, artifactID)
+		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
+			t.Fatalf("wait for the room's updates to reach persistence before resending %s's edit: %v", actor.ID, err)
+		}
+		if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
+			t.Fatalf("wait for the room's appends to become durable before resending %s's edit: %v", actor.ID, err)
+		}
 		if storedHoldsPeerEdit(t, service.store, artifactID, peer) {
 			return
 		}

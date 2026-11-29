@@ -29,18 +29,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// newTestServiceOnClock creates a document and a service with the given clock and the formKept gate.
+func newTestServiceOnClock(t *testing.T, serviceClock clock.Clock) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Clock = serviceClock
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
+	return service, artifactID
+}
+
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
 // settlement indexed it yet - is still that session's ask once the issue reopens and the document
 // settles: the asking session can reword it, and readers can tell who asked.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.Held()
-	deps := testServiceDeps(database)
-	deps.Clock = fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
+	service, artifactID := newTestServiceOnClock(t, fake)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	actor := model.Actor{Kind: "session", ID: "asking-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -175,13 +182,8 @@ func TestCommittedLedgerWritePersistsSettlementCreditWhenCallerContextCancelsAft
 // pending settlement from the already-consumed last actor.
 func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.Held()
-	deps := testServiceDeps(database)
-	deps.Clock = fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
+	service, artifactID := newTestServiceOnClock(t, fake)
 	actor := model.Actor{Kind: "session", ID: "settled-before-close-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
@@ -208,13 +210,8 @@ func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastAct
 // (LEGION-503).
 func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.Held()
-	deps := testServiceDeps(database)
-	deps.Clock = fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
+	service, artifactID := newTestServiceOnClock(t, fake)
 	service.settle = time.Hour // the seed's own settlement never runs
 	ctx := context.Background()
 	seed := model.Actor{Kind: "user", ID: "seed"}
@@ -423,13 +420,8 @@ func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 // reopens: the settlement credits the later writer's ask and version to that writer alone.
 func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.Held()
-	deps := testServiceDeps(database)
-	deps.Clock = fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
+	service, artifactID := newTestServiceOnClock(t, fake)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
@@ -1017,6 +1009,7 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 
 	var authors []model.Actor
 	const rounds = 8
+	ctx := testwait.Context(t)
 	for round := range rounds {
 		login := fmt.Sprintf("round%d-browser", round)
 		browser := connectBrowser(t, httpServer.URL, artifactID, login)
@@ -1025,7 +1018,6 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 
 		// Only the test goroutine can end the test. Race the agent's write against the
 		// browser's edit here and hand its error back through a buffered channel.
-		ctx := testwait.Context(t)
 		agentWrote := make(chan error, 1)
 		go func() {
 			agentWrote <- ledgerWrite(ctx, service, artifactID, agent, fmt.Sprintf("Round %d agent.\n", round), withSnapshotVersion)
@@ -1042,7 +1034,7 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 		waitForLandedAppends(t, service, artifactID)
 
 		owed := pendingAuthors(t, service, artifactID)
-		versions := readRoundVersionAuthors(t, service.store, artifactID)
+		versions := readRoundVersionAuthors(t, ctx, service.store, artifactID)
 		for _, author := range authors {
 			listed := 0
 			for _, onVersion := range versions {
@@ -1058,11 +1050,11 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 	}
 }
 
-// readRoundVersionAuthors reads the same contiguous range as countVersionAuthor in one query,
-// starting after the fixture's version. Each returned slice is the authors of one version.
-func readRoundVersionAuthors(t *testing.T, database *store.Store, artifactID string) [][]model.Actor {
+// readRoundVersionAuthors reads versions after the fixture's (number >= 2).
+// It returns one author slice per version in order and fails the test on a gap.
+func readRoundVersionAuthors(t *testing.T, ctx context.Context, database *store.Store, artifactID string) [][]model.Actor {
 	t.Helper()
-	rows, err := database.Pool.Query(testwait.Context(t), `
+	rows, err := database.Pool.Query(ctx, `
 		select number, authors from artifact_versions where artifact_id = $1 and number >= 2 order by number
 	`, artifactID)
 	if err != nil {

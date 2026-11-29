@@ -471,8 +471,16 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	// The eviction goes as far as the held commit lets it: it retires the room's persistence worker,
 	// whose exit compaction then waits for the document's lock, or it waits for the commit to reach
 	// the room's persistence first.
-	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
+	type evictionWait struct {
+		closeWaiting bool
+		lockWaiters  int
+	}
+	testwait.Until(t, "the failed room's eviction to retire its worker or wait for the repair's commit", func() (evictionWait, bool) {
+		if closeWaitsForRepair() {
+			return evictionWait{closeWaiting: true}, true
+		}
+		waiting := lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%")
+		return evictionWait{lockWaiters: waiting}, waiting > 0
 	})
 	// A deadlocked settlement can hold the advisory lock that teardown needs.
 	testcleanup.Add(t, func() {
@@ -526,14 +534,9 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 		}, "", false, true},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
-			database := storetest.Open(t)
-			artifactID := createDocument(t, database, "# First")
 			start := time.Now()
 			drainClock := clocktest.New(start)
-			deps := testServiceDeps(database)
-			deps.Clock = drainClock
-			service := newSeamService(t, deps)
-			service.SetFormGate(formKept)
+			service, artifactID := newTestServiceOnClock(t, drainClock)
 			// On failure let an armed drain expire before the service cleanup runs.
 			testcleanup.Add(t, func() {
 				if t.Failed() {
@@ -564,7 +567,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			if closer.drains {
 				// Keep Shutdown's own settlement in the same order: it waits on the owner
 				// lock the paused repair holds until the drain expires, then tries to close.
-				if _, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "Shutdown's own settlement of the room", closed); early {
+				if _, early, _ := storetest.AwaitOwnerLockWaiter(t, service.store, "Shutdown's own settlement of the room", closed); early {
 					t.Fatalf("Shutdown returned (%v) before its settlement waited on the owner lock", closeErr)
 				}
 				drainClock.AwaitArmedAt(t, "Shutdown's drain budget", start.Add(ShutdownDrainBudget))
@@ -581,8 +584,9 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			}()
 			// The room's persistence worker takes the second commit and waits there for the
 			// repair's slot, which the repair's commit, still held, has yet to reach.
-			waitFor(t, 10*time.Second, "the second writer's commit to reach the room's persistence", func() bool {
-				return goroutinesIn("consumeSuppressedPersistence") > 0
+			testwait.Until(t, "the second writer's commit to reach the room's persistence", func() (int, bool) {
+				waiting := goroutinesIn("consumeSuppressedPersistence")
+				return waiting, waiting > 0
 			})
 			pause.let()
 			for _, step := range []struct {
@@ -693,15 +697,15 @@ func closeWaitsForRepair() bool {
 
 // awaitCloseWaitingForRepair waits for the close to reach the paused repair's commit gate.
 // Shutdown reaches this gate after its own settlement stops waiting on the owner lock.
-// If this wait fails, the cleanup reports where goroutines and database sessions are blocked.
+// If this wait fails, it reports where goroutines and database sessions are blocked.
 func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan struct{}) {
 	t.Helper()
-	waiting := true
-	testcleanup.Add(t, func() {
-		if waiting && t.Failed() {
+	ok := false
+	defer func() {
+		if !ok {
 			describeCloseWait(t, service)
 		}
-	})
+	}()
 	testwait.Until(t, "the room's close to wait for the repair's commit", func() (bool, bool) {
 		select {
 		case <-closed:
@@ -711,7 +715,7 @@ func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan st
 		blocked := closeWaitsForRepair()
 		return blocked, blocked
 	})
-	waiting = false
+	ok = true
 }
 
 // describeCloseWait logs the stack of every goroutine standing in the service's close, shutdown
@@ -834,22 +838,22 @@ func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *
 }
 
 // requireNoSuppressedSlots waits for the room's persistence worker to consume every suppression
-// slot queued for room. If the wait fails, cleanup purges the slots so shutdown can finish.
+// slot queued for room. If the wait fails, it purges the slots so shutdown can finish.
 func requireNoSuppressedSlots(t *testing.T, service *Service, room, when string) {
 	t.Helper()
-	waiting := true
-	testcleanup.Add(t, func() {
-		if waiting && t.Failed() {
+	ok := false
+	defer func() {
+		if !ok {
 			service.purgeSuppressedPersistence(room)
 		}
-	})
+	}()
 	testwait.Until(t, when+": the room's persistence worker to consume every suppression slot (the count last read)", func() (int, bool) {
 		service.suppressMu.Lock()
 		defer service.suppressMu.Unlock()
 		queued := len(service.suppressed[room])
 		return queued, queued == 0
 	})
-	waiting = false
+	ok = true
 }
 
 // editAsPeer writes a tree change as a browser's edit reaches the room: made in a document of its

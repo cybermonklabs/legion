@@ -50,9 +50,7 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
-	// Register cancellation first so the context stays live during shutdown.
-	stop := testwait.Context(t)
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, stop, service) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
 }
 
@@ -781,8 +779,8 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
 		ticked <- err
 	}()
-	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the block-index tick", ticked); answered {
-		t.Fatalf("the tick returned (%v) before it waited on the comment's owner lock", early)
+	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the block-index tick", ticked); early {
+		t.Fatalf("the tick returned (%v) before it waited on the comment's owner lock", err)
 	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
