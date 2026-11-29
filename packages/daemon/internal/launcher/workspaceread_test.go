@@ -90,29 +90,7 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	run := fixturegit.Isolated(t, home)
-	// The workspace and its shared clone where provisioning lays them out (workspace.Location),
-	// since the read's guards derive the clone from the workspace's place in that layout.
-	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote, seed, clone, ws := filepath.Join(root, "remote"), filepath.Join(root, "seed"), located.Clone, located.Dir
-	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run.Run(root, fixturegit.InitBare(remote, "main")...)
-	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(seed, "git", "add", "base.txt")
-	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
-	run.Run(seed, "git", "push", "--quiet", remote, "main")
-	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
-	run.Run(clone, fixturegit.JJInit(clone, true)...)
-	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
+	clone, ws := layIssueDisk(t, run, root)
 	// The working copy is signed, empty and undescribed, so it is no work and a snapshot that
 	// rewrites it would sign the rewrite where the configuration says so.
 	run.Run(ws, "jj", "--config=signing.backend=gpg", "--config=signing.backends.gpg.program="+okSigner, "sign", "-r", "@", "-R", ws)
@@ -208,4 +186,35 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		t.Fatalf("the read of a workspace whose .jj/repo names another repository = %+v, want it refused by the workspace guards", refused)
 	}
 	ran()
+}
+
+// layIssueDisk lays an issue pod's disk out under root where provisioning lays it out
+// (workspace.Location), since the read's guards derive the shared clone from the workspace's place
+// in that layout: a bare origin whose main holds one commit, which adds base.txt; the shared clone
+// of it, colocated with jj; and the issue's jj workspace beside it, on main. run runs each command.
+func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws string) {
+	t.Helper()
+	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, seed := filepath.Join(root, "origin"), filepath.Join(root, "seed")
+	clone, ws = located.Clone, located.Dir
+	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run.Run(root, fixturegit.InitBare(origin, "main")...)
+	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run.Run(seed, "git", "add", "base.txt")
+	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
+	run.Run(seed, "git", "push", "--quiet", origin, "main")
+	run.Run(root, "git", "clone", "--quiet", "--no-local", origin, clone)
+	run.Run(clone, fixturegit.JJInit(clone, true)...)
+	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
+	return clone, ws
 }

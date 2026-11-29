@@ -18,11 +18,9 @@ import (
 // read it; the launcher runs there for the pod's whole life, and its working directory is the
 // issue's workspace (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). It makes the read a
 // shim makes (workspace.ReadWork), or, when the request asks for AllHeads, the read of a disk a
-// project's pause holds unused (workspace.ReadAllWork): every visible jj commit, every commit Git
-// reaches from a ref other than refs/jj/* or from a Git worktree's HEAD, and every entry of
-// refs/stash's reflog, less what origin's branches and tags reach; jj's hidden commits and
-// refs/jj/* are not read. Its hello says it answers (shimwire.LauncherHello.ReadsWorkspace); an
-// older launcher may answer only the ordinary read, so a reply to AllHeads must affirm it.
+// project's pause holds unused (workspace.ReadAllWork, which says what that read counts). Its
+// hello says it answers (shimwire.LauncherHello.ReadsWorkspace); an older launcher may answer only
+// the ordinary read, so a reply to AllHeads must affirm it.
 
 // The read's first command snapshots the working copy, which writes a commit, and every jj command
 // reads the user's, the repository's and the workspace's configuration, which a role can write: a
@@ -47,26 +45,21 @@ import (
 
 // The read of a pause-held disk runs git too (workspace.ReadAllWork), over the Git directory of the
 // shared clone the guards hold to the layout, never a .git a role wrote in the workspace. Git reads
-// no system and no user configuration (launcherReadEnv), but it reads the clone's own .git/config
-// and every file that configuration includes, which a role can write. That configuration can name
-// programs: a pager (core.pager, pager.<command>), the signature verifier that log.showSignature
-// has `git log` and `git show` run (gpg.program, gpg.ssh.program, gpg.x509.program), a file
-// monitor (core.fsmonitor), and, for a lazy fetch of an object a partial clone lacks from its
-// promisor remote, the transport's programs (core.sshCommand, remote.<name>.uploadpack) and
-// credential helpers. None of them runs: the read runs plumbing alone (for-each-ref, rev-list,
-// cat-file and diff-tree --raw), which verifies no signature; with --no-pager; with
-// log.showSignature and core.fsmonitor set false on the command line, above the clone's
-// configuration; and with GIT_NO_LAZY_FETCH=1, so an object the clone lacks fails the read instead
-// of being fetched. git 2.45.0 and later honour that variable, as do the 2024 security releases
-// 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4 and 2.44.1; the worker image's git is Debian trixie's
-// 2.47.3. A read that fails keeps the pod, as a read that cannot be made does.
+// no system and no user configuration (launcherReadEnv), but it reads the clone's own .git/config,
+// every file that configuration includes and the rest of the clone's .git, which a role can write.
+// The read runs plumbing alone, with the options of workspace's gitReadOptions, which say what each
+// keeps out, and under an empty graft file (launcherReadEnv), so no program that the clone's
+// configuration names runs as the launcher, and no file of the clone's .git changes which commits
+// the read sees. A read that fails keeps the pod, as a read that cannot be made does.
 
 // launcherReadEnv is the whole environment of the read's jj and git: the launcher's PATH; a home of
 // the read's own, home, for every place jj reads a configuration or a state from; no system and
 // no user Git configuration (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null), so Git reads the
-// clone's repository configuration alone; and GIT_NO_LAZY_FETCH=1, so no git of the read fetches
-// an object the clone lacks from a promisor remote, which would run the transport program that
-// configuration names. No other variable of the launcher's reaches jj or git.
+// clone's repository configuration alone; and an empty graft file (GIT_GRAFT_FILE=/dev/null), so
+// the entries of the clone's .git/info/grafts, which Git would read as each commit's parents and
+// which no option of Git's turns off, change no commit's parents in the read
+// (TestTheAllHeadReadCountsACommitTheClonesGitFilesHide). No other variable of the launcher's
+// reaches jj or git.
 func launcherReadEnv(home string) []string {
 	return []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -77,7 +70,7 @@ func launcherReadEnv(home string) []string {
 		"JJ_CONFIG=" + filepath.Join(home, readUserConfig),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_NO_LAZY_FETCH=1",
+		"GIT_GRAFT_FILE=/dev/null",
 	}
 }
 
@@ -115,8 +108,8 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 // working directory, which the pod sets to the issue's workspace. The jj and the git are PATH's,
 // the image's own, and each command starts through the launcher's pid guard, so PID 1's reaper
 // leaves its exit to the command's own wait (pidGuard.starter). jj runs with no configuration of
-// anyone's and git with the shared clone's repository configuration alone, under GIT_NO_LAZY_FETCH
-// (launcherReadEnv), in a home made for the one read and removed after it, and only after the
+// anyone's and git with the shared clone's repository configuration alone, under an empty graft
+// file (launcherReadEnv), in a home made for the one read and removed after it, and only after the
 // workspace guards hold the workspace to the layout and remove each legacy configuration file
 // (workspace.GuardJJ); a workspace they refuse is not read.
 func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {

@@ -1,6 +1,9 @@
 package launcher
 
 import (
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,15 +15,14 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// allHeadsDisk is an issue pod's disk where provisioning lays it out (workspace.Location), since
-// the read's guards derive the shared clone from the workspace's place in that layout: a bare
-// origin whose main holds one commit, the shared clone colocated with jj, the issue's jj workspace
-// beside it on main, and a launcher whose workspace that is.
+// emptyTree is the id of Git's empty tree, which every Git knows without the object.
+const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// allHeadsDisk is an issue pod's disk as layIssueDisk lays it out, and a launcher whose workspace
+// is its issue's jj workspace.
 type allHeadsDisk struct {
 	t               *testing.T
 	run             fixturegit.Runner
@@ -28,31 +30,20 @@ type allHeadsDisk struct {
 	launcher        *rig
 }
 
+// newAllHeadsDisk is a disk for one row of the all-head read. Every git of that read runs with
+// --no-lazy-fetch (workspace's gitReadOptions), which git 2.44 and later take; an older git refuses
+// the option, and every read fails. The worker image's git and GitHub's runners' take it, so a
+// row on a machine whose git does not skips outside CI and fails on GitHub Actions
+// (skipOutsideCI).
 func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
 	t.Helper()
+	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
+		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
+			err, strings.TrimSpace(string(out)))
+	}
 	root := t.TempDir()
 	run := fixturegit.Isolated(t, filepath.Join(root, "home"))
-	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote, seed, clone, ws := filepath.Join(root, "origin"), filepath.Join(root, "seed"), located.Clone, located.Dir
-	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run.Run(root, fixturegit.InitBare(remote, "main")...)
-	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	if err := os.WriteFile(filepath.Join(seed, "base"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run.Run(seed, "git", "add", "base")
-	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
-	run.Run(seed, "git", "push", "--quiet", remote, "main")
-	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
-	run.Run(clone, fixturegit.JJInit(clone, true)...)
-	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
+	clone, ws := layIssueDisk(t, run, root)
 	return &allHeadsDisk{t: t, run: run, root: root, clone: clone, ws: ws, launcher: newSessionRig(t, Config{Workspace: ws})}
 }
 
@@ -105,18 +96,66 @@ func (d *allHeadsDisk) treeWith(name, content string) string {
 	return index.Run(d.clone, "git", "write-tree")
 }
 
-// gitOnlyCommit writes object, the text of a commit object, to the clone's object store as it is
-// (git hash-object, which keeps every header, a signature's too) and points ref, a ref jj never
-// imports, at it. It answers the commit's id.
-func (d *allHeadsDisk) gitOnlyCommit(ref, object string) string {
+// writeCommit writes object, the text of a commit object, to the clone's object store as it is
+// (git hash-object, which keeps every header, a signature's too), with no ref at it, and answers
+// the commit's id.
+func (d *allHeadsDisk) writeCommit(object string) string {
 	d.t.Helper()
 	file := filepath.Join(d.root, "commit-object")
 	if err := os.WriteFile(file, []byte(object), 0o644); err != nil {
 		d.t.Fatal(err)
 	}
-	id := d.run.Run(d.clone, "git", "hash-object", "-t", "commit", "-w", file)
+	return d.run.Run(d.clone, "git", "hash-object", "-t", "commit", "-w", file)
+}
+
+// gitOnlyCommit writes object as writeCommit does and points ref, a ref jj never imports, at it.
+// It answers the commit's id.
+func (d *allHeadsDisk) gitOnlyCommit(ref, object string) string {
+	d.t.Helper()
+	id := d.writeCommit(object)
 	d.run.Run(d.clone, "git", "update-ref", ref, id)
 	return id
+}
+
+// forgeCommitGraph writes the clone's commit-graph file of every commit a ref reaches, then
+// rewrites in it the first parent of child as parent, and the file's checksum after that, as a
+// role that writes the clone's .git can. Git reads a commit's parents from that file, where one
+// stands, in place of the commit's own object. The file is the format's: a header of eight bytes
+// whose seventh is the count of chunks, a table of chunk ids and offsets, the fan-out (OIDF), the
+// sorted ids (OIDL), and per commit, in that order, its tree and its first parent's place in the
+// ids (CDAT).
+func (d *allHeadsDisk) forgeCommitGraph(child, parent string) {
+	d.t.Helper()
+	d.run.Run(d.clone, "git", "commit-graph", "write", "--reachable", "--no-progress")
+	file := filepath.Join(d.clone, ".git", "objects", "info", "commit-graph")
+	graph, err := os.ReadFile(file)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	chunks := map[string]int{}
+	for i := range int(graph[6]) {
+		entry := graph[8+12*i:]
+		chunks[string(entry[:4])] = int(binary.BigEndian.Uint64(entry[4:12]))
+	}
+	count := int(binary.BigEndian.Uint32(graph[chunks["OIDF"]+4*255:]))
+	place := func(id string) int {
+		for i := range count {
+			if hex.EncodeToString(graph[chunks["OIDL"]+20*i:chunks["OIDL"]+20*(i+1)]) == id {
+				return i
+			}
+		}
+		d.t.Fatalf("the commit-graph holds no commit %s", id)
+		return 0
+	}
+	binary.BigEndian.PutUint32(graph[chunks["CDAT"]+36*place(child)+20:], uint32(place(parent)))
+	sum := sha1.Sum(graph[:len(graph)-sha1.Size])
+	copy(graph[len(graph)-sha1.Size:], sum[:])
+	if err := os.Remove(file); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.WriteFile(file, graph, 0o444); err != nil {
+		d.t.Fatal(err)
+	}
 }
 
 // commitObject is the text of a commit object over tree with parents and message. Where armor is
@@ -288,7 +327,6 @@ func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *test
 func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testing.T) {
 	d := newAllHeadsDisk(t)
 	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
-	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	side := d.gitOnlyCommit("refs/archive/side", commitObject(d.treeWith("side-change", "a change one parent holds\n"), []string{base}, "", ""))
 	same := d.gitOnlyCommit("refs/archive/same", commitObject(baseTree, []string{base}, "", ""))
 	work := []string{
@@ -316,10 +354,10 @@ func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testi
 func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
 	d := newAllHeadsDisk(t)
 	for _, change := range []string{"first stash\n", "second stash\n"} {
-		if err := os.WriteFile(filepath.Join(d.clone, "base"), []byte(change), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(d.clone, "base.txt"), []byte(change), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		d.run.Run(d.clone, "git", "add", "base")
+		d.run.Run(d.clone, "git", "add", "base.txt")
 		d.run.Run(d.clone, "git", "stash", "push", "--quiet")
 	}
 	stashes := []string{d.rev("stash@{0}"), d.rev("stash@{0}^2"), d.rev("stash@{1}"), d.rev("stash@{1}^2")}
@@ -341,17 +379,12 @@ func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
 // the fetch runs the program the clone's configuration names for that remote's transport:
 // core.sshCommand for an ssh:// remote. A role can write that configuration and point a ref jj
 // never imports at an undescribed commit whose tree the clone lacks, which the read must diff to
-// decide. The read's environment carries GIT_NO_LAZY_FETCH=1 (launcherReadEnv), so Git fetches
-// nothing: the program never runs, and the read fails closed, naming the commit it could not
-// decide; the daemon keeps the pod of a read that could not be made.
+// decide. Every git of the read runs with --no-lazy-fetch (workspace's gitReadOptions), so Git
+// fetches nothing: the program never runs, and the read fails closed, naming the commit it could
+// not decide; the daemon keeps the pod of a read that could not be made.
 //
-// The row first shows that a diff of that commit runs the program under the read's environment
-// less GIT_NO_LAZY_FETCH, so a read that fetches would be seen, and that this git honours the
-// variable at all: git 2.45.0 and later do, as do the 2024 security releases 2.39.4, 2.40.2,
-// 2.41.1, 2.42.2, 2.43.4 and 2.44.1, and a distribution's build of an older version can carry that
-// fix too, so the row asks git rather than read its version. Where this git ignores the variable,
-// the row skips outside CI and fails on GitHub Actions (skipOutsideCI), whose runners carry a newer
-// git.
+// The row first shows that a diff of that commit under the read's own environment runs the
+// program, so a read that fetches would be seen.
 func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames(t *testing.T) {
 	d := newAllHeadsDisk(t)
 	const missingTree = "2222222222222222222222222222222222222222"
@@ -365,20 +398,11 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 	} {
 		d.run.Run(d.clone, "git", "config", setting[0], setting[1])
 	}
-	diffRan := func(extra ...string) bool {
-		t.Helper()
-		env := slices.DeleteFunc(launcherReadEnv(t.TempDir()), func(entry string) bool { return strings.HasPrefix(entry, "GIT_NO_LAZY_FETCH=") })
-		diff := exec.Command("git", "--git-dir="+filepath.Join(d.clone, ".git"), "diff-tree", "-r", lazy)
-		diff.Dir, diff.Env = d.clone, append(env, extra...)
-		_ = diff.Run() // it fails either way: the tree is missing whether Git tried to fetch it or not
-		return markerRan(t, left)
-	}
-	if !diffRan() {
-		t.Fatalf("a diff of %s under the read's environment less GIT_NO_LAZY_FETCH ran no %s, so this row cannot tell a read that fetches from one that does not", lazy, program)
-	}
-	if diffRan("GIT_NO_LAZY_FETCH=1") {
-		version, _ := exec.Command("git", "version").Output()
-		skipOutsideCI(t, "%s lazy-fetches through a promisor remote under GIT_NO_LAZY_FETCH=1, which git 2.45.0 and later honour: this row needs such a git, as the worker image and GitHub's runners carry", strings.TrimSpace(string(version)))
+	diff := exec.Command("git", "--git-dir="+filepath.Join(d.clone, ".git"), "diff-tree", "-r", lazy)
+	diff.Dir, diff.Env = d.clone, launcherReadEnv(t.TempDir())
+	_ = diff.Run() // it fails either way: the tree is missing whether Git tried to fetch it or not
+	if !markerRan(t, left) {
+		t.Fatalf("a diff of %s under the read's environment ran no %s, so this row cannot tell a read that fetches from one that does not", lazy, program)
 	}
 
 	got := d.answer()
@@ -387,5 +411,68 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 	}
 	if got.OK || !strings.Contains(got.Error, lazy) {
 		t.Fatalf("the all-head read of a commit whose tree the clone lacks = %+v, want a refusal naming %s", got, lazy)
+	}
+}
+
+// Four things in a clone's .git, each a role's to write, change which parents Git reads a commit
+// as having: a ref under refs/replace, which puts another commit in the commit's place; an entry
+// of info/grafts; an entry of shallow, which cuts the commit's parents; and the commit-graph file,
+// from which Git reads the parents in place of the commit's own object. Each can hide a work
+// commit behind a child that is no work. Here a described commit, work, is reached only through
+// its undescribed child at a ref jj never imports, and each row makes the child's parent origin's
+// main, or none, so that a walk of the clone's refs that guards against none of the four lists no
+// work commit; where a row cuts the child's parents, the child's tree is the empty tree, so that a
+// root child holds no change. The all-head read guards against all four: its git runs with
+// --no-replace-objects, --shallow-file "" and core.commitGraph=false (workspace's
+// gitReadOptions), under an empty graft file (launcherReadEnv). So it reads the parents the
+// child's own object names, and counts the work.
+func TestTheAllHeadReadCountsACommitTheClonesGitFilesHide(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		cut  bool
+		hide func(d *allHeadsDisk, child, base, baseTree string)
+	}{
+		{name: "a_replace_ref", hide: func(d *allHeadsDisk, child, base, baseTree string) {
+			d.run.Run(d.clone, "git", "update-ref", "refs/replace/"+child, d.writeCommit(commitObject(baseTree, []string{base}, "", "")))
+		}},
+		{name: "a_graft", hide: func(d *allHeadsDisk, child, base, _ string) {
+			d.writeGitFile(filepath.Join("info", "grafts"), child+" "+base+"\n")
+		}},
+		{name: "a_shallow_entry", cut: true, hide: func(d *allHeadsDisk, child, _, _ string) {
+			d.writeGitFile("shallow", child+"\n")
+		}},
+		{name: "a_commit_graph", hide: func(d *allHeadsDisk, child, base, _ string) {
+			d.forgeCommitGraph(child, base)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newAllHeadsDisk(t)
+			base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
+			work := d.writeCommit(commitObject(baseTree, []string{base}, "", "a role's unpushed description\n"))
+			childTree := baseTree
+			if row.cut {
+				childTree = emptyTree
+			}
+			child := d.gitOnlyCommit("refs/archive/hidden", commitObject(childTree, []string{work}, "", ""))
+			row.hide(d, child, base, baseTree)
+			if walk := d.run.Run(d.clone, "git", "rev-list", "--all", "--not", "--remotes=origin"); slices.Contains(strings.Fields(walk), work) {
+				t.Fatalf("a walk of the clone's refs that guards against nothing lists %s through %s, so this row cannot show the read sees past %s", work, child, row.name)
+			}
+			if got := d.read(); !slices.Contains(got.Commits, work) {
+				t.Fatalf("the all-head read with the work behind %s = %+v, want work commit %s counted", row.name, got, work)
+			}
+		})
+	}
+}
+
+// writeGitFile writes content to the file name of the clone's .git, as a role can.
+func (d *allHeadsDisk) writeGitFile(name, content string) {
+	d.t.Helper()
+	file := filepath.Join(d.clone, ".git", name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		d.t.Fatal(err)
 	}
 }

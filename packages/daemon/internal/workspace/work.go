@@ -87,11 +87,11 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // the ordinary read applies.
 //
 // Every git the read runs is plumbing over the guarded clone's Git directory, never a .git a role
-// wrote in the workspace, with no pager and with signature verification and the file monitor
-// turned off above the clone's configuration (gitReadOptions). The clone's own configuration,
-// which a role can write, still loads, so run's environment must also keep a git from fetching an
-// object the clone lacks (GIT_NO_LAZY_FETCH=1, internal/launcher's launcherReadEnv). A git that
-// fails fails the read.
+// wrote in the workspace, with the options gitReadOptions gives, each of which keeps out something
+// of the clone's .git that a role can write. One more such file has no option: info/grafts, whose
+// entries change a commit's parents, so run's environment must name an empty graft file
+// (GIT_GRAFT_FILE=/dev/null, internal/launcher's launcherReadEnv). A git that fails fails the read,
+// and so does a git that does not know an option of gitReadOptions.
 func ReadAllWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
 	head, changed, work, err = readWork(run, jj, dir, allWorkRevset, global...)
 	if err != nil {
@@ -134,12 +134,33 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir string, globa
 	return head, changed, work, nil
 }
 
-// gitReadOptions are the options before the subcommand of every git ReadAllWork runs: no pager,
-// the Git directory of clone, the shared clone the guards hold to the layout, and two settings that
-// outrank the clone's own configuration, no signature verification (log.showSignature) and no file
-// monitor (core.fsmonitor).
+// gitReadOptions are the options before the subcommand of every git ReadAllWork runs. The clone's
+// .git and every file its configuration includes are a role's to write, and each option keeps one
+// of them from running a program as the reader or from changing which commits the read sees:
+//
+//   - --no-pager: no pager (core.pager, pager.<command>) runs.
+//   - --no-lazy-fetch: an object the clone lacks fails the read, rather than being fetched from a
+//     promisor remote by the transport program (core.sshCommand, remote.<name>.uploadpack) or the
+//     credential helper that configuration names. git 2.44 and later take the option, and a git
+//     that does not know it fails the read. The worker image's git is Debian trixie's 2.47.3.
+//   - --no-replace-objects: a ref under refs/replace does not put another commit in the place of
+//     one, which would change its description, its change and its parents.
+//   - --shallow-file "": no entry of .git/shallow cuts a commit's parents, which would hide every
+//     commit behind it. The daemon's clones are whole: ensureRepoClone and its fetches ask for no
+//     depth, so such an entry is a role's.
+//   - --git-dir: the Git directory of clone, the shared clone the guards hold to the layout.
+//   - three settings that outrank the clone's own configuration: no signature verification
+//     (log.showSignature), no file monitor (core.fsmonitor), and no commit-graph file
+//     (core.commitGraph), from which Git would read each commit's parents in place of the commit's
+//     own object.
+//
+// TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames,
+// TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames and
+// TestTheAllHeadReadCountsACommitTheClonesGitFilesHide, in internal/launcher, hold each of them.
 func gitReadOptions(clone string) []string {
-	return []string{"--no-pager", "--git-dir=" + filepath.Join(clone, ".git"), "-c", "log.showSignature=false", "-c", "core.fsmonitor=false"}
+	return []string{"--no-pager", "--no-lazy-fetch", "--no-replace-objects", "--shallow-file", "",
+		"--git-dir=" + filepath.Join(clone, ".git"),
+		"-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false"}
 }
 
 // stashReflog is the commit of every entry of refs/stash's reflog, newest first, through git, which
