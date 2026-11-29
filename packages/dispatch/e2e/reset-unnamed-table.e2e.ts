@@ -23,8 +23,8 @@
  *  that already carries the table pays one statement that changes nothing.
  *
  *  The row drives no browser, and it stands on a named exemption in `e2e/no-browser-rows.ts`:
- *  what it reads is the reset this suite's own fixture runs between two of its rows, which no
- *  other layer runs.
+ *  what it reads is the reset every row of this suite starts from (`resetDatabase`), which it
+ *  runs itself and which no other layer runs.
  */
 
 import { sql } from "./psql";
