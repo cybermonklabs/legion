@@ -49,6 +49,11 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// claimCall makes the context of one dependency call of the boot's claim steps that the
+	// supervisor makes, named call, and its cancel (plan.claimCall, which openSupervision sets): each
+	// write restore makes. nil, for a supervisor a test builds, bounds the call by bootCallBound and
+	// reports it to no one.
+	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 
 	mu       sync.RWMutex
 	machines map[claim.Token]*member
@@ -235,10 +240,23 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // (supervise.ClaimView.Readies), and moves only at its agent's next ready. A row's wait reads back
 // across the restart (its wait_step and next_at), and the claim's next change or ready makes it
 // due as it would have.
+//
+// Each write of a repaired claim runs on a bound of its own (claimCall), made just before it and
+// cancelled as soon as it returns, so no one budget covers the loop; ctx, which a stop of the
+// daemon ends, is read at the head of each claim, so a stop ends the loop between two claims.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	live := supervise.LiveStates()
+	claimCall := s.claimCall
+	if claimCall == nil {
+		claimCall = func(parent context.Context, _ string) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(parent, bootCallBound)
+		}
+	}
 	for i, c := range claims {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
@@ -251,7 +269,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
-			if err := s.deps.Store.PutClaim(ctx, supervise.StoredClaim(c)); err != nil {
+			writing, endWriting := claimCall(ctx, "restore write "+string(c.Token))
+			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			endWriting()
+			if err != nil {
 				return nil, err
 			}
 			claims[i] = c

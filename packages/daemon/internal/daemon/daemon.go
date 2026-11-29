@@ -899,7 +899,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
 		// what follows gets a budget of its own, as the App mint and the image probe's callers
-		// already do, for the boot record and supervision's start (starting).
+		// already do, for the boot record.
 		var cancelAfterReady context.CancelFunc
 		boot, cancelAfterReady = bootBudget(ctx)
 		defer cancelAfterReady()
@@ -916,10 +916,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps, which run
-	// on starting. Everything after the boot record runs on a goroutine of its own, so run waits for
-	// it only until the stop's budget runs out (awaitStop), and then stamps the boot whatever is
+	// on starting: it carries a hold mark, as the boot record's budget does (bootBudget), and none of
+	// that budget's deadline, since each dependency call of those steps has a bound of its own
+	// (plan.claimCall). Everything after the boot record runs on a goroutine of its own, so run waits
+	// for it only until the stop's budget runs out (awaitStop), and then stamps the boot whatever is
 	// still running.
-	starting, endStarting := context.WithCancel(boot)
+	starting, endStarting := context.WithCancel(store.WithTransactionTracking(context.WithoutCancel(ctx)))
 	defer endStarting()
 	halting := context.AfterFunc(ctx, func() {
 		s.halt(context.Cause(ctx))
@@ -930,18 +932,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	lived := make(chan error, 1)
 	// The restore of the held catch-ups and the replay are the boot's steps after supervision's
 	// start has run its own on starting, and each fails the boot, so each runs on a budget of its
-	// own on ctx, never on what starting has left: the orphan reconciliation before them ends
-	// without failing the boot when the shared budget runs out (reconcileBootOrphans), and a
-	// restore on starting then failed the boot with `read held catch-ups: context deadline
+	// own on ctx. When the claim steps ran on one shared budget, the orphan reconciliation before
+	// them could spend it whole and end without failing the boot (reconcileBootOrphans), and a
+	// restore on that budget then failed the boot with `read held catch-ups: context deadline
 	// exceeded`, as INFRA's did on 2026-11-27 (dispatch://INFRA-4131/spec#b-r-boot-budget). The
-	// restore takes bootTimeout; the replay takes a budget per fact (replayTerminal), since one
-	// budget would end it on the number of facts no daemon applied. ctx ends at the signal, as
-	// starting does, and both are more of the boot's sequential steps, on start's goroutine, so
-	// their contexts carry a hold mark.
+	// restore takes bootTimeout (bootCallContext; a test's bootCall where one is set); the replay
+	// takes a budget per fact (replayTerminal), since one budget would end it on the number of
+	// facts no daemon applied. ctx ends at the signal, as starting does, and both are more of the
+	// boot's sequential steps, on start's goroutine, so their contexts carry a hold mark.
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			restoring, endRestoring := context.WithTimeout(store.WithTransactionTracking(ctx), bootTimeout)
+			restoring, endRestoring := plan.bootCallContext(store.WithTransactionTracking(ctx), "restore held catch-ups", cmp.Or(plan.bootCall, bootTimeout))
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			endRestoring()
 			if err != nil {
@@ -2396,6 +2398,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
 	if err != nil {
@@ -2778,10 +2781,10 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // round 9 of #4220). Then every claim recording a name it does not hold is suspended
 // (suspendSessionConflicts); a restored timer that fires between restore and that suspension
 // relaunches its claim into the hold's refusal, which holdRecorded refuses before anything starts
-// and charges one launch failure. The steps before the relaunches run on boot, the orphan
-// reconciliation among them on a bound of its own inside it (bootOrphanReconcileBound), settle on
-// budgets of its own, and the relaunches on the machines' context; the daemon's stop ends all of
-// them (run).
+// and charges one launch failure. The steps before the relaunches run on starting, each
+// dependency call of the claim steps on a bound of its own (plan.claimCall) and the orphan
+// reconciliation on a bound of its own (bootOrphanReconcileBound), settle on bounds of its own,
+// and the relaunches on the machines' context; the daemon's stop ends all of them (run).
 //
 // The project's pause is read before any claim is restored (decision 18 of
 // dispatch://INFRA-3759): the flag holds the open pause before any machine exists, so every launch
@@ -2790,47 +2793,53 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // the relaunches and the stale-plugin pass below meet the gate, so the boot launches nothing but
 // the controller (R5). A boot that cannot read the pause, or cannot ask those stops, does not
 // start: it would launch roles a pause holds.
-func (s *supervision) start(boot context.Context, settle func() error) error {
+func (s *supervision) start(starting context.Context, settle func() error) error {
 	var open store.Pause
 	paused := false
 	if s.pauses != nil {
 		var err error
-		if open, paused, err = s.pauses.service.Load(boot); err != nil {
+		reading, endReading := s.plan.claimCall(starting, "pause read")
+		open, paused, err = s.pauses.service.Load(reading)
+		endReading()
+		if err != nil {
 			return fmt.Errorf("read whether the project is paused: %w", err)
 		}
 		// Before any claim is restored, so the machines that park a launch again stop its
 		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
-		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
+		clocks, endClocks := s.plan.claimCall(starting, "start stopped resume clocks")
+		err = s.pauses.startStoppedResumeClocks(clocks)
+		endClocks()
+		if err != nil {
 			return err
 		}
 	}
-	if err := s.holdRecordedSessions(boot); err != nil {
+	if err := s.holdRecordedSessions(starting); err != nil {
 		return err
 	}
-	unfinished, err := s.supervisor.restore(boot, s.claims)
+	unfinished, err := s.supervisor.restore(starting, s.claims)
 	if err != nil {
 		return err
 	}
 	if paused {
-		if err := s.pauses.askBootStops(boot, open); err != nil {
+		if err := s.pauses.askBootStops(starting, open, s.plan.claimCall); err != nil {
 			return fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)
 		}
 	}
 	if s.cfg.ControllerLaunch != config.ControllerLaunchDaemon {
-		if err := s.stopLaunchedController(boot); err != nil {
+		if err := s.stopLaunchedController(starting); err != nil {
 			return err
 		}
 		controller := claim.ControllerToken(s.plan.project)
 		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
 	}
-	if err := s.suspendSessionConflicts(boot); err != nil {
+	if err := s.suspendSessionConflicts(starting); err != nil {
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
 	// The reconciliation ends without failing the boot when its time runs out, so it runs on a
-	// bound of its own inside boot (bootOrphanReconcileBound) and never spends more of boot than
-	// that bound (dispatch://INFRA-4131/spec#b-r-boot-budget).
-	reconciling, endReconciling := context.WithTimeout(boot, s.plan.bootOrphanReconcile)
+	// bound of its own (bootOrphanReconcileBound), on starting, which a stop of the daemon ends
+	// (dispatch://INFRA-4131/spec#b-r-boot-budget).
+	reconciling, endReconciling := context.WithTimeout(starting, s.plan.bootOrphanReconcile)
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
 	if !reconciled {

@@ -97,15 +97,15 @@ import (
 // serves (review rounds 11 to 18 of #4220). A statement that makes such a claim the holder of its
 // session writes no claim, and the publication of an issue's role holders follows claim writes,
 // so Dispatch is shown that claim as its role's holder at the next boot, or once the claim is
-// suspended and resumed. A boot whose budget runs out on the suspensions still fails, since every
-// later step would too. A store that refuses
-// the conflicts' read refuses the boot, naming what failed, as the controller's boot stop does
-// (stopLaunchedController). A suspension the claim holds for later is no failure: a
-// working claim's is held for its turn and stops the process at the operator's stop timeout
-// (holdSuspension), and a launching claim's is held until its agent is ready, which an agent
-// refused its registration never is, so its registration deadline suspends it
-// (registrationDeadline). Neither is relaunched meanwhile, and a restart before either completes
-// asks again.
+// suspended and resumed. Each suspension runs on a bound of its own (plan.claimCall), and one that
+// passes its bound, or that a stop of the daemon ends, still fails the boot, since every later step
+// would fail too. A store that refuses the conflicts' read refuses the boot, naming what failed,
+// as the controller's boot stop does (stopLaunchedController). A suspension the claim holds for
+// later is no failure: a working claim's is held for its turn and stops the process at the
+// operator's stop timeout (holdSuspension), and a launching claim's is held until its agent is
+// ready, which an agent refused its registration never is, so its registration deadline suspends
+// it (registrationDeadline). Neither is relaunched meanwhile, and a restart before either
+// completes asks again.
 //
 // The settle statement is a statement an operator runs, and a session's names are the agent's own
 // text, so each is written into it as an escape string literal (supervise.SQLLiteral), never as it
@@ -113,7 +113,9 @@ import (
 // moves only a name still held for no claim, and only to one of the claims the line names, so a
 // second run answers UPDATE 0 and a token that names none of them moves nothing.
 func (s *supervision) holdRecordedSessions(ctx context.Context) error {
-	return store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	holding, endHolding := s.plan.claimCall(ctx, "hold recorded sessions")
+	defer endHolding()
+	return store.Transact(holding, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project)
 		if err != nil {
 			return err
@@ -128,9 +130,13 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 	})
 }
 
-// suspendSessionConflicts is the boot's second step (holdRecordedSessions).
+// suspendSessionConflicts is the boot's second step (holdRecordedSessions). Its read and each
+// suspension run on a bound of their own (plan.claimCall), and ctx, which a stop of the daemon
+// ends, is read before each claim.
 func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project)
+	reading, endReading := s.plan.claimCall(ctx, "read session conflicts")
+	conflicts, err := s.supervisor.store.SessionConflicts(reading, s.plan.project)
+	endReading()
 	if err != nil {
 		return err
 	}
@@ -166,14 +172,20 @@ func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
 			s.log.Error("supervise: a session name is recorded by claims that do not hold it; each of them this daemon supervises is suspended until an operator gives it a new session, or records it as the rightful holder of a name held for none, and resumes it", line...)
 		}
 		for _, token := range c.Claims {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			m, ok := s.supervisor.Machine(token)
 			if !ok || suspended[token] {
 				continue
 			}
 			suspended[token] = true
-			err := m.Handle(ctx, supervise.RequestSuspend{
+			call, done := s.plan.claimCall(ctx, "suspend "+string(token))
+			err := m.Handle(call, supervise.RequestSuspend{
 				Claim: token, Reason: fmt.Sprintf("session name not its own: %s %s", c.Hold.Kind, c.Hold.Name), By: supervise.SuspendedByOperator,
 			})
+			ended := call.Err()
+			done()
 			var refused *supervise.RefusedError
 			switch {
 			case err == nil:
@@ -183,7 +195,7 @@ func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
 			case errors.Is(err, supervise.ErrSuspendHeld):
 				s.log.Warn("supervise: the suspension of a claim recording a session name it does not hold waits for its turn or its launch",
 					"claim", token, "kind", c.Hold.Kind, "name", c.Hold.Name)
-			case ctx.Err() != nil:
+			case ended != nil:
 				return fmt.Errorf("suspend %s, which records the %s %s it does not hold: %w", token, c.Hold.Kind, c.Hold.Name, err)
 			default:
 				s.log.Error("supervise: the suspension of a claim recording a session name it does not hold failed; it is left as it is, contained: its hold refuses every relaunch, resume and new enrollment of it, its process's enrollment is revoked once the broker confirms the revocation (or recorded no longer if the broker refuses that for good), and the daemon publishes nothing to its role and sends it no task and no compaction; where the runtime refused the stop the process runs on, and the Envoy listener does not yet withhold its role, until it is stopped (legion claims suspend, or a stop of its pod or pane by hand); where another claim's live process runs under the same session id, the role stays with that session while it lives; the next boot asks again",

@@ -388,6 +388,12 @@ func TestAStopHoldsThePodWhileItsPauseStandsAndAfterTheResumeOnlyWithNoRoleLive(
 	})
 }
 
+// bootStopsCall bounds each write of a test's askBootStops by bootTimeout, a bound of its own as
+// the boot's plan.claimCall gives it, with no boot to report it to.
+func bootStopsCall(parent context.Context, _ string) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, bootTimeout)
+}
+
 // The boot of a paused project asks again, at once, the stops the pause still waits on
 // (projectPause.askBootStops): a stop its claim held for a turn waits on its row's bounded retry,
 // and the hold itself was in the stopped daemon's memory, so the row is made due and its stop is
@@ -407,7 +413,7 @@ func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 		t.Fatalf("pause_stop rows waiting = %d, want the implementer's, held for its turn", got)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, bootStopsCall); err != nil {
 		t.Fatalf("the boot's pass: %v", err)
 	}
 
@@ -445,7 +451,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 		t.Fatalf("the catch-up would ask no stop of %s, a live claim the daemon runs", foreign)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, bootStopsCall); err != nil {
 		t.Fatalf("the boot's pass with a live claim of another project's issue: %v", err)
 	}
 	asked := r.lines("pause: the boot asked the stop of the live roles the project's pause has not stopped")

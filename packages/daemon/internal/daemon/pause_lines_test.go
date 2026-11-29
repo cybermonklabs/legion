@@ -51,7 +51,7 @@ func pauseLines() []pauseLine {
 				}
 				return r, func(st *store.Store) error {
 						r.pauses.store = st
-						return r.pauses.askBootStops(r.ctx, held)
+						return r.pauses.askBootStops(r.ctx, held, bootStopsCall)
 					},
 					func() bool { return len(r.stops(held.ID, claim.RoleImplementer)) == 1 }
 			}},
@@ -67,7 +67,7 @@ func pauseLines() []pauseLine {
 				}
 				return r, func(st *store.Store) error {
 						r.pauses.store = st
-						return r.pauses.askBootStops(r.ctx, held)
+						return r.pauses.askBootStops(r.ctx, held, bootStopsCall)
 					},
 					func() bool {
 						return r.count(`select count(*) from outbox where payload->>'op' = 'pause_stop' and next_at > now()`) == 0

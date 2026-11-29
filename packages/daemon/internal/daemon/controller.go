@@ -315,7 +315,10 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	if state := m.Claim().State; state != supervise.StateRetired {
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		stopping, endStopping := s.plan.claimCall(ctx, "stop controller "+string(token))
+		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
+		endStopping()
+		if err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)
 		}
 	}
@@ -336,7 +339,9 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 // alone the comparison would let the two empty sessions through, which the guard refuses. It runs
 // at boot, before the API serves, so no registration can come between the read and the mint.
 func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.Claim) error {
-	record, found, err := s.supervisor.store.Controller(ctx, s.plan.project)
+	reading, endReading := s.plan.claimCall(ctx, "read controller record")
+	record, found, err := s.supervisor.store.Controller(reading, s.plan.project)
+	endReading()
 	if err != nil {
 		return fmt.Errorf("read the controller record to end the registration of %s, the controller an earlier boot under controller: daemon launched: %w", c.Token, err)
 	}
@@ -345,7 +350,10 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 	}
 	s.log.Warn("controller: ending the registration of the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 		"claim", c.Token, "session", c.Session)
-	if _, err := s.supervisor.store.MintController(ctx, s.plan.project, controller.UnheldCapability()); err != nil {
+	minting, endMinting := s.plan.claimCall(ctx, "mint controller")
+	_, err = s.supervisor.store.MintController(minting, s.plan.project, controller.UnheldCapability())
+	endMinting()
+	if err != nil {
 		return fmt.Errorf("end the registration of %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", c.Token, err)
 	}
 	return nil
