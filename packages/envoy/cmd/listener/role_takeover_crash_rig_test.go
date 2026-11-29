@@ -36,8 +36,9 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // sweep - over a stream of its own (testnats.URL hands each row an account of its own). Its clock
 // (cfg.now) is a stateClock the row moves, set before the relays, the role forwarder and the role
 // lane took their copies of the configuration, and its forwards (cfg.forwardRole) pass a hold a
-// row can set (holdForward). The session registry keeps the real clock, so a session the row
-// registered stays live whatever the row does to the listener's clock.
+// row can set (holdForward). The stream keeps its own clock, so the time it stored each of those
+// forwards is read on the row's clock (storedAt). The session registry keeps the real clock, so a
+// session the row registered stays live whatever the row does to the listener's clock.
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -58,6 +59,9 @@ type crashRig struct {
 	// lane is a session's own connection, which publishes on role lanes and stores raw messages.
 	lane *natsgo.Conn
 	hold atomic.Pointer[func(contracts.Envelope)]
+	// storeOffsets is, for each forward of the listener's that the stream stored, by its stream
+	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStore).
+	storeOffsets sync.Map
 }
 
 func newCrashRig(t *testing.T) *crashRig {
@@ -91,8 +95,14 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		return forward(subject, item, msgID, timeout)
+		wait, err := forward(subject, item, msgID, timeout)
+		if err != nil {
+			return nil, err
+		}
+		return rig.recordStore(wait), nil
 	}
+	storedAt := rig.storedAt
+	cfg.takeoverFaults.storedAt.Store(&storedAt)
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
@@ -139,6 +149,33 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	rig.lane = testnats.Connect(t, sessionsURL)
 	t.Cleanup(rig.lane.Close)
 	return rig
+}
+
+// recordStore is wait, the wait of a forward of the rig's listener, which records under the
+// stream sequence of a forward the stream stored how far the row's clock then ran ahead of the
+// stream's (storedAt). A duplicate names a frame stored earlier, so it records nothing.
+func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus.StoredAck, error) {
+	return func() (bus.StoredAck, error) {
+		ack, err := wait()
+		if err == nil && !ack.Duplicate {
+			rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
+		}
+		return ack, err
+	}
+}
+
+// storedAt is the listener's read of the time the stream stored the message at seq, which the
+// stream answered as at (takeoverFaultHooks.storedAt): at moved by the offset recordStore recorded
+// for a forward of the rig's listener, so a forward stored while the row held the clock ahead is
+// as late by the stream's time as by the listener's, and at itself for every other message, a
+// forward of another listener (routesOf) among them. An envelope's issued_at keeps the real clock
+// (contracts.NowMillis), so an envelope built after the row moved the clock, and stored by this
+// listener, reads as stored that much after it was issued.
+func (rig *crashRig) storedAt(_ string, seq uint64, at time.Time) time.Time {
+	if offset, ok := rig.storeOffsets.Load(seq); ok {
+		return at.Add(offset.(time.Duration))
+	}
+	return at
 }
 
 // cfg is the listener's configuration, as its routes, its relays and its sweep read it.
@@ -457,10 +494,15 @@ func (rig *crashRig) sweep(cfg listenerDeliveryHandlerConfig, role string) {
 // listener's forward, and so at the head of its holder's queue, until release; held is closed
 // once one waits. The release runs at the row's end in any case.
 func (rig *crashRig) holdForward(summary string) (held <-chan struct{}, release func()) {
+	return rig.holdForwardOf(func(item contracts.Envelope) bool { return item.PayloadSummary == summary })
+}
+
+// holdForwardOf is holdForward for every forward whose envelope matches.
+func (rig *crashRig) holdForwardOf(matches func(contracts.Envelope) bool) (held <-chan struct{}, release func()) {
 	waiting, gate := make(chan struct{}), make(chan struct{})
 	var heldOnce, releaseOnce sync.Once
 	hold := func(item contracts.Envelope) {
-		if item.PayloadSummary != summary {
+		if !matches(item) {
 			return
 		}
 		heldOnce.Do(func() { close(waiting) })

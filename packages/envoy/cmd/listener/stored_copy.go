@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -182,8 +183,7 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 // resend's duplicate verdict (publishHeld), and after a role forward of the same send that failed
 // with no refusal (roleSend.heldCopy). It is the read's own error, whose text it keeps, and
 // bus.ErrUnacknowledged, since an earlier send went unanswered and may have stored the copy the
-// verdict names. A role forward's duplicate whose withdrawal could not be read (sendToRole) is one
-// too: the frame the verdict names may still reach its holder.
+// verdict names.
 type mayBeOwnUnread struct{ error }
 
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
@@ -212,24 +212,31 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     of this message, whatever dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
 func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, error) {
+	held, _, err := storedCopyAt(ctx, reader, subject, item, seq)
+	return held, err
+}
+
+// storedCopyAt is storedCopy with the time the stream stored the copy (bus.StoredMessage.Time),
+// which a role forward's duplicate judges the frame it names by (readStoredFrame).
+func storedCopyAt(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
 	if seq == 0 {
-		return contracts.Envelope{}, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, subject)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, subject)
 	}
 	stored, err := reader.NextStoredMessage(ctx, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: read sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: read sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if stored.Sequence != seq {
-		return contracts.Envelope{}, fmt.Errorf("%w: the stream holds nothing at sequence %d of %s, and its next message there is at %d",
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: the stream holds nothing at sequence %d of %s, and its next message there is at %d",
 			errStoredCopyUnread, seq, subject, stored.Sequence)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
-		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
-	return held, nil
+	return held, stored.Time, nil
 }

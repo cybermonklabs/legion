@@ -1287,12 +1287,15 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (kep
 // A forward's whole answer is the stream's acknowledgement that it stored the copy on the
 // holder's agent subject (startRoleForward), which the holder's own session consumer delivers:
 // no holder answers a receipt, so a forward is acknowledged or it failed, and there is no third
-// outcome the walk goes on past. A forward that failed ends the walk and is returned, with its
-// copy released for the role's next walk and the rest of the lane behind it. A cursor write the
-// stream refused because another listener's walk has the lane
-// (bus.ErrCursorMoved) is nothing wrong: that listener owns this role's lane now, and this walk
-// stops. A read or a write the listener's shutdown cancelled ends the walk with its error all
-// the same, which the handover around it is what quiets (handOverKeptRole).
+// outcome the walk goes on past. A duplicate acknowledgement names a frame the stream already
+// held under the forward's id, which reaches the holder unless a late send withdrew it, so it is
+// settled as the publish route settles its own (forwardPastLateFrame). A forward that failed, or
+// a duplicate that could not be settled, ends the walk and is returned, with its copy released for
+// the role's next walk and the rest of the lane behind it. A cursor write the stream refused
+// because another listener's walk has the lane (bus.ErrCursorMoved) is nothing wrong: that
+// listener owns this role's lane now, and this walk stops. A read or a write the listener's
+// shutdown cancelled ends the walk with its error all the same, which the handover around it is
+// what quiets (handOverKeptRole).
 func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
 	defer cancel()
@@ -1405,20 +1408,25 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		_, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout)
+		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout)
+		duplicate := forwarded == nil && ack.Duplicate
+		if duplicate {
+			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
+		}
 		if forwarded != nil {
 			// This walk is ending with the copy claimed and unforwarded, so it releases the
 			// claim: the cursor goes back to what it was before the claim, and the role's next
 			// walk reads this copy again at once rather than waiting the claim out. The release
 			// still names the copy as one whose forward may have reached the holder when the
 			// stream may hold a forward of it: the claim this walk took over was a forward's,
-			// or this walk's own forward may have stored it (mayHaveStored). A release
+			// this walk's own forward may have stored it (mayHaveStored), or the stream holds a
+			// frame under its id whose withdrawal could not be settled (duplicate). A release
 			// that cannot be written leaves the claim, which the next walk takes over once it
 			// is older than bus.KeptRoleClaimWindow; either way the copy is not lost, and
 			// neither is what its forward may have done.
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
 			var unconfirmed uint64
-			if claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
+			if duplicate || claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
 				unconfirmed = stored.Sequence
 			}
 			lane.release(ctx, kept, unconfirmed)
@@ -1450,6 +1458,38 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 			result.end, err = roleKeepWriteFailed(err)
 			return result, err
 		}
+	}
+}
+
+// forwardPastLateFrame settles the forward of a kept copy, forward under msgID to the holder's
+// agent subject subject, that the stream answered a duplicate of the frame it holds there at seq,
+// as the publish route settles its own (sendToRole, standing). The frame is read back with the
+// time the stream stored it (readStoredFrame): a frame no withdrawal can have marked
+// (frameStoredLate) is the copy's delivery, as every duplicate is. For a late frame the stream
+// decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn): a copy
+// that stands, stored now or before, is on that lane, which this walk or the next hands the
+// holder, so this copy is the holder's with no second forward; a mark withdrew the frame, which
+// is forwarded again past it under the id every forward past it takes (withdrawnForwardMsgID),
+// with its own event id, and a forward past it that meets a frame withdrawn in turn goes on along
+// the chain. role is the lane's role. It returns nil once the copy is the holder's, and otherwise
+// the error that leaves the copy to the next walk: a read or a forward that failed, or a late
+// frame whose withdrawal could not be settled.
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
+	for {
+		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+		if err != nil {
+			return err
+		}
+		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
+		if err != nil || !withdrawn {
+			return err
+		}
+		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
+		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout)
+		if err != nil || !ack.Duplicate {
+			return err
+		}
+		seq = ack.Sequence
 	}
 }
 

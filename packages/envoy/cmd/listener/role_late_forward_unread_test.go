@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,13 +16,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// R24's seventh row. The retry of row (2) of TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce
-// meets the withdrawn frame as a duplicate, and the read of whether its withdrawal mark stands fails
-// (withdrawalRead): the route cannot tell whether any session will read the frame, so it answers the
-// stored-copy 503 with code maybe_stored and Retry-After 1, never 200, and forwards nothing past the
-// frame, so A receives nothing. The control is the same retry once the read answers: it is answered
-// 200 naming A, and A receives the message once. A route that answered 200 when the read failed
-// fails the first half.
+// The retry of row (2) of TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce meets the
+// withdrawn frame as a duplicate, a frame the stream stored late, and the listener cannot settle
+// whether its withdrawal mark stands: the takeover copy that asks the stream is not answered
+// (lateCopyPublish), or the read of the message the copy's duplicate verdict names fails
+// (lateMarkRead). The route cannot tell whether any session will read the frame, so it answers
+// 503 with code maybe_stored and Retry-After 1 under lateFrameUnsettledPrefix, recorded
+// late_frame_unsettled, never 200, and forwards nothing past the frame, so A receives nothing. The
+// control is the same retry once both answer: it is answered 200 naming A, and A receives the
+// message once. A route that answered 200 when either failed fails its case.
 func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -33,42 +34,65 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 
-	var reads atomic.Int32
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{withdrawalRead: func(r string, seq uint64) error {
-		if r != role || seq != withdrawn.seq {
-			return nil
+	for _, fault := range []struct {
+		name   string
+		faults func(forced *atomic.Int32) takeoverFaultSet
+	}{
+		{name: "the copy is not answered", faults: func(forced *atomic.Int32) takeoverFaultSet {
+			return takeoverFaultSet{lateCopyPublish: func(r string, seq uint64) error {
+				if r != role || seq != withdrawn.seq {
+					return nil
+				}
+				forced.Add(1)
+				return errors.New("the stream did not answer the copy")
+			}}
+		}},
+		{name: "the mark is not read", faults: func(forced *atomic.Int32) takeoverFaultSet {
+			return takeoverFaultSet{lateMarkRead: func(r string, _ uint64) error {
+				if r != role {
+					return nil
+				}
+				forced.Add(1)
+				return errors.New("the stream did not answer the read")
+			}}
+		}},
+	} {
+		var forced atomic.Int32
+		setTakeoverFaults(t, rig.cfg(), fault.faults(&forced))
+		before := len(linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeLateFrameUnsettled), "status": float64(http.StatusServiceUnavailable)}))
+		refused := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil || refused.Code != http.StatusServiceUnavailable ||
+			refusal.Code != listenerwire.CodeMaybeStored || refused.Header().Get("Retry-After") != "1" ||
+			!strings.HasPrefix(refusal.Error, lateFrameUnsettledPrefix+": ") {
+			t.Fatalf("%s: the retry answered %d %s (Retry-After %q), want 503 code %s under %q with Retry-After 1",
+				fault.name, refused.Code, refused.Body.String(), refused.Header().Get("Retry-After"), listenerwire.CodeMaybeStored, lateFrameUnsettledPrefix)
 		}
-		reads.Add(1)
-		return errors.New("the stream did not answer the read")
-	}})
-	refused := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body)
-	var refusal listenerwire.APIError
-	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil || refused.Code != http.StatusServiceUnavailable ||
-		refusal.Code != listenerwire.CodeMaybeStored || refused.Header().Get("Retry-After") != "1" ||
-		!strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix+": ") {
-		t.Fatalf("the retry whose withdrawal could not be read answered %d %s (Retry-After %q), want 503 code %s under %q with Retry-After 1",
-			refused.Code, refused.Body.String(), refused.Header().Get("Retry-After"), listenerwire.CodeMaybeStored, storedCopyUnreadablePrefix)
-	}
-	if reads.Load() == 0 {
-		t.Fatal("the route never read whether the frame's withdrawal stands: the row forces nothing")
-	}
-	if got := framesOf(crashDrain(back, 2*time.Second), message); len(got) != 0 {
-		t.Fatalf("%s received the message %d times after a retry answered 503, want none", a, len(got))
+		if forced.Load() == 0 {
+			t.Fatalf("%s: the route never reached the step the row fails: the row forces nothing", fault.name)
+		}
+		if after := len(linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeLateFrameUnsettled), "status": float64(http.StatusServiceUnavailable)})); after != before+1 {
+			t.Fatalf("%s: the listener wrote %d request lines recorded %s, want one more than the %d before the retry", fault.name, after, outcomeLateFrameUnsettled, before)
+		}
+		if got := framesOf(crashDrain(back, 2*time.Second), message); len(got) != 0 {
+			t.Fatalf("%s: %s received the message %d times after a retry answered 503, want none", fault.name, a, len(got))
+		}
 	}
 
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
-	answer := requireAnswered(t, "control: the retry once the read answers", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+	answer := requireAnswered(t, "control: the retry once the copy and the read answer", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 	heardOnce(t, back, a, message, answer.EventID)
 	if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times", b, len(extra))
 	}
 }
 
-// The role moves between the retry's read of a withdrawn frame and its forward past it: the retry
-// meets A's withdrawn frame, and while its read of the mark waits (withdrawalRead), B takes the
-// role. The next pass resolves B and forwards the frame to B under B's own forward id, with the
-// frame's event id, which the 200 names; A, which no longer holds the role, receives nothing. A
-// forward past the frame on A's subject, or a forward of the retry's own envelope to B, fails it.
+// The role moves between the retry's read of a withdrawn frame's mark and its forward past it: the
+// retry meets A's withdrawn frame, and while its read of the message the frame's takeover copy met
+// waits (lateMarkRead), B takes the role. The next pass resolves B and forwards the frame to B
+// under B's own forward id, with the frame's event id, which the 200 names; A, which no longer
+// holds the role, receives nothing. A forward past the frame on A's subject, or a forward of the
+// retry's own envelope to B, fails it.
 func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewHolder(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -80,8 +104,8 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 
 	reading, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{withdrawalRead: func(r string, seq uint64) error {
-		if r == role && seq == withdrawn.seq {
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{lateMarkRead: func(r string, _ uint64) error {
+		if r == role {
 			once.Do(func() {
 				close(reading)
 				<-resume
@@ -109,25 +133,17 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	}
 }
 
-// lateForwardWindowVar runs TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands, which
-// shows a window this change leaves open and so fails.
-const lateForwardWindowVar = "ENVOY_TEST_LATE_FORWARD_WINDOW"
-
-// The window the read of a withdrawal leaves open: the frame's own send has read the role's claim
-// and found it moved, and has not yet stored its withdrawal mark (withdrawPublish waits), when the
-// sender's retry resolves A again and meets the frame as a duplicate. The retry's walk of the kept
-// lane finds no mark, and it is answered 200. The mark lands after it; B takes the role again, A's
-// relay copies the frame, which meets the mark, and acknowledges it; A takes the role back. No
-// session received the message, and the sender was told 200.
-//
-// It is skipped: closing the window would have the route store a takeover copy of the frame under
-// its copy id on every duplicate that finds no mark, so no mark can land after it, at the cost of a
-// second frame to the holder on every ordinary retry. That choice is the pull request's reviewer's.
-// Set ENVOY_TEST_LATE_FORWARD_WINDOW=1 to run it; it fails.
+// A retry inside its frame's withdrawal: the frame's own send has read the role's claim and found
+// it moved, and has not yet stored its withdrawal mark (withdrawPublish waits), when the sender's
+// retry resolves A again and meets the frame as a duplicate. The stream stored the frame late, so
+// the retry publishes the frame's takeover copy to the kept lane, which the stream stores, since
+// no mark is there yet: the copy stands, the lane's handover hands it to A, and the retry is
+// answered 200 for the frame. The mark then meets the copy as a duplicate, so the first publish is
+// answered 200 for a forward that stands. B takes the role again, A's relay meets the frame while
+// B holds the role and copies it, which meets the copy, and B, the role's last holder, receives
+// the message once. No answer is 200 while no session receives the message.
 func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.T) {
-	if os.Getenv(lateForwardWindowVar) == "" {
-		t.Skip("the window between a late forward's claim read and its withdrawal mark is left open by decision; set " + lateForwardWindowVar + "=1 to show it")
-	}
+	t.Parallel()
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_window_a", "ses_lateretry_window_b", "lateretry-window"
 	const message = "a retry inside its frame's withdrawal"
@@ -136,7 +152,9 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	rig.claim(rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 	marking, mark := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, landed sync.Once
+	land := func() { landed.Do(func() { close(mark) }) }
+	t.Cleanup(land)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{withdrawPublish: func(r string) error {
 		if r == role {
 			once.Do(func() {
@@ -159,19 +177,40 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	rig.idle(rig.cfg(), role)
 	retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
 	t.Logf("the retry inside the withdrawal answered %d %s", retry.Code, retry.Body.String())
-	close(mark)
-	first := testwait.Receive(t, "the first publish's answer once its mark landed", answered)
+	rig.idle(rig.cfg(), role)
+	land()
+	first := testwait.Receive(t, "the first publish's answer once its mark was published", answered)
 	t.Logf("the first publish answered %d %s", first.Code, first.Body.String())
-	var failure listenerwire.RoleSendFailure
-	if err := json.Unmarshal(first.Body.Bytes(), &failure); err != nil || first.Code != http.StatusGatewayTimeout {
-		t.Fatalf("the first publish answered %d %s, want the 504 of a withdrawn forward: the row shows nothing", first.Code, first.Body.String())
-	}
+	frame := firstFrameOf(t, rig, a, message)
+
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
-	back := comeBack(t, rig, a, role, message, rig.awaitStored(contracts.LegacyAgentSubject(a), failure.EventID, "the withdrawn forward").seq, true)
-	gotA := framesOf(crashDrain(back, 3*time.Second), message)
-	gotB := framesOf(crashDrain(toB, time.Second), message)
-	if retry.Code == http.StatusOK && len(gotA) == 0 && len(gotB) == 0 {
-		t.Fatalf("the retry inside the withdrawal was answered 200 before the mark landed, and no session received the message")
+	back := comeBack(t, rig, a, role, message, frame.seq, false)
+	rig.idle(rig.cfg(), role)
+	gotB := framesOf(crashDrain(toB, 3*time.Second), message)
+	gotA := framesOf(crashDrain(back, time.Second), message)
+	if (retry.Code == http.StatusOK || first.Code == http.StatusOK) && len(gotA)+len(gotB) == 0 {
+		t.Fatalf("the retry answered %d and the first publish %d, and no session received the message", retry.Code, first.Code)
 	}
+	requireAnswered(t, "the retry inside the withdrawal", retry, a)
+	requireAnswered(t, "the first publish, whose mark met the retry's copy", first, a)
+	if len(gotB) != 1 || gotB[0].item.EventID != frame.item.EventID {
+		t.Fatalf("%s, the role's last holder, received the message %d times, want once, under %s", b, len(gotB), frame.item.EventID)
+	}
+	if len(gotA) != 0 {
+		t.Fatalf("%s, which no longer holds the role, received the message %d times", a, len(gotA))
+	}
+}
+
+// firstFrameOf is the first frame of message the stream holds on a's own subject: the forward of
+// the row's first publish, which is the first send stored there.
+func firstFrameOf(t *testing.T, rig *crashRig, a, message string) storedEnvelope {
+	t.Helper()
+	for _, held := range rig.stored(contracts.LegacyAgentSubject(a)) {
+		if held.item.PayloadSummary == message {
+			return held
+		}
+	}
+	t.Fatalf("the stream holds no frame of %q on %s's subject", message, a)
+	return storedEnvelope{}
 }

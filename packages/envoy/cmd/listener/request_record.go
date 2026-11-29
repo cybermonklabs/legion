@@ -67,6 +67,12 @@ const (
 	// names the cases): the 503 with Retry-After: 1 under storedCopyUnreadablePrefix, and not
 	// outcomeBusUnavailable: the bus answered.
 	outcomeStoredCopyUnreadable requestOutcome = "stored_copy_unreadable"
+	// outcomeLateFrameUnsettled is a role send whose forward met, as a duplicate, a frame the
+	// stream stored late, when the listener could not settle whether a withdrawal mark stands for
+	// it (errLateFrameUnsettled): the 503 maybe_stored with Retry-After: 1 under
+	// lateFrameUnsettledPrefix. It is not outcomeStoredCopyUnreadable, since the stored copy was
+	// read, nor outcomeBusUnavailable: an operator reading it looks at the role's kept lane.
+	outcomeLateFrameUnsettled requestOutcome = "late_frame_unsettled"
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
 	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
 	// session, resolved a role, reported a wake or stored anything, so no other record holds the
@@ -177,15 +183,18 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 // status it wrote implies: 413 is the caller's own oversized message, 400 the subject or key NATS
 // will not take however often it is sent, 403 the publish this listener's own grant denies, and
 // anything else the bus not answering. The status is read back from the write rather than
-// classified a second time here, so the pair cannot drift, with four exceptions that share their
+// classified a second time here, so the pair cannot drift, with five exceptions that share their
 // 503 with the bus not answering, so the error tells them apart: a full stream (bus.ErrStreamFull),
-// a stored copy that could not be read back (errStoredCopyUnread), a request that ended while an
-// earlier publish under its message id was still in process (earlierAttemptInProcess), and a
-// message the bus refused before it sent anything (notSent).
+// a stored copy that could not be read back (errStoredCopyUnread), a late frame whose withdrawal
+// could not be settled (errLateFrameUnsettled), a request that ended while an earlier publish
+// under its message id was still in process (earlierAttemptInProcess), and a message the bus
+// refused before it sent anything (notSent).
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
 	switch {
+	case errors.Is(err, errLateFrameUnsettled):
+		outcome = outcomeLateFrameUnsettled
 	case errors.Is(err, errStoredCopyUnread):
 		outcome = outcomeStoredCopyUnreadable
 	case errors.Is(err, bus.ErrStreamFull):

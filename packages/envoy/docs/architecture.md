@@ -371,8 +371,8 @@ answer carries. `outcome` is one of `accepted`, `invalid_request`, `too_large`,
 `session_stopped` for a
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
-and `role_unclaimed`, `role_lapsed`, `role_no_source_session`,
-`role_claim_unreadable` and a role send's one 504 reason, `delivery_failed`, for publish, where a
+and `role_unclaimed`, `role_lapsed`, `role_no_source_session`, `role_claim_unreadable`,
+`late_frame_unsettled` and a role send's one 504 reason, `delivery_failed`, for publish, where a
 role send whose window ends with its forward in process is `earlier_attempt_in_process`. A role
 send whose message the listener kept is `accepted`, because its 202 is an answer and not a
 refusal, so `role_unclaimed` and `role_lapsed` name a send that kept nothing, and
@@ -586,39 +586,56 @@ that failed or ran out of time, a publish or flush to the server that failed or 
 stream did not acknowledge storing the forward,
 `bus.ErrForwardNotStored`). A forward the stream stored later than `roles.ForwardFenceAge` and the
 route's 3.5 s budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`)
-may sit on a holder that lost the role. The route reads the role's claim from the role bucket
-stream's leader before it answers (`withdrawLateForward`). When the claim still names the
-forward's holder, the holder reads the forward from its own subject, a takeover copies it should
-the holder lose the role later, and the send is answered `200`. When the claim names another
-session or none, the route withdraws the forward. It publishes a withdrawal mark to the role's
-kept lane under the `Nats-Msg-Id` that a takeover pass's or the session relay's copy of that frame
-takes, and the stream's own duplicate window (72 hours, longer than any takeover record's life)
-decides which landed first. When the mark landed first, no copy of the frame can store, and the
-send is answered `504 delivery_failed` with an error that wraps `roles.ErrForwardStoredTooLate`;
-the sender's retry resolves the holder again and is the message's delivery. A retry that resolves
-the forward's holder again, the role back with it by then, meets the withdrawn frame as a
-duplicate of its forward, a frame that may reach no session: the holder's relay acknowledges a
-frame it copied while another session, or none, held the role, and that copy meets the mark. So
-on every duplicate the route reads the role's kept lane from the frame's sequence for the first
-message under the frame's takeover-copy id (`lateForwardWithdrawn`), with the stored-message get
-it already holds. A mark there means the frame was withdrawn: the route reads the frame back and
-forwards it again, under the frame's own event id and the id
-`<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the holder is sent
-it once however many retries meet the frame, and answers `200` for that forward. A copy there, or
-no message under that id, is answered
-`200` as the frame the stream holds. A read that fails is answered `503` with
-`code: "maybe_stored"` and `Retry-After: 1`, never `200`. When a copy landed first, the mark comes
-back a duplicate, the copy is already on the kept lane, and the send is answered `200`. When the
-claim cannot be read, or no mark can be published at all, the send is answered `503` with
+may sit on a holder that lost the role. The route first judges that by the listener's clock when
+the stream acknowledges the forward, and then by the stream's own: it reads the forward back and
+treats it as late only when the time the stream stored it is late for the resolution too, and at
+least the fence and the budget, less one minute for the two clocks, after the forward's own
+`issued_at` (`frameStoredLate`). A forward the stream stored in time is answered `200`: a
+takeover record's passes copy it should its holder lose the role. For a late one the route reads
+the role's claim from the role bucket stream's leader before it answers (`withdrawLateForward`),
+for the role the forward's topic names. When the claim still names the forward's holder, the
+holder reads the forward from its own subject, a takeover copies it should the holder lose the
+role later, and the send is answered `200`. When the claim names another session or none, the
+route withdraws the forward. It publishes a withdrawal mark to the role's kept lane under the
+`Nats-Msg-Id` that a takeover pass's or the session relay's copy of that frame takes, and the
+stream's own duplicate window (72 hours, longer than any takeover record's life) decides which
+landed first; a mark the stream answers as a duplicate is read back at the sequence it names.
+When the mark landed first, or another late send's mark did, no copy of the frame can store, and
+the send is answered `504 delivery_failed` with an error that wraps
+`roles.ErrForwardStoredTooLate`; the sender's retry resolves the holder again and is the message's
+delivery. When a copy landed first, the mark comes back a duplicate, the copy is already on the
+kept lane, and the send is answered `200`. When the forward cannot be read back, the claim cannot
+be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy
 under a new event id if a later pass copies the forward and the sender retries: that duplicate is
-accepted in place of a loss nothing reports. Nothing is deleted: the forward stays on the holder's
-subject and the mark on the kept lane, where the walk ends it with an Info line and forwards it to
-no one. A send whose last attempt ended while the stream still refused its forward as in process
-is answered instead `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an
-earlier attempt of this message is still being stored: <reason>`, recorded
-`earlier_attempt_in_process`: the stream may yet store the earlier forward for the holder
-(`roleSend.maybeStored`). The route publishes no exception: its sender has the answer.
+accepted in place of a loss nothing reports.
+
+A forward the stream answers as a duplicate of a frame it already holds, a retry under the same
+key among them, reads that frame back with the time the stream stored it. A frame stored less
+than the fence and the budget, less one minute, after its own `issued_at` can carry no withdrawal
+mark, and is answered at once as the forward the stream holds, with no read of the kept lane. For
+a later one the route asks the stream: it publishes the frame's takeover copy to the kept lane of
+the role the frame's topic names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores
+stands, a handover of the lane hands it to the role's holder, and the send is answered `200` for
+the frame. A duplicate is read back at the sequence the stream names: a copy is answered `200` the
+same way, and a mark means the frame was withdrawn, so the route forwards the frame again, under
+its own event id and the id `<forward id>:past-withdrawn:<sequence>`, which every listener derives
+alike, so the holder is sent it once however many retries meet the frame, and answers `200` for
+that forward. That is one publish and at most one read of the lane. When the copy or the read
+fails, or on an edge listener, whose grant publishes no kept lane, the send is answered `503` with
+`code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: the stream holds this message's
+forward, stored late, and whether it was withdrawn could not be settled: <reason>`, recorded
+`late_frame_unsettled`, never `200`. A copy that stands gives a holder whose own consumer still
+holds the frame the message twice under one event id, which its host shows once. The kept lane's
+drain settles its forward of a kept copy that the stream answers as a duplicate the same way
+(`forwardPastLateFrame`). The `200` for a frame of another role, which a key reused for a second
+role meets, names no holder. Nothing is deleted: the forward stays on the holder's subject and the
+mark on the kept lane, where the walk ends it with an Info line and forwards it to no one. A send
+whose last attempt ended while the stream still refused its forward as in process is answered
+instead `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier
+attempt of this message is still being stored: <reason>`, recorded `earlier_attempt_in_process`:
+the stream may yet store the earlier forward for the holder (`roleSend.maybeStored`). The route
+publishes no exception: its sender has the answer.
 
 The listener keeps a role message on a stored subject of its own,
 `notifications.envoy.kept.role.<role>`. No session may register that subject, and no consumer of
