@@ -80,7 +80,7 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 // keeps, not a transport error's own words. A userinfo answer that names a person still makes
 // that person the owner (the control: the stand-in is the endpoint the form reached).
 func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
 	const secret = "hunter2pw-userinfo-4b7e19"
 	real := gcp.Options{}.WithDefaults().Userinfo // Google's own userinfo read, armed by name
 	for _, row := range []struct {
@@ -172,7 +172,7 @@ func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 // is refused the same way, by its own name. A file that holds a key still signs every call in,
 // and the line naming the sign-in names the variable, not the path.
 func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:194).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:194); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const secret = "hunter2pw-credfile-91c3d7"
 	writeIn := func(t *testing.T, data string) string {
 		t.Helper()
@@ -261,7 +261,7 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 // (the metadata server) the commands carry no prefix, and under a gcloud login they carry the
 // login (the controls).
 func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:284); it changes the whole process's working directory (t.Chdir at secret_gcp_printed_test.go:283); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:284); it changes the whole process's working directory (t.Chdir at secret_gcp_printed_test.go:283); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	const secret = "hunter2pw-cmdtoken-27d0ae"
 	for _, mode := range []struct {
 		name string
@@ -367,7 +367,7 @@ func useProductionShapedDial(t *testing.T, o *gcp.Options, fake *gcptest.FakeSec
 // for the well-known credentials file, through the test's dial and through one shaped as the real
 // one. A token endpoint that answers still signs the call in (the control).
 func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:407).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:407); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const secret = "hunter2pw-refresh-5d82c1"
 	refusing := func(t *testing.T) string {
 		t.Helper()
@@ -443,7 +443,7 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 // who pasted a credential in the wrong place puts it. A login and a configuration gcloud holds
 // still sign in (the controls).
 func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:454).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:454); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const secret = "hunter2pw-selector-5f21a8"
 	t.Run("CLOUDSDK_CORE_ACCOUNT", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
@@ -514,7 +514,7 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 // error_description there, which the server writes what it likes in. It holds for the login list
 // and for the token. A gcloud that answers still signs the form in (the control).
 func TestGcloudsStandardErrorIsNotPrinted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:550).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:550); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const secret = "hunter2pw-gcloudstderr-7c40b2"
 	refused := `echo "ERROR: (gcloud.auth.print-access-token) There was a problem refreshing your current auth tokens: ('invalid_grant: echo of ` + secret + `', {'error': 'invalid_grant', 'error_description': 'echo of ` + secret + `'})" >&2; exit 1`
 	for _, row := range []struct {
@@ -569,7 +569,7 @@ func TestGcloudsStandardErrorIsNotPrinted(t *testing.T) {
 // setting and the system's reason, never the path. A directory that holds a key file still signs
 // in, and the line naming the sign-in names the setting, not the path (the control).
 func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:604).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:604); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	secret := "hunter2pw-" + "wellknown-" + strings.Repeat("a1b2c3d4", 40)
 	const named = "the well-known credentials file (application_default_credentials.json in the directory CLOUDSDK_CONFIG names)"
 	for _, row := range []struct {
@@ -619,7 +619,7 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 // fixed words. Control: a service account's email still prints in both places, so the check sees
 // the answer.
 func TestAnAccountGooglesAnswerNamesPrintsOnlyWhereItIsAServiceAccounts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:642); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:642); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
 	planted := "hunter2pw-" + "accountanswer-" + "c71d"
 	for _, row := range []struct {
 		name, email, want string

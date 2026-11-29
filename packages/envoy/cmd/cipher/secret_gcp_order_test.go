@@ -19,7 +19,7 @@ import (
 // and its using line names the machine's identity generically (R2). A Google metadata server that
 // answers the token read with an error stops the command, which exits 1.
 func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:558).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:40); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	for _, row := range []struct {
 		name         string
 		token, email gcptest.MetadataAnswer

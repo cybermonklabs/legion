@@ -103,7 +103,7 @@ func runOnTheSDKsSignIn(t *testing.T, args ...string) (stdout, stderr string, co
 // error quotes ("unable to read file at <path>: open <path>: ..."). A file that holds a token is
 // still read and its token sent to STS (the control: the stand-in is the endpoint the form reached).
 func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.useAWSWebIdentity, t.Setenv at secret_aws_printed_test.go:56).
+	// Not parallel: it sets environment variables of the whole process (main.useAWSWebIdentity, t.Setenv at secret_aws_printed_test.go:56); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const secret = "hunter2pw-webidentity-6d1f08"
 	for _, row := range []struct {
 		name  string
@@ -189,7 +189,7 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 // pasted a credential in the wrong place puts it. A profile the files hold still loads (the
 // control).
 func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:200).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:200); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const secret = "hunter2pw-awsprofile-3d90c4"
 	useProfiles := func(t *testing.T) {
 		t.Helper()
@@ -245,7 +245,7 @@ func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 // request's class or AWS's error code. The STS row is the control: AWS's code, which the server
 // wrote beside the echoed secret, still prints, so the check sees what AWS answered.
 func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:278).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:278); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	secret := "hunter2pw-" + "awssignin-" + "5c2e"
 	user := "tokuser" + "7d2a"
 	closing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -475,7 +475,7 @@ func useSSOProfile(t *testing.T, legacy bool, token map[string]string, ssoURL st
 // session nor as a sign-in with no role. Each server writes a made-up secret in its message. The
 // expired rows are the controls: the check sees an expired session where there is one.
 func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:501).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_aws_printed_test.go:501); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "ssoecho-" + "2b7e"
 	const expired = "the IAM Identity Center (SSO) session has expired or is invalid"
 	cachedToken := func(expiresAt string) map[string]string {
