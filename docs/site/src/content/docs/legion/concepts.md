@@ -716,9 +716,9 @@ head conflicting, and, where the task has a reviewer step, asks the reviewer to 
 approval is on the pull request. On a task with no reviewer step, the merger goes on at the new
 head. It may ask the implementer, the tester or the reviewer what they know over Envoy, and it
 sends the issue back with `request_backward_move` only for a conflict it cannot resolve so that
-both sides keep their intent, naming each conflicting file and why. A merge queue that takes the
-pull request out because its checks failed comes to the merger the same way, as a check that
-failed.
+both sides keep their intent, naming each conflicting file and why, or for a check the base
+requires that the change itself fails. A merge queue that takes the pull request out because its
+checks failed comes to the merger the same way, as a check that failed.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the
 pull request's merge state, which GitHub computes once the entry is no longer queued. A head
