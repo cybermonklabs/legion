@@ -99,7 +99,7 @@ import {
 } from "./shared-controls-fixture";
 
 /** Every export of the theme's two modules of classes, by name: a class string a file names is
- *  in `classes.ts`, or in `shell-classes.ts` where the entry chunk draws it. */
+ *  in `classes.ts`, or in `shell-classes.ts` for the shell and the strings it shares. */
 const theme: Readonly<Record<string, unknown>> = { ...classes, ...shellClasses };
 
 /**
