@@ -189,7 +189,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
-		return api.PodUpdateResponse{Round: open, Reasons: roundReasons(group, open)}, nil, nil
+		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
 	switch {
 	case split:

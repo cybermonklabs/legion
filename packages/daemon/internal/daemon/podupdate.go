@@ -593,7 +593,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// pod, and tells nothing.
 		if open != "" && ctx.Err() == nil && lateRoundUntold(group, open, clock) {
 			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, open, pod, roundReasons(group, open), heldClaims(told, open, clock), clock)
+			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), heldClaims(told, open, clock), clock)
 		}
 		return nil
 	}
@@ -837,9 +837,17 @@ func (s *supervision) restateRoundReasons(issue string, group []supervise.Claim,
 // (restateRoundReasons, podUpdateRestated), where one did, and otherwise those group's claims
 // record (roundReasons). A machine takes the terms written again only when it takes their post,
 // so a group read before then, a launching claim's own above all, can still record the older,
-// unmarked text; a keep of the pod, its replacement and the replacement's record read these, so
-// a round over a drift that breaks the pod is never read as one its roles could keep working
-// under.
+// unmarked text. Every reader of a round's terms reads them here, so a round over a drift that
+// breaks the pod is never read as one its roles could keep working under: the sweep's completion
+// of an open round (reconcileIssuePodUpdate), a launch's keep and its replacement record
+// (roundPodEndsAtLaunch), the end of a round a launch replaced (endRoundALaunchReplaced), the
+// replacement by issue (podlessRound), the round's ask (askRound), the late-round notices
+// (tellUnreadPod, tellPodlessRound), the message on a pod that went before its round was over
+// (podWentWithoutItsRound) and the controller's answer over an open round
+// (postRequestedPodUpdate). Three places read the claims' own record on purpose, each of a round
+// found open at the boot before any restatement holds: bootRoundUnread, which asks whether that
+// record keeps its terms (keepsItsTermsAtBoot), and the lines endRoundOverDrainingDrift and
+// restateRoundReasons log of the older text.
 func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 	s.podUpdateBootMu.Lock()
 	terms := s.podUpdateRestated[round]
@@ -2808,7 +2816,7 @@ func (s *supervision) endRoundALaunchReplaced(ctx context.Context, issue string,
 	earlierWork bool) {
 	told := s.noticeGroup(group)
 	lost := lostClaims(told, round, earlierWork)
-	if _, ended := s.roundReplaced(ctx, issue, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), roundReasons(told, round), launch.ended,
+	if _, ended := s.roundReplaced(ctx, issue, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), s.roundTerms(told, round), launch.ended,
 		lost, lost, launch.read, told, earlierWork, launch.record, false); !ended {
 		s.launchBoundLineWritten(issue, round)
 	}
@@ -3126,7 +3134,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 			"issue", issue, "round", round, "error", err)
 		if lateRoundUntold(group, round, clock) {
 			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, round, pod, roundReasons(group, round), heldClaims(told, round, clock), clock)
+			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), heldClaims(told, round, clock), clock)
 		}
 		return "", true
 	}
@@ -3182,7 +3190,7 @@ func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group 
 	if len(held) == 0 && len(unansweredClaims(told, round, clock)) == 0 {
 		return
 	}
-	s.tellLateRound(ctx, issue, group, round, "", roundReasons(group, round), reasonOver(held, podlessReason), clock)
+	s.tellLateRound(ctx, issue, group, round, "", s.roundTerms(group, round), reasonOver(held, podlessReason), clock)
 }
 
 // podlessReason is the reason the late-round notice gives for a round whose issue records no pod
@@ -3225,7 +3233,7 @@ func podlessReason(held []supervise.Claim) string {
 // and naming it would tell the issue it lost work that nobody wrote. The caller reads lost, the
 // members to name, once (endRoundWhosePodWent), and this names those and no other.
 func (s *supervision) podWentWithoutItsRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, lost []supervise.Claim) {
-	reasons := roundReasons(group, round)
+	reasons := s.roundTerms(group, round)
 	kept := s.roundKeptVolume(issue, group, round)
 	if kept {
 		s.log.Warn("supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it",
