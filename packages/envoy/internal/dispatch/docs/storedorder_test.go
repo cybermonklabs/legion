@@ -502,8 +502,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	return service, artifactID, enteredCh, release
 }
 
-// awaitHeldAppend returns once the held append has reached the store. Its one bound is the test
-// binary's deadline less testwait's margin (testwait.Receive).
+// awaitHeldAppend returns once the held append has reached the store.
 func awaitHeldAppend(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "bob's append to reach the store", entered)
@@ -799,8 +798,7 @@ func (g *soakGate) pause() {
 // checks take.
 //
 // gap is the stand-in browser's own cadence, not a bound on any wait: how fast a person types,
-// as typeIntoDocument's gap is. The cleanup's waits end on their facts, under the test binary's
-// deadline less testwait's margin.
+// as typeIntoDocument's gap is.
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, gate *soakGate) {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, "alice")
@@ -955,8 +953,10 @@ func TestStoredOrderSoak(t *testing.T) {
 		Clock:       settleClock,
 	})
 	watched.service.Store(service)
+	// The drain budget is on the fake clock, which nothing moves by then, so the shared wait's
+	// context is its end.
 	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

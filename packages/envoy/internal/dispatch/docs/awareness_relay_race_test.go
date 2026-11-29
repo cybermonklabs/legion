@@ -243,10 +243,6 @@ func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *te
 	aReturnRacingARemoval(t, returnRace{
 		window: "with an answer to another process's query recorded over her older state before her removal",
 		wire: func(service *Service, back func(aw *awareness.Awareness)) {
-			// The hooks run on the goroutines of the room's own changes, which may not end the
-			// test: they wait under the shared wait's context, taken here on the test's
-			// goroutine once the pair is up, and report a give-up through t.Error
-			// (gaveUpInHook).
 			waits := testwait.Context(t)
 			service.beforeAwarenessAnswerRecord = func(room string, aw *awareness.Awareness, entries []awarenessEntry) {
 				if !answering.Load() || !announcesAlice(entries, 0) || !holding.CompareAndSwap(false, true) {
@@ -311,9 +307,6 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
-	// The hook runs on the goroutine that answers, which may not end the test: it waits under
-	// the shared wait's context, taken here, and reports a give-up through t.Error
-	// (gaveUpInHook).
 	waits := testwait.Context(t)
 	var answering, holding atomic.Bool
 	read := make(chan struct{})     // the answer has read alice at the clock she stands at
@@ -432,9 +425,6 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 	if err != nil {
 		t.Fatalf("encode alice's state: %v", err)
 	}
-	// The hooks run on the goroutines of the room's own changes, which may not end the test:
-	// they wait under the shared wait's context, taken here, and report a give-up through
-	// t.Error (gaveUpInHook).
 	waits := testwait.Context(t)
 	var purged, removals atomic.Int64
 	var beating atomic.Bool
@@ -583,9 +573,6 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	if err != nil {
 		t.Fatalf("encode alice's state: %v", err)
 	}
-	// The hooks run on the goroutines of the room's own changes, which may not end the test:
-	// they wait under the shared wait's context, taken here, and report a give-up through
-	// t.Error (gaveUpInHook).
 	waits := testwait.Context(t)
 	var purged atomic.Int64
 	var arming, beating atomic.Bool

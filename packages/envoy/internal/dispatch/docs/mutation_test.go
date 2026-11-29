@@ -166,8 +166,7 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 }
 
 // A replacement leaves the room's settlement armed, and that settlement versions it: the version
-// credits the replacement's author alone and its event notifies no one. The settle delay is an
-// hour, so the test settles on purpose once it has read the settlement armed.
+// credits the replacement's author alone and its event notifies no one.
 func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -283,8 +282,7 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 }
 
 // A transactional edit committed and then scheduled leaves the room's settlement armed, and that
-// settlement credits the edit's author, whose credit the commit recorded. The settle delay is an
-// hour, so the test settles on purpose once it has read the settlement armed.
+// settlement credits the edit's author, whose credit the commit recorded.
 func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -481,8 +479,7 @@ func TestNamedVersionIncludesTrackedActorsAndResetsRoom(t *testing.T) {
 }
 
 // A snapshot of a document no write has changed credits nobody, so the version the next edit's
-// settlement writes credits that edit's author alone. The settle delay is an hour, so the test
-// settles on purpose once it has read the edit's settlement armed.
+// settlement writes credits that edit's author alone.
 func TestSnapshotVersionDoesNotAttributeUnchangedDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1170,8 +1167,7 @@ func TestNamedVersionIndexesServerURLDocumentReferences(t *testing.T) {
 
 // A live document edit is a reference write like any other: the settle event names the counted
 // nodes its new markdown cites, so a reader holding those nodes' batched backlink counts — an
-// Inbox row's ask — refreshes without reading the graph. The settle delay is an hour, so the test
-// settles on purpose once it has read the edit's settlement armed.
+// Inbox row's ask — refreshes without reading the graph.
 func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

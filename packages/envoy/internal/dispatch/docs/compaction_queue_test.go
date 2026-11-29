@@ -546,9 +546,9 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
 // once it has begun, and returns only once the queue's worker has. That Shutdown waits is read
-// from the order of events, not from a span it held still for: it runs on a goroutine of its own
-// and records, as it returns, whether the test had let the compaction go of its fold by then, the
-// compaction's step had ended and the worker had returned (returnWhileHeld).
+// from the order of events: it runs on a goroutine of its own and records, as it returns, whether
+// the test had let the compaction go of its fold by then, the compaction's step had ended and the
+// worker had returned (returnWhileHeld).
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

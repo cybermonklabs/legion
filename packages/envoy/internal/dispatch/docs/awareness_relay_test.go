@@ -120,8 +120,7 @@ func setAwareness(t *testing.T, reader *docstest.Peer, client uint64, state any)
 	}
 }
 
-// requireAwareness waits for reader to see states that hold, failing with what as the cause. Its
-// one bound is the shared wait's (AwaitAwareness).
+// requireAwareness waits for reader to see states that hold, failing with what as the cause.
 func requireAwareness(t *testing.T, reader *docstest.Peer, holds func(map[uint64]json.RawMessage) bool, what string) {
 	t.Helper()
 	if err := reader.AwaitAwareness(t, holds); err != nil {
@@ -157,7 +156,7 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 // task A's room holds: answered after the readers moved, it would bring all five at once and
 // hide a cursor the relay dropped, so they move only once task A has answered it. A cursor the
 // relay dropped then never reaches bob, and the wait for all five ends on their arrival and on
-// nothing else, with no span of its own.
+// nothing else.
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

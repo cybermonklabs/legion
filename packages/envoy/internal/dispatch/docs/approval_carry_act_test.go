@@ -104,8 +104,7 @@ func answerWithAct(login string, selected []string, at time.Time, act *model.Act
 
 // databaseClock is the database's clock, clock_timestamp(), read through the test's own pool, for
 // a test whose times are compared with rows Postgres stamps with now(), which the test process's
-// clock does not keep: the act-carry tests here, the compaction queue's (compaction_queue_test.go)
-// and the stored-order checker's (storedorder_test.go).
+// clock does not keep.
 func databaseClock(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
