@@ -39,7 +39,8 @@ func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Co
 }
 
 // deniedRelayedClientWith is deniedRelayedClient whose client connects with options too, such as
-// the stream message reads an edge listener's client takes (WithStreamMessageReads).
+// the stream message reads an edge listener's client takes (WithStreamMessageReads). The client's
+// JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
 func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *unansweredRelay) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -50,7 +51,7 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 	}
 	t.Cleanup(admin.Close)
 	relay := startUnansweredRelayOn(t, uri, dropped)
-	client, err := Connect([]string{relay.url}, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
+	client, err := Connect([]string{relay.url}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect as the denied user through the relay: %v", err)
 	}
@@ -172,7 +173,7 @@ func lostWaitEnds(t *testing.T, fake *clocktest.Fake, end time.Time) func(ended 
 // whose wait is refusedWait (shortWaitKeyValue), and the key's revision.
 func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key string, direct bool) (KeyValue, uint64) {
 	t.Helper()
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
 	}
@@ -301,9 +302,9 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 // sent: the refusal of a narrower create of the same consumer is another request's.
 //
 // Each call is given its own wait of RequestTimeout on a clock of the row's own (fakeWait), in
-// place of the client's ten seconds: a lost create ends once the row moves that clock to its end,
-// which it does once the refusals beside it are in the record, and a refused create, on a clock the
-// row never moves, ends, if at all, on its refusal.
+// place of the client's own request wait: a lost create ends once the row moves that clock to its
+// end, which it does once the refusals beside it are in the record, and a refused create, on a
+// clock the row never moves, ends, if at all, on its refusal.
 func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 	t.Parallel()
 	const stream, name, filter, wide = "ENVOY_CONSUMER_SUBJECT", "subject", "events.x", "notifications.github.>"
@@ -444,7 +445,7 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 	t.Run("its read held over a found consumer beside a refusal of its create", func(t *testing.T) {
 		t.Parallel()
 		admin, client, relay := deniedRelayedClient(t, read, create)
-		js, err := admin.JetStream()
+		js, err := admin.JetStream(nats.MaxWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the admin's JetStream: %v", err)
 		}

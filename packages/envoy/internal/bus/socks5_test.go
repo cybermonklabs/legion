@@ -55,38 +55,16 @@ func proxied(address string) func(string) (string, bool) {
 	return lookupOf(map[string]string{bus.SOCKS5ProxyEnvVar: address, bus.AllowRemoteEnvVar: "1"})
 }
 
-// connectStep is one reading of connectOnClock: the connect's error once it has returned, or the
-// waits pending on its clock while it runs.
-type connectStep struct {
-	returned bool
-	err      error
-	armed    []time.Time
-}
-
-// connectOnClock runs connect, a connect whose waits run on clock, its dial clock
-// (bus.WithDialClock), on a goroutine of its own, and returns its error once it has returned. Until
-// then it moves clock to each wait the connect arms on it, once the connect has armed it: the wait
-// after each failed dial, the last one included. So the connect makes every dial and waits out
-// every wait it would make on the wall clock, and the row waits out none of them.
+// connectOnClock is bus.CallOnDialClock for a connect that returns only its error: it runs
+// connect, a connect whose waits run on clock, its dial clock (bus.WithDialClock), on a goroutine of
+// its own, and returns its error once it has returned. Until then it moves clock to each wait the
+// connect arms on it, once the connect has armed it: the wait after each failed dial, the last one
+// included. So the connect makes every dial and waits out every wait it would make on the wall
+// clock, and the row waits out none of them.
 func connectOnClock(t *testing.T, clock *clocktest.Fake, what string, connect func() error) error {
 	t.Helper()
-	returned := make(chan error, 1)
-	go func() { returned <- connect() }()
-	for {
-		step := testwait.Until(t, what+" to return or arm its next wait", func() (connectStep, bool) {
-			select {
-			case err := <-returned:
-				return connectStep{returned: true, err: err}, true
-			default:
-			}
-			armed := clock.Armed()
-			return connectStep{armed: armed}, len(armed) > 0
-		})
-		if step.returned {
-			return step.err
-		}
-		clock.Set(step.armed[0])
-	}
+	_, err := bus.CallOnDialClock(t, clock, what, func() (struct{}, error) { return struct{}{}, connect() })
+	return err
 }
 
 // hostOf is the host:port of the server uri names.
@@ -131,7 +109,7 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
@@ -228,7 +206,7 @@ func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 		t.Fatalf("read the test server's port from %s: %v", server, err)
 	}
 	fake := testsocks5.Start(t, server)
-	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.WithEnvironment(proxied(fake.Addr)))
+	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)))...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -252,7 +230,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	fake := testsocks5.Start(t, server)
 	t.Setenv(bus.SOCKS5ProxyEnvVar, fake.Addr)
 
-	direct, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)))
+	direct, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
 	if err != nil {
 		t.Fatalf("connect with no proxy handed: %v", err)
 	}
@@ -266,7 +244,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 
 	// The same connect on the process environment goes through the proxy it names.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
-	throughProxy, err := bus.Connect([]string{uri})
+	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect on the process environment: %v", err)
 	}
@@ -348,34 +326,45 @@ func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 // the replacement dial has made its ten attempts, and still names the setting and the proxy's
 // address: an operator reads a publish's error first. The deadline is the bus's publishBound, five
 // seconds, and the replacement dial waits a second after each failed dial (connectRetryWait), so
-// its ten attempts would take ten seconds. The deadline runs on the client's clock (WithClock) and
-// those waits on its dial clock (WithDialClock), both one fake, which the row moves past each wait
-// the dial arms before the deadline, then to just before the deadline, where the publish is still
-// waiting, and then to the deadline, where it ends with the deadline's error.
+// its ten attempts would take ten seconds. The deadline runs on the client's clock (WithClock), one
+// fake (clock), and those waits on its dial clock (WithDialClock), a second fake (dialClock). The
+// constructor runs through bus.CallOnDialClock, which moves dialClock past each wait the connect
+// arms and never moves clock. Once the proxy and the connection are gone, the row moves dialClock
+// past each wait the replacement dial arms before the deadline, one to four seconds past dialClock's
+// moment then, each once armed and with the publish still waiting; then it stands clock just before
+// the deadline, where the publish is still waiting, and moves it to the deadline, where the publish
+// ends with the deadline's error.
 func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	fake := testsocks5.Start(t, hostOf(t, uri))
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.Connect([]string{withHost(t, uri, unresolvable)}, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(clock))
+	dialClock := clocktest.New(start)
+	client, err := bus.CallOnDialClock(t, dialClock, "the connect through the proxy", func() (*bus.Client, error) {
+		return bus.Connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))...)
+	})
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The replacement dial's waits are counted from the dial clock's moment once the constructor
+	// has returned, which its own waits may have moved.
+	dialStart := dialClock.Now()
 	// The proxy goes away, then the connection: the publish dials a replacement, and every attempt
 	// is refused. The recovery the close starts dials one too, its waits on the same dial clock.
 	fake.Close()
 	client.Conn.Close()
 	published := make(chan error, 1)
 	go func() { published <- client.Publish(roleEnvelope("notifications.role.socks5")) }()
-	// The publish arms its deadline as it begins, before the fake moves.
+	// The publish arms its deadline on clock as it begins, and nothing has moved clock.
 	deadline := start.Add(bus.PublishBound)
 	clock.AwaitArmedAt(t, "the publish's deadline", deadline)
-	for at := start.Add(bus.ConnectRetryWait); at.Before(deadline); at = at.Add(bus.ConnectRetryWait) {
-		clock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s after the publish began", at.Sub(start)), at)
+	for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
+		at := dialStart.Add(wait)
+		dialClock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s past the dial clock's moment once the connection was gone", wait), at)
 		bus.RequireNothingYet(t, published, "the publish's end")
-		clock.Set(at)
+		dialClock.Set(at)
 	}
 	err = bus.EndsOnlyAt(t, clock, deadline, "the publish's deadline", published)
 	if err == nil {
