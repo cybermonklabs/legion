@@ -412,9 +412,9 @@ const (
 	coreSubscription
 	// privateRoleLaneSubscription is the role lane's second core subscription, to the private
 	// form of every role lane (privateRoleLane, ConnectRoleLane). Only a role lane's client holds
-	// one. It is marked refused, and sent again, as the core subscription is (onAsyncError,
-	// ResendRefusedCore), and CoreSubOK reads the core subscription alone, so a refusal of it
-	// leaves the public lane reading as serving.
+	// one, and none that connects by a seed (ConnectsBySeed) does. It is marked refused, and sent
+	// again, as the core subscription is (onAsyncError, ResendRefusedCore), and CoreSubOK reads the
+	// core subscription alone, so a refusal of it leaves the public lane reading as serving.
 	privateRoleLaneSubscription
 	subscriptionCount
 )
@@ -654,6 +654,9 @@ type Client struct {
 	// lane's start does. It is nil on any other client, whose core subscription keeps the queue group
 	// it registered.
 	coreQueues []string
+	// bySeed says the client connects by an nkey seed (credential, ConnectsBySeed). newClient sets
+	// it before it returns the client, and nothing changes it after.
+	bySeed bool
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
@@ -713,7 +716,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err := refuseRemoteNATS(urls, environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(environment)
+	credential, _, err := credential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -791,7 +794,8 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 // hang guard has already waited out its whole bound. Every other start in the foreground is one
 // startClient that dials up to connectTries times, connectRetryWait after each dial that fails, and
 // whose check then runs. A start in the foreground that got in reports it to WithCredentialWait's
-// admitted before newClient returns.
+// admitted before newClient returns. The client it returns records whether its credential is an
+// nkey seed (ConnectsBySeed).
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
@@ -800,7 +804,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	credential, bySeed, err := credential(opts.environment)
 	if err != nil {
 		return nil, err
 	}
@@ -809,13 +813,14 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	var client *Client
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
-		return client, err
-	}
-	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
-	if err == nil && opts.credentialAdmitted != nil {
+		client, _, err = startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+	} else if client, err = credentialStart(urls, ownsStream, opts, settings, dialer); err == nil && opts.credentialAdmitted != nil {
 		opts.credentialAdmitted()
+	}
+	if client != nil {
+		client.bySeed = bySeed
 	}
 	return client, err
 }
@@ -1716,6 +1721,16 @@ func (c *Client) SubOK() bool {
 	return c.subscriptionOK(jetStreamSubscription)
 }
 
+// ConnectsBySeed reports whether the client connects by an nkey seed (NATS_NKEY_SEED_FILE or
+// NATS_NKEY_SEED; credential), as a user the hub's own configuration lists. A hub that stores a
+// client's seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it
+// could only refuse a request for one: a role lane that connects by a seed subscribes no private
+// role lane (ConnectRoleLane), and cmd/listener's view of the private projects' bucket asks for no
+// bucket on such a client.
+func (c *Client) ConnectsBySeed() bool {
+	return c.bySeed
+}
+
 // CoreSubOK reports whether the client's core subscription is active on a live connection and the
 // server has not refused it. It reads the subscription the client holds now, not the handle
 // SubscribeCore returned: a recovery onto a connection dialed to replace a closed one binds a
@@ -1762,7 +1777,8 @@ func (c *Client) CoreSubOK() bool {
 // A role lane's client holds a second core subscription, to the private role lanes
 // (privateRoleLaneSubscription, ConnectRoleLane), which it sends again by the same rules and in the
 // same queue groups, after the core one and on its own (resendRefused): a refusal of one leaves
-// the other as it is. The errors of the two sends are joined.
+// the other as it is. The errors of the two sends are joined. A role lane that connects by a seed
+// holds no private one (ConnectsBySeed), so for it this sends the core subscription alone.
 func (c *Client) ResendRefusedCore() error {
 	var errs [len(coreTransports)]error
 	for i, transport := range coreTransports {

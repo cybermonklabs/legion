@@ -40,7 +40,9 @@ const (
 	// project is closing or private and no person is limited, since the same hub refuses
 	// Dispatch's write of the bucket and every access write fails with it (D15). It stands until
 	// the next connection, the only time a hub's grants change, when the view opens the bucket
-	// again; the view is current throughout.
+	// again; the view is current throughout. A view whose client connects by an nkey seed settles
+	// here without asking (settleBySeed) and stands for good, since every connection of its client
+	// presents the same seed.
 	privateProjectsRefused
 	// privateProjectsMissing is a hub that answered that the bucket does not exist: no key exists.
 	// The view asks again every privatebucket.ProbeEvery, and each answer is a confirmation.
@@ -77,6 +79,10 @@ const privateProjectsUnconfirmedCode = "private_projects_unconfirmed"
 const privateProjectsUnconfirmedError = "the listener has had no confirmation of its copy of " + privatebucket.Bucket +
 	" for longer than it may serve one, so it takes no message of a project until the next confirmation"
 
+// privateProjectsBySeedLine is the one line a view whose client connects by an nkey seed logs at
+// its start (settleBySeed).
+const privateProjectsBySeedLine = "private projects: the listener connects by an nkey seed, and a hub that stores a client's seed holds no private project, so the bucket is not asked for: no project is closing or private and no person is limited"
+
 // privateProjectsChange is one change the view applied, as each function onChange registered is
 // handed it. Key is the bucket key whose value changed: a project's key, or
 // privatebucket.LimitedMembersKey, for a put the copy took above the key's fence or a key the copy
@@ -112,7 +118,7 @@ type privateProjects struct {
 	client *bus.Client
 	state  privateProjectsState
 	// first is the first answer (answered): its state, and the hub's error that carried it (nil
-	// for the copy's first complete read).
+	// for the copy's first complete read, and for a settle by seed, which asks the hub nothing).
 	first struct {
 		state privateProjectsState
 		err   error
@@ -160,8 +166,16 @@ func (v *privateProjects) emptyCopy() kvwatch.Copy[privatebucket.Value] {
 // start begins the view on client: it opens the bucket at once, then every
 // privatebucket.ProbeEvery asks again (a missing bucket) or probes its copy (a watched one), and
 // opens the bucket again after each reconnect of client's connection. A disconnect tells the
-// copy it stopped following its bucket, and the drain ends the copy's watcher.
+// copy it stopped following its bucket, and the drain ends the copy's watcher. A client that
+// connects by an nkey seed (bus.Client.ConnectsBySeed) is a user the hub's own configuration
+// lists, and a hub that stores a client's seed holds no private project
+// (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so it could only refuse the bucket: the view
+// asks it for nothing and settles at once (settleBySeed).
 func (v *privateProjects) start(client *bus.Client) {
+	if client.ConnectsBySeed() {
+		v.settleBySeed()
+		return
+	}
 	v.mu.Lock()
 	v.client = client
 	v.mu.Unlock()
@@ -175,6 +189,20 @@ func (v *privateProjects) start(client *bus.Client) {
 	})
 	client.AddDrainHook(v.end)
 	go v.run()
+}
+
+// settleBySeed settles the view as a refusal of the bucket settles it (privateProjectsRefused: no
+// project is closing or private, no person is limited, and the view is current), without a request
+// to the hub, and says so once at INFO (privateProjectsBySeedLine): nothing was refused, so it is
+// no WARN.
+func (v *privateProjects) settleBySeed() {
+	v.mu.Lock()
+	v.state = privateProjectsRefused
+	v.notifyLocked(privateProjectsChange{})
+	v.answerLocked(nil)
+	v.mu.Unlock()
+	v.logger.Info(privateProjectsBySeedLine, slog.String("bucket", privatebucket.Bucket))
+	v.deliver()
 }
 
 // answeredCh is closed at the view's first answer, the dependency both starting gates wait on;
