@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,11 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -113,9 +118,10 @@ func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Serve
 	return listener, state
 }
 
-// startOutbox runs the outbox beside the test, publishing through acceptingPublisher, and
-// answers stop, which ends it and waits for it to return (testwait.Receive).
-func startOutbox(t *testing.T, deps Deps) (stop func()) {
+// startOutbox runs the outbox beside the test, publishing through acceptingPublisher with its
+// timers on timers (outbox.Deps.Clock; nil is the real clock), and answers stop, which ends it and
+// waits for it to return (testwait.Receive).
+func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -123,7 +129,7 @@ func startOutbox(t *testing.T, deps Deps) (stop func()) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
+			Listen: deps.Store.Pool.Listener, Clock: timers,
 		}).Run(ctx)
 	}()
 	return func() {
@@ -138,7 +144,7 @@ func startOutbox(t *testing.T, deps Deps) (stop func()) {
 // topic.
 func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID string) bool {
 	t.Helper()
-	stop := startOutbox(t, deps)
+	stop := startOutbox(t, deps, nil)
 	defer stop()
 	testwait.Until(t, "the outbox to publish every event of "+issueKey, func() (string, bool) {
 		unpublished := unpublishedEvents(t, deps.Store, issueKey)
@@ -302,10 +308,16 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 // Nothing releases the resend's lookups of s1, so each ends at the window the listener client
 // gives it on the server's clock, a fake: the sweep runs on a goroutine of its own, and the wait
 // for the attempt moves the fake to the end of each held lookup's window and through the
-// take-over's backoffs (settledCommentDeliveriesOn). The outbox holds s1's copy back while the
-// resend runs and reads it again mentionPendingDelay later, a wait on the database's clock: the
-// test's last wait writes that wait passed on the copy's row and wakes the outbox, rather than
-// wait it out.
+// take-over's backoffs (settledCommentDeliveriesOn).
+//
+// The outbox holds s1's fallback copy back while the mention is owed, releasing its row to be
+// read again mentionPendingDelay later on the database's clock, and arms its one retry timer for
+// that due time (nextRetry). Its timers run on a fake of their own (outbox.Deps.Clock), which only
+// this test moves, so nothing but that timer brings the outbox back to the copy. The test reads
+// that the timer was armed for the copy's due time, and that the due time is the hold's moment
+// plus mentionPendingDelay. Once the resend has failed, it writes the copy's due time passed and
+// moves the fake to the armed deadline, so the outbox's own retry timer, not a notification,
+// reads the copy again.
 func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -336,10 +348,35 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	// From now on the listener answers nothing.
 	_ = state.holdLookups("/v1/registry/s1")
 
-	// The outbox runs from here on; it gets the comment before the next process's first pass.
-	stopOutbox := startOutbox(t, deps)
+	// The outbox runs from here on, its timers on outboxClock; it gets the comment before the next
+	// process's first pass. before is the database's clock before the outbox could hold any copy.
+	outboxClock := clocktest.New(time.Now())
+	before := databaseNow(t, database.Pool)
+	stopOutbox := startOutbox(t, deps, outboxClock)
 	defer stopOutbox()
 	awaitPublishedCommentCreated(t, database, claimed.ID)
+
+	// The check a retry timer that ignored held copies fails: with s1's copy held back and no
+	// unpublished event of the issue waiting on a back-off of its own, the outbox has a timer armed
+	// for no more than heldCopyDelay, which can only be for the copy. Without it, nothing would read
+	// the copy again until something else woke the outbox.
+	destination := contracts.LegacyAgentSubject("s1")
+	held := testwait.Until(t, "the outbox to hold s1's copy back with its retry timer armed for the copy's due time (the copy, and the waits armed on the outbox's clock)",
+		func() (heldCopyReading, bool) {
+			reading := readHeldCopy(t, database, issue.Key, claimed.ID, destination)
+			for _, deadline := range outboxClock.Armed() {
+				reading.armed = append(reading.armed, deadline.Sub(outboxClock.Now()))
+			}
+			return reading, reading.held && reading.backedOff == 0 && slices.ContainsFunc(reading.armed,
+				func(wait time.Duration) bool { return wait > 0 && wait <= heldCopyDelay })
+		})
+	// The hold's moment is between before and the read, both on the database's clock, so a copy held
+	// for mentionPendingDelay is due no sooner than before plus that wait and no later than the read
+	// plus it; a longer hold, which the retry timer would also come back for in time, fails here.
+	if held.due.Before(before.Add(heldCopyDelay)) || held.due.After(held.read.Add(heldCopyDelay)) {
+		t.Fatalf("s1's copy is held until %v, want mentionPendingDelay (%v) after its hold, which came between %v and %v on the database's clock",
+			held.due, heldCopyDelay, before, held.read)
+	}
 
 	swept := make(chan error, 1)
 	go func() { swept <- served.resumeOwedDeliveries(context.Background()) }()
@@ -348,28 +385,27 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
-	// The outbox held s1's copy back while the resend ran, releasing its row for mentionPendingDelay
-	// (2 s) on the database's clock: no clock of the server's reaches that wait, so each pass of this
-	// wait that finds the copy held back writes it due now and wakes the outbox as an insert of
-	// events does (migration 0107's notify on dispatch_events), and the outbox's next pass reads the
-	// row. The write moves when the copy is read and nothing of what it is: that pass decides it by
-	// the mention's attempts as any pass does, so the count below still holds s1 to exactly one
-	// copy. A row a pass has claimed is due fallbackClaim (a minute) out and is that pass's to
-	// record, which writes only a row still at its claim, so the write leaves alone any row due
-	// more than 2 s out; a pass that finds no held copy writes nothing and wakes nothing.
+	// The resend has failed, so s1's copy is the route's to send. A copy the settle's own wake found
+	// due is already settled; otherwise each pass of this wait writes a copy still held for its
+	// mentionPendingDelay due now, with no notification, and moves the outbox's clock to the
+	// earliest timer armed on it no further off than that wait, the retry timer, which brings the
+	// outbox back to the copy. A row a pass has claimed is due fallbackClaim (a minute) out and is
+	// that pass's to record, so the write leaves alone any row due more than heldCopyDelay out.
 	copies := 0
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
 		if _, err := database.Pool.Exec(context.Background(), `
-			with held as (
-				update comment_fallback_copies set next_attempt_at = now()
-				where comment_id = $1 and settled_at is null
-					and next_attempt_at > now() and next_attempt_at <= now() + interval '2 seconds'
-				returning 1
-			)
-			select pg_notify($2, '') from held
-		`, claimed.ID, EventsChannel); err != nil {
+			update comment_fallback_copies set next_attempt_at = now()
+			where comment_id = $1 and settled_at is null
+				and next_attempt_at > now() and next_attempt_at <= now() + make_interval(secs => $2)
+		`, claimed.ID, heldCopyDelay.Seconds()); err != nil {
 			t.Fatalf("make the held copy of %s due: %v", claimed.ID, err)
 		}
+		outboxClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 || armed[0].Sub(now) > heldCopyDelay {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
 		var unpublished, unsettled int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from events where issue_key = $1 and published_at is null),
@@ -395,4 +431,58 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		t.Fatalf("s1 received %d copies of the comment (mention sends: %#v), want exactly 1: its resend failed, so only the route copy can reach it",
 			copies, state.sent())
 	}
+}
+
+// heldCopyDelay is how long the outbox holds a fallback copy back while its mention is owed before
+// it reads the copy again: outbox/publisher.go's mentionPendingDelay, copied rather than read so
+// that a change to the outbox's wait fails TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails.
+const heldCopyDelay = 2 * time.Second
+
+// heldCopyReading is what readHeldCopy read of one fallback copy, on the database's clock, and the
+// waits armed on the outbox's clock beside it.
+type heldCopyReading struct {
+	// held is whether the copy is unsettled and due after read: the outbox holds it back.
+	held bool
+	// due is the copy's next_attempt_at, zero when it has none; read is the database's now().
+	due, read time.Time
+	// backedOff counts the unpublished events of the issue that wait on a back-off of their own.
+	backedOff int
+	// armed is each wait pending on the outbox's clock, from the clock's present moment.
+	armed []time.Duration
+}
+
+// String says the reading in the words a failed wait prints it in.
+func (r heldCopyReading) String() string {
+	due := "none"
+	if !r.due.IsZero() {
+		due = r.due.Sub(r.read).String() + " from the database's now()"
+	}
+	return fmt.Sprintf("held %v, due %s, %d unpublished events backed off, waits armed on the outbox's clock %v",
+		r.held, due, r.backedOff, r.armed)
+}
+
+// readHeldCopy reads the fallback copy of commentID for destination, with the database's now() and
+// the issue's unpublished events that wait on a back-off, in one statement.
+func readHeldCopy(t *testing.T, database *store.Store, issueKey, commentID, destination string) heldCopyReading {
+	t.Helper()
+	var reading heldCopyReading
+	var due *time.Time
+	var settled bool
+	err := database.Pool.QueryRow(context.Background(), `
+		select c.next_attempt_at, c.settled_at is not null, now(),
+		       (select count(*) from events
+		        where issue_key = $3 and published_at is null and next_attempt_at is not null)
+		from comment_fallback_copies c where c.comment_id = $1 and c.destination = $2
+	`, commentID, destination, issueKey).Scan(&due, &settled, &reading.read, &reading.backedOff)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return reading
+	case err != nil:
+		t.Fatalf("read the fallback copy of %s for %s: %v", commentID, destination, err)
+	}
+	if due != nil {
+		reading.due = *due
+	}
+	reading.held = !settled && due != nil && due.After(reading.read)
+	return reading
 }
