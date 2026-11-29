@@ -928,10 +928,6 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 	settledCommentDeliveries(t, database, created.ID)
 }
 
-// deliveryClaimLapseSetting is the setting model.DeliveryClaimLapseInterval reads the claim lease
-// from, before it falls back to model.DeliveryClaimLapse.
-const deliveryClaimLapseSetting = "dispatch.delivery_claim_lapse"
-
 // lapsedStore is a store on a database of the row's own (storetest.Open) whose every connection
 // judges a delivery claim on lapse, in whole seconds, rather than on model.DeliveryClaimLapse: its
 // pool (storetest.Reopened, closed after the row ends) opens each connection with
@@ -952,19 +948,19 @@ func lapsedStore(t *testing.T, lapse time.Duration) *store.Store {
 	seconds := int64((lapse + time.Second - 1) / time.Second)
 	want := fmt.Sprintf("%d seconds", seconds)
 	lapsed := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams[deliveryClaimLapseSetting] = want
+		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = want
 	})
 	var setting string
 	var judged float64
 	if err := lapsed.Pool.QueryRow(context.Background(), `
-		select coalesce(current_setting('`+deliveryClaimLapseSetting+`', true), ''),
+		select coalesce(current_setting('`+model.DeliveryClaimLapseSetting+`', true), ''),
 		       extract(epoch from `+model.DeliveryClaimLapseInterval+`)::float8
 	`).Scan(&setting, &judged); err != nil {
 		t.Fatalf("read the claim lease back on the row's own pool: %v", err)
 	}
 	if setting != want || judged != float64(seconds) {
 		t.Fatalf("the row's own pool reads %s = %q and judges claims on a lease of %v s, want %q and %d s",
-			deliveryClaimLapseSetting, setting, judged, want, seconds)
+			model.DeliveryClaimLapseSetting, setting, judged, want, seconds)
 	}
 	return lapsed
 }
@@ -1429,16 +1425,15 @@ func awaitRefreshedClaims(t *testing.T, database *store.Store, commentIDs []stri
 }
 
 // refreshedClaims is how many of the comments' attempts for target are pending under a claim a
-// statement wrote at or after since and no later than this read (clock_timestamp()): written since
-// then. A statement stamps the claims it writes with its transaction's now(), so no time that
-// passes after the write moves one out.
+// statement wrote at or after since: written since then. A statement stamps the claims it writes
+// with its transaction's now(), so no time that passes after the write moves one out.
 func refreshedClaims(t *testing.T, database *store.Store, commentIDs []string, target string, since time.Time) int {
 	t.Helper()
 	var refreshed int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from comment_deliveries
 		where comment_id = any($1::uuid[]) and target = $2 and attempt = 1 and state = 'pending'
-		  and claimed_at >= $3 and claimed_at <= clock_timestamp()
+		  and claimed_at >= $3
 	`, commentIDs, target, since).Scan(&refreshed); err != nil {
 		t.Fatalf("read the claims on the queued attempts: %v", err)
 	}

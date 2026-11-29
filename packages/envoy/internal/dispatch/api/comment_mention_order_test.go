@@ -242,6 +242,14 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					t.Fatalf("wake the outbox: %v", err)
 				}
 			}
+			endEventWait := func(id int64, what string) {
+				t.Helper()
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set next_attempt_at = now() where id = $1 and published_at is null
+				`, id); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
 			waitUntil(t, "the issue's first events published", func() bool {
 				return unpublishedEvents(t, database, issue.Key) == 0
 			})
@@ -251,16 +259,17 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 				"body": "event 1, by a session", "actor": map[string]any{"kind": "session", "id": "s2"},
 			}))
 			first := commentEventID(t, database, firstComment.ID)
+			firstPublished := func() bool {
+				_, published := eventAttempts(t, database, first)
+				return published
+			}
 			if tc.backsOff {
 				waitUntil(t, "event 1's topic send backed off", func() bool {
 					attempts, _ := eventAttempts(t, database, first)
 					return attempts > 0
 				})
 			} else {
-				waitUntil(t, "event 1 published", func() bool {
-					_, published := eventAttempts(t, database, first)
-					return published
-				})
+				waitUntil(t, "event 1 published", firstPublished)
 			}
 
 			release := func() {}
@@ -319,11 +328,7 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					}
 					return fmt.Sprintf("held back: %t", held), held
 				})
-				if _, err := database.Pool.Exec(context.Background(), `
-					update events set next_attempt_at = now() where id = $1 and published_at is null
-				`, comment); err != nil {
-					t.Fatalf("end the hold of the comment's event: %v", err)
-				}
+				endEventWait(comment, "end the hold of the comment's event")
 				wakeOutbox()
 				awaitHeldCopy(t, database, mention.ID, contracts.LegacyAgentSubject("s1"))
 				// The send fails while event 1 still backs off: here its attempt is written failed,
@@ -363,11 +368,7 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 				// Event 1's back-off ends now on the database's clock, which the outbox's scan reads
 				// it due by (next_attempt_at), and the outbox is woken, so the scan publishes event 1
 				// now rather than at the end of the back-off its refused sends earned.
-				if _, err := database.Pool.Exec(context.Background(), `
-					update events set next_attempt_at = now() where id = $1 and published_at is null
-				`, first); err != nil {
-					t.Fatalf("end event 1's back-off: %v", err)
-				}
+				endEventWait(first, "end event 1's back-off")
 				if tc.fallback {
 					// The fallback row's wait, which the pass that held the copy back gave it, ends
 					// too, so the fallback pass that follows the woken scan - after event 1 is
@@ -386,10 +387,7 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					// deadline: the lane tries again at once, finds event 1 published and sends. A
 					// move before then would find event 1 still owed and park the send again, on a
 					// timer nobody moves.
-					waitUntil(t, "event 1 published", func() bool {
-						_, published := eventAttempts(t, database, first)
-						return published
-					})
+					waitUntil(t, "event 1 published", firstPublished)
 					senderClock.Set(senderClock.AwaitArmed(t, "the timer of the park of the mention's send behind event 1", 1)[0])
 					// The comment's own event and the receipt the mention's send writes as it settles
 					// its attempt (comment.delivery) still wait on the outbox. The scan that read the
@@ -433,11 +431,7 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					}
 					return fmt.Sprintf("%+v", rows), settled
 				})
-				if _, err := database.Pool.Exec(context.Background(), `
-					update events set next_attempt_at = now() where id = $1 and published_at is null
-				`, comment); err != nil {
-					t.Fatalf("end the comment's event's wait: %v", err)
-				}
+				endEventWait(comment, "end the comment's event's wait")
 				wakeOutbox()
 			}
 
