@@ -189,9 +189,11 @@ type listenerDeliveryHandlerConfig struct {
 	// start (runKeptRoleDrain, and runTakenRoleDrain for a claim that lands) and the sweep's
 	// (sweepKeptRoleLanes), and the sweep's repeated wake report, which it dates and names the
 	// interval of (raiseKeptRoleWake). It is required: main.go sets it to time.Now, and so does
-	// every test that builds a config, while a test that must cross a copy's hour moves this clock
-	// rather than waiting the hour out, since the store time is the stream's own and no caller
-	// chooses it.
+	// every test whose config reaches a read of it; a config a test builds only for a call that
+	// takes its clock as an argument (judgeKeptRoleCopy) or reads none (handOverDirectFrame) leaves
+	// it unset. A test that must cross a copy's hour moves this clock, or hands drainKeptRole a
+	// clock of its own, rather than waiting the hour out, since the store time is the stream's own
+	// and no caller chooses it.
 	now func() time.Time
 }
 
