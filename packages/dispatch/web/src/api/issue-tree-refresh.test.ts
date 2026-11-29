@@ -12,7 +12,13 @@ import {
   treeAnswer,
   treeNode,
 } from "../features/issue-page/tree-read/tree-fixtures";
-import { type TreeAnswer, viewKey } from "../features/issue-page/tree-read/tree-read";
+import {
+  outlineQuery,
+  subscribeTreeFreshness,
+  type TreeAnswer,
+  viewKey,
+} from "../features/issue-page/tree-read/tree-read";
+import { plainWrite, writesOf } from "../features/writes/write-store";
 import { eventRefreshTargets } from "./event-refresh";
 import { conversationTreeKey, issueTreeKey } from "./queries";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
@@ -1431,7 +1437,7 @@ async function advance(ms: number): Promise<void> {
 }
 
 // The Decisions read walks every page of its view, and a block index pass moves it as it moves
-// the outline the page draws beside it. Where the page holds the issue's tree, a pass's read of
+// the outline the page draws beside it. Where the page watches the issue's tree, a pass's read of
 // the Decisions read waits for the pass's burst as the tree's does (`indexed-refresh.ts`'
 // `indexedDecisionsTarget`): three passes a second apart read it once, `INDEX_REFRESH_QUIET_MS`
 // after the last pass, with the outline, where a read at each pass would walk its pages three
@@ -1529,6 +1535,64 @@ test("with a tree of the issue cached that nothing watches, a block index pass r
   } finally {
     decisions.stop();
     client.clear();
+    realClock();
+  }
+});
+
+// A write of the issue holds the new page's outline and open view from going out to settling and
+// leaves their observers: each stays watched with its reads disabled (`tree-read.ts`'
+// `mayReadNow`), so TanStack counts it no active query. A tree query the page watches holds back
+// the decisions read all the same (`indexed-refresh.ts`' `indexedDecisionsTarget`): a block index
+// pass during the write reads it at the end of the burst the pass opens, `INDEX_REFRESH_QUIET_MS`
+// after it, and not at once, which would draw the held tree's words with the newer read's author,
+// time, chips and Keep state.
+test("with the issue's outline watched and held by a write of the issue, a block index pass reads the decisions read at the end of the burst, not at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  // Conversation's outline, holding its answer, observed with the options the page reads it by
+  // (`outlineQuery`), and the subscription that holds it while a write of the issue is out.
+  const read = outlineQuery("CORE-1", "conversation");
+  client.setQueryData(read.queryKey, treeAnswer([treeNode("CORE-1", "issue", null)]));
+  const unsubscribe = subscribeTreeFreshness(client, "CORE-1");
+  const unobserve = new QueryObserver(client, read).subscribe(() => undefined);
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  const landing = Promise.withResolvers<unknown>();
+  const write = writesOf(client).run({
+    detail: null,
+    inline: true,
+    issue: "CORE-1",
+    kind: plainWrite,
+    label: "A write of the issue",
+    method: "POST",
+    presentation: "indicator",
+    write: () => landing.promise,
+  });
+  try {
+    const outline = client.getQueryCache().find({ exact: true, queryKey: read.queryKey });
+    expect(
+      { active: outline?.isActive(), observers: outline?.getObserversCount() },
+      "the outline not watched with its reads held"
+    ).toEqual({ active: false, observers: 1 });
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    await advance(INDEX_REFRESH_QUIET_MS - 1);
+    const before = decisions.begun.length;
+    await advance(1);
+    expect({ before, decisions: decisions.begun.map((begun) => begun - at) }).toEqual({
+      before: 0,
+      decisions: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    unobserve();
+    decisions.stop();
+    unsubscribe();
+    // The cache cleared ends the subscription, so the write's landing reads nothing.
+    client.clear();
+    landing.resolve({ id: "write" });
+    await write;
     realClock();
   }
 });

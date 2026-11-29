@@ -2132,7 +2132,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // is built from (`useIssueTree`). No document's text, name or version moves, so its own read,
     // the issue's document list, its comments and its summary stand.
     // The Decisions view, a read of every page of its view, waits for the pass's burst where the
-    // page holds the issue's tree, and is read at its end beside the tree (`indexedDecisionsTarget`).
+    // page watches a tree query of the issue, and is read at its end beside the tree
+    // (`indexedDecisionsTarget`).
     targets.push(
       { exact: true, queryKey: ["issue", key, "coverage"] },
       { exact: true, queryKey: ["issue", key, "results"] },

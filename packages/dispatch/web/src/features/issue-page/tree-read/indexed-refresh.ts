@@ -7,14 +7,14 @@ import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
  * How the issue page's trees are told of the block index catching up (`artifact.indexed`): once
  * for each burst of such events that reach one issue's trees (`indexedMarksNow`), which reads at
  * its end what the burst's events reached and nothing else: the tree of the event's own issue and
- * every view under its key (`indexedTreeTarget`), with the issue's decisions read where a page
- * reads the tree (`indexedDecisionsTarget`), and each tree or view of another issue whose
- * answer holds what the event moves, each issue above it among them (`api/event-refresh.ts`'
- * `treesHolding`), by its own key alone. So a parent's pass reads its child's view that holds the
- * parent's requirement, and not the child's Conversation read beside it, which holds nothing of
- * the parent. A module of its own beside `tree-read.ts`, which keeps the tree read fresh otherwise
- * (`subscribeTreeFreshness`), since `api/event-refresh.ts` imports this and the app's entry
- * imports that, and the entry loads no file of the new issue page's model
+ * every view under its key (`indexedTreeTarget`), with the issue's decisions read where the page
+ * watches a tree query of the issue (`indexedDecisionsTarget`), and each tree or view of another
+ * issue whose answer holds what the event moves, each issue above it among them
+ * (`api/event-refresh.ts`' `treesHolding`), by its own key alone. So a parent's pass reads its
+ * child's view that holds the parent's requirement, and not the child's Conversation read beside
+ * it, which holds nothing of the parent. A module of its own beside `tree-read.ts`, which keeps
+ * the tree read fresh otherwise (`subscribeTreeFreshness`), since `api/event-refresh.ts` imports
+ * this and the app's entry imports that, and the entry loads no file of the new issue page's model
  * (`__tests__/entry-closure.test.ts`), which `tree-read.ts` imports. It imports the tree's key and
  * the refresh scheduler alone.
  *
@@ -165,28 +165,32 @@ export function indexedTreeTarget(key: string): RefreshTarget {
 /**
  * The target an `artifact.indexed` event of issue `key` names the issue's decisions read by
  * (`api/event-refresh.ts`), a read that walks every page of the decisions view: while the cache
- * the check is handed holds an active query under the tree's key (`issueTreeKey`, TanStack's
- * `type: "active"`: one an observer watches with its reads enabled, as the new issue page's
- * outline and open view are), the check reads nothing now and holds the decisions read for the
- * issue's index read (`indexedMarksNow`), which reads it once at the burst's end beside the tree,
- * for every pass of the burst, a pass that carries the answer of an approval request among them:
- * that answer names no decisions read (`api/event-refresh.ts`' ask branch). A query under the
- * tree's key that nothing watches holds nothing back: the new page's tree queries stay cached,
- * watched by nothing, for minutes after it unmounts, and the same client may draw today's page
- * then (`features/issue/IssuePage.tsx`). Where the cache holds no active one - today's issue page,
- * which reads no tree, and the new page while it draws no outline and no view, or while a write of
- * the issue holds them (`tree-read.ts`' `mayReadNow`) - the event reads it at once, as every other
- * event of the issue that names it does, and so does a check handed no client, apart from a
- * refresh.
+ * the check is handed holds a tree query the page watches - a query under the tree's key
+ * (`issueTreeKey`) that an observer watches, its reads enabled or not, as the new issue page
+ * watches its outline and open view - the check reads nothing now and holds the decisions read
+ * for the issue's index read (`indexedMarksNow`), which reads it once at the burst's end beside
+ * the tree, for every pass of the burst, a pass that carries the answer of an approval request
+ * among them: that answer names no decisions read (`api/event-refresh.ts`' ask branch). A write
+ * of the issue holds the outline's and the view's reads but leaves their observers
+ * (`tree-read.ts`' `mayReadNow`), so a pass during the write holds the decisions read too: read
+ * at once, the page's decision rows would draw the held tree's words with the newer read's
+ * author, time, chips and Keep state, and `tree-drafts.ts`' `addDecisions` would draft decisions
+ * the tree lacks. A query under the tree's key that nothing watches holds nothing back: the new
+ * page's tree queries stay cached, watched by nothing, for minutes after it unmounts, and the
+ * same client may draw today's page then (`features/issue/IssuePage.tsx`). Where the cache holds
+ * no tree query the page watches - today's issue page, which reads no tree, and the new page
+ * while it draws no outline and no view - the event reads it at once, as every other event of
+ * the issue that names it does, and so does a check handed no client, apart from a refresh.
  */
 export function indexedDecisionsTarget(key: string): RefreshTarget {
   return {
     ...decisionsTarget(key),
     when: (_data, _query, client) =>
-      client
-        ?.getQueryCache()
-        .find({ exact: false, queryKey: issueTreeKey(key), type: "active" }) === undefined ||
-      indexedMarksNow(client, key, "every", true),
+      client?.getQueryCache().find({
+        exact: false,
+        predicate: (query) => query.getObserversCount() > 0,
+        queryKey: issueTreeKey(key),
+      }) === undefined || indexedMarksNow(client, key, "every", true),
   };
 }
 
