@@ -863,8 +863,9 @@ func TestGCPSecretOwnerMeUnderAServiceAccountIsRefused(t *testing.T) {
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
-	gcptest.UseIdentity(t, &stores.gcp, "service_account", machineEmail)
+	// UseNoGcloud clears GOOGLE_APPLICATION_CREDENTIALS, so it comes before the file that names.
 	gcptest.UseNoGcloud(t, &stores.gcp)
+	gcptest.UseIdentity(t, &stores.gcp, "service_account", machineEmail)
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-service-token")
 	var inspected string
 	stores.gcp.Userinfo = func(_ context.Context, creds *google.Credentials) (string, error) {
