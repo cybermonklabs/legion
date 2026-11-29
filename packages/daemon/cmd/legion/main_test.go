@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -211,6 +212,50 @@ func TestAProcessStartedAsLegionStartsNoCopy(t *testing.T) {
 func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	testparallel.Require(t, ".")
+}
+
+// A request on http.DefaultTransport keeps its connection when another server of this process
+// closes. These tests run legion's commands in this process, in parallel beside many test servers,
+// and some commands send on http.DefaultTransport: Dispatch clients made with no base transport
+// (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
+// controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
+// connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
+// about to reuse one of them then fails with "http: CloseIdleConnections called", as a request of
+// TestClaimsCompactPrintsWhyASessionWasNotCompacted did in CI (job 141163584157). That instant is
+// too short for a test to meet at will, so this test holds what the failure needs: after another
+// server's Close, the next request goes out on the connection the first one left open, not on a
+// new one. Each answer is a 204, which has no body, so the connection is idle again before the
+// request returns.
+func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var from []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	get := func() {
+		t.Helper()
+		response, err := http.DefaultClient.Get(server.URL)
+		if err != nil {
+			t.Fatalf("GET %s: %v", server.URL, err)
+		}
+		_ = response.Body.Close()
+	}
+
+	get()
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	get()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 2 || from[0] != from[1] {
+		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
+	}
 }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
