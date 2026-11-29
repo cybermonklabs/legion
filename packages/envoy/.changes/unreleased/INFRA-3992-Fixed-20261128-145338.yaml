@@ -11,7 +11,7 @@ body: |-
     repository was credited to whatever issue of its own repository a merge commit's prose, or its
     own body's prose, mentioned, so every before-merge check of that issue needed a pass at the
     head of another issue's work. A key that names no issue still does not stop the walk.
-    `AttributionRuleVersion` is 10, so the reconcile judges each stored merged row once more; an
+    `AttributionRuleVersion` rises, so the reconcile judges each stored merged row once more; an
     open row is judged again at its next read. Migration
     `20261128154633_delivery_pull_requests_trailer_keys` stores the trailer keys of the delivery
     timeline's pull requests, and the reconcile reads them from GitHub once for every pull request
