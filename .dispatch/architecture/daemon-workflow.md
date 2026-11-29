@@ -24,8 +24,12 @@ Intake's `settleObserved` compares two Dispatch resolutions of one issue by `str
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in each pass that reads that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
-It runs over each recorded issue whose event's or hand-over's reads GitHub did not answer, at once unless a follow already owed covers it and otherwise on the refresher's backoff, until GitHub answers.
-It also runs over each issue whose correction the engine skipped because its record moved after the fact was prepared.
+It runs over each recorded issue whose event's or hand-over's reads GitHub did not answer, until GitHub answers.
+The ask for that follow wakes the refresher at once where no follow already owed covers the issue (`requestFollowOf`).
+Where one covers it, the ask wakes nothing, because a pass that reads the issue is already coming.
+That pass is the one that the earlier ask woke, or, after a pass left the issue owed, the next pass.
+The refresher's backoff starts that next pass, unless a new ask wakes one sooner.
+`followRecorded` also runs over each issue whose correction the engine skipped because its record moved after the fact was prepared.
 It also runs over each issue whose fact has an empty `PreparedAgainst`, names a repository other than the record's, and carries neither a read of GitHub nor a refusal: for example, an event prepared while the issue had no record, or while its record held no repository, and applied after a listing recorded the issue or the refresher's backfill filled the record (`backfillLater`).
 The engine asks for each of these last two follows when the apply commits.
 Each correction is written from what the fact's own preparation read of GitHub for the repository it moves onto (`intake.DispatchIssue.RepositoryRead`: both role Apps' installations, GitHub's spelling and the default branch), never from a read the daemon kept.
