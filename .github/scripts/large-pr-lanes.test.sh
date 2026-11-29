@@ -262,6 +262,17 @@ run_lead
 check "follows it" "$(is "$(output)" "run=false ")"
 check "says so" "$(contains "$out" '^run 40, an approval-time run at abc, is open or passed: this approval follows it')"
 
+echo "case: lead could not sort the earlier approval-time runs"
+reset
+head_runs 40
+reads_of 40 "ci-ok|in_progress|-|1"
+printf '#!/usr/bin/env bash\nexit 42\n' > "$work/bin/sort"
+chmod +x "$work/bin/sort"
+run_lead
+rm "$work/bin/sort"
+check "fails without run=true or run=false (got $status|$(output))" "$(is "$status|$(output)" '2|')"
+check "names the run list it could not sort" "$(contains "$out" 'could not sort the approval-time runs at abc')"
+
 echo "case: lead with an earlier run that passed, after one that failed"
 reset
 head_runs 38 39

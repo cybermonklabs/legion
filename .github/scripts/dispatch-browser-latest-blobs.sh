@@ -81,7 +81,12 @@ prefix=$3-blob-
 
 mkdir -p "$out_dir/blob-report" "$out_dir/rows"
 
-if [ ! -d "$download_dir" ] || [ -z "$(ls -A "$download_dir" 2>/dev/null)" ]; then
+entries=
+if [ -d "$download_dir" ]; then
+  entries=$(ls -A -- "$download_dir") ||
+    { echo "::error::dispatch-browser-latest-blobs.sh: could not list $download_dir" >&2; exit 1; }
+fi
+if [ -z "$entries" ]; then
   echo "No leg's blob artifact was downloaded into $download_dir, so $out_dir/blob-report and" \
     "$out_dir/rows are empty."
   exit 0
@@ -155,6 +160,8 @@ while IFS= read -r -d '' path; do
     passed_over[$leg]="${passed_over[$leg]:-}${passed_over[$leg]:+, }$number"
   fi
 done < <(find "$download_dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+wait "$!" ||
+  { echo "::error::dispatch-browser-latest-blobs.sh: could not list $download_dir" >&2; exit 1; }
 
 if [ "${#unreadable[@]}" -gt 0 ]; then
   for name in "${unreadable[@]}"; do

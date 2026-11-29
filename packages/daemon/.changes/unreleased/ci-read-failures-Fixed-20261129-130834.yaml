@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  CI no longer treats failed reads of GitHub responses, Go notice targets, browser artifacts, or
+  the order of earlier approval runs as empty results. The scripts fail without printing a
+  result that a caller could accept as complete.
+time: 2026-11-29T13:08:34Z
+custom:
+    Issue: ci-read-failures
