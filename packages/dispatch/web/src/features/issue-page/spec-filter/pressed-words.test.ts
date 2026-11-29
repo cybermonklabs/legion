@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 
-import type { CaretAt } from "../caret-place";
-import { pressInWords } from "./pressed-words";
+import { type CaretAt, placeAt } from "../caret-place";
+import { pressInWords, rowWordsAt } from "./pressed-words";
 
 // A press on a statement's words is read as the count of the characters its editor holds before
 // it, and the word pressed with its neighbours, from the words the view drew: each inline kind the
@@ -566,5 +566,85 @@ test("a press around each inline kind is read by the line it is on, in the boxes
     const at = withLines(boxes, press);
     expect(at, name).toEqual(caret);
     expect(at.after, name).toBe(caret.after);
+  }
+});
+
+// A row's words can hold blocks other than paragraphs - a callout holds any block - and the end
+// of a paragraph ends the line the press was on whatever block follows it, as it does where a
+// paragraph follows. A press past the end of a paragraph that a code block or a heading follows
+// counts to that end, and says nothing of going on into the next text, which would put the caret
+// at the start of the code or the heading.
+test("a press past the end of a paragraph that a code block or a heading follows stays in that paragraph", () => {
+  const words = "First words.";
+  expect(pressIn(`<p>${words}</p><pre><code>bun run build</code></pre>`, words, 12)).toEqual({
+    x: 1,
+    y: 2,
+    offset: 12,
+    word: ["First ", "words.bun", " run", 6],
+  });
+  expect(pressIn(`<p>${words}</p><h3>Next part</h3>`, words, 12)).toEqual({
+    x: 1,
+    y: 2,
+    offset: 12,
+    word: ["First ", "words.Next", " part", 6],
+  });
+});
+
+// The same press where the paragraph ends with an atom goes after the atom, at the paragraph's
+// end, and not into the code block after it.
+test("a press past an atom that ends a paragraph a code block follows goes after the atom", () => {
+  const html = `<p>Kept by ${HTML_ATOM}</p><pre><code>bun run build</code></pre>`;
+  expect(pressAt(html, paragraphEnd)).toEqual({
+    x: 1,
+    y: 2,
+    offset: "Kept by ".length,
+    word: ["by ", "bun", " run", 0],
+    after: "atoms",
+  });
+});
+
+// A row can draw more than the block its editor edits: a decision's row draws its heading and the
+// section under it, and its editor edits the heading alone. A press on the section counts past
+// the end of the block's text, and the caret goes to that end, the block's place nearest the
+// press, even where the section repeats the words around the pressed word that the block holds.
+test("a count past the end of the block's text puts the caret at its end, though the block holds the pressed word", () => {
+  const section = "We chose Postgres for storage since it keeps writes.";
+  const at = pressIn(
+    `<h2>Use Postgres for storage</h2><p>${section}</p>`,
+    section,
+    "We chose Postgres f".length
+  );
+  expect(at.word).toEqual(["Postgres ", "for", " storage", 1]);
+  const block = document.createElement("div");
+  block.contentEditable = "true";
+  block.innerHTML = "<h2>Use Postgres for storage</h2>";
+  document.body.append(block);
+  try {
+    const heading = block.querySelector("h2")?.firstChild;
+    if (heading == null) throw new Error("the block draws no heading's text");
+    expect(placeAt(block, at)).toEqual([heading, "Use Postgres for storage".length]);
+  } finally {
+    block.remove();
+  }
+});
+
+// A row's code block and its table scroll sideways, and each takes a tab stop for the keys that
+// scroll it (`RowText.tsx`'s `useOutOfTabOrder`), but their words are the row's text: a press on
+// them is a press on the row's words. A link in them is a link still.
+test("a press on the words of a code block or a table is a press on the row's words, and one on a link in them is not", () => {
+  const row = document.createElement("div");
+  row.setAttribute("data-pressed-row", "");
+  row.innerHTML =
+    '<div data-node-words=""><pre tabindex="-1"><code>bun run build</code></pre>' +
+    '<table tabindex="-1"><tbody><tr><td>cell words <a href="/CORE-2">CORE-2</a></td></tr></tbody></table></div>';
+  document.body.append(row);
+  try {
+    const words = row.querySelector<HTMLElement>("[data-node-words]");
+    const rows = "[data-pressed-row]";
+    expect(rowWordsAt(row.querySelector("code"), rows)).toBe(words);
+    expect(rowWordsAt(row.querySelector("td"), rows)).toBe(words);
+    expect(rowWordsAt(row.querySelector("a"), rows)).toBeNull();
+  } finally {
+    row.remove();
   }
 });

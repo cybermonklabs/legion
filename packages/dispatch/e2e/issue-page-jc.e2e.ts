@@ -70,6 +70,21 @@ const PRESSED = {
   },
 } as const satisfies Record<string, PressedWords>;
 
+/** A callout of the spec, a block that holds other blocks: a paragraph, a code block and a table,
+ *  each pressed on a word of its own. A callout is no statement, so the Spec view draws it only
+ *  where an address keeps it. */
+const CALLOUT = {
+  block: "c-note",
+  cell: { at: 4, block: "c-note", word: "tablecell", words: "tablecell words" },
+  code: { at: 2, block: "c-note", word: "build", words: "bun run build --watch" },
+  note: {
+    at: 3,
+    block: "c-note",
+    word: "release",
+    words: "Notes keep the release steps together.",
+  },
+} as const;
+
 /** Bob's comment, a row that takes no caret, and the word of it pressed. */
 const COMMENT = {
   at: 3,
@@ -89,8 +104,8 @@ interface PressesSeed {
   /** The node ids of the rows whose words link `linked`. */
   readonly linking: { readonly statement: string; readonly task: string };
   readonly planArtifactId: string;
-  /** The node ids of the statement and the task a press puts the caret in. */
-  readonly pressed: { readonly statement: string; readonly task: string };
+  /** The node ids of the statement and the task a press puts the caret in, and of the callout. */
+  readonly pressed: { readonly callout: string; readonly statement: string; readonly task: string };
   readonly specArtifactId: string;
 }
 
@@ -105,9 +120,15 @@ async function seedPresses(): Promise<PressesSeed> {
   const issue = await createIssue({
     force: true,
     project: PROJECT,
+    // The spec's first callout is its summary, which the page draws as the issue's sentences and
+    // in no row (`spec-summary.ts`), so the pressed callout is its second.
     spec:
+      ":::callout{#memo}\nPresses put the caret where they land.\n:::\n\n" +
       `:::requirement{#${PRESSED.statement.block}}\n${PRESSED.statement.words}\n:::\n\n` +
-      `:::requirement{#${LINKING.statement}}\nThe issue ${link} is where this link goes.\n:::\n`,
+      `:::requirement{#${LINKING.statement}}\nThe issue ${link} is where this link goes.\n:::\n\n` +
+      `:::callout{#${CALLOUT.block}}\n${CALLOUT.note.words}\n\n` +
+      `\`\`\`\n${CALLOUT.code.words}\n\`\`\`\n\n` +
+      `| Kind | Note |\n| --- | --- |\n| ${CALLOUT.cell.words} | more |\n:::\n`,
     title: "A press puts the caret where it lands",
   });
   const plan = await createIssueArtifact(issue.key, {
@@ -131,6 +152,7 @@ async function seedPresses(): Promise<PressesSeed> {
     },
     planArtifactId: plan.artifact.id,
     pressed: {
+      callout: blockNodeId(specSlug, CALLOUT.block),
       statement: blockNodeId(specSlug, PRESSED.statement.block),
       task: blockNodeId(planSlug, PRESSED.task.block),
     },
@@ -373,18 +395,19 @@ async function expectLinkFollowed(
 
 // R8: a press on the words of a row that takes a caret opens its editor with the caret where the
 // press landed, as Enter opens it, in the Conversation outline and in the Plan view's steps,
-// which both edit through the outline's own editing (`IssueTree.tsx`'s `useNodeEditing`), at
-// 1440 px with the mouse and at 390 px with a finger. A letter typed then goes in at that place,
-// and is taken out again. A press on a row that takes no caret - bob's comment, which no document
-// holds - moves the focus to it and opens nothing, and a press on a link in a row's words follows
-// the link. The Plan view's steps are its tasks alone, every one of which takes a caret, so the
-// row that takes none is read in the outline. Each press is read once the page has stopped
-// moving, and each load once it has gone quiet.
-// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, two loads of the page read once
-// each has gone quiet, and five presses, two of them followed by a letter typed, stored and taken
-// out again.
+// which both edit through the outline's own editing (`IssueTree.tsx`'s `useNodeEditing`), and in
+// the Spec view's row of a node that is no statement, at 1440 px with the mouse and at 390 px
+// with a finger. A letter typed then goes in at that place, and is taken out again. The words of
+// a code block and of a table in a row are its text too. A press on a row that takes no caret -
+// bob's comment, which no document holds - moves the focus to it and opens nothing, and a press
+// on a link in a row's words follows the link. The Plan view's steps are its tasks alone, every
+// one of which takes a caret, so the row that takes none is read in the outline. Each press is
+// read once the page has stopped moving, and each load once it has gone quiet.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, three loads of the page read
+// once each has gone quiet, and eight presses, five of them followed by a letter typed, stored
+// and taken out again.
 test("a press on a row puts the caret where it lands @phone", async ({ browser }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const phone = testInfo.project.name === "iphone";
   await phase(browser, seedPresses, async (page, seeded) => {
     await page.setViewportSize(phone ? PHONE : DESKTOP);
@@ -413,6 +436,20 @@ test("a press on a row puts the caret where it lands @phone", async ({ browser }
       phone,
       "statement"
     );
+    // A row's code block and its table are its text: a press on a word of either opens the
+    // editor with the caret in that word, as a press on its paragraph does.
+    const callout = nodeRow(page, seeded.pressed.callout).first();
+    await expect(
+      callout,
+      "the outline draws the callout's row unmarked as taking typing"
+    ).toHaveAttribute("data-editable", "");
+    for (const [pressed, what] of [
+      [CALLOUT.code, "callout's code block"],
+      [CALLOUT.cell, "callout's table"],
+    ] as const) {
+      await focusThePage(page);
+      await expectPressPutsCaret(page, callout, pressed, seeded.specArtifactId, phone, what);
+    }
     await expectLinkFollowed(
       page,
       nodeRow(page, seeded.linking.statement).first(),
@@ -420,6 +457,20 @@ test("a press on a row puts the caret where it lands @phone", async ({ browser }
       phone,
       "linking statement"
     );
+
+    // The Spec view draws the callout, which is no statement, where an address names it, with
+    // its words whole: a press on a word of them puts the caret in that word, as on a statement.
+    const specLoad = watchApiRequests(page);
+    await gotoIssue(page, `${presetPath(seeded.key, "spec")}#b-${CALLOUT.block}`);
+    await expectOpeningLanded(page);
+    await expectLoadSettled(specLoad);
+    const kept = page.locator(`[data-spec-other][data-node-id="${seeded.pressed.callout}"]`);
+    await expect(
+      kept,
+      "the Spec view keeps no row taking typing for the callout its address names"
+    ).toHaveAttribute("data-editable", "");
+    await focusThePage(page);
+    await expectPressPutsCaret(page, kept, CALLOUT.note, seeded.specArtifactId, phone, "kept row");
 
     // The Plan view's steps.
     const planLoad = watchApiRequests(page);
