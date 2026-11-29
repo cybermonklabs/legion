@@ -228,21 +228,30 @@ func EvalIn(ctx context.Context, tx pgx.Tx, evalID string) (Entry, bool, error) 
 // before it reads "no data" and names it (R12). A project's rows are its own and those of the
 // owner keys it reads under the published defaults (eval_project_owners, owners.go), whose
 // first day is the first of any of them: each owner writes its zero rows from its own first day,
-// so the project holds a row of every day from the first on. Each series is one probe of
-// eval_days' primary key for each owner and each deploy repository its read reads, its first day,
-// under its own eval's slug and among its own writer's rows (Definition.writer) of the deploy
-// repositories its read reads where the rows are recorded under deployRepos (DeployReposIn,
-// DeployRepoOf): the earliest of them, so the evals of many projects are one read, a row the other
-// writer made moves no eval's first day, and an eval that reads the deploy repository begins on
-// the first day of the first of its project's repositories to begin. A failure measure's first day
-// is its project's failures_measured_since, or none where its failure measures are off
+// so the project holds a row of every day from the first on. Each series' first day is read from
+// eval_days_firsts, which holds the earliest day of each key's rows of each eval, writer, deploy
+// repository and series, kept by eval_days' triggers in the statement that writes the rows
+// (migration 20261129025714): for each owner and each deploy repository its read reads, under its
+// own eval's slug and among its own writer's rows (Definition.writer) of the deploy repositories
+// its read reads where the rows are recorded under deployRepos (DeployReposIn, DeployRepoOf): the
+// earliest of them, so the evals of many projects are one read, a row the other writer made moves
+// no eval's first day, and an eval that reads the deploy repository begins on the first day of the
+// first of its project's repositories to begin. That is one range of the table's primary key for
+// each eval, deploy repository and key, the rows of each series, each kept where the eval's
+// current definition names its series (eval_series_current, a probe of eval_series' primary key
+// that `offset 0` keeps from a join that reads the view whole), where a probe of eval_days'
+// primary key for each of them and each series read 26.8 of the Evals tab's first paint's 74.3 ms
+// of database time at 28 days at INFRA's rate (dispatch://INFRA-2918, T33). A failure measure's
+// first day is its project's failures_measured_since, or none where its failure measures are off
 // (failureFirstDays). A repository filter still names the project's first day. Of a computed Legion
 // eval, every series its zero day builds (zeroLegionParts) has a project row on every day the eval
 // has input, so its first day is the eval's own, on or before the eval's first day in any
 // repository's cut, and a range of a repository's cut that starts on or after that day does not
 // read "no data" for a series with no row of its own. A repository's day that holds no row of the
 // eval reads no data, not zero, and one that holds a row of it reads each such series it holds no
-// row of as its zero part (cutZeros).
+// row of as its zero part (cutZeros). A bar of a role the deployment defines, which a day builds
+// only where an issue worked its step, begins on its cut's no-role bar's first day, since the fold
+// pads it over every finished issue (stepBarFirstDays).
 func FirstDaysIn(ctx context.Context, q delivery.Querier, entries []Entry, deployRepos *DeployRepos) (map[string]map[string]time.Time, error) {
 	firsts := map[string]map[string]time.Time{}
 	if len(entries) == 0 {
@@ -261,18 +270,17 @@ func FirstDaysIn(ctx context.Context, q delivery.Querier, entries []Entry, deplo
 	}
 	if len(evalIDs) > 0 {
 		rows, err := q.Query(ctx, `
-			select given.eval_id, s.series, min(first.day)
+			select given.eval_id, first.series, min(first.day)
 			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as given(project_key, eval_id, writer, deploy_repo)
-			cross join lateral (select series from eval_series_current s where s.eval_id = given.eval_id) s
 			join eval_project_owners o on o.project_key = given.project_key
 			cross join lateral (
-				select d.day from eval_days d
-				where d.project_key = o.owner and d.eval_id = `+evalIDAs("o.owner", "given.eval_id", "given.project_key")+`
-				  and d.writer = given.writer and d.deploy_repo = given.deploy_repo and d.series = s.series and d.repo = ''
-				order by d.day
-				limit 1
+				select f.series, f.day from eval_days_firsts f
+				where f.project_key = o.owner and f.eval_id = `+evalIDAs("o.owner", "given.eval_id", "given.project_key")+`
+				  and f.writer = given.writer and f.deploy_repo = given.deploy_repo
+				offset 0
 			) first
-			group by given.eval_id, s.series
+			where exists (select from eval_series_current s where s.eval_id = given.eval_id and s.series = first.series offset 0)
+			group by given.eval_id, first.series
 		`, projects, evalIDs, writers, repos)
 		if err != nil {
 			return nil, fmt.Errorf("read the first days of %d evals: %w", len(entries), err)
@@ -289,6 +297,7 @@ func FirstDaysIn(ctx context.Context, q delivery.Querier, entries []Entry, deplo
 			return nil, fmt.Errorf("read the first days of %d evals: %w", len(entries), err)
 		}
 	}
+	stepBarFirstDays(entries, firsts)
 	if err := failureFirstDays(ctx, q, entries, firsts); err != nil {
 		return nil, err
 	}

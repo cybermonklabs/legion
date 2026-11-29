@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The eval list states each series' first day, before which a range reads "no data", from a stored
+  first day (`eval_days_firsts`, the earliest day of each key's day rows of all repositories by
+  owner, eval, writer, deploy repository and series), which triggers on `eval_days` keep in the
+  statement that writes, deletes or moves the rows, where it probed the day rows once for each
+  series, key and deploy repository: about a third of the database time on a seed at a quarter of
+  INFRA's size. The read of the open P0 issues descends from the P0 issues through a probe of
+  `issues_parent_key` for each issue it reaches, where the planner hashed every issue whose priority
+  is null, a scan of `issues` on every read. The answers are the same to the last byte.
+time: 2026-11-29T03:30:10.000000000Z
+custom:
+    Issue: INFRA-2918

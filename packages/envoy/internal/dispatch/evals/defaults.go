@@ -55,9 +55,12 @@ import (
 //     rows, in the byte order of their keys (writeDays). The boot's rename pass takes both tables
 //     whole in share row exclusive mode, eval_days_rules first, before any other lock of the pass's
 //     line of the eval tables (store's repoRenameLines).
-//  3. eval_day_owners: the change trigger of eval_days writes a key's row in the statement that
-//     writes the key's day rows (migration 20261117100014), a rebuild's stage writes rows with no
-//     day row (recordOwners), and the rename pass writes them behind eval_days' lock.
+//  3. eval_day_owners and eval_days_firsts: the change trigger of eval_days writes a key's owner row
+//     in the statement that writes the key's day rows (migration 20261117100014), a rebuild's stage
+//     writes owner rows with no day row (recordOwners), and the rename pass writes them behind
+//     eval_days' lock; the first-day triggers of eval_days lock and write the stored first days of
+//     the keys a statement writes, deletes or moves, after its day rows, in the byte order of their
+//     keys (migration 20261129025714).
 //  4. eval_day_members and eval_days_owed, in either order: only the refresher, whose lease runs
 //     one pass at a time, and the rename pass, behind eval_days' lock, write them.
 //  5. The stored figures (eval_range_figures, eval_day_figures).

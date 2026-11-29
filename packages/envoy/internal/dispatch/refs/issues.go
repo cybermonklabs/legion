@@ -172,12 +172,16 @@ func IssueInheritingDescendantRows(ctx context.Context, q Queryer, key string) (
 // Each of seeds is a condition on the issue c, and the term holds each issue that meets one at
 // depth 0, and each issue under one at its depth below it, with c.key, then extraColumns, more
 // columns of c where it names any, then its depth. c.key is always the term's first column: the
-// recursive arm joins each issue to its parent by it (c.parent_key = d.key), so the builder writes
-// it itself and no caller can leave it out. Each seed is a select of its own, so a seed that
-// repeats a partial index's predicate lets the planner read that index whole for it, and the
-// issues under the seeds are read through issues_parent_key. It is a `union all`: an issue is
-// reached only through its one parent, one link deeper than that parent, so the term holds no row
-// twice unless two seeds hold one issue.
+// recursive arm finds each issue's children by it (c.parent_key = d.key), so the builder writes it
+// itself and no caller can leave it out. Each seed is a select of its own, so a seed that repeats a
+// partial index's predicate lets the planner read that index whole for it, and the issues under the
+// seeds are read through issues_parent_key, one lateral probe of it for each issue the walk holds,
+// which `offset 0` keeps the planner from flattening into a join it may hash: it has no estimate
+// of a recursive term's size, and joined, it hashed every issue whose priority is null, a
+// sequential scan of issues, the most of the 14.6 ms the open P0 read took on the Evals tab's first
+// paint at INFRA's rate (dispatch://INFRA-2918, T33). It is a `union all`: an issue is reached only
+// through its one parent, one link deeper than that parent, so the term holds no row twice unless
+// two seeds hold one issue.
 //
 // It is the one descent by the priority-resolution rule: IssueInheritingDescendantRows descends
 // through it from one issue, and delivery's openP0Descent from every issue whose own priority is 0,
@@ -192,8 +196,9 @@ func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 		arms = append(arms, `select `+columns+`, 0 as depth from issues c where `+seed)
 	}
 	arms = append(arms, `select `+columns+`, d.depth + 1
-		from `+term+` d join issues c on c.parent_key = d.key
-		where c.priority is null and d.depth < `+issueDepthCapSQL)
+		from `+term+` d
+		cross join lateral (select * from issues c where c.parent_key = d.key and c.priority is null offset 0) c
+		where d.depth < `+issueDepthCapSQL)
 	return term + ` as (
 		` + strings.Join(arms, `
 		union all

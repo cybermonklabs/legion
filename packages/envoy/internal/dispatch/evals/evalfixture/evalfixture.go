@@ -90,16 +90,16 @@ var LegionTables = []string{"projects", "issues", "events", "handoffs", "legion_
 
 // DerivedTables are the tables of this head's Legion evals that this head derives from
 // LegionTables' rows: the filings, the session titles, the registry, its day rows with their
-// members, owed days and owner keys, the published default repositories, the refresher's state,
-// its rebuilds' staging and the rows' stored figures (the session titles by a trigger on events,
-// the owner keys by the trigger on eval_days, the rest by the server's facts consumer and
-// refresher). The fixture writes none of them in any mode. The Legion mode needs every one of
-// them. The base, main at the commit this head merges, lacks those its catalog does not hold,
-// which a caller reads from the database (ExistingTables) rather than from a list here, since a
-// merge of main can bring some of them; it never holds HeadTable.
+// members, owed days, owner keys and first days, the published default repositories, the
+// refresher's state, its rebuilds' staging and the rows' stored figures (the session titles by a
+// trigger on events, the owner keys and the first days by the triggers on eval_days, the rest by
+// the server's facts consumer and refresher). The fixture writes none of them in any mode. The
+// Legion mode needs every one of them. The base, main at the commit this head merges, lacks those
+// its catalog does not hold, which a caller reads from the database (ExistingTables) rather than
+// from a list here, since a merge of main can bring some of them; it never holds HeadTable.
 var DerivedTables = []string{
 	"issue_filings", "session_titles", "session_titles_backfill", "eval_versions", "eval_series",
-	"eval_readings", "eval_days", "eval_day_members", "eval_days_owed", "eval_day_owners", "eval_days_defaults",
+	"eval_readings", "eval_days", "eval_day_members", "eval_days_owed", "eval_day_owners", "eval_days_firsts", "eval_days_defaults",
 	"eval_days_cursor", "eval_days_walks", "eval_days_serving", "eval_days_rules",
 	"eval_rebuilds", "eval_rebuild_walks", "eval_rebuild_firsts", "eval_rebuild_days", "eval_rebuild_members",
 	"eval_rebuild_range_figures", "eval_rebuild_day_figures", "eval_rebuild_reverify",

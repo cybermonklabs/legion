@@ -3537,6 +3537,13 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 A failed build leaves an INVALID index of that name, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
 Its census answers `0`: an ordinary index refuses and rewrites no row.
 
+Migration `20261129025714_eval_days_firsts` creates `eval_days_firsts`, the earliest day of each key's `eval_days` rows of `repo` `''` by owner, eval, writer, deploy repository and series (dispatch://INFRA-2918, T33), and fills it from the rows that stand.
+`evals.FirstDaysIn`, the first day of each series an eval read states, before which a range reads "no data", reads it by one range of its primary key for each eval, deploy repository and key the project reads, where it probed `eval_days`' primary key for each of them and each series: 26.8 of the Evals tab's first paint's 74.3 ms of database time at 28 days at INFRA's rate.
+Three triggers on `eval_days` keep it in the statement that writes, deletes or moves day rows, whichever build's: an insert lowers each key's day to the earliest it inserted, a delete of a key's first-day row sets the earliest day left or deletes the key's row, and an update that moves a key or a day (the boot's rename pass alone) counts as both.
+An insert takes `FOR KEY SHARE` on the stored rows it relies on and a delete that moves a day later `FOR UPDATE`, so the delete reads the rows left only once those inserts have committed.
+The migration creates the triggers before it fills the table, in its one transaction, so `create trigger`'s `SHARE ROW EXCLUSIVE` on `eval_days` keeps every writer out until the fill commits.
+Its census answers `0`: nothing is refused or rewritten.
+
 Migration `20261117100023_delivery_run_jobs_named` builds `delivery_run_jobs_named` on `delivery_run_jobs (repo, name, run_id)` with `include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`.
 `delivery.ListRunJobsForRuns` reads deploy jobs by name through this index in an index-only scan, which skips heap pages that the visibility map marks all-visible.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), so ordinary reads and writes of jobs can continue.

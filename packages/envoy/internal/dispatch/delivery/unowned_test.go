@@ -285,3 +285,75 @@ func TestTheOpenP0KeysReadReadsTheOpenP0Index(t *testing.T) {
 	requireDescentThroughParentKey(t, plan, raw)
 	t.Logf("the open P0 keys read plans as:\n%s", raw)
 }
+
+// The reads of the open P0 issues scan no issue whole at the planner's own costs
+// (dispatch://INFRA-2918, R12, k12: "the P0 count comes from an index or a stored day row and
+// scans no table"). The plan tests above turn sequential scans off, under which every read takes
+// the indexes it can; this one plans each statement as the server sends it, with the planner's
+// default settings, over a project of the shape of the evalbench seed's issues: 3,000 issues, 100
+// of them P0 (30 open, 70 done), 1,800 under another issue, 300 that take their priority from the
+// issue above them, 10 of those under a P0, and the rest P2; and issues analyzed. The planner has
+// no estimate of a recursive term's size, so joined to issues the descent hashed every issue whose
+// priority is null, a sequential scan of issues on every read (the open P0 read took 14.6 ms of
+// the first paint's database time at 28 days at INFRA's rate, at head 19c1560c). Red where the
+// descent joins issues: each plan then holds a Seq Scan on issues. OpenP0Keys answers the open P0
+// issues under the P0 seeds too, so the descent is held to reach them.
+func TestTheOpenP0ReadsScanNoIssueWholeAtThePlannersOwnCosts(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const project = "PSCAN"
+	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
+		t.Fatalf("seed project %s: %v", project, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, priority, parent_key, created_by, rank)
+		select $1 || '-' || n, $1, n, 'issue ' || n,
+			case when n <= 30 then 'todo' when n <= 100 then 'done' when n % 2 = 0 then 'done' else 'todo' end,
+			case when n <= 100 then 0 when n <= 2700 then 2 end,
+			case when n between 101 and 1600 then $1 || '-' || (n - 100) when n between 2701 and 2710 then $1 || '-' || (n - 2700)
+				when n > 2710 then $1 || '-' || (n - 2600) end,
+			'{"kind":"system","id":"delivery-test"}', 'U'
+		from generate_series(1, 3000) as n
+		order by n
+	`, project); err != nil {
+		t.Fatalf("seed the issues of %s: %v", project, err)
+	}
+	if _, err := pool.Exec(ctx, `analyze issues`); err != nil {
+		t.Fatalf("analyze issues: %v", err)
+	}
+	open, err := OpenP0Keys(ctx, pool)
+	if err != nil {
+		t.Fatalf("OpenP0Keys: %v", err)
+	}
+	// The open P0 seeds 1 to 30, and the open children 2701 to 2710 of the P0 seeds 1 to 10 that
+	// have no priority of their own: the odd ones, each status of a child alternating with n.
+	want := map[string]struct{}{}
+	for n := 1; n <= 30; n++ {
+		want[project+"-"+strconv.Itoa(n)] = struct{}{}
+	}
+	for n := 2701; n <= 2710; n += 2 {
+		want[project+"-"+strconv.Itoa(n)] = struct{}{}
+	}
+	if !maps.Equal(open, want) {
+		t.Fatalf("OpenP0Keys answers %v, want %v", slices.Sorted(maps.Keys(open)), slices.Sorted(maps.Keys(want)))
+	}
+	for _, read := range []struct {
+		name      string
+		statement string
+		arguments []any
+	}{
+		{"the open P0 keys", openP0KeysQuery, nil},
+		{"every project's unowned P0 issues", unownedP0Query, nil},
+		{"one project's unowned P0 issues", projectUnownedP0Query, []any{project}},
+		{"one project's count", projectUnownedP0CountQuery, []any{project}},
+	} {
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, pool, read.statement, nil, read.arguments...)
+		if explaintest.SeqScansRelation(t, plan, "issues") {
+			t.Errorf("%s: the plan scans issues whole at the planner's own costs, where the descent probes issues_parent_key:\n%s",
+				read.name, explaintest.Outline(t, plan))
+			continue
+		}
+		requireDescentThroughParentKey(t, plan, explaintest.Outline(t, plan))
+		t.Logf("%s plans as:\n%s", read.name, explaintest.Outline(t, plan))
+	}
+}
