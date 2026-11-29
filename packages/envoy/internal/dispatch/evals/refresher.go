@@ -804,7 +804,7 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 	}
 	var published *movePublished
 	if work.defaults != nil {
-		move, err := publishDefaults(ctx, tx, r.build, work.defaults)
+		move, err := publishDefaults(ctx, tx, work.defaults)
 		if err != nil {
 			return err
 		}
@@ -826,7 +826,7 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		return nil
 	}
 	published.log(began, committed)
-	_, err = foldMarkedFirstPaints(ctx, r.store.database.Pool, r.build, published.marked, firstPaintOf)
+	_, err = r.foldMarkedFirstPaints(ctx, published.marked, firstPaintOf)
 	return err
 }
 

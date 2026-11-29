@@ -496,6 +496,50 @@ func TestTheLoggedZeroFillWritesEveryMissingDayAndNoOther(t *testing.T) {
 	t.Logf("minutes' zero days %v, cache's %v; %d rows written", minutes, cache, filled)
 }
 
+// TestTheLoggedZeroFillFoldsTheStoredFiguresOfTheDaysItWrites: the refresher's zero fill of a
+// project's logged evals (fillLoggedZeros) folds the stored figures of the days it writes in its own
+// transaction, under the evals' locks it holds. Over EVAL settled at the database's clock
+// (settleAtTheDatabasesClock), so its figures are folded through two days after that clock's UTC
+// day, a logged eval written three days back and settled, its rows and their zero rows through
+// today folded, the fill of the next UTC day, as the first walking pass after a midnight runs it
+// (walkDaily), writes the eval's zero row of that day, which held none and which the stored ranges
+// ending on the last end day hold; right after it, before any pass, the stored figures are the fold
+// of the rows that stand (expectTruth). Red where the fill leaves the figures of its days to a later
+// pass (no foldFiguresInTx): until that pass reads the change log, they hold no figure of the day.
+func TestTheLoggedZeroFillFoldsTheStoredFiguresOfTheDaysItWrites(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx := t.Context()
+	today := r.settleAtTheDatabasesClock(t)
+	const slug = "zero-fill"
+	evalID := EvalID(r.project, slug)
+	r.write(t, slug, alice, row(t, map[string]any{"series": "minutes", "row_kind": "run", "row_key": "first", "value": 4,
+		"measured_at": today.AddDate(0, 0, -3).Add(9 * time.Hour)}))
+	r.settle(t)
+	before := r.storedFigures(t)
+	expectTruth(t, "once the refresher settled after the readings write", before, r.truthFigures(t))
+	next := today.AddDate(0, 0, 1)
+	filled, err := r.registry.newRefresh(r.build, r.now.Add(24*time.Hour), r.batch).fillLoggedZeros(ctx, r.project)
+	if err != nil {
+		t.Fatalf("fill the zero rows of %s's logged evals through %s: %v", r.project, next.Format(time.DateOnly), err)
+	}
+	if zero := r.day(t, evalID, "minutes", "", next); filled == 0 || zero.N != 0 {
+		t.Fatalf("the fill through %s wrote %d rows and %s's row of that day counts %d, and the check needs its zero row written", next.Format(time.DateOnly), filled, evalID, zero.N)
+	}
+	truth := r.truthFigures(t)
+	moved := 0
+	for _, evals := range staleFiguresOf(t, before, truth) {
+		if evals[evalID] {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatalf("the fill through %s moved no stored figure of %s, and the check needs it to move some", next.Format(time.DateOnly), evalID)
+	}
+	expectTruth(t, "right after the fill of the next day, before any pass", r.storedFigures(t), truth)
+	t.Logf("the fill through %s wrote %d rows and moved the stored figures of %s in %d cuts", next.Format(time.DateOnly), filled, evalID, moved)
+}
+
 // TestAPassOverDeliveryInputWithNoProjectSucceeds: the delivery walk begins at the UTC midnight of
 // its first input day whatever else the store holds. A store with delivery settings and a deploy
 // run that started at 08:00, and no project yet (a fresh deployment, or the browser suite's store

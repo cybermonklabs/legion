@@ -593,6 +593,119 @@ func TestAnUpdateThatMovesADayRowsDayLogsBothDays(t *testing.T) {
 	}
 }
 
+// TestAWriteOfAFigureTableDuringABuildingRebuildQueuesTheEndDaysItTouched: the six statement
+// triggers on the stored figures (migration 20261120072042), three on eval_range_figures and three
+// on eval_day_figures, queue for the figures walk of the rebuild that is building each end day a
+// statement wrote or deleted figures of that the walk had folded (eval_rebuild_reverify, family
+// figures), whatever process's statement it was, so the flip's pass folds those end days again:
+// a range's end day, and the day after a day's. With a rebuild building whose figures walk of
+// evalProject stands at 2026-11-10, an insert, an update and a delete of each table queue the end
+// days before it of the rows the statement touched, each once; a row whose end day is at or past
+// the walk's queues nothing, and so does a row of another project, whose figures the rebuild walks
+// none of. Neither the rebuild's walk of another family nor an abandoned rebuild's figures walk,
+// each standing past every day, takes a day. Once no rebuild is building, no write queues any. So
+// the test fails with any one of the six triggers dropped: its write then queues nothing.
+func TestAWriteOfAFigureTableDuringABuildingRebuildQueuesTheEndDaysItTouched(t *testing.T) {
+	ctx := context.Background()
+	store := migratedEvalStore(t)
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OTHR', 'Others', 'alice')`); err != nil {
+		t.Fatalf("seed the other project: %v", err)
+	}
+	var abandoned, building int64
+	for _, rebuild := range []struct {
+		state string
+		id    *int64
+	}{{"abandoned", &abandoned}, {"building", &building}} {
+		if err := store.Pool.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by, state) values ('release', 'build-b', $1) returning id`,
+			rebuild.state).Scan(rebuild.id); err != nil {
+			t.Fatalf("begin a rebuild %s: %v", rebuild.state, err)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		insert into eval_rebuild_walks (rebuild_id, family, project_key, next_day)
+		values ($1, 'figures', $3, '2026-11-10'), ($1, 'legion', $3, '2026-12-31'), ($2, 'figures', $3, '2026-12-31')
+	`, building, abandoned, evalProject); err != nil {
+		t.Fatalf("record the rebuilds' walks: %v", err)
+	}
+	queued := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `
+			select rebuild_id::text || ' ' || project_key || ' ' || family || ' ' || day::text from eval_rebuild_reverify
+			order by rebuild_id, project_key, family, day`)
+		if err != nil {
+			t.Fatalf("read the rebuilds' queue: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the rebuilds' queue: %v", err)
+		}
+		return lines
+	}
+	end := func(day string) string { return fmt.Sprintf("%d %s figures %s", building, evalProject, day) }
+	const (
+		ranges = `insert into eval_range_figures (project_key, repo, days, end_day, eval_id, fold_key, figures, oldest_updated_at, built_by) values `
+		days   = `insert into eval_day_figures (project_key, repo, day, eval_id, fold_key, figures, rows_stamp, built_by) values `
+	)
+	writes := []struct {
+		what, statement string
+		want            []string
+	}{
+		{"an insert of ranges", ranges + `
+			('EVAL', '', 7, '2026-11-04', 'EVAL/a', 1, '\x00', '2026-11-01T00:00:00Z', 'build-a'),
+			('EVAL', '', 28, '2026-11-04', 'EVAL/a', 1, '\x00', '2026-11-01T00:00:00Z', 'build-a'),
+			('EVAL', 'acme/web', 7, '2026-11-06', 'EVAL/a', 1, '\x00', '2026-11-01T00:00:00Z', 'build-a'),
+			('EVAL', '', 7, '2026-11-10', 'EVAL/a', 1, '\x00', '2026-11-01T00:00:00Z', 'build-a'),
+			('EVAL', '', 7, '2026-11-12', 'EVAL/a', 1, '\x00', '2026-11-01T00:00:00Z', 'build-a'),
+			('OTHR', '', 7, '2026-11-05', 'OTHR/a', 1, '\x00', '2026-11-01T00:00:00Z', 'build-a')`,
+			[]string{end("2026-11-04"), end("2026-11-06")}},
+		{"an update of ranges", `update eval_range_figures set figures = '\x01' where end_day >= '2026-11-05'`,
+			[]string{end("2026-11-06")}},
+		{"a delete of ranges", `delete from eval_range_figures where end_day <= '2026-11-05' or end_day = '2026-11-12'`,
+			[]string{end("2026-11-04")}},
+		{"an insert of days", days + `
+			('EVAL', '', '2026-11-03', 'EVAL/a', 1, '\x00', 1, 'build-a'),
+			('EVAL', 'acme/web', '2026-11-03', 'EVAL/a', 1, '\x00', 1, 'build-a'),
+			('EVAL', '', '2026-11-05', 'EVAL/a', 1, '\x00', 1, 'build-a'),
+			('EVAL', '', '2026-11-09', 'EVAL/a', 1, '\x00', 1, 'build-a'),
+			('EVAL', '', '2026-11-11', 'EVAL/a', 1, '\x00', 1, 'build-a'),
+			('OTHR', '', '2026-11-03', 'OTHR/a', 1, '\x00', 1, 'build-a')`,
+			[]string{end("2026-11-04"), end("2026-11-06")}},
+		{"an update of days", `update eval_day_figures set rows_stamp = 2 where day >= '2026-11-05' or project_key = 'OTHR'`,
+			[]string{end("2026-11-06")}},
+		{"a delete of days", `delete from eval_day_figures where day = '2026-11-03' or day = '2026-11-11'`,
+			[]string{end("2026-11-04")}},
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, write := range writes {
+			if _, err := store.Pool.Exec(ctx, `delete from eval_rebuild_reverify`); err != nil {
+				t.Fatalf("empty the rebuilds' queue: %v", err)
+			}
+			if _, err := store.Pool.Exec(ctx, write.statement); err != nil {
+				t.Fatalf("%s, %s: %v", write.what, when, err)
+			}
+			if got := queued(); !slices.Equal(got, write.want) {
+				t.Errorf("%s, %s, queued %v; want %v", write.what, when, got, write.want)
+			}
+		}
+	}
+	check("while the rebuild builds")
+	for _, statement := range []string{
+		`update eval_rebuilds set state = 'flipped' where state = 'building'`,
+		`delete from eval_range_figures`,
+		`delete from eval_day_figures`,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("flip the rebuild and empty the figures: %s: %v", statement, err)
+		}
+	}
+	for index := range writes {
+		writes[index].want = nil
+	}
+	check("once no rebuild is building")
+	t.Logf("each of the six writes queued the end days it touched for rebuild %d's figures walk while it built, and none once it had flipped", building)
+}
+
 // TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize: eval_days, eval_range_figures and
 // eval_day_figures are created with fillfactor 80 (migrations 20261117100006 and 20261120072042).
 // A write of day rows or of stored figures updates each row it sends whose values moved (the

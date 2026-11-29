@@ -909,7 +909,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// transaction that waits for the whole build before its first write stands idle for it. Only
 	// the refresher writes the computation's rows, one pass at a time (RefresherLease), so the
 	// chunks' writes, in day order and not in the key order of the whole, wait for no other writer.
-	// The members are written after the last chunk, and then the figures.
+	// The members are written after the last chunk, and then the marks.
 	type dayWrite struct{ changed, gone []DayRow }
 	writes, wrote := make(chan dayWrite, 4), make(chan error, 1)
 	go func() {
@@ -1082,7 +1082,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// (foldMarkedFirstPaints), on as many goroutines as the rewrite builds days on: until a cut's
 	// fold commits, a read of it folds the day rows of the evals its mark names.
 	paintCtx := withFoldWorkers(withFigureTimes(ctx, &times.figures), rewriteWorkers)
-	if times.paints, err = foldMarkedFirstPaints(paintCtx, pool, r.build, slices.SortedFunc(maps.Keys(marks), compareStaleCuts), paintReached); err != nil {
+	if times.paints, err = r.foldMarkedFirstPaints(paintCtx, marks, paintReached); err != nil {
 		return err
 	}
 	times.paints.took = times.lap()
@@ -1241,50 +1241,46 @@ func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int, repoMoved
 		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows, "total_ms", t.total().Milliseconds(),
 		"days_built", days, "day_rows_built", built, "day_rows_sent", sent, "day_rows_written", wrote.dayRows,
 		"day_rows_deleted", wrote.dayRowsGone, "members_written", wrote.members, "evals_moved", wrote.evals,
-		"figures_written", wrote.figures, "deploy_repo_moved", repoMoved)
+		"deploy_repo_moved", repoMoved)
 }
 
 // rewriteCounts is what a rewrite's transaction has written so far (rewriteCountsStatement): the
-// day rows it inserted or updated and those it deleted, the members and the stored figures it
-// wrote or deleted, and the evals its eval_days changes name.
+// day rows it inserted or updated and those it deleted, the members it wrote or deleted, and the
+// evals its eval_days changes name.
 type rewriteCounts struct {
-	dayRows, dayRowsGone, members, figures, evals int64
+	dayRows, dayRowsGone, members, evals int64
 }
 
 // minus is what c holds beyond before.
 func (c rewriteCounts) minus(before rewriteCounts) rewriteCounts {
 	return rewriteCounts{
 		dayRows: c.dayRows - before.dayRows, dayRowsGone: c.dayRowsGone - before.dayRowsGone, members: c.members - before.members,
-		figures: c.figures - before.figures, evals: c.evals - before.evals,
+		evals: c.evals - before.evals,
 	}
 }
 
 // readRewriteCounts reads, in tx, what tx has written so far (rewriteCountsStatement).
 func readRewriteCounts(ctx context.Context, tx pgx.Tx) (rewriteCounts, error) {
 	var c rewriteCounts
-	if err := tx.QueryRow(ctx, rewriteCountsStatement).Scan(&c.dayRows, &c.dayRowsGone, &c.members, &c.figures, &c.evals); err != nil {
+	if err := tx.QueryRow(ctx, rewriteCountsStatement).Scan(&c.dayRows, &c.dayRowsGone, &c.members, &c.evals); err != nil {
 		return rewriteCounts{}, fmt.Errorf("read what the rewrite of a settings change wrote: %w", err)
 	}
 	return c, nil
 }
 
 // rewriteCountsStatement reads what the transaction it runs in has written so far: the day rows it
-// inserted or updated and those it deleted, the members and the stored figures it inserted,
-// updated or deleted, from the transaction's own statistics (pg_stat_get_xact_tuples_inserted,
-// _updated and _deleted, which count each row a statement wrote, and no row an upsert's `where`
-// left as it stood), and how many evals its eval_days changes name (dispatch.eval_days_pending,
-// migration 20261117100014). The statistics also hold what earlier transactions of the connection
-// wrote that its backend has not reported yet, which it does between transactions, so the rewrite
-// reads them at its transaction's start and at its end and logs the difference.
+// inserted or updated and those it deleted, and the members it inserted, updated or deleted, from
+// the transaction's own statistics (pg_stat_get_xact_tuples_inserted, _updated and _deleted, which
+// count each row a statement wrote, and no row an upsert's `where` left as it stood), and how many
+// evals its eval_days changes name (dispatch.eval_days_pending, migration 20261117100014). The
+// statistics also hold what earlier transactions of the connection wrote that its backend has not
+// reported yet, which it does between transactions, so the rewrite reads them at its transaction's
+// start and at its end and logs the difference.
 const rewriteCountsStatement = `
 	select pg_stat_get_xact_tuples_inserted('eval_days'::regclass) + pg_stat_get_xact_tuples_updated('eval_days'::regclass),
 		pg_stat_get_xact_tuples_deleted('eval_days'::regclass),
 		pg_stat_get_xact_tuples_inserted('eval_day_members'::regclass) + pg_stat_get_xact_tuples_updated('eval_day_members'::regclass)
 			+ pg_stat_get_xact_tuples_deleted('eval_day_members'::regclass),
-		pg_stat_get_xact_tuples_inserted('eval_range_figures'::regclass) + pg_stat_get_xact_tuples_updated('eval_range_figures'::regclass)
-			+ pg_stat_get_xact_tuples_deleted('eval_range_figures'::regclass)
-			+ pg_stat_get_xact_tuples_inserted('eval_day_figures'::regclass) + pg_stat_get_xact_tuples_updated('eval_day_figures'::regclass)
-			+ pg_stat_get_xact_tuples_deleted('eval_day_figures'::regclass),
 		(select count(*) from jsonb_object_keys(coalesce(nullif(current_setting('dispatch.eval_days_pending', true), ''), '{}')::jsonb))
 `
 

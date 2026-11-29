@@ -604,6 +604,9 @@ const figureMarkXmins = `
 	) f
 	left join eval_figure_cuts_stale s on s.project_key = f.project_key and s.repo = f.repo`
 
+// figuresWrittenBy counts the stored figures, of both tables, that transaction $1 last wrote.
+const figuresWrittenBy = `select (select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)`
+
 // expectOneCommit checks that a page's publishing of a move of project's default repository wrote
 // the project's published default in the transaction that moved the refresher's change cursor, the
 // page's one commit (commitPage), and no stored figure in it, and that each stored figure written
@@ -1293,7 +1296,7 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 	committed := make(chan error, 1)
 	go func() {
 		committed <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := publishDefaults(ctx, tx, r.build, work.defaults)
+			_, err := publishDefaults(ctx, tx, work.defaults)
 			return err
 		})
 	}()
@@ -1458,7 +1461,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	}
 	seq := r.latestSeq(t)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := publishDefaults(ctx, tx, r.build, work.defaults)
+		_, err := publishDefaults(ctx, tx, work.defaults)
 		return err
 	}); err != nil {
 		t.Fatalf("commit the move: %v", err)

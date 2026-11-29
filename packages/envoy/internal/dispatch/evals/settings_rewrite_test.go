@@ -481,8 +481,7 @@ func TestASettingsRewriteFoldsTheFirstPaintsOfItsComputedCutsAfterItsCommit(t *t
 	}
 	rewrite := r.xmins(t, `select 'settings', xmin::text from eval_days_settings where singleton`)["settings"]
 	markedBy := r.xmins(t, `select repo, xmin::text from eval_figure_cuts_stale where project_key = '`+project+`'`)
-	if wrote := r.count(t, `select (select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)`,
-		rewrite); wrote != 0 {
+	if wrote := r.count(t, figuresWrittenBy, rewrite); wrote != 0 {
 		t.Errorf("the rewrite's transaction %s wrote %d stored figures: it folded a first paint before its commit", rewrite, wrote)
 	}
 	if markedBy[named.repo] != rewrite {

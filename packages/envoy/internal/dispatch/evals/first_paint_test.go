@@ -970,6 +970,90 @@ func TestAFiguresWalkBatchFoldsWhatItsBudgetHolds(t *testing.T) {
 	expectTruth(t, "once the figures walk is done", r.storedFigures(t), r.truthFigures(t))
 }
 
+// TestAPassTakesItsRefoldBudgetFromItsSchedule: a pass sizes each batch of a stale cut's refold
+// after its first by the budget of the schedule it runs under (refresherSchedule.refoldBudget),
+// which refresh gives the pass. Over the logged history (seedLoggedQuantile), built whole, EVAL's
+// own cut is marked stale for every eval with its first paint folded, and its stored ranges are put
+// a second older, so the refold rewrites each end day it folds; a pass whose schedule has batches
+// of two end days and a budget of a nanosecond, which no batch fits, then refolds the cut one end
+// day a transaction, each end day the cut holds, and leaves no mark and the stored figures the fold
+// of the rows that stand. The same mark refolded by a pass whose schedule has no budget folds one
+// end day and then two in each later batch. Red where the pass leaves its schedule's budget out: it
+// then folds two end days in each batch after the first, as a pass with no budget does.
+func TestAPassTakesItsRefoldBudgetFromItsSchedule(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx := t.Context()
+	r.seedLoggedQuantile(t)
+	r.settle(t)
+	const batch = 2
+	through := refresherToday.AddDate(0, 0, FigureLead)
+	cut := staleCut{project: r.project}
+	ends := map[time.Time]bool{}
+	for line := range r.storedFigures(t) {
+		if !strings.HasPrefix(line, "range ") {
+			continue
+		}
+		if of, _, end, _ := figureLineKey(t, line); of == cut {
+			ends[end] = true
+		}
+	}
+	if len(ends) <= 1+batch {
+		t.Fatalf("EVAL's own cut holds stored ranges ending on %s, and the check needs more end days than a batch of one and one of %d hold", endDaysText(ends), batch)
+	}
+	// refold marks the cut stale, puts its stored ranges a second older and runs one pass under
+	// budget; it answers how many end days of the cut each transaction that wrote stored ranges of
+	// it wrote, the transaction that wrote the newest end days first.
+	refold := func(what string, budget time.Duration) []int {
+		t.Helper()
+		r.exec(t, what+": mark EVAL's own cut stale for every eval with its first paint folded", `insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals)
+			values ($1, $2, 1, $3, null, null)`, cut.project, cut.repo, through)
+		r.exec(t, what+": put the cut's stored ranges a second older", `update eval_range_figures set oldest_updated_at = oldest_updated_at - interval '1 second'
+			where project_key = $1 and repo = $2`, cut.project, cut.repo)
+		before := r.storedFigures(t)
+		if _, err := r.horizon.Await(ctx); err != nil {
+			t.Fatalf("%s: await the event log's safe horizon: %v", what, err)
+		}
+		if _, _, err := r.registry.refresh(ctx, RefresherDeps{Horizon: r.horizon, Build: r.build},
+			refresherSchedule{gap: RefresherGap, page: refresherPage, batch: batch, refoldBudget: budget, now: func() time.Time { return r.now }}, r.seeds, &gapBatch{}); err != nil {
+			t.Fatalf("%s: the refresher's pass failed: %v", what, err)
+		}
+		if marks := r.staleMarks(t); len(marks) != 0 {
+			t.Errorf("%s: the pass left the cuts %v marked, want the refold done", what, marks)
+		}
+		after := r.storedFigures(t)
+		expectTruth(t, what, after, r.truthFigures(t))
+		var batches []map[time.Time]bool
+		for _, byCut := range endsWritten(t, before, after) {
+			if days := byCut[cut]; len(days) > 0 {
+				batches = append(batches, days)
+			}
+		}
+		newest := func(days map[time.Time]bool) time.Time {
+			return slices.MaxFunc(slices.Collect(maps.Keys(days)), time.Time.Compare)
+		}
+		slices.SortFunc(batches, func(a, b map[time.Time]bool) int { return newest(b).Compare(newest(a)) })
+		sizes := make([]int, len(batches))
+		named := make([]string, len(batches))
+		for index, days := range batches {
+			sizes[index], named[index] = len(days), endDaysText(days)
+		}
+		t.Logf("%s refolded EVAL's own cut in the transactions of the end days %s", what, strings.Join(named, " | "))
+		return sizes
+	}
+	want := slices.Repeat([]int{1}, len(ends))
+	if got := refold("a pass under a budget no batch fits", time.Nanosecond); !slices.Equal(got, want) {
+		t.Errorf("a pass under a budget no batch fits refolded EVAL's own cut in batches of %v end days, newest first, want %v: one end day each", got, want)
+	}
+	unbounded := []int{1}
+	for left := len(ends) - 1; left > 0; left -= batch {
+		unbounded = append(unbounded, min(batch, left))
+	}
+	if got := refold("a pass with no budget", 0); !slices.Equal(got, unbounded) {
+		t.Errorf("a pass with no budget refolded EVAL's own cut in batches of %v end days, newest first, want %v: one, then %d in each later batch", got, unbounded, batch)
+	}
+}
+
 // remarkAtDelete is a tracer (storetest.TracedStore) that, at the first delete of a stale cut's
 // mark sent on the pool it traces, marks that cut again on database, at its next generation with
 // its first paint owed, as the boot's rename pass of another process may mark it between the read
@@ -1340,10 +1424,8 @@ func TestAMarkingWriteIsPublishedBeforeTheFoldOfItsFirstPaints(t *testing.T) {
 			return
 		}
 		var marks, figures int
-		if err := held.during.QueryRow(ctx, `
-			select (select count(*) from eval_figure_cuts_stale where xmin::text = $1),
-				(select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)
-		`, xmin).Scan(&marks, &figures); err != nil {
+		if err := held.during.QueryRow(ctx, `select (select count(*) from eval_figure_cuts_stale where xmin::text = $1), (`+figuresWrittenBy+`)`,
+			xmin).Scan(&marks, &figures); err != nil {
 			t.Fatalf("%s: read what transaction %s wrote: %v", held.name, xmin, err)
 		}
 		if marks < held.least {
