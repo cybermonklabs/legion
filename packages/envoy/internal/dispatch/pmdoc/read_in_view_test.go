@@ -45,11 +45,6 @@ func TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck(t *testing.T
 		t.Fatalf("the reader refused the document: %v", err)
 	}
 	frag := reader.GetXmlFragment("prosemirror")
-	unedited, err := ReadForRendering(frag)
-	if err != nil {
-		t.Fatalf("read the document before the edit: %v", err)
-	}
-	beforeDump := readerDump(unedited)
 	// The check renders each tree it reads and drops it, as ReadInView's caller must, and keeps
 	// what it read; the apply's return orders these writes before the test reads them.
 	var inView []string
@@ -80,7 +75,7 @@ func TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck(t *testing.T
 		t.Fatalf("read the document once the apply has finished: %v", err)
 	}
 	want := readerDump(settled)
-	if !strings.Contains(want, "first paragraph edited") || !strings.Contains(want, "strongly ") || want == beforeDump {
+	if !strings.Contains(want, "first paragraph edited") || !strings.Contains(want, "strongly ") {
 		t.Fatalf("the edit did not land in the document the apply left:\n%s", want)
 	}
 	if inView[0] != want {

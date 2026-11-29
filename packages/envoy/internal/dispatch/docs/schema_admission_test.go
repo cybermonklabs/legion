@@ -150,15 +150,21 @@ func sendProbe(t *testing.T, connection *gws.Conn, artifactID string) {
 	sendUpdate(t, connection, artifactID, update)
 }
 
-// sendUpdate sends update to the room in a Hocuspocus sync Update message, as a page's provider
-// sends an edit.
-func sendUpdate(t *testing.T, connection *gws.Conn, artifactID string, update []byte) {
-	t.Helper()
+// hocuspocusSync is the Hocuspocus sync message carrying syncMessage for artifactID's document:
+// the document's name, the Hocuspocus sync type, then syncMessage, as a page's provider sends it.
+func hocuspocusSync(artifactID string, syncMessage []byte) []byte {
 	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(artifactID)
 		encoder.WriteVarUint(0) // Hocuspocus sync message.
 	})
-	if err := connection.WriteMessage(gws.BinaryMessage, append(frame, ygsync.EncodeUpdate(update)...)); err != nil {
+	return append(frame, syncMessage...)
+}
+
+// sendUpdate sends update to the room in a Hocuspocus sync Update message, as a page's provider
+// sends an edit.
+func sendUpdate(t *testing.T, connection *gws.Conn, artifactID string, update []byte) {
+	t.Helper()
+	if err := connection.WriteMessage(gws.BinaryMessage, hocuspocusSync(artifactID, ygsync.EncodeUpdate(update))); err != nil {
 		t.Fatalf("send the update: %v", err)
 	}
 }
@@ -167,14 +173,11 @@ func sendUpdate(t *testing.T, connection *gws.Conn, artifactID string, update []
 // sync message it is (ygsync.MsgSyncStep1, MsgSyncStep2 or MsgUpdate), or false where it is no
 // Hocuspocus sync message. Only the head is read, so a message cut short still answers.
 func syncMessageKind(message []byte) (uint64, bool) {
-	decoder := encoding.NewDecoder(message)
-	if _, err := decoder.ReadVarString(); err != nil {
+	_, hocuspocus, read, named := documentMessageKind(message)
+	if !named || hocuspocus != 0 {
 		return 0, false
 	}
-	if hocuspocus, err := decoder.ReadVarUint(); err != nil || hocuspocus != 0 {
-		return 0, false
-	}
-	kind, err := decoder.ReadVarUint()
+	kind, err := encoding.NewDecoder(message[read:]).ReadVarUint()
 	return kind, err == nil
 }
 
@@ -222,11 +225,7 @@ func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decode
 // socket opens.
 func sendSyncStep1(t *testing.T, connection *gws.Conn, artifactID string) {
 	t.Helper()
-	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(0) // Hocuspocus sync message.
-	})
-	if err := connection.WriteMessage(gws.BinaryMessage, append(frame, ygsync.EncodeSyncStep1(crdt.New())...)); err != nil {
+	if err := connection.WriteMessage(gws.BinaryMessage, hocuspocusSync(artifactID, ygsync.EncodeSyncStep1(crdt.New()))); err != nil {
 		t.Fatalf("ask the room for the document: %v", err)
 	}
 }
@@ -600,12 +599,11 @@ func dialSlowPage(t *testing.T, serverURL, artifactID string, query url.Values) 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
 // the connection between two of ygo's messages: it waits up to a second for a message already
 // going out and never cuts into one. Here the document is far past 64 KB, which the room sends a
-// page as sync Update messages of at most 64 KiB each and a SyncStep2 last (cybermonklabs/ygo
-// v1.55.1-legion.1, carrying sjawhar/ygo v1.55.1-sami.3's bounded answer), and the page reads
-// nothing until the re-check has revoked its socket, so the document is part way out when the
-// revoke arrives. The page then reads every message whole and the close with the
-// admission-revoked code after them - never a protocol error from a frame cut in half, and never
-// the bare 1006 of a connection closed without a frame.
+// page as sync Update messages of at most 64 KiB each and a SyncStep2 last (the pinned fork,
+// cybermonklabs/ygo, stateFrameBytes), and the page reads nothing until the re-check has revoked
+// its socket, so the document is part way out when the revoke arrives. The page then reads every
+// message whole and the close with the admission-revoked code after them - never a protocol error
+// from a frame cut in half, and never the bare 1006 of a connection closed without a frame.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest).
@@ -677,14 +675,13 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 const ygoCloseFrameTimeout = time.Second
 
 // ygoCloseHandshakeTimeout is how long ygo waits, once a revoked socket's close frame is out, for
-// the page's own close frame in reply before it closes the connection anyway (cybermonklabs/ygo
-// v1.55.1-legion.1 provider/websocket/peer.go, closeHandshakeTimeout, which closeForCause waits
+// the page's own close frame in reply before it closes the connection anyway (the pinned fork,
+// cybermonklabs/ygo, provider/websocket/peer.go, closeHandshakeTimeout, which closeForCause waits
 // out). The wait is the closing handshake of RFC 6455: a connection closed right after its close
 // frame, with the page's input unread, is reset, and the reset discards the close frame with
 // whatever else the page had not yet received, so the page reads 1006 and not the code
-// (sendCloseFrame, peer.go); the pin before it closed the connection straight after the frame. The
-// slow page below reads nothing, so it never replies and the wait runs out in full; the read loop
-// drops everything the page sends meanwhile (inputClosed).
+// (sendCloseFrame, peer.go). The slow page below reads nothing, so it never replies and the wait
+// runs out in full; the read loop drops everything the page sends meanwhile (inputClosed).
 const ygoCloseHandshakeTimeout = 5 * time.Second
 
 // revokedPageMarker is the word the revoked page itself types once the revoke's close frame is
@@ -705,11 +702,11 @@ const postRevokeMarker = "afterrevoke"
 // server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
 // document is seeded at the size that grant holds whole (slowPageMessageSize): past 64 KB, and
 // hundreds of times what the slow page's 4096-byte receive buffer takes. The room sends it as
-// sync Update messages of at most 64 KiB each and a SyncStep2 last (cybermonklabs/ygo
-// v1.55.1-legion.1). That page connects and never reads a byte, so when the re-check revokes its
-// socket the whole document is queued on the wire to a page that has taken none of it, and the
-// server's writes of it have returned, so every byte of it is in the record this test reads. Of
-// the revoke alone, this requires:
+// sync Update messages of at most 64 KiB each and a SyncStep2 last (the pinned fork,
+// cybermonklabs/ygo, stateFrameBytes). That page connects and never reads a byte, so when the
+// re-check revokes its socket the whole document is queued on the wire to a page that has taken
+// none of it, and the server's writes of it have returned, so every byte of it is in the record
+// this test reads. Of the revoke alone, this requires:
 //
 //   - the re-check returns that page's admission and no other;
 //   - the server's side of that socket ends on the revoke's own close: a write of the
@@ -966,13 +963,12 @@ func typedParagraph(t *testing.T, text string) []byte {
 // the rows it was stored in, whatever later rows or a compaction made of them.
 func storedUpdatesCarry(t *testing.T, service *Service, artifactID, text string) bool {
 	t.Helper()
-	var rows int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from doc_updates where artifact_id = $1 and position($2::bytea in update) > 0
-	`, artifactID, []byte(text)).Scan(&rows); err != nil {
-		t.Fatalf("search the stored history for %q: %v", text, err)
+	for _, row := range storedHistory(t, service.store, artifactID) {
+		if bytes.Contains(row.update, []byte(text)) {
+			return true
+		}
 	}
-	return rows > 0
+	return false
 }
 
 // requireTheRevokesCloseFrame fails unless the socket's end is the revoke's own close
@@ -1480,10 +1476,11 @@ const (
 
 // serverStream is what the bytes a server wrote to one socket amount to: how they end, how many
 // bytes of document the room sent in them - the sync Update messages and the SyncStep2 that ends
-// its answer, which the room sends in messages of at most 64 KiB each (cybermonklabs/ygo
-// v1.55.1-legion.1) - counting what each declares, whole or part way out, whether that SyncStep2
-// went out whole, and how many whole frames follow it. A page owed a document reads it in those
-// messages, and the frames after the SyncStep2 say the server has moved on from writing it.
+// its answer, which the room sends in messages of at most 64 KiB each (the pinned fork,
+// cybermonklabs/ygo, stateFrameBytes) - counting what each declares, whole or part way out,
+// whether that SyncStep2 went out whole, and how many whole frames follow it. A page owed a
+// document reads it in those messages, and the frames after the SyncStep2 say the server has moved
+// on from writing it.
 type serverStream struct {
 	end                 serverStreamEnd
 	documentBytes       int
@@ -1507,6 +1504,7 @@ func readServerStream(stream []byte) (serverStream, error) {
 		if err != nil {
 			return serverStream{}, fmt.Errorf("%d bytes in: %w", offset, err)
 		}
+		endsDocument := false
 		switch frame.opcode {
 		case opcodeText, opcodeBinary:
 			kind, isSync := syncMessageKind(frame.payload)
@@ -1514,11 +1512,7 @@ func readServerStream(stream []byte) (serverStream, error) {
 			if inDocument {
 				read.documentBytes += frame.length
 			}
-			if isSync && kind == ygsync.MsgSyncStep2 && frame.whole {
-				read.documentWhole, read.framesAfterDocument = true, 0
-				rest = after
-				continue
-			}
+			endsDocument = isSync && kind == ygsync.MsgSyncStep2
 		case opcodeContinuation:
 			if inDocument {
 				read.documentBytes += frame.length
@@ -1544,6 +1538,9 @@ func readServerStream(stream []byte) (serverStream, error) {
 		}
 		if read.documentWhole {
 			read.framesAfterDocument++
+		}
+		if endsDocument {
+			read.documentWhole, read.framesAfterDocument = true, 0
 		}
 		rest = after
 	}
@@ -1574,16 +1571,11 @@ func serverFrame(opcode byte, payload []byte) []byte {
 func TestTheServerStreamReaderTellsARevokedPagesEndsApart(t *testing.T) {
 	t.Parallel()
 	const head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
-	syncMessage := func(kind uint64, body []byte) []byte {
-		return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-			encoder.WriteVarString("room")
-			encoder.WriteVarUint(0) // Hocuspocus sync message.
-			encoder.WriteVarUint(kind)
-			encoder.WriteVarBytes(body)
-		})
-	}
-	updateMessage := syncMessage(ygsync.MsgUpdate, bytes.Repeat([]byte("d"), 40*1024))
-	step2Message := syncMessage(ygsync.MsgSyncStep2, []byte{0, 0})
+	updateMessage := hocuspocusSync("room", ygsync.EncodeUpdate(bytes.Repeat([]byte("d"), 40*1024)))
+	step2Message := hocuspocusSync("room", encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarUint(ygsync.MsgSyncStep2)
+		encoder.WriteVarBytes([]byte{0, 0})
+	}))
 	update := serverFrame(opcodeBinary, updateMessage)
 	step2 := serverFrame(opcodeBinary, step2Message)
 	documentBytes := 2*len(updateMessage) + len(step2Message)

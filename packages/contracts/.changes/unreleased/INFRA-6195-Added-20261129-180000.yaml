@@ -2,7 +2,8 @@ kind: Added
 body: |-
   Ten exports for the document websocket, generated into Go beside
   `DOCUMENT_SCHEMA_CLOSE_CODE` so the server and the dashboard cannot drift apart. Eight are the
-  closes it refuses a browser with:
+  closes it is to refuse a browser with, each with what the dashboard is to do on it; no server
+  close sends them yet (the later changes that bound a document's memory do):
 
   - `DOCUMENT_TOO_LARGE_CLOSE_CODE` (4413) with `DOCUMENT_TOO_LARGE_CLOSE_REASON`
     (`DOC_TOO_LARGE`) is permanent: the update would take the document past a bound of its own.
@@ -39,11 +40,11 @@ body: |-
     room can be closed. The dashboard keeps the edit it could not send and retries on its own
     backoff.
 
-  The other two give each page its client id. `DOCUMENT_CLIENT_ID_PARAMETER` (`client_id`) is
-  the query parameter a page presents the client id it holds for the document under, empty when
-  it holds none yet. `DOCUMENT_CLIENT_ID_MESSAGE_PREFIX` (`dispatch.client_id:`) starts the
-  stateless message the socket is sent first, followed by the decimal client id Dispatch gives
-  the page.
+  The other two are to give each page its client id. `DOCUMENT_CLIENT_ID_PARAMETER`
+  (`client_id`) is the query parameter a page presents the client id it holds for the document
+  under, empty when it holds none yet. `DOCUMENT_CLIENT_ID_MESSAGE_PREFIX` (`dispatch.client_id:`)
+  starts the stateless message the socket is sent first, followed by the decimal client id
+  Dispatch gives the page.
 time: 2026-11-29T18:00:00Z
 custom:
     Issue: INFRA-6195

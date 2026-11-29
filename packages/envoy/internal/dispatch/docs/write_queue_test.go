@@ -7,11 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The socket bounds of write_queue.go hold to their reasons, and New hands each to ygo: the byte
-// budget clears the largest frame a room can send one socket, the frame count lets that budget
-// close a socket sent sync answers before the count does, and the write deadline lets the slowest
-// reader the budget admits drain the whole budget. ygo's own frame count, 512, fails the second,
-// and its own deadline, 10 s, the third.
+// The socket bounds of write_queue.go hold to their reasons, and New hands each to ygo (the write
+// deadline's hand-off is TestADeadlineSeamLeftZeroIsMainsBound's): the byte budget clears the
+// largest frame a room can send one socket, the frame count lets that budget close a socket sent
+// sync answers before the count does, and the write deadline lets the slowest reader the budget
+// admits drain the whole budget. ygo's own frame count, 512, fails the second, and its own
+// deadline, 10 s, the third.
 func TestWriteQueueBounds(t *testing.T) {
 	t.Parallel()
 	// hocuspocusFramingBytes covers what Hocuspocus's framing adds to a relayed message: the
@@ -40,9 +41,9 @@ func TestWriteQueueBounds(t *testing.T) {
 
 	service := newSeamService(t, testServiceDeps(storetest.Open(t)))
 	if service.srv.MaxMessageBytes != maxMessageBytes || service.srv.PeerWriteQueueSize != peerWriteQueueFrames ||
-		service.srv.PeerWriteQueueBytes != peerWriteQueueBytes || service.srv.PeerWriteTimeout != peerWriteTimeout {
-		t.Errorf("a service given no deadline hands ygo a message floor of %d bytes, a queue of %d frames and %d bytes and a write deadline of %v, want write_queue.go's %d, %d, %d and %v: the bounds hold only where ygo is given them",
-			service.srv.MaxMessageBytes, service.srv.PeerWriteQueueSize, service.srv.PeerWriteQueueBytes, service.srv.PeerWriteTimeout,
-			maxMessageBytes, peerWriteQueueFrames, peerWriteQueueBytes, peerWriteTimeout)
+		service.srv.PeerWriteQueueBytes != peerWriteQueueBytes {
+		t.Errorf("a service hands ygo a message floor of %d bytes and a queue of %d frames and %d bytes, want write_queue.go's %d, %d and %d: the bounds hold only where ygo is given them",
+			service.srv.MaxMessageBytes, service.srv.PeerWriteQueueSize, service.srv.PeerWriteQueueBytes,
+			maxMessageBytes, peerWriteQueueFrames, peerWriteQueueBytes)
 	}
 }

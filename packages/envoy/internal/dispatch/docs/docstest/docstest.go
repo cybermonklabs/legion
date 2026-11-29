@@ -54,12 +54,9 @@ const (
 type Peer struct {
 	// Doc is the peer's copy of the document. The peer's reader applies the room's updates to it.
 	Doc *crdt.Doc
-	// Answers carries the whole of each answer the room makes to a sync step 1, once Doc holds
-	// it: the room answers with Update frames of up to 64 KiB each and then one sync step 2
-	// carrying only what no Update could (cybermonklabs/ygo: stateFrameBytes,
-	// provider/websocket/peer.go; EncodeSyncStep2Split, sync/sync.go), and what arrives here is
-	// those frames merged, which is byte for byte what the one sync step 2 of before carried.
-	// An answer that arrives while sixteen are waiting to be read is dropped.
+	// Answers carries the whole of each answer the room makes to a sync step 1, its frames merged
+	// (applySync), once Doc holds it. An answer that arrives while sixteen are waiting to be read
+	// is dropped.
 	Answers <-chan []byte
 	// Awareness carries the entries of each awareness update the room sends, in order, once
 	// AwarenessStates holds them. One that arrives while sixty-four are waiting to be read is
@@ -82,12 +79,9 @@ type Peer struct {
 	// one off at each sync step 2, never going below zero. Write runs on the test's goroutine and
 	// on the reader's, so it is atomic.
 	asked atomic.Int64
-	// answering is the reader's own: the Update frames of the answer it is reading, merged into
-	// the sync step 2 that ends that answer (applySync). The reader keeps an Update here only
-	// while asked is above zero; one that arrives with no sync step 1 outstanding, such as an edit
-	// the room relays from another peer, is applied to Doc and not kept, so a peer that lives long,
-	// such as a load driver's typist (loadtest/browsertype), does not keep every relayed edit.
-	// Nothing else touches it.
+	// answering is the Update frames of the answer the reader is reading, which applySync merges
+	// into the sync step 2 that ends it. The reader keeps an Update here only while asked is above
+	// zero, so a long-lived peer does not keep every edit the room relays to it.
 	answering [][]byte
 	// mu guards the fields below it.
 	mu sync.Mutex
@@ -657,7 +651,7 @@ func (p *Peer) read(answers chan<- []byte, awareness chan<- []AwarenessEntry) {
 // EncodeSyncStep2Split, sync/sync.go): Update frames of up to 64 KiB each and then one sync step 2
 // carrying only what no Update could. While a sync step 1 the peer sent is outstanding (asked),
 // each Update is kept in answering and merged into the sync step 2 that ends the answer, so what
-// reaches answers is byte for byte what the one sync step 2 of before carried; a reader that took
+// reaches answers is byte for byte one update holding the room's whole answer; a reader that took
 // the last message alone would read the remainder rather than the state. Only the reader touches
 // answering.
 func (p *Peer) applySync(payload []byte, answers chan<- []byte) error {

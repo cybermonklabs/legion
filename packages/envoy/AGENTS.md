@@ -30,7 +30,7 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
-- ygo's releases are cut on `cybermonklabs/ygo` with knives, never on a personal account.
+- ygo's releases are cut on `cybermonklabs/ygo` with knives (the `[repos.ygo-fork]` entry of sjawhar/dotfiles' `knives/repos.toml`), never on a personal account.
   `go.mod`'s `replace` line pins one of them by its tag, and its comment says what that cut holds.
 
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
