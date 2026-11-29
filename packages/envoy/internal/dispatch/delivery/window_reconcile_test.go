@@ -950,6 +950,76 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 			t.Fatalf("a queue move repeated the full reconcile: %s became %s", boot, at)
 		}
 	})
+	t.Run("a refusal retains the observation and a successful read releases the retry", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{})
+		ctx := t.Context()
+		fake.mu.Lock()
+		fake.pulls = nil
+		fake.queue = []any{map[string]any{"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}, "headCommit": map[string]any{"oid": "group-7"}}}
+		fake.mu.Unlock()
+		record(t, r, move("enqueued"))
+		if err := r.RefreshQueues(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := windowQueueBasis(t, r, 7), `queued=true unread=false basis="queued"`; got != want {
+			t.Fatalf("initial queue read = %s, want %s", got, want)
+		}
+		fake.mu.Lock()
+		fake.queue, fake.queueRefused = nil, true
+		fake.mu.Unlock()
+		record(t, r, move("dequeued"))
+		if err := r.RefreshQueues(ctx); err == nil {
+			t.Fatal("a refused queue read returned success")
+		}
+		const pending = `queued=true unread=true basis=""`
+		if got := windowQueueBasis(t, r, 7); got != pending {
+			t.Fatalf("refused queue read = %s, want %s", got, pending)
+		}
+		fake.mu.Lock()
+		reads := fake.queueReads
+		fake.mu.Unlock()
+		if err := r.RefreshQueues(ctx); err != nil {
+			t.Fatalf("wake during retry delay: %v", err)
+		}
+		fake.mu.Lock()
+		if got := fake.queueReads; got != reads {
+			fake.mu.Unlock()
+			t.Fatalf("wake during retry delay made %d queue reads, want %d", got, reads)
+		}
+		fake.queueRefused = false
+		fake.beforeQueue = func() {
+			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"}, move("dequeued")); err != nil {
+				t.Errorf("record move while the read is in flight: %v", err)
+			}
+		}
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := windowQueueBasis(t, r, 7); got != pending {
+			t.Fatalf("read that began before the new queue move = %s, want %s", got, pending)
+		}
+		fake.mu.Lock()
+		fake.beforeQueue = nil
+		fake.mu.Unlock()
+		if err := r.RefreshQueues(ctx); err != nil {
+			t.Fatal(err)
+		}
+		fake.mu.Lock()
+		gotReads := fake.queueReads
+		fake.mu.Unlock()
+		if gotReads != reads+2 {
+			t.Fatalf("complete pass and the following refresh made %d queue reads, want 2", gotReads-reads)
+		}
+		window, err := ReadWindow(ctx, r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(window.PullRequests) != 0 {
+			t.Fatalf("the departure should leave no verdict candidates, got %+v", window.PullRequests)
+		}
+	})
 }
 
 // A merge group GitHub destroyed, and one no queue entry heads for an hour, stays closed for as

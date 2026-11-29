@@ -3,21 +3,18 @@ package delivery
 // The merge window's reconcile: every WindowReconcileInterval it reads from GitHub the facts the
 // intake records from events (window_facts.go), so a lost event is repaired at the next pass. A
 // pass reads each repository's merge queue, its branch rules, a search of its approved open pull
-// requests and a direct read of each approved or queued row the search left out, and each such
-// row's failed checks from the listener's CI record, never from GitHub's check rollup. An open
-// pull request the read returns and no event wrote a head row for gets one, as the delivery
-// reconcile writes it (Attributor.RefreshPullRequestHead).
+// requests and a direct read of each retained pull request the search left out. For approved
+// pull requests it reads failed checks from the listener's CI record, not GitHub's check rollup.
+// An open pull request without a head row gets one through Attributor.RefreshPullRequestHead.
 //
-// A read that fails as a whole marks nothing unread: the repository's read_at stays where its
-// last complete read put it, and the window's evaluator says how long ago that was. A read
-// GitHub answers but cannot be used for one pull request (a null pull request, a refused or
-// incomplete stack, reviews past windowReviewPages pages, a missing CI record) marks that pull
-// request's facts unread, and leaves the rest; a queue entry with no pull request marks the queue
-// place of each pull request held as queued unread. A review GitHub answers with no author,
-// commit or time is no opinion and is left out.
+// A failed pass leaves read_at at the time of the last complete read. When the queue read fails,
+// the last observed membership stays unread. A read that cannot be used for one pull request
+// marks that pull request's facts unread and leaves the rest. A queue entry with no pull request
+// leaves the queue place of other queued rows unread. A review with no author, commit or time is
+// no opinion and is left out.
 //
 // Between passes, a queue move an event recorded wakes a read of that repository's merge queue
-// alone (window_queue.go), under the same lease and the same GraphQL pace.
+// alone (window_queue_runner.go), under the same lease and the same GraphQL pace.
 
 import (
 	"cmp"
@@ -424,6 +421,15 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	}
 	if _, err := tx.Exec(ctx, others, args...); err != nil {
 		return read, err
+	}
+	if everyPull {
+		// GitHub answered the queue read. Release the failed-read delay even for a newer
+		// hint that this read cannot answer. Its queue_request remains pending.
+		if _, err := tx.Exec(ctx, `
+			update pull_request_window_facts set queue_retry_at = null
+			where repo = $1 and queue_retry_at is not null`, repo.full); err != nil {
+			return read, err
+		}
 	}
 	for _, head := range groups {
 		if _, err := tx.Exec(ctx, `
