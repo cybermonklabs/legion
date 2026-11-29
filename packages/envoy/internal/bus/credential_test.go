@@ -316,8 +316,8 @@ func TestHoldsSeed(t *testing.T) {
 			}
 		})
 	}
-	// Seeds of every type nkeys knows, as #1961's check takes them (nkeys.DecodeSeed), 100 of each,
-	// so the window check's own letter and checksum tests are shown to keep every seed nkeys reads.
+	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, so the window
+	// check's own letter and checksum tests are shown to keep every seed nkeys reads.
 	for name, create := range map[string]func() (nkeys.KeyPair, error){
 		"operator": nkeys.CreateOperator, "server": nkeys.CreateServer, "cluster": nkeys.CreateCluster,
 		"account": nkeys.CreateAccount, "user": nkeys.CreateUser, "curve": nkeys.CreateCurveKeys,
