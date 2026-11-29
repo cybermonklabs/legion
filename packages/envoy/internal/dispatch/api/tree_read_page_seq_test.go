@@ -31,9 +31,11 @@ const pageSeqSpec = ":::requirement{#r1}\nA tree read reads each of its pages at
 // page's nodes and its remaining, each node once. A later page of the read with no view whose
 // documents changed since its first page is refused 409 TREE_CURSOR_STALE, a cursor whose digest
 // of the documents is not lowercase hex 400 INVALID_QUERY, and a cursor that names no cut, as a
-// server of the release before wrote it, reads the head. Each case reads an issue of its own,
-// which the head projection holds whole (issue_head_marks), on a test server whose pages end at
-// the node the case names.
+// server of the release before wrote it, reads the head. Every later page reads the plan view's
+// order (refs.PlanOrder), the issues under the issue (refs.IssueDescendants), and each document's
+// positions and block counts at the head, as a read at a version does. Each case reads an issue
+// of its own, which the head projection holds whole (issue_head_marks), on a test server whose
+// pages end at the node the case names.
 func TestALaterPageOfATreeCursorReadsTheSeqTheFirstPageRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -42,6 +44,7 @@ func TestALaterPageOfATreeCursorReadsTheSeqTheFirstPageRead(t *testing.T) {
 	pageSeqMovedNode(t, handler, whole, database)
 	pageSeqLaterComment(t, handler, whole, database)
 	pageSeqChangedDocuments(t, handler, whole, database)
+	pageSeqReadsAtHead(t, handler, whole, database)
 }
 
 // pageSeqMovedNode is the move: alice creates an issue of the requirements r1 to r6. A server whose
@@ -201,16 +204,25 @@ func pageSeqChangedDocuments(t *testing.T, handler, whole http.Handler, database
 			":::requirement{#r2}\nA later page whose documents changed is refused.\n:::\n\n"+
 			":::requirement{#r3}\nThe reader reads the first page again.\n:::\n", false).Key
 	r2 := readDecisionDocument(t, database, key, "spec").address("r2")
-	shape := treeRead(t, whole, key, "", "alice", false)
+	var shape treeAnswer
+	pageSeqStable(t, database, "the tree of "+key+" as one page", func() { shape = treeRead(t, whole, key, "", "alice", false) })
 	cursorAt := shape.index(refs.BlockNodeKind, r2)
 	if shape.Cursor != nil || cursorAt < 1 {
 		t.Fatalf("the tree of %s reads as %v (cursor %v), want r2 after the issue's node on one page: this case proves nothing", key, shape.addresses(), orNull(shape.Cursor))
 	}
+	pageSeqRequireMarked(t, database, key)
+
 	small, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, settle: time.Hour, issueTreePageSize: cursorAt})
-	first := treeRead(t, small, key, "", "alice", false)
-	named, parsed := parseTreeCursor(*orFatal(t, "the first page of "+key, first.Cursor))
-	if !parsed || named.documents == "" {
-		t.Errorf("c-tree-read-bound: the first page of %s answers the cursor %q, which names no digest of the documents (parsed %t)", key, *first.Cursor, parsed)
+	var first treeAnswer
+	var from, to time.Time
+	seq := pageSeqStable(t, database, "the first page of the tree of "+key, func() {
+		from = pageSeqClock(t, database)
+		first = treeRead(t, small, key, "", "alice", false)
+		to = pageSeqClock(t, database)
+	})
+	named := pageSeqFirstCursor(t, key, first, refs.Target{Kind: refs.BlockNodeKind, ID: r2}, seq, from, to)
+	if named.documents == "" {
+		t.Errorf("c-tree-read-bound: the first page of %s answers the cursor %q, which names no digest of the documents", key, *first.Cursor)
 	}
 
 	uploadDocument(t, handler, "/api/v1/issues/"+key, "plan.md", ":::"+headPlanBlockType+"{#t1}\nA task written after the first page.\n:::\n")
@@ -231,6 +243,202 @@ func pageSeqChangedDocuments(t *testing.T, handler, whole http.Handler, database
 	if next := treeResponse(t, small, key, treeCursorTarget("", *orFatal(t, "the first page of "+key+" read again", again.Cursor)), "alice", false); next.Code != http.StatusOK {
 		t.Errorf("c-tree-read-bound: the first page of %s read again answers the cursor %q, whose page answers status %d %.300s, want 200", key, *again.Cursor, next.Code, next.Body.String())
 	}
+}
+
+// pageSeqReadsAtHead holds the four parts every later page reads at the head, as a read at a
+// version does: the plan view's order (refs.PlanOrder), the issues under the issue
+// (refs.IssueDescendants), and each document's positions and block counts. Alice creates an issue
+// with a spec (r1-r3), a plan (t1-t4, no needs) and notes.md (one paragraph). A server ending the
+// first page right before r2 reads the first page of the read with no view, and a server ending
+// the first page right before t2 reads the first page of ?view=plan. Between the first page and
+// the later pages, alice edits plan.md so t3 needs t4 (moving t4 before t3 in refs.PlanOrder),
+// creates a child issue under the issue (adding a descendant in refs.IssueDescendants), prepends
+// two prose paragraphs to spec (shifting r2 and r3's document positions and spec's block count),
+// and expands notes.md to three paragraphs (changing notes.md's block count). Each later page
+// answers those four parts at the head while keeping the first page's cut on its cursor.
+func pageSeqReadsAtHead(t *testing.T, handler, whole http.Handler, database *store.Store) {
+	const headSpec = ":::requirement{#r1}\nA later page reads the plan order, descendants, positions and counts at the head.\n:::\n\n" +
+		":::requirement{#r2}\nIts position moves when prose is added above it.\n:::\n\n" +
+		":::requirement{#r3}\nEach document's block count moves with the live room.\n:::\n"
+	const headPlan = ":::" + headPlanBlockType + "{#t1}\nFirst task.\n:::\n\n" +
+		":::" + headPlanBlockType + "{#t2}\nSecond task.\n:::\n\n" +
+		":::" + headPlanBlockType + "{#t3}\nThird task.\n:::\n\n" +
+		":::" + headPlanBlockType + "{#t4}\nFourth task.\n:::\n"
+
+	key := createDigestIssue(t, handler, database, "PSEQ", "Head reads on a later page of a tree cursor", headSpec, false).Key
+	owner := "/api/v1/issues/" + key
+	uploadDocument(t, handler, owner, "plan.md", headPlan)
+	notes := uploadDocument(t, handler, owner, "notes.md", "One paragraph before the first page.\n")
+	spec := readDecisionDocument(t, database, key, "spec")
+	plan := readDecisionDocument(t, database, key, "plan-md")
+	r2, r3 := spec.address("r2"), spec.address("r3")
+	t2, t3, t4 := plan.address("t2"), plan.address("t3"), plan.address("t4")
+
+	specBlocksBefore := pageSeqDocumentBlocks(t, handler, spec.id)
+	planBlocksBefore := pageSeqDocumentBlocks(t, handler, plan.id)
+	notesBlocksBefore := pageSeqDocumentBlocks(t, handler, notes.Artifact.ID)
+	r2PosBefore := pageSeqBlockIndex(t, "spec", specBlocksBefore, "r2")
+	r3PosBefore := pageSeqBlockIndex(t, "spec", specBlocksBefore, "r3")
+	t2PosBefore := pageSeqBlockIndex(t, "plan.md", planBlocksBefore, "t2")
+
+	var shape, planShape treeAnswer
+	pageSeqStable(t, database, "the tree of "+key+" as one page", func() {
+		shape = treeRead(t, whole, key, "", "alice", false)
+		planShape = treeRead(t, whole, key, "?view=plan", "alice", false)
+	})
+	cursorAt := shape.index(refs.BlockNodeKind, r2)
+	planCursorAt := planShape.index(refs.BlockNodeKind, t2)
+	if shape.Cursor != nil || cursorAt < 1 || shape.index(refs.BlockNodeKind, r3) <= cursorAt {
+		t.Fatalf("the tree of %s reads as %v (cursor %v), want r2 and r3 in order after the issue's node on one page: this case proves nothing",
+			key, shape.addresses(), orNull(shape.Cursor))
+	}
+	if planShape.Cursor != nil || planCursorAt < 1 || planShape.index(refs.BlockNodeKind, t3) <= planCursorAt ||
+		planShape.index(refs.BlockNodeKind, t4) <= planShape.index(refs.BlockNodeKind, t3) {
+		t.Fatalf("the plan view of %s reads as %v (cursor %v), want t2, t3 and t4 in that order after the issue's node on one page: this case proves nothing",
+			key, planShape.addresses(), orNull(planShape.Cursor))
+	}
+	pageSeqRequireMarked(t, database, key)
+
+	small, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, settle: time.Hour, issueTreePageSize: cursorAt})
+	smallPlan, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, settle: time.Hour, issueTreePageSize: planCursorAt})
+	var first, planFirst treeAnswer
+	var from, to, planFrom, planTo time.Time
+	seq := pageSeqStable(t, database, "the first pages of the tree of "+key, func() {
+		from = pageSeqClock(t, database)
+		first = treeRead(t, small, key, "", "alice", false)
+		to = pageSeqClock(t, database)
+		planFrom = pageSeqClock(t, database)
+		planFirst = treeRead(t, smallPlan, key, "?view=plan", "alice", false)
+		planTo = pageSeqClock(t, database)
+	})
+	named := pageSeqFirstCursor(t, key, first, refs.Target{Kind: refs.BlockNodeKind, ID: r2}, seq, from, to)
+	if named.documents == "" {
+		t.Errorf("c-tree-read-bound: the first page of %s answers the cursor %q, which names no digest of the documents", key, *first.Cursor)
+	}
+	planNamed := pageSeqFirstCursor(t, key, planFirst, refs.Target{Kind: refs.BlockNodeKind, ID: t2}, seq, planFrom, planTo)
+
+	// Change all four between the first page and the later pages: plan order, descendants,
+	// document block positions and document block counts.
+	uploadDocument(t, handler, owner, "plan.md",
+		"An added paragraph before the plan tasks.\n\n"+
+			":::"+headPlanBlockType+"{#t1}\nFirst task.\n:::\n\n"+
+			":::"+headPlanBlockType+"{#t2}\nSecond task.\n:::\n\n"+
+			":::"+headPlanBlockType+"{#t3 needs=\"dispatch://"+key+"/artifact/plan-md#b-t4\"}\nThird task, now after the fourth.\n:::\n\n"+
+			":::"+headPlanBlockType+"{#t4}\nFourth task.\n:::\n")
+	child := createDigestChild(t, handler, database, "PSEQ", "A child created between two pages of a tree read",
+		"A child added after the first page.\n", key, false).Key
+	uploadDocument(t, handler, owner, "spec",
+		"First added paragraph before the requirements.\n\nSecond added paragraph before the requirements.\n\n"+headSpec)
+	uploadDocument(t, handler, owner, "notes.md", "One paragraph.\n\nTwo paragraphs.\n\nThree paragraphs.\n")
+
+	head := newestTupleSeq(t, database)
+	specBlocksAfter := pageSeqDocumentBlocks(t, handler, spec.id)
+	notesBlocksAfter := pageSeqDocumentBlocks(t, handler, notes.Artifact.ID)
+	planBlocksAfter := pageSeqDocumentBlocks(t, handler, plan.id)
+	r2PosAfter := pageSeqBlockIndex(t, "spec", specBlocksAfter, "r2")
+	r3PosAfter := pageSeqBlockIndex(t, "spec", specBlocksAfter, "r3")
+	t2PosAfter := pageSeqBlockIndex(t, "plan.md", planBlocksAfter, "t2")
+	if head <= seq || r2PosAfter == r2PosBefore || r3PosAfter == r3PosBefore || t2PosAfter == t2PosBefore ||
+		len(specBlocksAfter) == len(specBlocksBefore) || len(planBlocksAfter) == len(planBlocksBefore) || len(notesBlocksAfter) == len(notesBlocksBefore) {
+		t.Fatalf("after the writes between pages (seq %d -> %d), spec r2/r3 positions %d/%d -> %d/%d, plan t2 position %d -> %d, blocks spec %d -> %d, plan %d -> %d, notes %d -> %d: this case proves nothing",
+			seq, head, r2PosBefore, r3PosBefore, r2PosAfter, r3PosAfter, t2PosBefore, t2PosAfter,
+			len(specBlocksBefore), len(specBlocksAfter), len(planBlocksBefore), len(planBlocksAfter), len(notesBlocksBefore), len(notesBlocksAfter))
+	}
+
+	// 1. Plan view order (refs.PlanOrder) at the head: t4 now precedes t3, with positions 3 and 4
+	//    and t3 needing t4, followed by the new child issue.
+	planPages := pageSeqFollowQuery(t, smallPlan, key, "?view=plan", planFirst, planNamed)
+	var planLater []string
+	planNodes := map[string]model.IssueTreeNode{}
+	for _, page := range planPages[1:] {
+		for _, node := range page.Nodes {
+			address := node.Kind + ":" + node.ID
+			planLater = append(planLater, address)
+			planNodes[address] = node
+		}
+	}
+	wantPlanOrder := []string{refs.BlockNodeKind + ":" + t2, refs.BlockNodeKind + ":" + t4, refs.BlockNodeKind + ":" + t3, graphstore.KindIssue + ":" + child}
+	if !slices.Equal(planLater, wantPlanOrder) {
+		t.Errorf("c-tree-read-bound: the later pages of ?view=plan of %s (cut seq %d, head seq %d) answer %v, want %v from refs.PlanOrder at the head (t4 before t3)",
+			key, seq, head, planLater, wantPlanOrder)
+	}
+	t2Node, t4Node, t3Node := planNodes[refs.BlockNodeKind+":"+t2], planNodes[refs.BlockNodeKind+":"+t4], planNodes[refs.BlockNodeKind+":"+t3]
+	wantNeed := model.IssueTreeHalfEnd{Kind: refs.BlockNodeKind, ID: t4}
+	if t4Node.Plan == nil || t4Node.Plan.Position == nil || *t4Node.Plan.Position != 3 ||
+		t3Node.Plan == nil || t3Node.Plan.Position == nil || *t3Node.Plan.Position != 4 || !slices.Contains(t3Node.Plan.Needs, wantNeed) {
+		t.Errorf("c-tree-read-bound: the later pages of ?view=plan of %s answer t4 plan %s and t3 plan %s, want t4 at position 3 and t3 at position 4 needing %s from refs.PlanOrder at the head",
+			key, valueWords(t4Node.Plan), valueWords(t3Node.Plan), valueWords(wantNeed))
+	}
+	if t2Node.Document == nil || t2Node.Document.Position != t2PosAfter {
+		var got any = "missing"
+		if t2Node.Document != nil {
+			got = t2Node.Document.Position
+		}
+		t.Errorf("c-tree-read-bound: the later page of ?view=plan of %s answers %s at document position %v, want %d at the head (was %d at seq %d)",
+			key, t2, got, t2PosAfter, t2PosBefore, seq)
+	}
+
+	// 2-4. Read with no view: descendants (refs.IssueDescendants), document block positions and
+	//      document block counts at the head.
+	pages := pageSeqFollowQuery(t, small, key, "", first, named)
+	var childNodes []model.IssueTreeNode
+	positions := map[string]struct {
+		page int
+		node model.IssueTreeNode
+	}{}
+	for index, page := range pages[1:] {
+		pageNumber := index + 2
+		for _, node := range page.Nodes {
+			if node.Kind == graphstore.KindIssue && node.ID == child {
+				childNodes = append(childNodes, node)
+			}
+			if node.Kind == refs.BlockNodeKind && (node.ID == r2 || node.ID == r3) {
+				positions[node.ID] = struct {
+					page int
+					node model.IssueTreeNode
+				}{page: pageNumber, node: node}
+			}
+		}
+		for _, expected := range []struct {
+			slug   string
+			before int
+			after  int
+		}{
+			{slug: "spec", before: len(specBlocksBefore), after: len(specBlocksAfter)},
+			{slug: "notes-md", before: len(notesBlocksBefore), after: len(notesBlocksAfter)},
+			{slug: "plan-md", before: len(planBlocksBefore), after: len(planBlocksAfter)},
+		} {
+			count, held := pageSeqDocumentCount(page, expected.slug)
+			if !held || count != expected.after {
+				t.Errorf("c-tree-read-bound: page %d of %s lists document %s in document_nodes with block_count %d (present %t), want %d at the head (was %d at seq %d)",
+					pageNumber, key, expected.slug, count, held, expected.after, expected.before, seq)
+			}
+		}
+	}
+	if len(childNodes) != 1 || childNodes[0].Parent == nil || childNodes[0].Parent.Kind != graphstore.KindIssue || childNodes[0].Parent.ID != key {
+		t.Errorf("c-tree-read-bound: the later pages of %s answer %d node(s) for child issue %s (%s), want 1 under issue %s from refs.IssueDescendants at the head (created after seq %d, head seq %d)",
+			key, len(childNodes), child, valueWords(childNodes), key, seq, head)
+	}
+	for _, check := range []struct {
+		address string
+		before  int
+		after   int
+	}{
+		{address: r2, before: r2PosBefore, after: r2PosAfter},
+		{address: r3, before: r3PosBefore, after: r3PosAfter},
+	} {
+		held, ok := positions[check.address]
+		if !ok || held.node.Document == nil || held.node.Document.Position != check.after {
+			var got any = "missing"
+			if ok && held.node.Document != nil {
+				got = held.node.Document.Position
+			}
+			t.Errorf("c-tree-read-bound: page %d of %s answers %s at document position %v, want %d at the head (was %d at seq %d)",
+				held.page, key, check.address, got, check.after, check.before, seq)
+		}
+	}
+	t.Logf("c-tree-read-bound: later pages of %s (cut seq %d, head seq %d) answered plan order %v, child %s, spec r2/r3 positions %d/%d (was %d/%d) and document block counts spec=%d notes-md=%d (was %d/%d)",
+		key, seq, head, planLater, child, r2PosAfter, r3PosAfter, r2PosBefore, r3PosBefore, len(specBlocksAfter), len(notesBlocksAfter), len(specBlocksBefore), len(notesBlocksBefore))
 }
 
 // pageSeqRequireMarked fails unless the head projection holds the issue key whole, so its first
@@ -291,12 +499,18 @@ func pageSeqFirstCursor(t *testing.T, key string, first treeAnswer, node refs.Ta
 // cursor of the page before; each later page's cursor names the cut and the documents first's
 // cursor names (named). It fails past 50 pages.
 func pageSeqFollow(t *testing.T, handler http.Handler, key string, first treeAnswer, named treePosition) []treeAnswer {
+	return pageSeqFollowQuery(t, handler, key, "", first, named)
+}
+
+// pageSeqFollowQuery is pageSeqFollow for a read with query (such as "" or "?view=plan").
+func pageSeqFollowQuery(t *testing.T, handler http.Handler, key, query string, first treeAnswer, named treePosition) []treeAnswer {
+	t.Helper()
 	pages := []treeAnswer{first}
 	for cursor := *first.Cursor; ; {
 		if len(pages) == 50 {
 			t.Fatalf("the tree of %s still answers a cursor after %d pages", key, len(pages))
 		}
-		page := treeRead(t, handler, key, treeCursorTarget("", cursor), "alice", false)
+		page := treeRead(t, handler, key, treeCursorTarget(query, cursor), "alice", false)
 		pages = append(pages, page)
 		if page.Cursor == nil {
 			return pages
@@ -362,4 +576,34 @@ func orFatal[T any](t *testing.T, what string, value *T) *T {
 		t.Fatalf("%s answers no cursor", what)
 	}
 	return value
+}
+
+// pageSeqDocumentBlocks is the blocks GET /api/v1/artifacts/{id}/blocks lists for artifactID.
+func pageSeqDocumentBlocks(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactBlock {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read blocks of %s: status=%d body=%s", artifactID, response.Code, response.Body.String())
+	}
+	return decodeBody[[]model.ArtifactBlock](t, response)
+}
+
+// pageSeqBlockIndex is the 0-based position of blockID in blocks, failing if absent.
+func pageSeqBlockIndex(t *testing.T, document string, blocks []model.ArtifactBlock, blockID string) int {
+	t.Helper()
+	index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.ID == blockID })
+	if index < 0 {
+		t.Fatalf("the blocks read of %s lists no block %q", document, blockID)
+	}
+	return index
+}
+
+// pageSeqDocumentCount is the block_count page's document_nodes lists for slug, and whether it lists it.
+func pageSeqDocumentCount(page treeAnswer, slug string) (int, bool) {
+	for _, document := range page.DocumentNodes {
+		if document.Slug == slug {
+			return document.BlockCount, true
+		}
+	}
+	return 0, false
 }
