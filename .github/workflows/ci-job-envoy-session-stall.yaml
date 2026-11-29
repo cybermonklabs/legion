@@ -68,8 +68,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd test/envoy-stack.ts builds, as envoy-e2e-local's
-      # e2e-local.sh does.
+      # go-envoy: the listener and natsd build below uses the same cache as envoy-e2e-local's
+      # e2e-local.sh.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -99,16 +99,26 @@ jobs:
       - name: Build once the Go commands the suites below build
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher
         working-directory: packages/envoy
+      # The four Envoy-stack suites and the role topics suite would each link natsd and the
+      # listener in beforeAll beside rows that read real clocks. Link both once before the pool
+      # starts. The five suite steps name the same directory. Without that setting, each stack
+      # builds its own binaries, which takes longer (packages/envoy-client/test/envoy-stack.ts).
+      - name: Build natsd and the listener the Envoy stacks start
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The suites below, each a Bun suite or the shell smoke against a stack of its own, mostly
       # wait out the real windows and timers they are about. Each step below keeps its name and
       # hands its suite to .github/scripts/harness-pool.sh, which queues it and returns; the suites
       # then run beside each other, no more at once than the runner has cores, queued longest
       # first, and "Wait for the script harnesses and judge them" is their verdict and prints each
-      # one's log (.github/ci-notes/ci.md#the-harness-pool). Each stack builds its binaries into a
-      # scratch directory of its own, serves on ports the kernel chose, and makes a database of its
-      # own for each Dispatch server and the CI-result stack's brokers; the suites share only the
-      # checkout, the Postgres service and the Go module and build caches.
+      # one's log (.github/ci-notes/ci.md#the-harness-pool). Each stack keeps its state and any
+      # binaries it builds in its own scratch directory, serves on ports the kernel chose, and
+      # makes a database of its own for each Dispatch server and the CI-result stack's brokers.
+      # The Envoy stacks share the prebuilt natsd and listener. The suites also share the checkout,
+      # the Postgres service and the Go module and build caches.
       #
       # The role takeover smoke (INFRA-404, A5): one line per row of its spec's R8 table, driven
       # with real client processes against a listener and natsd this job already sets Go up for.
@@ -158,6 +168,8 @@ jobs:
       # (-r33nsa, -r33nsb), and 43 741 ms at 29f87883 (infra-6556-nsa-qfr5k, -nsb-bf4nn, 93 and
       # 52 busy loops, row A 37.8 s and 39.3 s).
       - name: Stall test of envoy-client's NATS connection options
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun run test:stall:nats
         working-directory: packages/envoy-client
       # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
@@ -180,6 +192,8 @@ jobs:
       # 9f640966 (-r33ssa, -r33ssb), and 62 194 ms at 29f87883 (infra-6556-ssa-qkc4l, -ssb-vdxdw,
       # 140 and 120 busy loops, row A 39.1 s and 34.8 s).
       - name: Session state rig of a stalled session
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session
         working-directory: packages/envoy-client
       # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
@@ -203,6 +217,8 @@ jobs:
       # 9f640966), and 91 001 ms at 29f87883 (infra-6556-cea-4zcw2, -ceb-65fcm, 140 busy loops
       # each, row A 38.9 s and 31.3 s).
       - name: Stall test of claude-envoy
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
         working-directory: packages/claude-envoy
       # A CI job's result over the whole path a job writes it through: the real
@@ -251,6 +267,8 @@ jobs:
       # main's form at 29f87883, 20 of 20, 40 300 ms at its slowest (infra-6556-fza-fgxwm,
       # -fzb-9gbjf, 140 busy loops each, row A 35.4 s and 38.4 s).
       - name: Stall test of pi-envoy
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 600000
         working-directory: packages/pi-envoy
       # A comment's role: mention over the same real CLI and real Dispatch (#4426): the comment the CLI posts with --mention carries one delivery attempt for that
@@ -265,6 +283,8 @@ jobs:
       # holds the role after its pod is killed and its session relaunched, and after a new session
       # claims the role, and never reaches a session holding another role.
       - name: Role topics across a relaunch
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/role-topics.test.ts ../../.github/scripts/bun_test_run.py role-topics bun run test extensions/role-topics.test.ts
         working-directory: packages/pi-envoy
       # The same stack, for a commit whose spec file's name holds a line break and a workflow

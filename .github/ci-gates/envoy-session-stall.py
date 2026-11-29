@@ -32,6 +32,12 @@ GATE = gate("envoy_session_stall", STALL, runs=[
              ENVOY, ["./cmd/dispatch", "./internal/testnats/cmd/calloutd", "./cmd/cipherd", "./cmd/dev-oidc-issuer",
                      "./cmd/dev-proxy-stands", "./cmd/cipher"], mode="build"),
     ceiling_run(STALL),
+], exact=[
+    pinned_step(STALL, "Build natsd and the listener the Envoy stacks start", ENVOY,
+                'go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener', [
+                    (ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+                     "the natsd and listener binaries the Envoy stacks start", {"mode": "build"}),
+                ]),
 ], reads=reads(
     ("packages/envoy-client/**", f"{at(STALL, STALL_CLIENT)}: src/__tests__/nats-stall.test.ts and test/*.ts, which the other two import"),
     ("packages/pi-envoy/**", at(STALL, "Stall test of pi-envoy")),

@@ -335,10 +335,11 @@ means carrying the patch to the new version.
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
 accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory (its `monitorUrl` is natsd's
-monitoring port); and `runFreezeScenario`, the freeze both plugins' stall tests put their session
-through. The stack's `exited()` names natsd or the listener once either has exited, with its exit
-code or signal, and each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
+`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
+`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+`runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
+`exited()` names natsd or the listener once either has exited, with its exit code or signal, and
+each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
 poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
 A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
 its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
@@ -357,6 +358,14 @@ step in the `envoy-session-stall` job queues in that job's harness pool, with th
 command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
 first command's guard, 45000 ms, is far shorter than the stack's start at its worst reading,
 249 s (the stall steps' comments in `.github/workflows/ci-job-envoy-session-stall.yaml`).
+
+`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
+`listener` built from this checkout (from `packages/envoy`,
+`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
+and builds nothing, and refuses to start when the value is not absolute or either binary is not a
+regular file there. The `envoy-session-stall` job links the two once into such a directory before
+its pool starts and sets the variable on each step whose suite starts a stack, so no suite links
+them beside rows that read real clocks.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its

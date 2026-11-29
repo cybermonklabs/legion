@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -7,7 +7,13 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-const { LEGION_E2E_ENVOY_STACK } = process.env;
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
+// listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
+// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
+// envoy-session-stall job links them once there before its harness pool starts and names the
+// directory on each step whose suite starts a stack, so no suite links them beside rows that read
+// real clocks.
+const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
  * Whether the tests that run a real natsd and Envoy listener run: they build both with Go, which
@@ -37,8 +43,8 @@ export interface EnvoyStack {
 }
 
 /**
- * Reserves the directory one stack works in — its Go binaries, natsd's store, both homes and
- * both logs — and returns its path.
+ * Reserves the directory one stack keeps natsd's store, both homes and both logs in, and
+ * returns its path. If the stack builds its binaries, it puts them here too.
  *
  * Every test file that starts a stack calls this once per stack, at its own module scope, as
  * `const stackDirectory = useEnvoyStackDirectory()`, and hands the path to the stack's start.
@@ -49,7 +55,7 @@ export interface EnvoyStack {
  * process, so a hook here would take the scope of whichever test file imported this one first.
  *
  * The `afterAll` hands the directory to a removal in a process of its own and does not wait for it
- * (`removeInBackground`): the directory holds the stack's built binaries, and on a slow disk their
+ * (`removeInBackground`): the directory can hold the stack's built binaries, and on a slow disk their
  * removal can outlast Bun's default hook limit of 5 s, which Bun reports as a hook that timed out
  * and a failed file. So no removal of it runs under a time limit of the runner. The hook is
  * registered at module scope so that it runs after every `describe` of the file has stopped the
@@ -390,10 +396,11 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
 /**
  * Starts natsd (JetStream on) and the listener on loopback ports, and resolves once the
  * listener's /healthz answers healthy and natsd holds the `ENVOY_NOTIFICATIONS` stream. Throws,
- * naming why, when `go` is missing, a build fails or either process does not come up. The NATS
- * server runs with no authorization at all, so every client may do anything, and the listener
- * holds the grant this checkout's `infra/core.ListenerPermissions` renders, which answers every
- * registration `consumer`.
+ * naming why, when `LEGION_ENVOY_STACK_BIN` is nonempty but does not name an absolute directory
+ * with both binaries as regular files, `go` is missing for a local build, a build fails or
+ * either process does not come up. The NATS server runs with no authorization at all, so every
+ * client may do anything, and the listener holds the grant this checkout's
+ * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
  *
  * `options.listenerEnv` is merged over the listener's own environment, which is how a caller
  * shortens the session windows the session states are judged by.
@@ -419,14 +426,25 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
-      stack: "Envoy",
-      binaries: "natsd and the listener",
-      ...stopping,
-    });
+    const bin = LEGION_ENVOY_STACK_BIN || path.join(work, "bin");
+    if (LEGION_ENVOY_STACK_BIN) {
+      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+      const missing = ["natsd", "listener"].filter(
+        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
+      );
+      if (missing.length > 0) {
+        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+      }
+    } else {
+      await buildGoBinaries({
+        bin,
+        packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+        stack: "Envoy",
+        binaries: "natsd and the listener",
+        ...stopping,
+      });
+    }
     const natsHome = path.join(work, "nats-home");
     const listenerHome = path.join(work, "listener-home");
     mkdirSync(natsHome);
