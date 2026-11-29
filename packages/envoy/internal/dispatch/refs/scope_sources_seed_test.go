@@ -374,6 +374,26 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	ctx := context.Background()
+	// The rows are written with the user triggers of issues, asks, comments and messages off, and
+	// the triggers are on again once they are written, as loadFixture writes its fixtures
+	// (statement_reads_test.go): with them on, the 4,019 comments were most of this test's time.
+	// They fill each row's search columns and written version and write the search, embedding,
+	// block and reference queues, the search coverage, the user threads and the comment
+	// watermarks, none of which either statement reads: scopeSourcesQuery and the control read
+	// artifacts (id, issue_key, is_primary), asks (id, issue_key, artifact_id, block_artifact_id,
+	// anchor), comments (id, issue_key, artifact_id, ask_id, reply_to, anchor) and messages (id,
+	// issue_key), each a column this fixture writes or its default fills. So the rows they plan
+	// over and their counts are the same; the comments' heap is smaller without the search
+	// vectors, so a scan of it is cheaper than before, and the arms' indexes are held to beating
+	// that. Projects and artifacts keep theirs, which fill a project's owner and a document's
+	// ref_key: forty-one rows, which cost the fixture little. The transaction is rolled back, so
+	// no other session sees a trigger off.
+	quiet := []string{"issues", "asks", "comments", "messages"}
+	for _, table := range quiet {
+		if _, err := tx.Exec(ctx, "alter table "+table+" disable trigger user"); err != nil {
+			t.Fatalf("turn the triggers of %s off: %v", table, err)
+		}
+	}
 	createReferenceProject(t, tx, "ACME")
 	for number := 1; number <= scopeSeedScaleIssues; number++ {
 		insertSeedIssue(t, tx, fmt.Sprintf("ACME-%d", number), "ACME", number)
@@ -437,6 +457,11 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	`, scopeSeedScaleIssues); err != nil {
 		t.Fatalf("create the messages: %v", err)
 	}
+	for _, table := range quiet {
+		if _, err := tx.Exec(ctx, "alter table "+table+" enable trigger user"); err != nil {
+			t.Fatalf("turn the triggers of %s on: %v", table, err)
+		}
+	}
 	// The planner reads row counts and column statistics, and a fixture nothing analyzed is
 	// planned as if it were almost empty, where a scan of the table is the right plan for any
 	// read of it.
@@ -447,23 +472,27 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 }
 
 // scopeSeedPlan is the plan Postgres ran for statement over the document doc, as the checks read
-// it and as a person reads it. Sequential scans are left on, unlike the plan tests that pin one
-// index over a small fixture: the question here is which plan the planner really chooses at this
-// size, and a setting that forbade the scan would answer it for him.
+// it, from one explain (analyze, buffers, format json), and as a person reads it: its outline
+// (explaintest.Outline), each scan's line naming the index it reads and the condition it reads
+// the index under. Sequential scans are left on, unlike the plan tests that pin one index over a
+// small fixture: the question here is which plan the planner really chooses at this size, and a
+// setting that forbade the scan would answer it for him.
 func scopeSeedPlan(t *testing.T, tx pgx.Tx, statement, doc string) (json.RawMessage, string) {
 	t.Helper()
-	ctx := context.Background()
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement, doc).Scan(&raw); err != nil {
+	if err := tx.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement, doc).Scan(&raw); err != nil {
 		t.Fatalf("explain the sources of %s: %v", doc, err)
 	}
-	rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement, doc)
-	if err != nil {
-		t.Fatalf("explain the sources of %s as text: %v", doc, err)
+	plan := explaintest.OnePlan(t, raw)
+	// Outline writes one line a node, in the walk Nodes answers them in.
+	lines := strings.Split(explaintest.Outline(t, plan), "\n")
+	for i, node := range explaintest.Nodes(t, plan) {
+		if node.Index != "" {
+			lines[i] += " using " + node.Index
+		}
+		if node.IndexCond != "" {
+			lines[i] += ", Index Cond: " + node.IndexCond
+		}
 	}
-	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the plan of the sources of %s: %v", doc, err)
-	}
-	return explaintest.OnePlan(t, raw), strings.Join(lines, "\n")
+	return plan, strings.Join(lines, "\n")
 }
