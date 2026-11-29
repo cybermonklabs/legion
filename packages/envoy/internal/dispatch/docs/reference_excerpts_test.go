@@ -463,20 +463,53 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	}
 }
 
-// Once the reconciliation has stored every owed excerpt, it holds no timer and has no queued
-// wake, so it makes no statement until a later wake. Its last pass asks for no timer.
+// Once the reconciliation has stored every owed excerpt, it makes no statement at all - no batch
+// on a timer, no lease attempt - until a later wake, and its last pass asked for no timer. Three
+// steps prove the absence, each for one source of a wake: the loop's rest report for its own
+// timer, the move of the service's clock past every timer armed on it for a timer on that clock,
+// and a window of no statements for a timer off the test's clock.
 func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	documents := owedDocuments(t, database, 3)
-	service := newExcerptServiceOn(t, database, nil, newExcerptClock())
+	counter := &storetest.StatementCounter{}
+	fake := newExcerptClock()
+	service := newExcerptServiceOn(t, storetest.TracedStore(t, database, counter), nil, fake)
 	waits := observeExcerptLoop(t, service, nil)
 
-	// Waiting reports rest only after the pass has returned its lease and the loop finds no
-	// timer or queued wake. With no wake source, nothing can start another pass.
+	// 1. Waiting reports rest only after the pass has returned its lease and the loop finds no
+	// timer of its own and no queued wake. With no wake source, nothing of the loop's own starts
+	// another pass.
 	requireExcerptRest(t, waits, "the boot pass")
 	if owed := owedMentions(t, database); len(owed) != 0 {
 		t.Fatalf("the loop rested with excerpts still owed for %v", owed)
+	}
+
+	// 2. A timer armed on the service's clock fires only when the test moves the fake. Move it
+	// past every such timer: one that wakes the loop runs a pass, whose statements the counter
+	// holds by the loop's next rest.
+	if armed := fake.Armed(); len(armed) > 0 {
+		before := counter.Count()
+		fake.Set(armed[len(armed)-1])
+		requireExcerptRest(t, waits, fmt.Sprintf("the service's clock moved past the timers armed at %v", armed))
+		if made := counter.Count() - before; made != 0 {
+			t.Fatalf("the service's clock moved past the timers armed at %v and the loop made %d statements, want none", armed, made)
+		}
+	}
+
+	// 3. A timer off the test's clock, such as a wall-clock ticker, leaves nothing the test can read
+	// until it fires. A wake it gives in the window either runs a pass, whose statements the counter
+	// holds, or, within the loop's gap since its last pass, arms that gap on the fake and reports
+	// the wait; the Waiting hook holds that report until the test reads it.
+	storetest.RequireNoStatementsBecause(t, counter, 3*time.Second, "the reconciliation with nothing owed",
+		"steps 1 and 2 cover the loop's own timer and every timer on the service's clock; this window "+
+			"is for a timer off the test's clock, such as a wall-clock ticker, whose wake no state the test "+
+			"reads shows, which synctest.Wait does not reach through the loop's real PostgreSQL "+
+			"connections, and which no later action's effect can tell from that action's own pass")
+	select {
+	case wait := <-waits:
+		t.Fatalf("the excerpt loop woke with nothing owed and no wake source, and reports a wait (timer armed: %t, at %v)", wait.armed, wait.at)
+	default:
 	}
 	if next := service.reconcileExcerptPass(testwait.Context(t), referenceExcerptSchedule); !next.IsZero() {
 		t.Fatalf("a pass with nothing owed asked to run again at %v; want no timer", next)
