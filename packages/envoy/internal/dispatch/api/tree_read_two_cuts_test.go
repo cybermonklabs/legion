@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -66,8 +67,10 @@ type twoCutsReplay struct {
 // server's default node limit, and again on a second server over the same store whose node limit is
 // twoCutsNodeLimit (testServerOptions.issueTreePageSize), where it follows each cursor to the end,
 // so the page window cuts real pages. Each answer of the route equals the un-cut walk's answer, byte
-// for byte, no member removed from either; else the test prints the state, the read, the page and
-// the first byte where the two answers differ.
+// for byte, no member removed from either, but the time a first page's cursor names, which is the
+// time each read's own transaction read the store at: the two cursors name the same node, seq and
+// documents, and a time within the pair's reads (twoCutsSameCursor). Else the test prints the
+// state, the read, the page and the first byte where the two answers differ.
 func TestTheTwoCutsAnswerAsTheUncutWalk(t *testing.T) {
 	replay := &twoCutsReplay{t: t}
 	requireHeadProjectionStates(t, replay.observe)
@@ -118,7 +121,8 @@ func (replay *twoCutsReplay) observe(r headRig, class, key string, logins []stri
 // the route handler mounts and through the un-cut walk of served, at one cut - a pair of reads the
 // store moved between is read again - and fails, naming the state, the read, the page and the first
 // byte where the two answers differ, unless they are equal; it answers the cursor the route's page
-// answered, "" for none.
+// answered, "" for none. The two cursors are compared by what they name (twoCutsSameCursor), since
+// each read of a first page names the time its own transaction read the store at.
 func (replay *twoCutsReplay) page(r headRig, handler http.Handler, served *server, class, key, read, query, login, cursor string, page int) string {
 	t := replay.t
 	t.Helper()
@@ -133,11 +137,12 @@ func (replay *twoCutsReplay) page(r headRig, handler http.Handler, served *serve
 		return request
 	}
 	for attempt := 1; ; attempt++ {
-		before := r.seq()
+		before, from := r.seq(), twoCutsClock(t, r)
 		answered := httptest.NewRecorder()
 		handler.ServeHTTP(answered, request())
 		routeStatus, route := answered.Code, answered.Body.Bytes()
 		uncutStatus, uncut := replay.unmarked(r, key, func() (int, []byte) { return uncutTreeResponse(served, request(), key) })
+		to := twoCutsClock(t, r)
 		if r.seq() != before {
 			if attempt == 5 {
 				t.Fatalf("the store moved under each of %d pairs of reads of %s", attempt, read)
@@ -147,6 +152,10 @@ func (replay *twoCutsReplay) page(r headRig, handler http.Handler, served *serve
 		if routeStatus >= http.StatusInternalServerError || uncutStatus >= http.StatusInternalServerError {
 			t.Fatalf("the replay, after the %s write: %s, page %d (GET %s): the route answers status %d %s and the un-cut walk status %d %s",
 				class, read, page, target, routeStatus, cut(route), uncutStatus, cut(uncut))
+		}
+		uncut, apart := twoCutsSameCursor(route, uncut, cursor, from, to)
+		if apart != "" {
+			t.Errorf("the replay, after the %s write: %s, page %d (GET %s): %s", class, read, page, target, apart)
 		}
 		if routeStatus != uncutStatus || !bytes.Equal(route, uncut) {
 			at := renderAtVersionFirstDifference(string(route), string(uncut))
@@ -161,6 +170,46 @@ func (replay *twoCutsReplay) page(r headRig, handler http.Handler, served *serve
 		}
 		return *next.Cursor
 	}
+}
+
+// twoCutsClock is the database's clock, which a read of the head's cut takes its time from
+// (refs.HeadCut).
+func twoCutsClock(t *testing.T, r headRig) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := r.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
+// twoCutsSameCursor compares the cursors the route's answer and the un-cut walk's answer carry, each
+// read through requested ("" for a first page) between from and to, by what they name
+// (treePosition): the same node, the same seq and the same digest of the documents, and a time that
+// is requested's where requested names a cut and otherwise one between from and to, the time a
+// first page's own transaction read the store at, which differs between the two reads. It answers
+// uncut with the route's cursor in place of its own where the two name the same (sameCursorAs), so
+// the answers compare byte for byte, and where they do not, uncut as it is and what tells them apart.
+func twoCutsSameCursor(route, uncut []byte, requested string, from, to time.Time) ([]byte, string) {
+	var routeRead, uncutRead struct {
+		Cursor *string `json:"cursor"`
+	}
+	if json.Unmarshal(route, &routeRead) != nil || json.Unmarshal(uncut, &uncutRead) != nil || routeRead.Cursor == nil || uncutRead.Cursor == nil {
+		return uncut, ""
+	}
+	routeAt, routeParsed := parseTreeCursor(*routeRead.Cursor)
+	uncutAt, uncutParsed := parseTreeCursor(*uncutRead.Cursor)
+	if !routeParsed || !uncutParsed || routeAt.node != uncutAt.node || routeAt.cut.ReadSeq != uncutAt.cut.ReadSeq || routeAt.documents != uncutAt.documents {
+		return uncut, fmt.Sprintf("the route answers the cursor %q and the un-cut walk the cursor %q, which name another node, seq or documents", *routeRead.Cursor, *uncutRead.Cursor)
+	}
+	asked, _ := parseTreeCursor(requested)
+	for _, answered := range []treePosition{routeAt, uncutAt} {
+		if asked.cut.ReadSeq != 0 && !answered.cut.At.Equal(asked.cut.At) || asked.cut.ReadSeq == 0 && (answered.cut.At.Before(from) || answered.cut.At.After(to)) {
+			return uncut, fmt.Sprintf("the route answers the cursor %q and the un-cut walk the cursor %q, one of whose times is neither the requested cursor's nor one between %s and %s",
+				*routeRead.Cursor, *uncutRead.Cursor, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano))
+		}
+	}
+	return sameCursorAs(route, uncut), ""
 }
 
 // unmarked runs read with the mark of key taken away for its length (headRig.withoutMark, as the

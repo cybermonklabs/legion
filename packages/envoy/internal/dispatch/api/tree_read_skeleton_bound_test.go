@@ -1259,10 +1259,18 @@ func walkSkeletonPages(t *testing.T, label string, fetch skeletonFetch, path str
 		if len(pages) > 0 && !bytes.Equal(page.CommentsBefore, pages[0].CommentsBefore) {
 			t.Errorf("%s, cursor %q, %d bytes: the page answers comments_before %s, the first page %s", label, cursor, page.bytes, page.CommentsBefore, pages[0].CommentsBefore)
 		}
-		// A head read's cursor may carry the first page's seq after a "." (treeSeqCursor); the page
-		// starts at the node the part before it names.
-		if address, _, _ := strings.Cut(cursor, "."); cursor != "" && (len(page.Nodes) == 0 || treeCursor(page.Nodes[0].Kind, page.Nodes[0].ID) != address) {
+		// Each page past the first starts at the node its cursor names, and each cursor of the read
+		// names the cut of the store and the digest of the documents the first page's cursor names
+		// (treePosition), so every page reads the first page's walk.
+		if named, parsed := parseTreeCursor(cursor); cursor != "" && (!parsed || len(page.Nodes) == 0 || named.node != (refs.Target{Kind: page.Nodes[0].Kind, ID: page.Nodes[0].ID})) {
 			t.Errorf("%s, cursor %q, %d bytes: the page does not start at the node its cursor names", label, cursor, page.bytes)
+		}
+		if page.Cursor != nil && len(pages) > 0 {
+			first, _ := parseTreeCursor(*pages[0].Cursor)
+			if named, _ := parseTreeCursor(*page.Cursor); named.cut.ReadSeq != first.cut.ReadSeq || !named.cut.At.Equal(first.cut.At) || named.documents != first.documents {
+				t.Errorf("%s, cursor %q, %d bytes: the page answers the cursor %q, whose cut or documents are not those of the first page's cursor %q",
+					label, cursor, page.bytes, *page.Cursor, *pages[0].Cursor)
+			}
 		}
 		pages = append(pages, page)
 		if page.Cursor == nil {

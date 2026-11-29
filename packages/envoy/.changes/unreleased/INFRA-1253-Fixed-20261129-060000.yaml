@@ -1,10 +1,13 @@
 kind: Fixed
 body: |-
   Each page of a tree read (`GET /api/v1/issues/{key}/tree`) past the first reads the store at the
-  seq the first page read, which the first page's `cursor` names, so a node moved between two pages
-  is answered once, at its place as of the first page, and the first page's `remaining` counts the
-  nodes the later pages answer. A cursor that names no seq, as the release before wrote it, still
-  reads the head.
+  cut the first page read, its seq and its time, which the first page's `cursor` names, so a node
+  moved between two pages is answered once, at its place as of the first page, a comment, an ask
+  or a message written after the first page is answered on no later page, and the first page's
+  `remaining` counts the nodes the later pages answer. Where the documents whose blocks the read
+  with no view or with `kind` opens changed since its first page, a later page is refused 400
+  INVALID_QUERY, and the reader reads the first page again. A cursor that names no cut, as the
+  release before wrote it, still reads the head.
 time: 2026-11-29T06:00:00Z
 custom:
     Issue: INFRA-1253

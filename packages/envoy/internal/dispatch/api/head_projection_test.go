@@ -241,8 +241,10 @@ func (r headRig) compare(class, key, view, login string) (bool, int, int) {
 
 // treeDifference is the first node two answers of the tree read hold apart, byte for byte, in the
 // order the answers list them, with what each answers of it; or the answer itself where every
-// node is alike and the members beside them differ.
+// node is alike and the members beside them differ. Two cursors that name the same node, seq and
+// documents are alike (sameCursorAs).
 func treeDifference(head, walk []byte) (node, got, want string, differ bool) {
+	walk = sameCursorAs(head, walk)
 	if bytes.Equal(head, walk) {
 		return "", "", "", false
 	}
@@ -265,6 +267,25 @@ func treeDifference(head, walk []byte) (node, got, want string, differ bool) {
 		}
 	}
 	return "the members beside its nodes", cut(head), cut(walk), true
+}
+
+// sameCursorAs is walk with head's cursor in place of its own where the two cursors name the same
+// node, the same seq and the same documents (treePosition): two reads of one state name each the
+// time its own transaction read the store at. It is walk as it is where they name otherwise or
+// either answers none.
+func sameCursorAs(head, walk []byte) []byte {
+	var headRead, walkRead struct {
+		Cursor *string `json:"cursor"`
+	}
+	if json.Unmarshal(head, &headRead) != nil || json.Unmarshal(walk, &walkRead) != nil || headRead.Cursor == nil || walkRead.Cursor == nil {
+		return walk
+	}
+	headAt, headParsed := parseTreeCursor(*headRead.Cursor)
+	walkAt, walkParsed := parseTreeCursor(*walkRead.Cursor)
+	if !headParsed || !walkParsed || headAt.node != walkAt.node || headAt.cut.ReadSeq != walkAt.cut.ReadSeq || headAt.documents != walkAt.documents {
+		return walk
+	}
+	return bytes.Replace(walk, []byte(`"cursor":`+strconv.Quote(*walkRead.Cursor)), []byte(`"cursor":`+strconv.Quote(*headRead.Cursor)), 1)
 }
 
 // treeNodeName names the node at index of an answer by its kind and id, read off the first of

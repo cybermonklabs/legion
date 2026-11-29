@@ -87,7 +87,7 @@ func placeContextPages(t *testing.T, label string, pages []treeAnswer, sizes []i
 			t.Errorf("page %d of %s is %d bytes, want at most %d", number, label, sizes[index], issueTreePageBytes)
 		}
 		if first := page.Nodes[0]; index > 0 {
-			if named, _, _ := parseTreeCursor(*pages[index-1].Cursor); named != (refs.Target{Kind: first.Kind, ID: first.ID}) {
+			if named, _ := parseTreeCursor(*pages[index-1].Cursor); named.node != (refs.Target{Kind: first.Kind, ID: first.ID}) {
 				t.Errorf("page %d of %s starts at %s:%s, want the node the cursor of page %d names", number, label, first.Kind, first.ID, index)
 			}
 		}
