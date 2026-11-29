@@ -56,6 +56,85 @@ const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
+/** Read only scope identifiers from JSON this build cannot interpret as a DispatchEvent. */
+export function unknownEventTargets(raw: unknown): RefreshTarget[] {
+  const field = (value: unknown, key: string): unknown =>
+    typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+  const payload = field(raw, "payload");
+  const issue = [field(raw, "issue_key"), field(payload, "issue_key"), field(payload, "key")].find(
+    (value): value is string => typeof value === "string" && /^[A-Z][A-Z0-9]*-\d+$/.test(value)
+  );
+  const document = [
+    field(raw, "artifact_id"),
+    field(payload, "artifact_id"),
+    field(field(payload, "artifact"), "id"),
+    field(field(payload, "block_artifact"), "id"),
+    field(field(payload, "anchor"), "artifact_id"),
+  ].find(
+    (value): value is string =>
+      typeof value === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+  );
+  const project = [field(raw, "project"), field(payload, "project")].find(
+    (value): value is string => typeof value === "string" && /^[A-Z][A-Z0-9]*$/.test(value)
+  );
+  const targets: RefreshTarget[] = [];
+  if (issue !== undefined) {
+    targets.push(
+      { queryKey: ["issue", issue] },
+      { queryKey: ["issue-summary", issue] },
+      { queryKey: ["asks", issue] },
+      { queryKey: ["comments", issue] },
+      { queryKey: ["events", issue] },
+      { queryKey: ["issue-messages", issue] },
+      { queryKey: ["issue-message", issue] },
+      { queryKey: ["artifacts", issue] }
+    );
+  }
+  if (document !== undefined) targets.push({ queryKey: ["artifact", document] });
+  if (issue !== undefined || document !== undefined) {
+    // These readers are keyed by an id or reference, not by the owning issue. Match their
+    // cached owner instead of refreshing the family: unread/uncached owners prove nothing.
+    const ownsContent = (value: unknown): boolean =>
+      document !== undefined
+        ? field(value, "artifact_id") === document
+        : issue !== undefined && field(value, "issue_key") === issue;
+    targets.push(
+      { queryKey: ["ask"], when: (data) => ownsContent(field(data, "ask")) },
+      { queryKey: ["ask-thread"], when: (data) => ownsContent(field(data, "ask")) },
+      { queryKey: ["comment"], when: (data) => ownsContent(field(data, "comment")) }
+    );
+    targets.push(
+      referencePanels(({ node }) => {
+        if (issue !== undefined && node.issue_key === issue) return true;
+        return (
+          document !== undefined &&
+          ((node.kind === "artifact" && node.id === document) ||
+            (node.parent?.kind === "artifact" && node.parent.id === document))
+        );
+      })
+    );
+    targets.push({
+      queryKey: DOCUMENT_MAPS,
+      when: (data, query) =>
+        document !== undefined
+          ? query.queryKey[3] === document
+          : field(field(data, "document"), "issue_key") === issue,
+    });
+    const ownsDocument = (data: unknown): boolean =>
+      document !== undefined ? field(data, "id") === document : field(data, "issue_key") === issue;
+    targets.push(
+      { queryKey: ["artifact"], when: ownsDocument },
+      { queryKey: ["artifact-ref"], when: ownsDocument },
+      { queryKey: ["doc-summary"], when: ownsDocument }
+    );
+  } else if (project !== undefined) {
+    // Only a project id is known. Do not expand it to every issue/reference in that project.
+    targets.push({ queryKey: ["project", project] });
+  }
+  return targets;
+}
+
 /** One untyped-payload read for the fields the rules take off an event. */
 function payloadValue(event: DispatchEvent, key: string): unknown {
   const payload = event.payload;

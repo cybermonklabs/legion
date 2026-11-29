@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -16,6 +22,7 @@ import { liveSocketFor } from "../api/live-socket";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
+import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
 import {
@@ -115,11 +122,6 @@ function quietEvent(id: number): DispatchEvent {
     seq: id,
     type: "user_state.updated",
   } as unknown as DispatchEvent;
-}
-
-/** An event of a type this build does not know. */
-function futureEvent(id: number): { readonly id: number } {
-  return { id, type: "future.event", payload: {} } as { readonly id: number };
 }
 
 /** Dispatch's frame for `event` on the feed's subscription `sub`. */
@@ -303,80 +305,102 @@ test("an out-of-order lower id never lowers the cursor", () => {
 /** Moves the fake clock `ms` on, in steps fine enough for the windows this file pins. */
 const advance = (ms: number) => tick(ms, 50);
 
-// On the fake clock, at the production window: the burst, the trailing refresh and the event
-// after the window are each read at the moment they are due, not waited out for real.
-test("an unknown event type refreshes everything, at most once per window", async () => {
-  jest.useFakeTimers();
-  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-  for (const key of [["issues"], ["inbox"], ["user-state"], ["user-agent-state"]]) {
-    queryClient.setQueryData(key, { loaded: true });
-  }
-  const isStale = (key: readonly unknown[]) =>
-    queryClient.getQueryCache().find({ queryKey: key, exact: true })?.isStale();
-  // Nothing else in this test asks for a whole-cache refresh, so the count is exactly the
-  // unknown-event refreshes.
-  const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-  try {
-    const { socket, sub } = openFeed();
+// An unknown write must never invalidate a query outside the identifiers its JSON names.
+const compatibilityKeys = [
+  ["issue", "CORE-1"],
+  ["issue-summary", "CORE-1"],
+  ["asks", "CORE-1"],
+  ["comments", "CORE-1"],
+  ["issue", "CORE-2"],
+  ["issue-summary", "CORE-2"],
+  ["asks", "CORE-2"],
+  ["comments", "CORE-2"],
+  ["artifact", "11111111-1111-4111-8111-111111111111", "text"],
+  ["artifact", "22222222-2222-4222-8222-222222222222", "text"],
+  ["project", "CORE", "artifacts"],
+  ["project", "OTHER", "artifacts"],
+  ["github-link-checks", "unrelated"],
+] as const;
 
-    // The server may add an event this client cannot parse: rather than leave a rendered field
-    // stale until the next gap, every query refreshes, a key no hand-written list named included.
-    receive(socket, eventFrame(sub, futureEvent(1)));
-    await advance(200);
-    expect(isStale(["issues"])).toBe(true);
-    expect(isStale(["inbox"])).toBe(true);
-    expect(isStale(["user-state"])).toBe(true);
-    expect(isStale(["user-agent-state"])).toBe(true);
-
-    // Forty-nine more inside one window. Unthrottled this is fifty whole-cache refreshes, each of
-    // which reaches the GitHub proxy queries.
-    for (let index = 2; index <= 50; index += 1) {
-      receive(socket, eventFrame(sub, futureEvent(index)));
-      await advance(20);
+for (const [name, raw, selected, completeReplay] of [
+  ["future issue", { issue_key: "CORE-1", project: "CORE", payload: {} }, [0, 1, 2, 3]],
+  [
+    "complete replay future issue",
+    { issue_key: "CORE-1", project: "CORE", payload: {} },
+    [0, 1, 2, 3],
+    true,
+  ],
+  [
+    "future document",
+    { artifact_id: "11111111-1111-4111-8111-111111111111", project: "CORE", payload: {} },
+    [8],
+  ],
+  ["project only", { project: "CORE", payload: {} }, [10]],
+  [
+    "payload identifiers",
+    { payload: { issue_key: "CORE-1", artifact_id: "11111111-1111-4111-8111-111111111111" } },
+    [0, 1, 2, 3, 8],
+  ],
+  ["no identifiers", { payload: {} }, []],
+  ["invalid identifiers", { issue_key: {}, project: ["CORE"], artifact_id: 42, payload: null }, []],
+  [
+    "malformed known event",
+    { type: "project.created", issue_key: "CORE-1", payload: {} },
+    [0, 1, 2, 3],
+  ],
+] as const) {
+  test(`${name} refreshes only identified scopes and immediately offers Reload`, async () => {
+    jest.useFakeTimers();
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    for (const key of compatibilityKeys) queryClient.setQueryData(key, { loaded: true });
+    queryClient.setQueryData(["events", "CORE-1"], {
+      pages: [[issueUpdated(7)]],
+      pageParams: [undefined],
+    });
+    const wholeCache = countWholeCacheRefreshes(queryClient);
+    const logged = quietConsoleError();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <CompatibilityProbe />
+      </QueryClientProvider>
+    );
+    try {
+      let { socket, sub } = openFeed();
+      if (completeReplay) {
+        act(() => socket.restart());
+        await advance(RESTART_RECONNECT_MS);
+        ({ socket, sub } = openFeed("7", true));
+      }
+      const unreadable = { id: 8, seq: 8, type: "future.event", ...raw };
+      receive(socket, eventFrame(sub, unreadable));
+      await advance(200);
+      expect(
+        compatibilityKeys.flatMap((key, index) =>
+          queryClient.getQueryState(key)?.isInvalidated ? [index] : []
+        )
+      ).toEqual([...selected]);
+      expect(within(view.container).getByRole("button", { name: "Reload" })).toBeVisible();
+      expect(wholeCache.count()).toBe(0);
+      expect(rotate().subscribed("events").resume).toEqual({ since: "8" });
+      expect(queryClient.getQueryData<InfiniteData<DispatchEvent[]>>(["events", "CORE-1"])).toEqual(
+        {
+          pages: [[issueUpdated(7)]],
+          pageParams: [undefined],
+        }
+      );
+    } finally {
+      view.unmount();
+      logged.mockRestore();
+      wholeCache.restore();
+      realClock();
     }
-    await advance(500);
-    expect(wholeCache.count()).toBe(1);
+  });
+}
 
-    // One trailing refresh carries everything the burst asked for, once the window is out.
-    await advance(WHOLE_CACHE_REFRESH_MS);
-    expect(wholeCache.count()).toBe(2);
-    await advance(500);
-    expect(wholeCache.count()).toBe(2);
-
-    // And an event after the window refreshes again: a second change of that same new type is one
-    // this tab would otherwise never learn.
-    await advance(WHOLE_CACHE_REFRESH_MS);
-    receive(socket, eventFrame(sub, futureEvent(99)));
-    await advance(200);
-    expect(wholeCache.count()).toBe(3);
-  } finally {
-    hook.unmount();
-    wholeCache.restore();
-    realClock();
-  }
-});
-
-test("an event this page cannot read is skipped and refreshes everything", async () => {
-  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-  const wholeCache = countWholeCacheRefreshes(queryClient);
-  const logged = quietConsoleError();
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
-  try {
-    const { socket, sub } = openFeed();
-    // A project event names its project; one that does not is not an event this page can map.
-    const unreadable = { ...quietEvent(8), type: "project.created", payload: {} };
-    receive(socket, eventFrame(sub, unreadable));
-    await waitFor(() => expect(wholeCache.count()).toBe(1));
-    expect(logged).toHaveBeenCalled();
-    // The cursor moved past it before it was read, so no resume replays it.
-    expect(rotate().subscribed("events").resume).toEqual({ since: "8" });
-  } finally {
-    hook.unmount();
-    logged.mockRestore();
-    wholeCache.restore();
-  }
-});
+function CompatibilityProbe(): ReactNode {
+  useEventFeed();
+  return <DeploymentResilience />;
+}
 
 test("repeated gaps cost one refresh plus a trailing one", async () => {
   jest.useFakeTimers();
@@ -863,18 +887,22 @@ test("a backwards system-clock step does not park the whole-cache throttle", asy
   });
 
   try {
-    const { socket, sub } = openFeed();
-    receive(socket, eventFrame(sub, futureEvent(1)));
+    openFeed();
+    act(() => sockets.latest().restart());
+    await advance(RESTART_RECONNECT_MS);
+    openFeed();
     await waitFor(() => expect(wholeCache.count()).toBe(1));
 
     // An NTP correction, a daylight-saving change, or someone setting the clock: the wall clock
     // steps an hour backwards. Read on a wall clock the last refresh is then an hour in the
     // future and the next one is scheduled an hour out; on a monotonic clock the window is
-    // unaffected and this second event still refreshes.
+    // unaffected and this second incomplete replay still refreshes.
     const stepped = originalNow() - 60 * 60 * 1_000;
     Date.now = () => stepped;
 
-    receive(socket, eventFrame(sub, futureEvent(2)));
+    act(() => sockets.latest().restart());
+    await advance(RESTART_RECONNECT_MS);
+    openFeed();
     await waitFor(() => expect(wholeCache.count()).toBe(2));
   } finally {
     Date.now = originalNow;
