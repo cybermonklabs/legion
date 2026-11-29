@@ -1186,8 +1186,11 @@ type SilentIssue = texts.SilentIssue
 // read from the record when the notice is delivered: the issues the architect owns (CatchUpTree),
 // composed again in the delivery's own read (workflow.TreeCatchUp), and the decisions of Kept the
 // notice names, each asked again of the gates as the delivery reads them
-// (workflow.SupersedingApproval), so it names no decision that stopped being the person's word
-// while the row waited. Kept is what a person decided on the tree while nobody in it could hear
+// (workflow.CatchUpKept, workflow.SupersedingApproval), so it names no decision that stopped being
+// the person's word while the row waited, and names the kept approval as a kept-decisions task
+// does, not in a fill window and at the latest version the gate records. The notice that is
+// published carries that; the row keeps Kept as it was queued. Kept is what a person decided on
+// the tree while nobody in it could hear
 // it and the start did not name (a decision made while the architect's claim had ended, before
 // this relaunch), each decision with its words; empty when there is none, and on every child's
 // catch-up, since what is kept for a tree is its root architect's to hear. Kept is what the row
@@ -1195,7 +1198,8 @@ type SilentIssue = texts.SilentIssue
 // forgets it (Store.ForgetKeptDecisions), a catch-up a newer one supersedes hands it over to a
 // fresh catch-up instead (workflow.HandOverKept), and one that finishes undelivered any other way
 // leaves it all for the architect's next ready to name again. Decided is those decisions in the
-// words of workflow.KeptDecisionsTask, as a catch-up an older daemon queued carries them.
+// words of workflow.KeptDecisionsTask, as a catch-up an older daemon queued carries them: this
+// daemon writes none, and a delivery of a row that names Kept tells none of it.
 //
 // What the last let-go of the architect's process ended, which the ready that queued the row
 // carried (intake.ClaimReady.Relaunch), rides on the notice beside the catch-up (Notice.Relaunch,

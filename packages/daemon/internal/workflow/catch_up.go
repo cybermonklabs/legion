@@ -244,11 +244,17 @@ func keptFacts(kept record.KeptDecisions) (*texts.KeptFacts, map[string]texts.Wo
 			if words == nil {
 				words = map[string]texts.WordsMeta{}
 			}
-			words[fmt.Sprintf("catch_up.kept.decisions[%d].answer", i)] = texts.WordsMeta{By: mark.Actor, At: mark.AnswerAt, Rest: carried.Rest, More: carried.More}
+			words[keptAnswerPath(i)] = texts.WordsMeta{By: mark.Actor, At: mark.AnswerAt, Rest: carried.Rest, More: carried.More}
 		}
 		facts.Decisions = append(facts.Decisions, named)
 	}
 	return facts, words
+}
+
+// keptAnswerPath is the path, in a catch-up notice's words object, of the answer of the kept
+// decision at place in the catch-up's kept decisions (texts.WordsPaths).
+func keptAnswerPath(place int) string {
+	return fmt.Sprintf("catch_up.kept.decisions[%d].answer", place)
 }
 
 // queuedRowCovers is whether a row the outbox already holds for this role covers its phase: a

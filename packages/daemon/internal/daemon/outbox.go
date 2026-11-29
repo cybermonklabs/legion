@@ -2428,21 +2428,24 @@ const lowNoticeRecheck = time.Hour
 // and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
 // that read states, so a gate registered or an issue added while the row waited reaches the
 // architect with the catch-up (dispatch://INFRA-2819). What the architect's last process ended,
-// which the row was queued with (record.Notice.Relaunch), stays the row's. Decided is written
-// again in that read from the decisions the row claimed, each asked of the gates as they stand
-// then (workflow.SupersedingApproval), so a decision that stopped being the person's word while
-// the row waited is not named. The order is the fence's: whether a newer catch-up supersedes this
-// one (catchUpSuperseded) is read on the payload as the row holds it, before anything is
-// replaced, because the fence compares the row's Generation and Launch with the row's issue and
-// its architect's claim as they are now, and a payload composed from the issue now would compare
-// the issue with itself and never be superseded. So Generation and Launch stay the row's. So does
-// Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
-// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name. The one thing the settling takes from the
-// read is whether Decided leaves out the kept approval because the told standing alone withholds
-// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
-// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
-// does not wait for the answer).
+// which the row was queued with (record.Notice.Relaunch), stays the row's. The kept decisions it
+// tells are written again in that read from the ones the row claimed, each asked of the gates as
+// they stand then (workflow.CatchUpKept, workflow.SupersedingApproval), so a decision that stopped
+// being the person's word while the row waited is not named, and the kept approval is named as a
+// start's task names it: not in a fill window, and at the latest version the gate records. They go
+// out on the published copy of the notice alone (recomposedCatchUp.told). The order is the fence's:
+// whether a newer catch-up supersedes this one (catchUpSuperseded) is read on the payload as the
+// row holds it, before anything is replaced, because the fence compares the row's Generation and
+// Launch with the row's issue and its architect's claim as they are now, and a payload composed
+// from the issue now would compare the issue with itself and never be superseded. So Generation
+// and Launch stay the row's. So does Kept: the row's own queueing claimed those decisions for this
+// row (workflow.EnqueueNaming), and the settling that follows the publish (settleTold,
+// supersededKept) and a copy of the row that a re-hold queues are keyed to what the row claimed,
+// not to what a read at delivery would name. The one thing the settling takes from the read is
+// whether it leaves out the kept approval because the told standing alone withholds it
+// (recomposedCatchUp.withheld). That is marked under the key before the publish, on every attempt
+// whose text withholds it until the key is told (withheldKept, which says why the mark does not
+// wait for the answer).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -2505,7 +2508,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return nil
 		}
 		delivered := *payload.CatchUp
-		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
+		delivered.CatchUpTree = recomposed.tree
 		payload.CatchUp = &delivered
 		withheld = recomposed.withheld
 	}
@@ -2598,7 +2601,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, urgency, key)
+	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), recomposed.told(notice), urgency, key)
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
 }
 

@@ -197,9 +197,10 @@ func sameBasis(a, b *record.GateBasis) bool {
 
 // openedOnBasis is the design-approved notice (texts.DesignApprovedRecord) of gate, a step of root
 // an ancestor's approval opened (R1, R2): that approval as the decision (the version of the
-// ancestor's document a person approved, that person, Dispatch's time of the approval and the
-// ancestor's document for the step as the reference), the ancestor, and the version of the root's
-// own document the step was registered at, which no person approved.
+// ancestor's document that approval stands for, which names no version a person approved, that
+// person, Dispatch's time of the approval and the ancestor's document for the step as the
+// reference), the ancestor, and the version of the root's own document the step was registered
+// at, which no person approved.
 func openedOnBasis(root string, gate record.DesignGate) texts.DesignApprovedRecord {
 	basis := gate.Basis
 	return texts.DesignApprovedRecord{NoticeHead: texts.NoticeHead{Kind: texts.DesignApproved, Issue: root},

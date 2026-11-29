@@ -120,15 +120,34 @@ type treeSnapshot struct {
 }
 
 // recomposedCatchUp is what the delivery's own read states of a catch-up in place of what the row
-// was written with: the record half (workflow.TreeCatchUp) and Decided.
-// withheld is whether that Decided leaves out the kept approval the row claims because the told
-// standing alone withholds it (workflow.KeptApprovalWithheld), which the row's payload does not
-// carry and the delivery marks under the row's key before it publishes that Decided
-// (withheldKept).
+// was written with: the record half (workflow.TreeCatchUp), and the kept decisions it tells with
+// the words object that names their answers (workflow.CatchUpKept), which a row that names kept
+// decisions is told with (told). withheld is whether the kept decisions it tells leave out the kept
+// approval the row claims because the told standing alone withholds it
+// (workflow.KeptApprovalWithheld), which the row's payload does not carry and the delivery marks
+// under the row's key before it publishes them (withheldKept).
 type recomposedCatchUp struct {
 	tree     record.CatchUpTree
-	decided  string
+	kept     *record.KeptDecisions
+	words    map[string]texts.WordsMeta
 	withheld bool
+}
+
+// told is notice, which is the row's catch-up notice, as the architect is told it: where the row
+// names kept decisions (record.CatchUp.Kept), the ones this read tells in their place, and the
+// words that name their answers, and none of the text an earlier release wrote of them
+// (record.CatchUp.Decided), which the row's decisions replace whole. The notice is a copy, since
+// the row's own payload keeps what the row claimed, which the settling and a re-held copy read. A
+// row that names none is told as it holds it, and so is every notice that is no catch-up, for
+// which c is nil.
+func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
+	if c == nil || notice.CatchUp == nil || notice.CatchUp.Kept == nil {
+		return notice
+	}
+	catchUp := *notice.CatchUp
+	catchUp.Kept, catchUp.Decided = c.kept, ""
+	notice.CatchUp, notice.Words = &catchUp, c.words
+	return notice
 }
 
 // readNoticeTree reads row's tree in one repeatable-read transaction: whether the row's publish is
@@ -143,20 +162,22 @@ type recomposedCatchUp struct {
 // is the record at this read, the one the owner walk and the fence see, rather than at the moment
 // the row was queued: a gate registered between the two reached the architect at its old version
 // (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
-// Decided stays empty. What the architect's last process ended stays the row's
+// tells none. What the architect's last process ended stays the row's
 // (record.Notice.Relaunch): it is of what ended before the launch, which this read does not
-// restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
-// gates this read holds (workflow.ReadKeptGates, workflow.KeptDecisionsTask), so a kept decision
-// that stopped being the person's word while the row waited (workflow.SupersedingApproval) drops
-// from the text. It deletes nothing: the row's queueing claimed those decisions, and its settling
-// stays keyed to the whole of Kept, so the publish forgets a dropped decision with the rest, but
-// for one row. A kept approval that the told standing alone withholds from the text
-// (workflow.KeptApprovalWithheld) has a row that nothing has ended, and the settling keeps it
-// (settleTold). Whether Decided withheld it so is answered here, of the gates Decided is written
-// from and in the same snapshot, so the answer is this attempt's text's own, and the delivery
-// marks it before that text is published (withheldKept, which says why the mark cannot wait for
-// the answer). A catch-up an earlier release queued with Decided and no Kept is told as its row
-// holds it. It is nil for every other notice. The transaction stays read-only.
+// restate. The kept decisions it tells are the ones the row claimed (Kept), each asked of the
+// gates this read holds (workflow.ReadKeptGates, workflow.CatchUpKept), so a kept decision that
+// stopped being the person's word while the row waited (workflow.SupersedingApproval) is not told,
+// and the kept approval is told as a kept-decisions task tells it: not in a fill window, and with
+// the latest version the step's gate records. It deletes nothing: the row's queueing claimed those
+// decisions, and its settling stays keyed to the whole of Kept, which stays the row's, so the
+// publish forgets a dropped decision with the rest, but for one row. A kept approval that the told
+// standing alone withholds from what is told (workflow.KeptApprovalWithheld) has a row that
+// nothing has ended, and the settling keeps it (settleTold). Whether this read withheld it so is
+// answered here, of the gates what is told is composed from and in the same snapshot, so the
+// answer is this attempt's own, and the delivery marks it before that is published (withheldKept,
+// which says why the mark cannot wait for the answer). A catch-up an earlier release queued with
+// Decided and no Kept is told as its row holds it. It is nil for every other notice. The
+// transaction stays read-only.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot
@@ -179,13 +200,13 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if err != nil {
 			return err
 		}
-		recomposed = &recomposedCatchUp{tree: state, decided: payload.CatchUp.Decided}
+		recomposed = &recomposedCatchUp{tree: state}
 		if kept := payload.CatchUp.Kept; kept != nil {
 			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
 			if err != nil {
 				return err
 			}
-			recomposed.decided, _ = workflow.KeptDecisionsTask(gates, r.gatedSteps, tree.root.Key, *kept)
+			recomposed.kept, recomposed.words = workflow.CatchUpKept(gates, r.gatedSteps, tree.root.Key, *kept, payload.Words)
 			recomposed.withheld = workflow.KeptApprovalWithheld(gates, r.gatedSteps, tree.root.Key, kept.KeptApproval)
 		}
 		return nil

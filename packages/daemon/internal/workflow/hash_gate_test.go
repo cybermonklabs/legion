@@ -1002,23 +1002,25 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		open := openAt(7, 5, 10, 31)
 		window := openAt(7, 5, 10, 31)
 		window.LatestVersion = 8
+		const spec = "dispatch://LEGION-208/spec"
 		for _, tc := range []struct {
 			name string
 			gate record.DesignGate
-			// want is what the resume record says of the gate: its open standing, and the approval's
-			// versions where a person approved one below the version the gate stands at.
+			// want is the whole resume record: the approval's version and the document's, the open
+			// standing, and the approval's versions where a person approved one below the version the
+			// gate stands at.
 			want texts.RootResumeRecord
 		}{
-			{"open on the approval of 5 at 7", open, texts.RootResumeRecord{GateOpen: new(true), ApprovedVersion: 5, CurrentFor: 7}},
-			{"told open while version 8 owes its digest", window, texts.RootResumeRecord{GateOpen: new(true), ApprovedVersion: 5, CurrentFor: 7}},
-			{"closed at 7 on a verdict that the approval does not stand", editClosed(7, 31),
-				texts.RootResumeRecord{GateOpen: new(false), ApprovalStands: true, ApprovalNotCurrent: true}},
+			{"open on the approval of 5 at 7", open, texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 5,
+				DocumentVersion: 7, GateOpen: new(true), GateArmed: new(true), ApprovedVersion: 5, CurrentFor: 7}},
+			{"told open while version 8 owes its digest", window, texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec,
+				Version: 5, DocumentVersion: 8, GateOpen: new(true), GateArmed: new(true), ApprovedVersion: 5, CurrentFor: 7}},
+			{"closed at 7 on a verdict that the approval does not stand", editClosed(7, 31), texts.RootResumeRecord{TaskHead: resumeHead,
+				Act: texts.ActApproved, Document: spec, Version: 5, DocumentVersion: 7, GateOpen: new(false), GateArmed: new(true),
+				ApprovalStands: true, ApprovalNotCurrent: true}},
 		} {
-			got := resumeRecordOf(t, waiting, record.DesignStepSpec, &tc.gate, nil, true)
-			if (got.GateOpen == nil) != (tc.want.GateOpen == nil) || *got.GateOpen != *tc.want.GateOpen || got.ApprovedVersion != tc.want.ApprovedVersion ||
-				got.CurrentFor != tc.want.CurrentFor || got.ApprovalStands != tc.want.ApprovalStands || got.ApprovalNotCurrent != tc.want.ApprovalNotCurrent {
-				t.Errorf("%s: resume record = %+v, want open %t, approved %d, current for %d, approval stands %t, not current %t", tc.name, got,
-					*tc.want.GateOpen, tc.want.ApprovedVersion, tc.want.CurrentFor, tc.want.ApprovalStands, tc.want.ApprovalNotCurrent)
+			if got := resumeRecordOf(t, waiting, record.DesignStepSpec, &tc.gate, nil, true); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: resume record = %+v, want %+v", tc.name, got, tc.want)
 			}
 		}
 		standing := []texts.ArchitectGate{{Step: "spec", Document: "dispatch://LEGION-208/spec", Version: 7, State: texts.GateApproved,

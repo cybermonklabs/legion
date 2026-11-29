@@ -161,8 +161,8 @@ var decisionReviewRecords = []struct{ record, builder string }{
 // The reach is transitive, which bounds what the rule for a publisher proves: it fails a publisher
 // that reaches the predicate through nothing it calls, and no more. The delivery of a notice
 // (deliverNotice) reaches it four ways: through its ask of a changes request (the stillOwed that
-// readNoticeTree calls, through workflow.NoticeSuperseded), through the catch-up's Decided that
-// readNoticeTree writes again (workflow.KeptDecisionsTask), through the hand-over of a catch-up's
+// readNoticeTree calls, through workflow.NoticeSuperseded), through the kept decisions a catch-up
+// tells, which readNoticeTree states again (workflow.CatchUpKept), through the hand-over of a catch-up's
 // decisions to a fresh catch-up (workflow.HandOverKept) once a newer one superseded it
 // (supersededKept) or its re-holds are spent (the re-hold policy's spentKept), and through the
 // relay of a kept decision (parkDecision). Take the first out and the walk still passes. What

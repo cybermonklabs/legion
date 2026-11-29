@@ -758,24 +758,24 @@ const (
 // R2).
 type DesignNewsRecord struct {
 	TaskHead
-	Tree         string              `json:"tree"`
-	Audience     string              `json:"audience"`
-	Phase        string              `json:"phase,omitempty"`
-	Back         []string            `json:"back,omitempty"`
-	Gate         string              `json:"gate,omitempty"`
-	GateStep     string              `json:"gate_step,omitempty"`
-	GateDocument string              `json:"gate_document,omitempty"`
-	GateArtifact string              `json:"gate_artifact,omitempty"`
-	GateVersion  int                 `json:"gate_version,omitempty"`
-	GateApproved int                 `json:"gate_approved_version,omitempty"`
-	Merge        string              `json:"merge,omitempty"`
-	Items        []DesignNewsItem    `json:"items,omitempty"`
-	Sections     []DesignNewsSection `json:"sections,omitempty"`
-	Blocks       []DesignNewsBlock   `json:"blocks,omitempty"`
-	Bases        []BasisStep         `json:"bases,omitempty"`
-	Members      []DesignNewsMember  `json:"members,omitempty"`
-	Owed         []DesignNewsOwed    `json:"owed,omitempty"`
-	MemberBack   []DesignNewsBack    `json:"member_back,omitempty"`
+	Tree                string              `json:"tree"`
+	Audience            string              `json:"audience"`
+	Phase               string              `json:"phase,omitempty"`
+	Back                []string            `json:"back,omitempty"`
+	Gate                string              `json:"gate,omitempty"`
+	GateStep            string              `json:"gate_step,omitempty"`
+	GateDocument        string              `json:"gate_document,omitempty"`
+	GateArtifact        string              `json:"gate_artifact,omitempty"`
+	GateVersion         int                 `json:"gate_version,omitempty"`
+	GateApprovedVersion int                 `json:"gate_approved_version,omitempty"`
+	Merge               string              `json:"merge,omitempty"`
+	Items               []DesignNewsItem    `json:"items,omitempty"`
+	Sections            []DesignNewsSection `json:"sections,omitempty"`
+	Blocks              []DesignNewsBlock   `json:"blocks,omitempty"`
+	Bases               []BasisStep         `json:"bases,omitempty"`
+	Members             []DesignNewsMember  `json:"members,omitempty"`
+	Owed                []DesignNewsOwed    `json:"owed,omitempty"`
+	MemberBack          []DesignNewsBack    `json:"member_back,omitempty"`
 }
 
 // BasisStep is one design-gate step that stands open on an ancestor's approval

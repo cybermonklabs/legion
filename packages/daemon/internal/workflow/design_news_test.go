@@ -245,9 +245,10 @@ func everyNewsForm() map[string]string {
 
 // wantGate fails the test unless news, rendered as text, carries the gate's fields as a merger
 // reads them, move being open or closed: `gate: open` and `merge: released`, or `gate: closed` and
-// `merge: held` (texts.GateOpened and the others), with the step, the document, the artifact and
-// the version, ahead of its items.
-func wantGate(t *testing.T, news News, move string, step record.DesignStep, document, artifact string, version int) {
+// `merge: held` (texts.GateOpened and the others), with the step, the document, the artifact, the
+// version and the version a person approved where that is below it (approved, 0 for none), ahead
+// of its items.
+func wantGate(t *testing.T, news News, move string, step record.DesignStep, document, artifact string, version, approved int) {
 	t.Helper()
 	rec, text := NewsRecord(news), RenderNews(news)
 	t.Logf("the news:\n%s", text)
@@ -256,11 +257,15 @@ func wantGate(t *testing.T, news News, move string, step record.DesignStep, docu
 		gate, merge = texts.GateClosed, texts.MergeHeld
 	}
 	if rec.Gate != gate || rec.Merge != merge || rec.GateStep != string(step) || rec.GateDocument != document ||
-		rec.GateArtifact != artifact || rec.GateVersion != version {
-		t.Fatalf("the news's gate = %q %q %q %q %q %d, want %q %q %q %q %q %d", rec.Gate, rec.Merge, rec.GateStep, rec.GateDocument,
-			rec.GateArtifact, rec.GateVersion, gate, merge, step, document, artifact, version)
+		rec.GateArtifact != artifact || rec.GateVersion != version || rec.GateApprovedVersion != approved {
+		t.Fatalf("the news's gate = %q %q %q %q %q %d (approved %d), want %q %q %q %q %q %d (approved %d)", rec.Gate, rec.Merge, rec.GateStep,
+			rec.GateDocument, rec.GateArtifact, rec.GateVersion, rec.GateApprovedVersion, gate, merge, step, document, artifact, version, approved)
 	}
-	for _, line := range []string{"gate: " + gate, "merge: " + merge} {
+	lines := []string{"gate: " + gate, "merge: " + merge}
+	if approved > 0 {
+		lines = append(lines, fmt.Sprintf("gate_approved_version: %d", approved))
+	}
+	for _, line := range lines {
 		if !hasLine(text, line) {
 			t.Fatalf("the news has no line %q, the field a merger reads:\n%s", line, text)
 		}
@@ -344,7 +349,7 @@ const (
 // the release it waits for. A holder that was told the opening already reads no gate.
 func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) {
 	t.Parallel()
-	wantGate(t, rootHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5)
+	wantGate(t, rootHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5, 0)
 	told := rootHolderNews()
 	told.OpeningOwed = false
 	if rec, got := NewsRecord(told), RenderNews(told); rec.Gate != "" || rec.Merge != "" || strings.Contains(got, "gate") {
@@ -352,12 +357,24 @@ func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) 
 	}
 }
 
+// A holder owed the opening of a gate that Dispatch's verdict opened on an older approval reads the
+// version a person approved beside the version the gate opened at, in the record that tells the
+// opening.
+func TestNewsOwedTheOpeningNamesTheOlderApprovalDispatchReportsCurrent(t *testing.T) {
+	t.Parallel()
+	news := rootHolderNews()
+	spec := news.Gates[record.DesignStepSpec]
+	spec.LatestVersion, spec.Verdict, spec.ToldOpen = 7, &record.GateVerdict{Version: 7, Current: true}, new(true)
+	news.Gates[record.DesignStepSpec] = spec
+	wantGate(t, news, "open", record.DesignStepSpec, specDocument, "artifact-spec", 7, 5)
+}
+
 // News composed while the gate stood open and sent after a later version closed it says closed,
 // naming the version with its reviewer, and never the opening that no longer stands: the gate is
 // said of the gate at send. The spec's item keeps the approved pair.
 func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	t.Parallel()
-	wantGate(t, closedHolderNews(), "closed", record.DesignStepSpec, specDocument, "artifact-spec", 6)
+	wantGate(t, closedHolderNews(), "closed", record.DesignStepSpec, specDocument, "artifact-spec", 6, 0)
 	text := RenderNews(closedHolderNews())
 	if hasLine(text, "gate: open") || hasLine(text, "merge: released") {
 		t.Fatalf("news sent while the gate is closed says it opened:\n%s", text)
@@ -552,7 +569,7 @@ func TestNoHoldersNewsNamesThePlanDocument(t *testing.T) {
 // blocks, so nothing its issue holds changed: no change rows, no command and no rule.
 func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 	t.Parallel()
-	wantGate(t, decisionOnlyHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5)
+	wantGate(t, decisionOnlyHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5, 0)
 	text, rec := RenderNews(decisionOnlyHolderNews()), NewsRecord(decisionOnlyHolderNews())
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- decision_blocks_only ""`})
 	for _, unwanted := range []string{"sections[", "blocks[", "doc-read", "request_backward_move", "dispatch comment"} {
@@ -568,7 +585,7 @@ func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 // no command and no rule.
 func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 	t.Parallel()
-	wantGate(t, unchangedHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5)
+	wantGate(t, unchangedHolderNews(), "open", record.DesignStepSpec, specDocument, "artifact-spec", 5, 0)
 	text, rec := RenderNews(unchangedHolderNews()), NewsRecord(unchangedHolderNews())
 	wantLines(t, "items", linesOf(rec.Items, itemLine), []string{`spec ` + specDocument + ` artifact-spec 5 taken=4 yours=- same_text ""`})
 	for _, unwanted := range []string{"sections[", "blocks[", "none_named", "decision", "doc-read", "request_backward_move", "dispatch comment"} {
@@ -746,7 +763,7 @@ func TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers(t *testing.T) {
 // the Verification document's, which Dispatch recorded last.
 func TestTheSummaryNamesAMergedMemberAndWhyEachOtherMemberIsToldNothing(t *testing.T) {
 	t.Parallel()
-	wantGate(t, mergedRootSummaryNews(), "open", record.DesignStepCriteria, checksDocument, "artifact-checks", 3)
+	wantGate(t, mergedRootSummaryNews(), "open", record.DesignStepCriteria, checksDocument, "artifact-checks", 3, 0)
 	rec := NewsRecord(mergedRootSummaryNews())
 	wantLines(t, "members", linesOf(rec.Members, memberLine), []string{
 		"LEGION-208 merging told=nothing why=merged holder= architect_of=",

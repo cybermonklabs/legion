@@ -1010,7 +1010,7 @@ func (l *lapsingCatchUp) toldOnce(t *testing.T) {
 	t.Helper()
 	var told int
 	for _, published := range l.publisher.published() {
-		if notice, ok := published.payload.(record.Notice); ok && notice.CatchUp != nil && strings.Contains(notice.CatchUp.Decided, lapsingAsk) {
+		if notice, ok := published.payload.(record.Notice); ok && notice.CatchUp != nil && slices.Contains(keptRefsOf(notice.CatchUp.Kept), lapsingAsk) {
 			told++
 		}
 	}

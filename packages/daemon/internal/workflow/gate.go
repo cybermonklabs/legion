@@ -2121,7 +2121,7 @@ func approvedNamed(gate record.DesignGate, version int) int {
 // the verdict's in hash mode, so a version that owes its digest is not named before its digest
 // settles it, and the latest in version mode. The two differ where a person approved an older
 // version that Dispatch's verdict reports current for the later one (dispatch://INFRA-6065 R3).
-// The resume task (RootResume) and the architect's start (gateSteps) name them.
+// olderApproval names them for the resume task (RootResume) and the architect's start (gateSteps).
 func approvalStanding(gate record.DesignGate) (approved, current int) {
 	current = gate.LatestVersion
 	if gate.Verdict != nil && !gate.OnBasis() {
@@ -2133,7 +2133,8 @@ func approvalStanding(gate record.DesignGate) (approved, current int) {
 // olderApproval is the version a person approved and the version Dispatch reports that approval
 // current for (approvalStanding) where the person approved an older version than the row's latest,
 // which a gate that reads open as told can stand open on in hash mode, and 0 and 0 for every
-// other row.
+// other row. The two can be equal while a newer version owes its digest, where the approval is of
+// the version the verdict is for.
 func olderApproval(gate record.DesignGate) (approved, current int) {
 	if approvedNamed(gate, gate.LatestVersion) < gate.LatestVersion {
 		return approvalStanding(gate)

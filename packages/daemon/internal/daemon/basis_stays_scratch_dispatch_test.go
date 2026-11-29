@@ -253,8 +253,8 @@ func (r *personHandoverRig) stays(act, key string, want stepReads) {
 	case !slices.Equal(got.notices, want.notices):
 		t.Fatalf("%s: the notices queued for %s's architect = %q, want them as they stood: %q", act, key, got.notices, want.notices)
 	}
-	t.Logf("%s: %s stays at %s with its spec step %s; its whole catch-up as it stood (decided %q, kept %s); %d catch-up(s) queued before this read, none but the proof's own",
-		act, key, got.phase, got.stepJSON, got.caught.CatchUp.Decided, encodeRead(t, key, got.caught.CatchUp.Kept), got.queued)
+	t.Logf("%s: %s stays at %s with its spec step %s; its whole catch-up as it stood (kept %s); %d catch-up(s) queued before this read, none but the proof's own",
+		act, key, got.phase, got.stepJSON, encodeRead(t, key, got.caught.CatchUp.Kept), got.queued)
 }
 
 // launches counts the launches the runtime made of token.

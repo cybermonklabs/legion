@@ -106,7 +106,7 @@ var keptLoopReaders = map[keptLoopName]string{
 		"(record.ParkedDecision.Mark), the list ForgetSuperseded and keptStanding each ask of in a loop of their own, and renders nothing",
 	{senderModule + "workflow.KeptDecisionsOf", "for _, mark := range kept.Decisions"}: "it writes each decision into the " +
 		"kept-decisions record, and every caller hands it the part of the list keptStanding asked of just before " +
-		"(KeptDecisionsTask, and ParkedDecisionTask through keptOwed), so it names no decision nobody asked about",
+		"(KeptDecisionsTask, which ParkedDecisionTask calls with what keptOwed left standing), so it names no decision nobody asked about",
 	{senderModule + "workflow.keptBound", "for _, mark := range decisions"}: "it counts the decisions that carry words, to pick the " +
 		"bound KeptDecisionsOf and keptFacts cut each decision's words to, and renders nothing: the list is the one keptStanding asked of",
 	{senderModule + "workflow.keptFacts", "for i, mark := range kept.Decisions"}: "it writes each decision into the catch-up's kept " +

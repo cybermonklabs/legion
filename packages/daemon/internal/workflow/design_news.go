@@ -236,7 +236,7 @@ func NewsRecord(news News) texts.DesignNewsRecord {
 		Audience: texts.NewsToHolder}
 	if news.OpeningOwed {
 		if gate, said := gateAtSend(news); said {
-			rec.Gate, rec.GateStep, rec.GateDocument, rec.GateArtifact, rec.GateVersion, rec.GateApproved, rec.Merge =
+			rec.Gate, rec.GateStep, rec.GateDocument, rec.GateArtifact, rec.GateVersion, rec.GateApprovedVersion, rec.Merge =
 				gate.Gate, gate.Step, gate.Document, gate.Artifact, gate.Version, gate.ApprovedVersion, gate.Merge
 		}
 	}

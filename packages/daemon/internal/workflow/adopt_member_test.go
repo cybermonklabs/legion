@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,8 +79,14 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 						live.Tree, kept, approved, tc.mark)
 				}
 				for _, payload := range noticeRows(t, pool) {
-					if notice, ok := payload.(record.Notice); ok && notice.Kind == "catch-up" && notice.CatchUp != nil && strings.Contains(notice.CatchUp.Decided, ref) {
-						t.Fatalf("a catch-up names %q after the adoption: the person approved past that changes request", notice.CatchUp.Decided)
+					notice, ok := payload.(record.Notice)
+					if !ok || notice.Kind != "catch-up" || notice.CatchUp == nil || notice.CatchUp.Kept == nil {
+						continue
+					}
+					for _, decision := range notice.CatchUp.Kept.Decisions {
+						if decision.Ref == ref {
+							t.Fatalf("a catch-up names %q after the adoption: the person approved past that changes request", decision.Ref)
+						}
 					}
 				}
 				return

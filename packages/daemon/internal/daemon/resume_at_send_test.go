@@ -302,12 +302,6 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 // the gate as the start found it, the task is sent as it was held, byte for byte.
 func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *testing.T) {
 	t.Parallel()
-	const approvedField = "\napproved: 7\n"
-	// latest is the last field of the kept-decisions record, which the task names the approval's
-	// latest version with.
-	latest := func(version int) string {
-		return fmt.Sprintf("\nlatest: %d", version)
-	}
 	for _, moved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("version 9 written since %t", moved), func(t *testing.T) {
 			r := newMainPathRig(t, true)
@@ -325,7 +319,7 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 			r.admitPass()
 			r.runStarts()
 			pending := r.machine().Claim().Pending
-			if pending == nil || !strings.Contains(pending.Task, approvedField) || !strings.Contains(pending.Task, latest(8)) {
+			if pending == nil || !strings.Contains(pending.Task, fillWindowApproved) || !strings.Contains(pending.Task, fillWindowLatest(8)) {
 				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
 			}
 			// specGate is the root's spec gate as the record holds it.
@@ -354,15 +348,15 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 			}
 			r.bringUp()
 			task := r.prompted()
-			mustName(t, "the held task", task, ref, approvedField)
+			mustName(t, "the held task", task, ref, fillWindowApproved)
 			if !moved {
 				if task != held {
 					t.Fatalf("the held task was sent as %q, want it as it was held, %q", task, held)
 				}
 				return
 			}
-			mustName(t, "the held task", task, latest(9))
-			mustNotName(t, "the held task", task, latest(8))
+			mustName(t, "the held task", task, fillWindowLatest(9))
+			mustNotName(t, "the held task", task, fillWindowLatest(8))
 		})
 	}
 }
@@ -406,12 +400,6 @@ func readKeptApproval(t *testing.T, pool *store.Pool, root string) (keptApproval
 // the architect's next ready writes names the pair at version 9.
 func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
 	t.Parallel()
-	const approvedField = "\napproved: 7\n"
-	// latest is the last field of the kept-decisions record, which the task names the approval's
-	// latest version with.
-	latest := func(version int) string {
-		return fmt.Sprintf("\nlatest: %d", version)
-	}
 	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8}
 	for _, decided := range []bool{true, false} {
 		t.Run(fmt.Sprintf("a decision stays in the task %t", decided), func(t *testing.T) {
@@ -429,7 +417,7 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			r.admitPass()
 			r.runStarts()
 			pending := r.machine().Claim().Pending
-			if pending == nil || !strings.Contains(pending.Task, approvedField) || !strings.Contains(pending.Task, latest(8)) {
+			if pending == nil || !strings.Contains(pending.Task, fillWindowApproved) || !strings.Contains(pending.Task, fillWindowLatest(8)) {
 				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
 			}
 			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) || row.heldByDelivery != pending.ID {
@@ -467,7 +455,7 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			}
 			r.bringUp()
 			task := r.prompted()
-			mustNotName(t, "the held task sent in the fill window", task, approvedField)
+			mustNotName(t, "the held task sent in the fill window", task, fillWindowApproved)
 			if decided {
 				mustName(t, "the held task sent in the fill window", task, ref)
 			}
@@ -497,9 +485,9 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			if queued.CatchUp.Kept == nil || queued.CatchUp.Kept.KeptApproval != named {
 				t.Fatalf("the catch-up of the next ready keeps %+v, want the pair as it was kept, with its document, %+v", queued.CatchUp.Kept, named)
 			}
-			// A catch-up's text is written at its delivery, from Kept and the gates as they stand then
-			// (workflow.KeptDecisionsTask), so the catch-up is delivered, by an outbox that states the
-			// design gate the shipped deployment gates, to read what it names.
+			// A catch-up tells its kept decisions as the delivery reads them again, from Kept and the
+			// gates as they stand then (workflow.CatchUpKept), so the catch-up is delivered, by an
+			// outbox that states the design gate the shipped deployment gates, to read what it names.
 			r.runner.gatedSteps = config.DesignGateRootIssues.Steps()
 			if err := r.runner.notice(r.ctx, leased, queued); err != nil {
 				t.Fatalf("deliver the catch-up of the next ready: %v", err)
@@ -513,7 +501,9 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			if len(sent) != 1 {
 				t.Fatalf("the delivery published %d catch-ups, want the one of the next ready", len(sent))
 			}
-			mustName(t, "the catch-up of the next ready", sent[0].CatchUp.Decided, approvedField, latest(9))
+			after := named
+			after.Latest = 9
+			mustTell(t, "the catch-up of the next ready", sent[0].CatchUp, after)
 		})
 	}
 }

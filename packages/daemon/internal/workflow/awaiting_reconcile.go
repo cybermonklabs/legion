@@ -786,7 +786,7 @@ func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]recor
 // digest settles it (dispatch://INFRA-6065 R3). In hash mode a gate stands open on Dispatch's
 // verdict, whatever version the approval is of: a person's approval of an older version is named
 // with the version Dispatch reports it current for (ApprovedVersion and CurrentFor,
-// approvalStanding), and a gate closed below an approval that stands names that approval as one
+// olderApproval), and a gate closed below an approval that stands names that approval as one
 // Dispatch does not report current for the version the document is at (ApprovalNotCurrent).
 //
 // How the document of step stands at the resume, read from that step's gate now, so an approval
@@ -915,9 +915,7 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 		}
 		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version
 	case gateOpen:
-		if approved, current := approvalStanding(*gate); approved != gate.LatestVersion || current != gate.LatestVersion {
-			task.ApprovedVersion, task.CurrentFor = approved, current
-		}
+		task.ApprovedVersion, task.CurrentFor = olderApproval(*gate)
 	case gate.PendingOnBasis():
 		task.Basis, task.BasisAsk = texts.BasisPending, itemRef(gate.Basis.Issue, "ask", gate.Basis.Pending.Ask)
 		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version

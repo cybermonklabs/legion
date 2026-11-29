@@ -1813,7 +1813,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // the gates as the record holds them now (workflow.SupersedingApproval): one that is no longer the
 // person's word — a changes request a later approval answered, or an approval a later approval
 // replaced or a later changes request cleared — would tell or ask them what they have since
-// decided otherwise, so the sentence is dropped (workflow.KeptDecisionsTask), and the row of such a
+// decided otherwise, so it is dropped (workflow.KeptDecisionsTask), and the row of such a
 // decision is deleted in the same write (workflow.ForgetSuperseded). A kept approval the step's
 // gate holds while the step stands open is dropped and its row deleted the same way, whichever
 // approval opened the step: the person's own, or an ancestor's, beside which the gate keeps the
@@ -1836,7 +1836,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // What stays is written again from the gates as they stand at this send
 // (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does not carry
 // that text as this send writes it, not only where an item was dropped: the kept approval's
-// sentence names as the latest version the higher of the pair's and the one the step's gate
+// `latest` field is the higher of the pair's and the one the step's gate
 // records now, so a task held while a newer version was written names that version when it is
 // sent, where the step is told closed then. A task that carries the text as this send writes it,
 // and drops nothing, is answered with the bytes it holds.
