@@ -93,13 +93,14 @@ func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 // TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere: the root's R14 and k8 state the first
 // paint's database-time budgets at the stated run rate, and at ten times that rate the database
 // time is judged by the head's reads set beside the base's. So at ten times a read over its
-// database budget, a group of reads over theirs, a read over its budget in one of the runs and a
-// base within this head's budget (k8's control) each print a RECORD line, which names the budget,
-// and fail nothing, where at the stated rate each fails. What ten times changes nothing of still
-// fails there: the first paint's limit, which R14 holds at ten times too (a server time over
-// 0.4 s, a body over 300 KB compressed), a read that answered 500, a read whose server time the
-// server did not log, and a stale cut's read over its budget after its first paint, which the
-// architect's ruling gates on the run at ten times the rate.
+// database budget, a group of reads over theirs and a read over its budget in one of the runs each
+// print a RECORD line, which names the budget, and fail nothing, where at the stated rate each
+// fails. A base within this head's budget (k8's control) is recorded at either rate and fails
+// neither. What ten times changes nothing of still fails there: the first paint's limit, which R14
+// holds at ten times too (a server time over 0.4 s, a body over 300 KB compressed), a read that
+// answered 500, a read whose server time the server did not log, and a stale cut's read over its
+// budget after its first paint, which the architect's ruling gates on the run at ten times the
+// rate.
 func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	t.Parallel()
 	over := withinEveryBudget()
@@ -151,7 +152,7 @@ func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 		return judged
 	}
 	recorded := []string{"db_ms=200.00 is over its budget of 150 ms", "group=timeline-84d-compare db_ms=180.00 is over its budget of 150 ms",
-		"k8 case=list-28d is over its budget of 60 ms in 1 of 8 runs: run 5 (72.00 ms)", "k8-control: the base's first paint costs 120.00 ms"}
+		"k8 case=list-28d is over its budget of 60 ms in 1 of 8 runs: run 5 (72.00 ms)"}
 	failed := []string{"gzip_bytes=400055 is over its budget of 300000", "server_ms=900 is over its budget of 400 ms"}
 	// names reports whether each of wants is named by one of lines, in any order.
 	names := func(lines, wants []string) bool {
@@ -362,14 +363,14 @@ func TestNoReadOfTheEvalsFirstPaintReadsThePopulation(t *testing.T) {
 	}
 }
 
-// TestTheBaseControlFailsABaseWithinTheBudget: k8's negative control is that the base's first
-// paint of 84 days with a compare range costs more database time than this head's 84-day budget
-// (564 ms at the commit before the change). A base whose paint costs 564 ms passes the control,
-// and a base within the budget fails it, since it shows no read the change brought under the
-// budget, however much the base's 28-day read costs beside it: the control counts the reads of
-// baseCases' group alone.
-func TestTheBaseControlFailsABaseWithinTheBudget(t *testing.T) {
-	t.Parallel()
+// TestTheBaseControlRecordsTheBasesDatabaseTimeAndFailsNothingOnIt: k8's time control is a
+// test-only build of this head (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a),
+// and the base's database time depends on the node, so the base's first paint of 84 days with a
+// compare range (the reads of baseCases' group, not its 28-day read beside it) is recorded on a
+// RESULT line and fails nothing, whatever it costs: a base at 120 ms, within this head's 150 ms,
+// and a base at 564 ms are each recorded at their own time, at the stated rate and at ten times
+// it, with no FAIL and no RECORD line.
+func TestTheBaseControlRecordsTheBasesDatabaseTimeAndFailsNothingOnIt(t *testing.T) {
 	failed := map[string]bool{"delivery_run_jobs_failed": true}
 	timeline := `{"prs":[{"issue":"INFRA-1"}],"measures":{"measures":{"change_failure_rate":{"per_pr":{"total":3}}}}}`
 	measures := `{"measures":{"change_failure_rate":{"per_pr":{"total":2}}}}`
@@ -391,15 +392,70 @@ func TestTheBaseControlFailsABaseWithinTheBudget(t *testing.T) {
 		}
 		return reads
 	}
-	over := &report{prefix: "RESULT"}
-	baseControls(over, base(564, 50), failed)
-	if len(over.fails) != 0 {
-		t.Errorf("a base whose first paint costs 564 ms was judged %q; want the control to pass", over.fails)
+	for _, ms := range []float64{120, 564} {
+		for _, tenTimes := range []bool{false, true} {
+			judged := &report{prefix: "RESULT", tenTimes: tenTimes}
+			lines := printed(t, func() { baseControls(judged, base(ms, 500), failed) })
+			if want := fmt.Sprintf("RESULT k8-control base_first_paint_db_ms=%.2f ", ms); !strings.Contains(lines, want) {
+				t.Errorf("a base whose first paint costs %.0f ms (ten times %t) printed %q; want the RESULT line %q", ms, tenTimes, lines, want)
+			}
+			if len(judged.fails) != 0 || len(judged.records) != 0 {
+				t.Errorf("a base whose first paint costs %.0f ms beside a 28-day read of 500 ms (ten times %t) was judged %q and recorded %q; want neither",
+					ms, tenTimes, judged.fails, judged.records)
+			}
+		}
 	}
-	within := &report{prefix: "RESULT"}
-	baseControls(within, base(120, 500), failed)
-	if len(within.fails) != 1 || !strings.Contains(within.fails[0], "within this head's budget") {
-		t.Errorf("a base whose first paint costs 120 ms, within the 150 ms budget, beside a 28-day read of 500 ms, was judged %q; want one failure of k8's control", within.fails)
+}
+
+// TestTheBasesFirstPaintBodyIsHeldToTheSizeBudget: k8's size control. In mode base the base's
+// three reads (baseCases with no prefix) are the base's first paint, so each body is held to the
+// first paint's 300 KB compressed: a base read whose body the server sends in 472,005 bytes, the
+// size of the base's at 62c70c33 in round 17, fails naming its size and the bound, with no edit to
+// the judge. In mode base-failure-day, and at the head's own timeline reads (timelineCases), a
+// Delivery read's body is judged by no budget (TestTheTimelineBodyIsNoBoundOfTheFirstPaint).
+func TestTheBasesFirstPaintBodyIsHeldToTheSizeBudget(t *testing.T) {
+	t.Parallel()
+	body := incompressible(471945)
+	if size := gzipSize(body); size != 472005 {
+		t.Fatalf("the test body gzips to %d bytes; want the base's 472005", size)
+	}
+	today := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	// reads is cases, each within every bound but its body: the one named big sends body.
+	reads := func(cases []paintCase, big string) []measuredCase {
+		var measured []measuredCase
+		for _, one := range cases {
+			read := measuredCase{paintCase: one, status: 200, body: []byte(`{}`), serverMs: 100,
+				own:   []statement{{queryID: 1, query: "select run_id from delivery_run_jobs", calls: 1, execMs: 10}},
+				plans: map[int64]string{1: "Index Scan using delivery_run_jobs_failed on delivery_run_jobs"}}
+			if one.name == big {
+				read.body = body
+			}
+			measured = append(measured, read)
+		}
+		return measured
+	}
+	for _, one := range baseCases("", today) {
+		judged := &report{prefix: "RESULT"}
+		judgePaint(judged, options{mode: "base"}, reads(baseCases("", today), one.name))
+		if len(judged.fails) != 1 || !strings.Contains(judged.fails[0], "case="+one.name+" gzip_bytes=472005") || !strings.Contains(judged.fails[0], "300000") {
+			t.Errorf("in mode base, the base read %s with a body of 472005 bytes compressed was judged %q; want one failure naming its size and 300000", one.name, judged.fails)
+		}
+	}
+	for _, row := range []struct {
+		mode  string
+		cases []paintCase
+	}{
+		{"base-failure-day", baseCases("failure-day-", today)},
+		{"head", timelineCases("", today)},
+		{"failure-day", timelineCases("failure-day-", today)},
+	} {
+		for _, one := range row.cases {
+			judged := &report{prefix: "RESULT"}
+			judgePaint(judged, options{mode: row.mode}, reads(row.cases, one.name))
+			if len(judged.fails) != 0 {
+				t.Errorf("in mode %s, the Delivery read %s with a body of 472005 bytes compressed was judged %q; want none", row.mode, one.name, judged.fails)
+			}
+		}
 	}
 }
 

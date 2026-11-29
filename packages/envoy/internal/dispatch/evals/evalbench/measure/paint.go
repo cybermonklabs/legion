@@ -31,8 +31,10 @@ import (
 // paint, and the server time of each read of the evals' first paint, with no repository and with
 // one (R16's first paint of 0.4 s, dispatch://INFRA-979/spec#b-r14). The body budget is the evals'
 // alone: the root's R3 keeps the row-level merge timeline out of the first paint (it pages,
-// dispatch://INFRA-2918 R13), so a read of the Delivery page (paintCase.delivery) has its body
-// measured and judged by no budget, and its database time judged as every read's is.
+// dispatch://INFRA-2918 R13), so a read of this head's Delivery page (paintCase.delivery) has its
+// body measured and judged by no budget, and its database time judged as every read's is. The
+// base's Delivery page is the base's first paint, so in mode base its body is held to the budget
+// (k8's size control, judgePaint).
 const (
 	budget84Ms     = 150
 	budget28Ms     = 60
@@ -61,8 +63,9 @@ func (w window) live() map[string]string {
 // and its budgets, none where zero. A read of a group is judged with the group's other reads too,
 // their database time together against groupBudgetMs. delivery marks a read of the Delivery page:
 // the timeline's first paint at this head (timelineCases) and the base's (baseCases), whose body
-// no budget judges. storedFigures marks a read of an offered range of the eval list, which the
-// stored figures answer (checkStoredFiguresReads).
+// no budget judges but in mode base, where the base's is k8's size control (judgePaint).
+// storedFigures marks a read of an offered range of the eval list, which the stored figures answer
+// (checkStoredFiguresReads).
 type paintCase struct {
 	name           string
 	path           string
@@ -139,30 +142,34 @@ func gzipSize(body []byte) int {
 // reads among them, is the first read after a restart twice.
 func headCases(project string, today time.Time, run int) []paintCase {
 	w84, c84, w28 := before(today, 84), before(today.AddDate(0, 0, -84), 84), before(today, 28)
-	list := func(w window, compare *window, repo string) string {
-		query := url.Values{"from": {w.from.Format(time.RFC3339)}, "to": {w.to.Format(time.RFC3339)}, "limit": {"200"}}
-		if compare != nil {
-			query.Set("compare_from", compare.from.Format(time.RFC3339))
-			query.Set("compare_to", compare.to.Format(time.RFC3339))
-		}
-		if repo != "" {
-			query.Set("repo", repo)
-		}
-		return "/api/v1/projects/" + project + "/evals?" + query.Encode()
-	}
 	compare := url.Values{"compare_from": {c84.from.Format(time.RFC3339)}, "compare_to": {c84.to.Format(time.RFC3339)}, "limit": {"200"}}
 	repo := legionbench.Repos[0]
 	lists := []paintCase{
-		{name: "list-84d-compare", path: list(w84, &c84, ""), budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
-		{name: "list-84d-compare-repo", path: list(w84, &c84, repo), budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
-		{name: "list-28d", path: list(w28, nil, ""), budgetMs: budget28Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
-		{name: "list-28d-repo", path: list(w28, nil, repo), budgetMs: budget28Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
+		{name: "list-84d-compare", path: listPath(project, w84, &c84, ""), budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
+		{name: "list-84d-compare-repo", path: listPath(project, w84, &c84, repo), budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
+		{name: "list-28d", path: listPath(project, w28, nil, ""), budgetMs: budget28Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
+		{name: "list-28d-repo", path: listPath(project, w28, nil, repo), budgetMs: budget28Ms, serverBudgetMs: budgetServerMs, storedFigures: true},
 	}
 	first := (max(run, 1) - 1) % len(lists)
 	cases := slices.Concat(lists[first:], lists[:first])
 	cases = append(cases, paintCase{name: "view-evals-84d-compare", kind: "evals", budgetMs: budget84Ms, serverBudgetMs: budgetServerMs, storedFigures: true,
 		view: map[string]any{"kind": "evals", "project": project, "window": w84.live(), "query": compare.Encode()}})
 	return append(cases, timelineCases("", today)...)
+}
+
+// listPath is the path of the eval list read of project over w, with compare as its compare range
+// (nil for none) and of repo's cut where it names one (the project's own rows where it is empty),
+// a page of 200 items as the Evals tab reads it.
+func listPath(project string, w window, compare *window, repo string) string {
+	query := url.Values{"from": {w.from.Format(time.RFC3339)}, "to": {w.to.Format(time.RFC3339)}, "limit": {"200"}}
+	if compare != nil {
+		query.Set("compare_from", compare.from.Format(time.RFC3339))
+		query.Set("compare_to", compare.to.Format(time.RFC3339))
+	}
+	if repo != "" {
+		query.Set("repo", repo)
+	}
+	return "/api/v1/projects/" + project + "/evals?" + query.Encode()
 }
 
 // timelineCases are the Delivery timeline's first paint at this head (packages/dispatch/web
@@ -194,9 +201,11 @@ func timelineCases(prefix string, today time.Time) []paintCase {
 // range and no Pipeline section of its own, and main's pipeline view names no window (its Pipeline
 // page reads the seven days to an `at`), so the base's paint is the timeline of the window and the
 // measures of the compare range, which form one group as timelineCases' reads do, and the
-// timeline of the 28-day window: the reads timelineCases time at this head. No budget judges
-// them, the base being what the head is set beside. prefix names the history the windows hold, as
-// timelineCases' does ("failure-day-" in mode base-failure-day).
+// timeline of the 28-day window: the reads timelineCases time at this head. No database or server
+// budget judges them, the base being what the head is set beside; in mode base (not
+// base-failure-day) they are the base's first paint, and their body is k8's size control
+// (judgePaint). prefix names the history the windows hold, as timelineCases' does ("failure-day-"
+// in mode base-failure-day).
 func baseCases(prefix string, today time.Time) []paintCase {
 	w84, c84, w28 := before(today, 84), before(today.AddDate(0, 0, -84), 84), before(today, 28)
 	group := prefix + "timeline-84d-compare"
@@ -321,10 +330,10 @@ func paint(ctx context.Context, r *report, o options) error {
 	}
 	checkFirstPaintReads(r, measured)
 	checkStoredFiguresReads(r, measured)
-	// k13's named-jobs read and P0 list, k16's day rows and folds, k2, the probe, k16's fallback
-	// and its move of the default repository read the loaded database, which a restart of the
-	// server leaves as it was (the move puts the default back), so they are measured once, after
-	// the first run's paint.
+	// k13's named-jobs read and P0 list, k16's day rows and folds, k2, the probe, k16's fallback,
+	// its move of the default repository and its held writes read the loaded database, which a
+	// restart of the server leaves as it was (the moves put the default back, and the held writes
+	// the delivery settings), so they are measured once, after the first run's paint.
 	if o.run > 1 {
 		return nil
 	}
@@ -335,6 +344,7 @@ func paint(ctx context.Context, r *report, o options) error {
 	checks.probe(measured)
 	checks.fallback(measured, catalog)
 	checks.move()
+	checks.heldWrites(catalog)
 	return nil
 }
 
@@ -585,12 +595,15 @@ func planCase(ctx context.Context, r *report, explain *explainer, one *measuredC
 }
 
 // judgePaint prints each read of the paint with its statements and plans, and judges its budgets
-// (outside -info): a read of the evals' first paint by its body too, and a read of the Delivery
-// page by its database time alone, with a line saying its body was measured outside the budget.
-// The database-time budgets are k8's at the stated run rate, so at ten times that rate a read over
-// one is a RECORD line (report.overStated); the server time and the body are the first paint's
-// limit, which the root's R14 holds at ten times too, so they fail at either rate, as its answer,
-// its own statements and a paint with no plan examined do.
+// (outside -info): a read of the evals' first paint by its body too, and a read of this head's
+// Delivery page by its database time alone, with a line saying its body was measured outside the
+// budget. In mode base the base's Delivery page is the base's first paint (baseCases), so each
+// read's body is held to the first paint's budget, k8's size control: the base at 62c70c33 fails it
+// at 472,005 bytes (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a). The
+// database-time budgets are k8's at the stated run rate, so at ten times that rate a read over one
+// is a RECORD line (report.overStated); the server time and the body are the first paint's limit,
+// which the root's R14 holds at ten times too, so they fail at either rate, as its answer, its own
+// statements and a paint with no plan examined do.
 func judgePaint(r *report, o options, measured []measuredCase) {
 	total, plans := 0.0, 0
 	for _, one := range measured {
@@ -629,7 +642,7 @@ func judgePaint(r *report, o options, measured []measuredCase) {
 			r.overStated("paint case=%s db_ms=%.2f is over its budget of %.0f ms", one.name, own, one.budgetMs)
 		}
 		switch {
-		case one.delivery:
+		case one.delivery && o.mode != "base":
 			r.result("paint-body case=%s gzip_bytes=%d budget=none: a read of the Delivery page, whose body is measured and judged by no "+
 				"budget, since the %d-byte budget of R8 bounds the evals' first paint, which the root's R3 keeps the row-level merge timeline out of",
 				one.name, gz, budgetGzip)
@@ -786,18 +799,18 @@ func checkStoredFiguresReads(r *report, measured []measuredCase) {
 var titleRead = regexp.MustCompile(`(?is)\bactor\b.*\bfrom events\b`)
 
 // baseControls is k8's negative control and k13's at the base: the base's first paint's database
-// time against this head's budget, its statements that read events other than by id (where the
-// base resolves session titles), and its run-jobs reads that name no job and read through no
-// index of the failed jobs alone (runJobsScans, the rule checkRunJobsReads holds this head to). A
-// control that examined nothing shows nothing of the base, so each fails then: k8's with no read
-// measured, or with a page that shows no history (no pull request attributed to an issue on the
-// timeline, or none in the measures: historyOf), k13's with no statement examined or none of them
-// a read of delivery_run_jobs. k8's control fails too where the base's first paint of 84 days with
-// a compare range (the reads of baseCases' group, not its 28-day read) costs no more database time
-// than this head's 84-day budget: k8's negative control is that the base passes it (564 ms at the
-// commit before the change), and a base within the budget shows no read the change brought under
-// it. That control is k8's at the stated run rate: at ten times the rate, where the database time is
-// judged by setting the head's reads beside the base's, it is a RECORD line (report.overStated).
+// time, its statements that read events other than by id (where the base resolves session titles),
+// and its run-jobs reads that name no job and read through no index of the failed jobs alone
+// (runJobsScans, the rule checkRunJobsReads holds this head to). A control that examined nothing
+// shows nothing of the base, so each fails then: k8's with no read measured, or with a page that
+// shows no history (no pull request attributed to an issue on the timeline, or none in the
+// measures: historyOf), k13's with no statement examined or none of them a read of
+// delivery_run_jobs. The base's database time of its first paint of 84 days with a compare range
+// (the reads of baseCases' group, not its 28-day read) is recorded on a RESULT line beside this
+// head's 84-day budget and fails nothing, whatever its value: it depends on the node, and k8's time
+// control is a test-only build of this head
+// (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a); k8's size control is the
+// base's body (judgePaint).
 //
 // Where a background loop of the base resolves session titles with the same statement its
 // timeline does, that statement is in the background catalogue, and each read's own time counts
@@ -845,11 +858,8 @@ func baseControls(r *report, measured []measuredCase, failed map[string]bool) {
 	}
 	r.result("k8-control base_first_paint_db_ms=%.2f db_ms_everything_in_flight=%.2f this_heads_budget_ms=%d exceeds=%t reads_measured=%d", total, inFlight, budget84Ms, total > budget84Ms, len(measured))
 	r.result("k13-control statements_examined=%d statements_reading_events_other_than_by_id=%d catalogued_title_reads=%d run_jobs_reads=%d run_jobs_reads_without_a_name=%d", examined, readsEvents, catalogued, jobReads, unnamed)
-	switch {
-	case len(measured) == 0:
+	if len(measured) == 0 {
 		r.fail("k8-control: no read of the base's first paint was measured")
-	case total <= budget84Ms:
-		r.overStated("k8-control: the base's first paint costs %.2f ms of database time, within this head's budget of %d ms, so the negative control shows no read the change brought under the budget", total, budget84Ms)
 	}
 	switch {
 	case examined == 0:

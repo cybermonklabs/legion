@@ -38,10 +38,11 @@
 // alone, over the same windows, one of which holds the failure day, with k13's run-jobs rule and
 // the failure day the database holds. At the base (-mode base) they are the base Delivery page's
 // first paint at 84 days with a compare range, the timeline view of the window and the measures
-// view of the compare range, and the timeline view of the 28-day window, which no budget judges
-// (baseCases), with k8's negative control and the base statements k13's control names; in mode
-// base-failure-day, the same reads over the history with the failure day added, with the failure
-// day the database holds.
+// view of the compare range, and the timeline view of the 28-day window, which no database or
+// server budget judges (baseCases) and whose bodies are held to the first paint's 300 KB (k8's
+// size control), with the base's database time recorded beside this head's budget and the base
+// statements k13's control names; in mode base-failure-day, the same reads over the history with
+// the failure day added, their bodies judged by no budget, with the failure day the database holds.
 // Every Delivery read's answer is printed as the history it shows: its pull requests, those
 // attributed to an issue, by the issue's project, and the measures' per-PR total and deploys; the
 // base's control fails on a page that shows no pull request attributed to an issue, or none in its
@@ -50,25 +51,26 @@
 // misses is an INFO-FAIL line, which no verdict counts, and it exits 0. -ten-times says the fixture
 // is at ten times the stated run rate. There a database time over its budget (150 ms at 84 days
 // with a compare range, 60 ms at 28 days, a read's, a group's or a run's), which the root's R14
-// and k8 state at the stated rate, and k8's base control, prints a RECORD line, which no verdict
-// counts, with the budget beside the time: at ten times the database time is judged by the head's
-// reads set beside the base's. The first paint's limit (the server time of 0.4 s and the body of
-// 300 KB compressed), which R14 holds at ten times too, the stale cuts' reads, which the
-// architect's ruling gates at ten times (judgeStaleReads), and every rule that is not a budget
-// still fail.
+// and k8 state at the stated rate, prints a RECORD line, which no verdict counts, with the budget
+// beside the time: at ten times the database time is judged by the head's reads set beside the
+// base's. The first paint's limit (the server time of 0.4 s and the body of 300 KB compressed),
+// which R14 holds at ten times too, the reads of a marked cut's first paint, made before its fold
+// or after it, which the architect's ruling gates at ten times (judgeStaleReads), and every rule
+// that is not a budget still fail.
 //
 // -run n tags each RESULT and FAIL line of the paint with run=n, one of the first paint's runs
 // (k8: run.sh paints this head's first paint EVALBENCH_PAINT_RUNS times, 8 by default, each as the
 // first requests after a fresh start of the server, and the base's as many times as it is asked
 // for, once by default), and -runs-file appends the run's reads to a
 // file. k2's statements and controls, k13's named-jobs read and P0 list, k16's day rows by
-// repository and hand folds, the probe, k16's fallback and its move of the default repository are
-// measured in run 1 alone, after its paint; the reads of every run are judged by their budgets,
-// and by k8's and k13's rules over their plans. runs then prints, for each read and each group of
-// reads, its database time in each run with the median and the maximum of the runs, and fails one
-// over its budget in any run (runs.go). -now is the day the paint's windows end on, the end of the
-// history the generator wrote (job.sh's EVALBENCH_NOW), and -node the node the run is on (run.sh
-// passes the Job's EVALBENCH_NODE), which the lines of k16's fallback and move name.
+// repository and hand folds, the probe, k16's fallback, its move of the default repository and its
+// held writes are measured in run 1 alone, after its paint; the reads of every run are judged by
+// their budgets, and by k8's and k13's rules over their plans. runs then prints, for each read and
+// each group of reads, its database time in each run with the median and the maximum of the runs,
+// and fails one over its budget in any run (runs.go). -now is the day the paint's windows end on,
+// the end of the history the generator wrote (job.sh's EVALBENCH_NOW), and -node the node the run
+// is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback, move and held
+// writes name.
 //
 // The server runs background loops that touch the database between requests. Each read's
 // statements are told from theirs by a catalogue taken first: every statement the database ran in
@@ -187,8 +189,8 @@ func main() {
 	flags.StringVar(&o.runsFile, "runs-file", "", "paint: the file each run's reads are appended to; runs: the file it reads them from")
 	flags.IntVar(&o.runs, "runs", 0, "runs: how many runs the file holds, numbered 1 to this")
 	now := flags.String("now", "", "paint: the UTC midnight the history the generator wrote ends at, RFC3339, which the paint's windows end on (job.sh's EVALBENCH_NOW); the current UTC midnight where unset")
-	tenTimes := flags.Bool("ten-times", false, "the fixture is at ten times the stated run rate, where no check gates the database-time budgets stated at the stated rate: a read, a group or a run over one, and k8's base control, print a RECORD line, not a FAIL line")
-	flags.StringVar(&o.node, "node", "", "the node the run is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback and move name; unnamed where empty")
+	tenTimes := flags.Bool("ten-times", false, "the fixture is at ten times the stated run rate, where no check gates the database-time budgets stated at the stated rate: a read, a group or a run over one prints a RECORD line, not a FAIL line")
+	flags.StringVar(&o.node, "node", "", "the node the run is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback, move and held writes name; unnamed where empty")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		os.Exit(2)
 	}

@@ -18,12 +18,15 @@
 # run=<n>, and then prints one line per read and per group of reads with the median and the
 # maximum of the runs, failing any read over its budget in any run (`measure runs`). The rest is
 # measured once. Run 1's paint is followed by k2, k13's named-jobs read and P0 list, k16's day
-# rows and folds, the probe, k16's fallback, whose reads after a stale cut's first paint are held
-# to the first paint's budgets, and k16's move of the default repository away and back, timed to
-# the end of each refold (measure's own checks); after the runs this script greps the read path for
-# a read of events (k13) and judges the query keys of the list route (k16). failure-day is this head
-# over the fixture with a failure day added to it (evalbench's -failure-day), whose paint is the
-# Delivery timeline's alone; base is the base's paint, and base-failure-day the base's over the same
+# rows and folds, the probe, k16's fallback, whose reads before and after a stale cut's first
+# paint is folded are held to the budgets of a read after it, k16's move of the default repository
+# away and back, timed to the end of each refold, and k16's held writes, whose reads of each cut a
+# write marks, made while the fold of its first paint is held, are held to the same budgets
+# (measure's own checks); after the runs this script greps the read path for a read of events
+# (k13) and judges the query keys of the list route at /api/v1 and /api/v2 (k16). failure-day is
+# this head over the fixture with a failure day added to it (evalbench's -failure-day), whose
+# paint is the Delivery timeline's alone; base is the base's paint, whose bodies k8's size control
+# holds to the first paint's 300 KB, and base-failure-day the base's over the same
 # history with the failure day added, whose reads are the Delivery page's the head's timeline reads
 # are set beside. Each is measured once unless EVALBENCH_PAINT_RUNS names more, in which case the
 # runs are tagged and summarised as the head's are. With EVALBENCH_PG_RESTART set it
@@ -63,8 +66,8 @@
 #   EVALBENCH_NOW         the UTC midnight the loaded history ends at, measure paint's -now (job.sh
 #                         sets it; the current UTC midnight where unset)
 #   EVALBENCH_TEN_TIMES   1 where the fixture is at ten times the stated run rate, measure's
-#                         -ten-times: a database time over a budget stated at the stated rate, and
-#                         k8's base control, print RECORD lines there, not FAIL lines
+#                         -ten-times: a database time over a budget stated at the stated rate
+#                         prints a RECORD line there, not a FAIL line
 #   EVALBENCH_NODE        the node the run is on, measure's -node, which its k16 lines name (job.yaml
 #                         sets it from the pod's spec.nodeName)
 #
@@ -306,36 +309,45 @@ if [ "$mode" = head ]; then
     echo "FAIL k13 EVALBENCH_SOURCE names no checkout, so the read path was not read"
     status=1
   fi
-  # k16: the list route's query keys, from the route table's own OpenAPI document. The route takes
-  # the header's filters, the window, the compare range and the repository, and no other facet
-  # (R16): beside them it takes only the page (limit, offset), the kind of eval the list holds (the
-  # section of the Evals tab, which selects evals and filters no row) and the session a credential
-  # acts for, which every route takes. Any other key fails.
-  if keys=$("$server_bin" openapi | python3 -c '
+  # k16: the list route's query keys, from the route table's own OpenAPI documents, /api/v1's and
+  # /api/v2's (`openapi --version <n> --out -` prints one on stdout). The route takes the header's
+  # filters, the window, the compare range and the repository, and no other facet (R16): beside
+  # them it takes only the page (limit, offset), the kind of eval the list holds (the section of the
+  # Evals tab, which selects evals and filters no row) and the session a credential acts for, which
+  # every route takes. Any other key fails, at either version, and the two versions take one set.
+  version_keys=()
+  for version in 1 2; do
+    if keys=$("$server_bin" openapi --version "$version" --out - | python3 -c '
 import json, sys
-operation = json.load(sys.stdin)["paths"]["/api/v1/projects/{key}/evals"]["get"]
-print(" ".join(sorted(p["name"] for p in operation.get("parameters", []) if p.get("in") == "query")))'); then
-    echo "RESULT k16 list_route_query_keys=[$keys]"
-    case " $keys " in
-      *" repo "*) ;;
-      *)
-        echo "FAIL k16 the list route takes no repo"
-        status=1
-        ;;
-    esac
-    facets=""
-    for key in $keys; do
-      case " from to compare_from compare_to repo limit offset kind session " in
-        *" $key "*) ;;
-        *) facets="$facets $key" ;;
+operation = json.load(sys.stdin)["paths"]["/api/v" + sys.argv[1] + "/projects/{key}/evals"]["get"]
+print(" ".join(sorted(p["name"] for p in operation.get("parameters", []) if p.get("in") == "query")))' "$version"); then
+      echo "RESULT k16 version=$version list_route_query_keys=[$keys]"
+      version_keys+=("$keys")
+      case " $keys " in
+        *" repo "*) ;;
+        *)
+          echo "FAIL k16 the /api/v$version list route takes no repo"
+          status=1
+          ;;
       esac
-    done
-    if [ -n "$facets" ]; then
-      echo "FAIL k16 the list route takes a facet beside the window, the compare range and the repository:$facets"
+      facets=""
+      for key in $keys; do
+        case " from to compare_from compare_to repo limit offset kind session " in
+          *" $key "*) ;;
+          *) facets="$facets $key" ;;
+        esac
+      done
+      if [ -n "$facets" ]; then
+        echo "FAIL k16 the /api/v$version list route takes a facet beside the window, the compare range and the repository:$facets"
+        status=1
+      fi
+    else
+      echo "FAIL k16 the /api/v$version list route's query keys could not be read from $server_bin openapi --version $version --out -"
       status=1
     fi
-  else
-    echo "FAIL k16 the list route's query keys could not be read from $server_bin openapi"
+  done
+  if [ "${#version_keys[@]}" -eq 2 ] && [ "${version_keys[0]}" != "${version_keys[1]}" ]; then
+    echo "FAIL k16 the list route takes other query keys at /api/v2 than at /api/v1: [${version_keys[1]}] against [${version_keys[0]}]"
     status=1
   fi
 fi

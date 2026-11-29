@@ -9,22 +9,25 @@
 # where the pod runs them so (job.yaml, which names their directory in EVALBENCH_CONTROL and holds
 # each container to the size it gives it), else beside this script, which then starts both and
 # holds their driver lock. Before the measurement and again at its end the run prints its shape as
-# a SHAPE line. It reads gating where each reading the pod itself makes holds the architect's
-# ruling for a timed run (dispatch://INFRA-2916/comment/59ca49ea-68ec-4b3b-940e-d8a110b91b30): the
-# pod runs on the compute class EVALBENCH_GATING_CLASS names and under no runtime class; the
-# server's requests are its limits, 9 CPU and 21Gi (EVALBENCH_PODINFO); and at every start of the
-# server its own cgroup read cpu.max "900000 100000" and memory.max 22548578304 and its Go runtime
-# chose GOMAXPROCS 9 (run.sh's SERVER_START lines and server-starts.tsv; the trace count per run
-# is recorded beside them). Otherwise it reads record, with each reading that failed in its
-# reasons. The ruling's third reading, the node's machine family, is not the pod's to make: the
-# family is the node's label (node.kubernetes.io/instance-type, n4d-* or c3d-* for a run that
-# gates), the pod has no API access to read it, and GKE refuses a pod that asks for a family or
-# a machine type beside a custom ComputeClass. So the line prints family=unread and the node, and
-# its reader reads the node's label beside the log (kubectl get node <node> -L
-# node.kubernetes.io/instance-type): a run on any other family is a record, whatever its SHAPE
-# word. The line also prints the machine's CPUs, CPU model and memory, each container's requests
-# and limits as the API server gave them, and Postgres's own cgroup, outside the server's limit
-# (supervise.sh's container file).
+# a SHAPE line. The bench rule
+# (dispatch://INFRA-2916/comment/180fdedf-0472-4d35-97e0-a31ef62b9532): every timed run names
+# COMPUTE_CLASS=default and GATING_CLASS=default (job.yaml's, EVALBENCH_COMPUTE_CLASS and
+# EVALBENCH_GATING_CLASS here) and no machine family, and the server keeps 9 CPU and 21Gi; no run
+# is launched again or discarded for the machine type it got, and a run that misses a bound fails
+# on whatever machine it ran; comparisons are made only between runs on one machine type. The SHAPE
+# line reads gating where each reading the pod itself makes holds that rule: the pod runs on the
+# compute class EVALBENCH_GATING_CLASS names and under no runtime class; the server's requests are
+# its limits, 9 CPU and 21Gi (EVALBENCH_PODINFO); and at every start of the server its own cgroup
+# read cpu.max "900000 100000" and memory.max 22548578304 and its Go runtime chose GOMAXPROCS 9
+# (run.sh's SERVER_START lines and server-starts.tsv; the trace count per run is recorded beside
+# them).
+# Otherwise it reads record, with each reading that failed in its reasons. The node's machine type
+# is the node's label (node.kubernetes.io/instance-type), which the pod has no API access to read,
+# so the line prints instance_type=unread and the node, and the launcher records the label beside
+# the log (kubectl get node <node> -L node.kubernetes.io/instance-type); no verdict reads it. The
+# line also prints the machine's CPUs, CPU model and memory, each container's requests and limits
+# as the API server gave them, and Postgres's own cgroup, outside the server's limit (supervise.sh's
+# container file).
 #
 #   job.sh head    this head's first paint, EVALBENCH_PAINT_RUNS times (8), each after a fresh
 #                  start of the server, with the median and the maximum of the runs, and k2, k13
@@ -32,7 +35,8 @@
 #                  failure day added to the history, the Delivery timeline's first paint once more,
 #                  as many times as EVALBENCH_PAINT_RUNS names, once where it names none
 #                  (run.sh's failure-day)
-#   job.sh base    the base's first paint (k8's and k13's negative controls), the base being main at
+#   job.sh base    the base's first paint (k8's size control and its record of the base's database
+#                  time, and k13's negative control), the base being main at
 #                  the commit this head merges: envoy-dispatch built at EVALBENCH_BASE, its
 #                  database migrated by it, and the generator's -base history, written by this
 #                  head's generator; then, with the same failure day added to the history, the
@@ -126,7 +130,7 @@ if [ -z "$control" ]; then
 fi
 export EVALBENCH_CONTROL=$control
 
-# The server a timed run measures (the header's ruling): production's 9 CPU and 21Gi, as its
+# The server a timed run measures (the header's bench rule): production's 9 CPU and 21Gi, as its
 # requests and limits read in millicores and MiB, as its own cgroup's cpu.max and memory.max, and
 # as the GOMAXPROCS a Go runtime takes from that CPU limit.
 ruled_cpu_m=9000 ruled_memory_mi=21504 ruled_cpu_max="900000 100000" ruled_memory_max=22548578304 ruled_gomaxprocs=9
@@ -208,7 +212,7 @@ shape() {
   done
   [ "$stops" -eq "$starts" ] || reasons+=("$((starts - stops)) of $starts server starts were read to no stop")
   [ "${#reasons[@]}" -eq 0 ] || word=record
-  echo "SHAPE $word family=unread node=${EVALBENCH_NODE:-unnamed} compute_class=${EVALBENCH_COMPUTE_CLASS:-none}" \
+  echo "SHAPE $word instance_type=unread node=${EVALBENCH_NODE:-unnamed} compute_class=${EVALBENCH_COMPUTE_CLASS:-none}" \
     "gating_class=${EVALBENCH_GATING_CLASS:-none} runtime_class=${EVALBENCH_RUNTIME_CLASS:-none} server_starts=$starts" \
     "server_gomaxprocs=$(tally gomaxprocs) server_cpu_max=$(tally cpu_max) server_memory_max=$(tally memory_max)" \
     "server_schedtraces=$(tally traces) machine_cpus=$(grep -c '^processor' /proc/cpuinfo)" \
