@@ -154,6 +154,20 @@ test("every other completion reports the commit the workspace stands on, and rea
   }
 });
 
+// The fresh agent of the role `acceptance` completes `accepting` with a verdict, writes no handoff
+// record, and names the commit it reviewed in handoff_complete's `commit`: its report asks Dispatch
+// for no record, which the daemon would not read for that phase, and reads no `@-`, which can move
+// between its review and its call, so the commit it sends is the one it named.
+test("the fresh agent of acceptance's report reads no record and no workspace", async () => {
+  for (const [phase, role] of [["accepting", "acceptance"]] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({});
+    expect(calls).toEqual([]);
+    expect(reads).toEqual([]);
+  }
+});
+
 // A role of the deployment completes the step it works, `step`, which ends with no handoff record,
 // so it reports the commit its workspace stands on wherever its issue stands.
 test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {

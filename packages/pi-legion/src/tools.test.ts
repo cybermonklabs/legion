@@ -468,7 +468,7 @@ test("a root architect's handoff_complete is refused as unavailable before its a
     content: [
       {
         type: "text",
-        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; handoff_complete is not available to a root architect session, which runs no phase',
+        text: 'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, commit; handoff_complete is not available to a root architect session, which runs no phase',
       },
     ],
   });
@@ -1625,6 +1625,20 @@ const stateAt = (phase: LegionPhase) => ({
   },
 });
 
+/** `state` with an open pull request on each of its issues, as every issue a reviewer works on
+ * the default steps has: its reviewer reports the head of its handoff record. */
+const withPullRequest = (state: { issues: Record<string, Record<string, unknown>> }) => ({
+  issues: Object.fromEntries(
+    Object.entries(state.issues).map(([key, issue]) => [
+      key,
+      {
+        ...issue,
+        pullRequest: { repo: "acme/widgets", number: 1239, head: TIP, state: "open" },
+      },
+    ])
+  ),
+});
+
 /** A look id as the daemon makes one (`rand.Text()`): 26 base32 characters, which only the task
  * of its look gives the checking role. */
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
@@ -1852,7 +1866,9 @@ test("the planner, the tester and the reviewer post their phase's handoff record
     ["reviewing", "reviewer", "review"],
   ] as const) {
     const reads: string[] = [];
-    const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
+    // A reviewer of an issue with a pull request reports the head of its handoff record, as on
+    // `main`; one of an issue with none names the commit it reviewed.
+    const { calls, daemon } = recordingDaemon({ state: withPullRequest(stateAt(phase)) });
     const result = await createLegionTool({
       pi,
       daemon,
@@ -1960,7 +1976,7 @@ test("a completion once the issue moved on posts the role's own newest record of
   ] as const) {
     const reads: string[] = [];
     const { calls, daemon } = recordingDaemon({
-      state: { issues: { [issue]: { key: issue, phase } } },
+      state: withPullRequest({ issues: { [issue]: { key: issue, phase } } }),
     });
     const result = await createLegionTool({
       pi,
@@ -2006,8 +2022,9 @@ test("a completion once the issue moved on posts the role's own newest record of
 // The issue's workspace is one checkout every role of the issue shares, so once the issue has
 // moved on, the commit it stands on is often a sibling role's: here the tester's, which the
 // branch at origin does not carry. The implementer's late completion is of implementing, the phase
-// it left, and posts its implement record and the head it names, reading nothing of the workspace,
-// for the daemon to answer.
+// it left, and posts its implement record and the head it names for the daemon to answer. Its
+// call reads `@-` before the issue's record, since the implementer's report of implementing and of
+// its retro takes it, and sends none of it here.
 test("an implementer whose issue is in testing posts its implement record, though @- is the tester's unpushed commit", async () => {
   const reads: string[] = [];
   const asked: string[] = [];
@@ -2046,7 +2063,7 @@ test("an implementer whose issue is in testing posts its implement record, thoug
     },
   ]);
   expect(reads).toEqual(["LEGION-208 implement"]);
-  expect(asked).toEqual([]);
+  expect(asked).toEqual(["log -r @- --no-graph -T commit_id"]);
 });
 
 // A tester whose issue was held before it wrote its test record completes testing, the phase it
