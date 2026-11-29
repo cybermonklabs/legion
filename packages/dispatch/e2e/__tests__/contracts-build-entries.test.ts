@@ -11,12 +11,18 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // one it does not build fails every browser shard on a missing `dist/<subpath>.js`, which a new
 // import of `@legion/contracts/http-status` once did. This reads every import of the package in
 // both trees, runs `build:dispatch` into a directory of its own, and requires each import's file.
+// The other way, `build:dispatch` bundles no entry that neither tree imports: such an entry is a
+// published subpath nothing loads, which the package must then keep (dispatch://INFRA-6247/spec,
+// Decisions), and a file every browser shard builds for nothing.
 
 const contracts = fileURLToPath(new URL("../../../contracts/", import.meta.url));
 const importers = ["../../", "../../../proof-editor/"].map((tree) =>
   fileURLToPath(new URL(tree, import.meta.url))
 );
 const scratch = temporaryDirectories("contracts-build-entries");
+const manifest = JSON.parse(readFileSync(`${contracts}package.json`, "utf8")) as {
+  exports: Record<string, { default: string }>;
+};
 
 /** A module specifier of the package in an import, an export or a dynamic import. */
 const specifier = /\b(?:from|import)\s*\(?\s*["']@legion\/contracts(?:\/([^"']+))?["']/g;
@@ -38,9 +44,6 @@ function importedSubpaths(tree: string): Set<string> {
 test(
   "build:dispatch writes the file of every contracts subpath the dashboard and the proof editor import",
   async () => {
-    const manifest = JSON.parse(readFileSync(`${contracts}package.json`, "utf8")) as {
-      exports: Record<string, { default: string }>;
-    };
     const imported = [...new Set(importers.flatMap((tree) => [...importedSubpaths(tree)]))].sort();
     expect(imported).toContain(".");
     const unexported = imported.filter((subpath) => manifest.exports[subpath] === undefined);
@@ -58,4 +61,20 @@ test(
     // build that hangs, as packages/contracts' own entry-point test bounds the same build.
     timeout: 60_000,
   }
+);
+
+test(
+  "build:dispatch writes no contracts entry that the dashboard and the proof editor do not import",
+  async () => {
+    const imported = new Set(importers.flatMap((tree) => [...importedSubpaths(tree)]));
+    const importedFiles = new Set(
+      [...imported]
+        .filter((subpath) => manifest.exports[subpath] !== undefined)
+        .map((subpath) => underDist(manifest.exports[subpath].default))
+    );
+    const written = await buildInto(contracts, "build:dispatch", scratch());
+    expect(written.filter((file) => !importedFiles.has(file))).toEqual([]);
+  },
+  // One `bun run build:dispatch` child, bounded as the row above bounds the same build.
+  { timeout: 60_000 }
 );
