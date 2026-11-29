@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -9,6 +9,7 @@ import type { Agent } from "../../api/types";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { useAgentText } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/routes";
 import { issueDetails, KEY } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
@@ -32,6 +33,15 @@ const AGENT: Agent = {
   state: "live",
   title: "Reviewer",
 };
+
+// The rows draw their words through the shared renderer, whose Markdown engine loads lazily. A
+// stage with no `IssuePage` above it starts no load and holds no row for one (`IssueTree`'s
+// `useEngineSettled`), so a row mounted before the load lands paints its words when it does: a
+// commit of every row that a count after the case's first wait takes for the heartbeat's. The
+// file loads the engine before its row, so each row draws its words in the commit that mounts it.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 test("a registry heartbeat does not redraw new issue row text when the names stay the same", async () => {
   const restoreViewport = stubViewport(PHONE_WIDTH);
