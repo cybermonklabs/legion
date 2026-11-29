@@ -522,7 +522,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	issueRank, err := newIssueRank(r.Context(), tx, input.Project, boardParent)
+	issueRank, err := s.newIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return

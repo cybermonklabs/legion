@@ -99,23 +99,11 @@ func lastProjectRank(ctx context.Context, q queryer, project, issueKey string) (
 	return rank, err
 }
 
-// newIssueRank is the rank a create gives its new issue in project: right after the lowest-ranked
-// issue already under parent in project (anywhere in its subtree), or right below parent when
-// none is, and above the issue that followed, since the board order is the delivery order and a
-// child's work goes with its parent's, after the children made before it; or after the project's
-// last issue when parent is empty. parent is an issue of project, and no write moves an issue to
-// another project (project_scope.go). One statement reads both neighbours, because it runs in the
-// create's xid window, whose statements TestXidWindowsUnderTheParentStatusRule counts; its walk
-// takes `union`, so a parent chain that loops still ends. The create holds the project's rank
-// allocation lock, which every rank write of the project takes, so neither neighbour moves before
-// it commits.
-func newIssueRank(ctx context.Context, q queryer, project, parent string) (string, error) {
+// Keep this read to one statement: it runs inside create's xid window, which
+// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
+func (s *server) newIssueRank(ctx context.Context, q queryer, project, parent string) (string, error) {
 	if parent == "" {
-		last, err := lastProjectRank(ctx, q, project, "")
-		if err != nil {
-			return "", err
-		}
-		return rank.Between(last, ""), nil
+		return s.rankForInput(ctx, q, project, "", rankInput{})
 	}
 	var after, next string
 	if err := q.QueryRow(ctx, `
