@@ -26,7 +26,7 @@ type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 // heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(st, now, debounce)
+	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
 }
 
 // stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
@@ -36,7 +36,8 @@ func stuck(st State, now int64) bool {
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
-	return predicates{due(st, now, debounce), claimFresh(st, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
+	row := cachedOf(st, 0)
+	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
 // The summary loop queues a record by schedule's verdict and reads it again only when the verdict
@@ -104,7 +105,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 		{"attempt", ready(), d, reasonAttempt, "attempt", verdictAttempt},
 	} {
 		t.Run("reason/"+tc.name, func(t *testing.T) {
-			reason, _ := schedule(tc.state, tc.now, debounce)
+			reason, _ := schedule(cachedOf(tc.state, 0), tc.now, debounce)
 			if reason != tc.reason || reason.String() != tc.label {
 				t.Fatalf("schedule reason = %d (%q), want %d (%q)", reason, reason.String(), tc.reason, tc.label)
 			}
@@ -143,10 +144,12 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 			}
 			// far is past every mark: an idle or stuck record must stay so there too.
 			far := last + 10*grace
+			// The summary loop schedules the copy's row of the record, never the record itself.
+			row := cachedOf(tc.st, 0)
 			seen := map[verdict]bool{}
 			for _, mark := range marks {
 				for now := mark - 50; now <= mark+50; now++ {
-					reason, at := schedule(tc.st, now, tc.debounce)
+					reason, at := schedule(row, now, tc.debounce)
 					v := reason.verdict()
 					seen[v] = true
 					p := predicatesAt(tc.st, now, tc.debounce)
@@ -175,10 +178,10 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 						if at <= now {
 							t.Fatalf("at %d: schedule waits until %d, not a later millisecond", now, at)
 						}
-						if before, beforeAt := schedule(tc.st, at-1, tc.debounce); before.verdict() != verdictWait || beforeAt != at {
+						if before, beforeAt := schedule(row, at-1, tc.debounce); before.verdict() != verdictWait || beforeAt != at {
 							t.Fatalf("at %d: schedule waits until %d, but at %d it is %s until %d", now, at, at-1, verdictNames[before.verdict()], beforeAt)
 						}
-						if after, afterAt := schedule(tc.st, at, tc.debounce); after.verdict() == verdictWait && afterAt == at {
+						if after, afterAt := schedule(row, at, tc.debounce); after.verdict() == verdictWait && afterAt == at {
 							t.Fatalf("at %d: schedule waits until %d, and at %d it still waits until %d", now, at, at, afterAt)
 						}
 						if before, after := predicatesAt(tc.st, at-1, tc.debounce), predicatesAt(tc.st, at, tc.debounce); before == after {

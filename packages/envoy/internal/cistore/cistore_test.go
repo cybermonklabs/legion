@@ -538,18 +538,7 @@ func TestWatchEvictsMalformedState(t *testing.T) {
 	if _, err := s.watcher.KV().Put(Key(owner, repo, number, sha), []byte("{")); err != nil {
 		t.Fatalf("put malformed state: %v", err)
 	}
-
-	deadline := time.After(5 * time.Second)
-	for {
-		if len(s.List()) == 0 {
-			return
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("malformed state remained in cache: %+v", s.List())
-		case <-time.After(15 * time.Millisecond):
-		}
-	}
+	waitCacheStateMissing(t, s, owner, repo, number, sha)
 }
 
 // An earlier listener kept each pull request's head as a record of its own kind in the same bucket.

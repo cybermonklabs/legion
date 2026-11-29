@@ -262,11 +262,11 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	st, _ := recordRunsStored(t, s)
-	answered, err := s.requestVerify(context.Background(), st, st.Generation)
+	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation)
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
-	newer, err := s.requestVerify(context.Background(), st, st.Generation)
+	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
@@ -469,7 +469,7 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt(z.verifyTimeout) != want {
 		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(z.verifyTimeout), wait.retryAt, want)
 	}
-	if st, cached := s.cachedState(verifyRecordKey); !cached || st.Claim == nil {
+	if st, cached := s.cached(verifyRecordKey); !cached || st.Claim == nil {
 		t.Fatalf("the claim is gone after an authorization read that failed: %+v", st)
 	}
 }

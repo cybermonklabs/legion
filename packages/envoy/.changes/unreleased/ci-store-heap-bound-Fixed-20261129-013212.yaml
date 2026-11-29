@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The listener's CI store no longer grows its memory with the CI bucket. Its copy of the bucket
+  kept each record decoded, every check run, suite and commit status, about 1.5 bytes of live heap
+  for each byte the bucket stored, so a listener with the GitHub webhook route held its whole bucket
+  in memory and was killed for memory as the bucket grew. The copy now keeps a row of each record:
+  the head, the fields the summary loop schedules and claims it by, the record's snapshot and
+  whether it can settle, the same couple of hundred bytes whatever the record holds. The summary
+  loop reads a record whole from the bucket only where it needs more: a claim and its publication,
+  as before, the `checks held a head` line, which reads the record at the revision it was filed by,
+  and a publication after a verify answer, which reads it from the stream leader. At 53,232 records
+  of 116 check runs each the store's live heap was 2,313 MiB before this change. The test
+  `TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles` (`-tags memory`) holds it to 640 MiB
+  at that count and at twice it, with at most 64 MiB of growth between them, and the process's
+  resident memory to 1,024 MiB at each count, with at most 128 MiB of growth. The summary loop's
+  observer (`cistore.SummaryObserver.SummaryScheduled`) now names the revision of the record each
+  decision was made on, in place of the record.
+time: 2026-11-29T01:32:12Z
+custom:
+    Issue: ci-store-heap-bound

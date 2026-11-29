@@ -1,7 +1,6 @@
 package cireconcile
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,9 +21,9 @@ const summaryDebounce = 100 * time.Millisecond
 var errUnexpectedSettlement = errors.New("unexpected settlement")
 
 type scheduledRecord struct {
-	state cistore.State
-	kind  string
-	pass  uint64
+	revision uint64
+	kind     string
+	pass     uint64
 }
 
 // summaryWitness receives actual scheduling decisions from the real summary loop. Publish still
@@ -38,9 +37,9 @@ type summaryWitness struct {
 
 var _ cistore.SummaryObserver = (*summaryWitness)(nil)
 
-func (p *summaryWitness) SummaryScheduled(key string, state cistore.State, kind string) {
+func (p *summaryWitness) SummaryScheduled(key string, revision uint64, kind string) {
 	p.mu.Lock()
-	p.records[key] = scheduledRecord{state: state, kind: kind, pass: p.completed + 1}
+	p.records[key] = scheduledRecord{revision: revision, kind: kind, pass: p.completed + 1}
 	p.mu.Unlock()
 	select {
 	case p.wake <- struct{}{}:
@@ -113,15 +112,8 @@ func (h *harness) waitForNoSettlement(sub *nats.Subscription, why, owner, repo, 
 			if err := json.Unmarshal(entry.Value(), &durable); err != nil {
 				return judged, fmt.Errorf("%s: decode CI record %s: %w", why, key, err)
 			}
-			want, err := json.Marshal(durable)
-			if err != nil {
-				return judged, err
-			}
-			got, err := json.Marshal(note.state)
-			if err != nil {
-				return judged, err
-			}
-			if !bytes.Equal(got, want) || completed < note.pass {
+			// The decision was made on the durable record when the loop's row was of its revision.
+			if note.revision != entry.Revision() || completed < note.pass {
 				decisive = false
 				continue
 			}

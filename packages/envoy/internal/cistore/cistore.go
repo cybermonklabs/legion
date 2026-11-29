@@ -234,7 +234,7 @@ func encodeRecord(st *State) ([]byte, error) {
 // grace would only make admitted settlements later. That doc holds the derivation, its constants and the dated measurements.
 const handoverGrace = 5 * time.Minute
 
-// legacyBacklog reports whether st is a head-gated listener's leftover: it has no schema and its
+// legacyBacklog reports whether r is a head-gated listener's leftover: it has no schema and its
 // last event is at least debounce plus handoverGrace before now. A record without a schema settles
 // only in [debounce, debounce+handoverGrace) after its last event; past that it never settles, and
 // it stays settled_emitted false with no schema until the bucket's seven-day TTL expires it, which
@@ -246,19 +246,19 @@ const handoverGrace = 5 * time.Minute
 // A record without a schema whose last_event_at is ahead of this listener's clock publishes once
 // wall time reaches its band. Raising ENVOY_CI_DEBOUNCE moves the band's far edge with it, so a
 // restart with a larger debounce admits the records whose last event falls in the added slice.
-func legacyBacklog(st State, now int64, debounce time.Duration) bool {
-	return st.Schema == 0 && now-st.LastEventAt >= (debounce+handoverGrace).Milliseconds()
+func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
+	return r.Schema == 0 && now-r.LastEventAt >= (debounce+handoverGrace).Milliseconds()
 }
 
-// due reports whether st is waiting to settle at now: unsettled, not given up at now
+// due reports whether r is waiting to settle at now: unsettled, not given up at now
 // (verifyStopped), ready (settlementReady), quiet for debounce since its last event, and not a
 // head-gated listener's leftover (legacyBacklog).
-func due(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted &&
-		!verifyStopped(st, now) &&
-		settlementReady(st) &&
-		now-st.LastEventAt >= debounce.Milliseconds() &&
-		!legacyBacklog(st, now, debounce)
+func due(r cachedRecord, now int64, debounce time.Duration) bool {
+	return !r.SettledEmitted &&
+		!verifyStopped(r, now) &&
+		r.ready &&
+		now-r.LastEventAt >= debounce.Milliseconds() &&
+		!legacyBacklog(r, now, debounce)
 }
 
 // UnmarshalJSON maps the retired resettled marker to the durable fact that
@@ -310,6 +310,13 @@ func Key(owner, repo, number, sha string) string {
 // link or description does not, and a record with no status hashes as it did
 // before the record held statuses.
 func (s State) Hash() string {
+	snapshot := s.snapshot()
+	return hex.EncodeToString(snapshot[:])
+}
+
+// snapshot is the fingerprint Hash writes, as its bytes: what the store's copy keeps of the
+// record's runs, suites and statuses (cachedRecord).
+func (s State) snapshot() [sha256.Size]byte {
 	h := sha256.New()
 	checkNames := make([]string, 0, len(s.Checks))
 	for name := range s.Checks {
@@ -332,7 +339,14 @@ func (s State) Hash() string {
 	for _, name := range statusContexts(s.Statuses) {
 		h.Write([]byte("status\x00" + name + "\x00" + s.Statuses[name].State + "\x01"))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	var snapshot [sha256.Size]byte
+	h.Sum(snapshot[:0])
+	return snapshot
+}
+
+// head is the head the record is of.
+func (s State) head() contracts.CIHead {
+	return contracts.CIHead{Owner: s.Owner, Repo: s.Repo, Number: s.Number, SHA: s.SHA}
 }
 
 // statusContexts returns the contexts of statuses in order, nil when it holds none.
@@ -350,16 +364,18 @@ func statusContexts(statuses map[string]Status) []string {
 
 type Store struct {
 	mu sync.RWMutex
-	// cache is the copy of the bucket: its records, revision fence, marks and read epoch
-	// (kvwatch.Copy, decodeState), which every write site reaches through. A record it removes is
-	// a change for the summary loop (removedLocked).
-	cache kvwatch.Copy[State]
+	// cache is the copy of the bucket: a row of each record (cachedRecord, decodeRecord), its
+	// revision fence, marks and read epoch (kvwatch.Copy), which every write site reaches
+	// through. A row is the same size whatever its record holds, so the copy grows with the
+	// bucket's heads and not with their runs. A record it removes is a change for the summary loop
+	// (removedLocked).
+	cache kvwatch.Copy[cachedRecord]
 	// watcher feeds the cache and holds the handle the store writes through. Every watcher it
 	// installs reads the whole bucket again (ciCache): the cache keeps every record through the
 	// read and removes those the read found no evidence of only once it completes. The summary
-	// loop reads only the cache (no KV fallback) and learns of its changes through the change
-	// feed, so a dead watcher silently stops summaries; Ping exposes its terminal error to the
-	// listener, which re-establishes the watcher or exits for Docker to restart.
+	// loop schedules from the cache alone (no KV fallback) and learns of its changes through the
+	// change feed, so a dead watcher silently stops summaries; Ping exposes its terminal error to
+	// the listener, which re-establishes the watcher or exits for Docker to restart.
 	watcher *kvwatch.Watcher
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
@@ -667,18 +683,20 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 	s.cache.CompleteRead()
 }
 
-// newCICopy is the copy of the CI bucket s keeps: the one place its records are decoded, and the
-// one place a record the bucket no longer holds is reported to the summary loop. Every removal
-// the copy makes for the bucket's sake comes through Removed -- a delete or purge marker, a
-// retired head, a record it cannot decode, and a read's sweep -- so the loop hears of each once.
-func newCICopy(s *Store) kvwatch.Copy[State] {
-	return kvwatch.NewCopy(kvwatch.Rows[State]{Decode: decodeState, Removed: s.removedLocked})
+// newCICopy is the copy of the CI bucket s keeps: the one place its records are decoded, each to
+// its row (decodeRecord), and the one place a record the bucket no longer holds is reported to the
+// summary loop. Every removal the copy makes for the bucket's sake comes through Removed -- a
+// delete or purge marker, a retired head, a record it cannot decode, and a read's sweep -- so the
+// loop hears of each once.
+func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Removed: s.removedLocked})
 }
 
-// decodeState is the state a put record of the bucket leaves in the cache. A retired head record,
-// and a state stored under a key other than the one its identity builds, are not kept: the summary
-// loop addresses a record by the key its identity builds, so a record stored under any other key
-// could never be claimed, and it waits out its TTL uncached.
+// decodeState is the state a put record of the bucket leaves, whose row the cache keeps
+// (decodeRecord). A retired head record, and a state stored under a key other than the one its
+// identity builds, are not kept: the summary loop addresses a record by the key its identity
+// builds, so a record stored under any other key could never be claimed, and it waits out its TTL
+// uncached.
 func decodeState(entry kvwatch.Entry) (State, bool, error) {
 	var marker struct {
 		Kind string `json:"kind"`
@@ -698,7 +716,7 @@ func decodeState(entry kvwatch.Entry) (State, bool, error) {
 
 // removedLocked is what the copy records beside it when it removes a record for the bucket's sake
 // (kvwatch.Rows.Removed): the key is a change for the summary loop. Callers hold s.mu.
-func (s *Store) removedLocked(key string, _ State) {
+func (s *Store) removedLocked(key string, _ cachedRecord) {
 	s.markChangedLocked(key)
 }
 
@@ -790,11 +808,42 @@ func (s *Store) takeChanges() (keys map[string]struct{}, reset bool) {
 	return keys, reset
 }
 
-// cachedState returns key's cached record, and whether the cache holds one.
-func (s *Store) cachedState(key string) (State, bool) {
+// cached returns key's row, and whether the cache holds one.
+func (s *Store) cached(key string) (cachedRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cache.Get(key)
+}
+
+// storedAt reads key's record as the bucket stored it at revision: the record a row of revision
+// was made from, whole (cachedRecord). It answers nats.ErrKeyNotFound once a later write of the
+// key has replaced that revision, since the bucket keeps one revision of each key.
+func (s *Store) storedAt(key string, revision uint64) (State, error) {
+	entry, err := s.kv().GetRevision(key, revision)
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return State{}, err
+	}
+	return st, nil
+}
+
+// leaderState reads key's record whole from the stream leader (bus.KeyValue.GetFromLeader), which
+// holds every write the bucket took, as casState's decline does.
+func (s *Store) leaderState(key string) (State, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), recordWait)
+	defer cancel()
+	entry, err := s.kv().GetFromLeader(ctx, key)
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return State{}, err
+	}
+	return st, nil
 }
 
 // WatchErr is the cache watcher's terminal error, or nil while it runs.
@@ -1102,9 +1151,10 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 		}
 		revision, err := kv.Update(key, buf, entry.Revision())
 		if err == nil {
+			written := cachedOf(state, revision)
 			s.mu.Lock()
 			moved := s.movedLocked(epoch, key, revision)
-			s.cache.Put(s.watcher, epoch, key, state, revision)
+			s.cache.Put(s.watcher, epoch, key, written, revision)
 			if moved {
 				s.markChangedLocked(key)
 			}
@@ -1129,10 +1179,11 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 // life a claim waiting for a GitHub read needs (claimWindow).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
+		current := cachedOf(*state, 0)
 		if state.Claim != nil ||
 			state.Generation != expectedGeneration ||
-			state.Hash() != expectedHash ||
-			!due(*state, now, debounce) {
+			current.Hash() != expectedHash ||
+			!due(current, now, debounce) {
 			return false, nil
 		}
 		state.Claim = &SettlementClaim{
@@ -1314,7 +1365,7 @@ func suiteHolds(suite Suite) bool {
 }
 
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none
-// does not settle (settlementReady), and its held line names it (logHeldLocked).
+// does not settle (settlementReady), and its held line names it (logHeld).
 func hasCheckRunID(st State) bool {
 	for _, check := range st.Checks {
 		if check.CheckRunID > 0 {
