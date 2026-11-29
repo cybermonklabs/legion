@@ -225,7 +225,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // step closed (R3). A step with no gate row reads closed, so its kept approval is named.
 // ForgetSuperseded forgets the pair's row only where the step's gate stands open
 // (record.GateOpen), so where the gate of a step told open reads closed while a newer version owes
-// its digest, the kept approval is neither named nor forgotten: its row stays kept.
+// its digest, the kept approval is neither named here nor forgotten by ForgetSuperseded.
 //
 // In version mode the told standing is record.GateOpen, since the row stores none, so the kept
 // approval is named while the gate reads closed. The gate stands open on the kept approval there
