@@ -26,7 +26,7 @@ name: E2E proofs
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the label checks out a
 # pull request's merge commit, for which no image is built, and the nightly main's head, whose
 # image release.yaml builds only for a push whose paths call it, and maybe not yet when the nightly
-# starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh).
+# starts; such a proof runs the image of its checkout's own commit.
 #
 # No hosted proof here needs a secret, and none may: Sami answered that no API key goes into
 # cybermonklabs/legion, and that a smoke test which calls a model runs in the deployment repository on

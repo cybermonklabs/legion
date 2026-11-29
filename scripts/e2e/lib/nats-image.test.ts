@@ -78,7 +78,6 @@ const drivers = gitNames(["ls-files", "-z", "--", "*.sh"]).filter(
 const knownDrivers = [
   "scripts/e2e/stage3-devbox-workflow.sh",
   "scripts/e2e/claude-backend-tmux.sh",
-  "scripts/e2e/claude-backend-sandbox.sh",
   "scripts/e2e/controller-start-tmux.sh",
   "scripts/e2e/dispatch-user-turns.sh",
   "scripts/e2e/parked-decision-devbox.sh",

@@ -362,7 +362,7 @@ start_controller() {
 }
 controller_token=legion-$ptoken-controller
 # role_answer prints the listener's status for the lookup of the controller role, and leaves its body
-# in $work/controller-role.json (stage4b-sandbox-tree.sh).
+# in $work/controller-role.json.
 role_answer() { curl -sS --max-time 20 -o "$work/controller-role.json" -w '%{http_code}' -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/roles/$controller_token" 2>/dev/null; }
 role_unheld() { [ "$(role_answer)" = 404 ]; }
 # controller_runs WINDOW: the `legion controller start` WINDOW's command started still runs, by the
@@ -370,8 +370,8 @@ role_unheld() { [ "$(role_answer)" = 404 ]; }
 # command line.
 controller_runs() { recorded_pid "$evidence/logs/$1.pid" "$work/legion" >/dev/null; }
 controller_gone() { ! controller_runs "$1"; }
-# controller_quit WINDOW quits the controller as a person does (stage4b-sandbox-tree.sh): Ctrl-C ends
-# a turn and asks again, and Ctrl-D on the empty editor quits.
+# controller_quit WINDOW quits the controller as a person does: Ctrl-C ends a turn and asks again,
+# and Ctrl-D on the empty editor quits.
 controller_quit() {
   local window=$1
   if controller_runs "$window"; then
@@ -404,7 +404,7 @@ controller_session_file() {
 }
 start_message='Legion controller start: follow skill://legion-controller'
 # started_itself FILE: the file's first user message is the controller's start message, and an
-# assistant message follows (stage4b-sandbox-tree.sh's controller_started_itself, on one file).
+# assistant message follows.
 started_itself() {
   grep -m1 '"role":"user"' "$1" | grep -qF "$start_message" && grep -q '"role":"assistant"' "$1"
 }

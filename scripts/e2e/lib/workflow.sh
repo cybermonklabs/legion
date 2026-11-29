@@ -140,9 +140,9 @@ dispatch_agent() {
 # as the operator wrote it, and the repository carries no person's email in any log a run keeps.
 # Unlike dispatch_human, which only needs the body, this call needs the status to tell a created
 # project from a refusal, so it writes the body to a file and reads %{http_code} off curl's stdout,
-# the pattern every other status-checking call in this proof uses (e.g. stage4b-sandbox-tree.sh's
-# invalid-bearer control). curl's error goes to a file of its own: a failed connection still
-# prints its status, 000, on stdout, and the error is flattened into the one FAIL line.
+# the pattern every other status-checking call in this proof uses. curl's error goes to a file of
+# its own: a failed connection still prints its status, 000, on stdout, and the error is flattened
+# into the one FAIL line.
 ensure_project() {
   local status body body_file=$work/create-project.json error_file=$work/create-project.err
   [ -n "${dispatch_default_assignee:-}" ] ||

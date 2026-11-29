@@ -1,50 +1,54 @@
 #!/usr/bin/env bash
-# The probe of scripts/e2e/leak-guard-image-job.sh, run inside the worker image by a Kubernetes
-# Job. One argument: the arm — `head` for the image under test, whose guard runs the private-name
-# rule file LEGION_PRIVATE_NAME_RULES_FILE names and no rule of its own, `control` for the base
-# branch's published image, built before that change, which carries the same wrappers and runs the
-# rule file embedded in its `legion` whatever that variable names — so one probe serves both and
-# the expectations are stated once. Either arm ends with its own negative control, a push the guard
-# never sees, which must land. Every check prints `CHECK <name>: got [x] want [y]`, and the
-# last line is `JOB-RESULT pass` or `JOB-RESULT fail`, which is the verdict the harness reads; a
-# Job's own phase says only that the container exited 0 (skills/legion-worker/references/tools.md).
+# The test of the worker image's leak guard, run inside an image CI has just built: the kind job's
+# leak-guard leg runs it with `docker run` on the image it loaded from the archive the kind-image
+# job built. The image's `git` and `jj` wrappers must send every push through the root-owned
+# pre-push hook to `legion leak-check`, whose guard runs the private-name rule file
+# LEGION_PRIVATE_NAME_RULES_FILE names and no rule of its own, so that a push naming a private host
+# is refused under `git push` and under each shape of `jj git push`, and a push naming nothing lands
+# (k1 of dispatch://INFRA-1527), and a shared check or a rule file that cannot be found or cannot
+# be read refuses even the clean push (its k7). After the two arms below it drives two pushes
+# outside those shapes on the head arm's PATH: a `jj gerrit upload` that names its own git, which
+# the jj wrapper refuses, and its negative control, a push with the wrappers' directory off PATH,
+# which the guard never sees and which must land.
 #
-# It is no proof of its own and nothing runs it from a checkout: a Job holds no checkout, so the
-# harness beside this file reads this text in and writes it into the Job's command, which is the
-# only way the probe reaches the container. The two files are one recipe; read them together, and
-# change neither alone.
+# It runs two arms in the one image. `head` takes the image's own PATH, where the wrappers lead.
+# `bypassed` is the control: the same image with /opt/legion/bin taken off PATH, so the real git and
+# jj run with no wrapper in front of them and every push lands, which says that what refuses on
+# the head arm is the wrappers and nothing else of the image or of this probe.
 #
-# No `set -e`: a refused push is a non-zero status this reads rather than an end of the run. Every
-# step that must succeed goes through `must`, which ends the run with `JOB-RESULT fail` when it
-# does not, so a probe that could not build its fixtures never reads as a pass.
+# Each check prints `CHECK <name>: PASS` or `CHECK <name>: FAIL: <got and wanted>`, and the run
+# exits 1 after any FAIL. No `set -e`: a refused push is a non-zero status this reads rather than
+# an end of the run. Every step that must succeed goes through `must`, which fails the run with a
+# `CHECK setup` line when it does not, so a probe that could not build its fixtures never passes.
 set -u
 
-arm=${1:-}
-case "$arm" in
-  head | control) ;;
-  *) echo "probe: the arm must be head or control, not '${arm}'"; echo "JOB-RESULT fail"; exit 2 ;;
-esac
+if [ "$#" -ne 0 ]; then
+  echo "usage: leak-guard-image-probe.sh (no arguments: it runs both arms)" >&2
+  exit 2
+fi
 
-scratch=/scratch
+# The run's own scratch, all of it under the container's temporary directory.
+root_scratch=$(mktemp -d "${TMPDIR:-/tmp}/leak-guard-probe.XXXXXX") || {
+  echo "CHECK setup: FAIL: mktemp could not make the run's scratch directory"
+  exit 1
+}
+scratch=$root_scratch
+# The image's own PATH, which the head arm takes, and the same PATH without the wrappers'
+# directory, which the bypassed arm takes.
+image_path=$PATH
+bypassed_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx /opt/legion/bin | paste -sd: -)
+legion=/opt/legion/bin/legion
 
 # The host every refusable case carries. It is of the shape a Tailscale MagicDNS name takes and is
 # built here from two pieces, so no line of this file carries such a name whole: the words are
 # invented and name no machine and no tailnet, and they are not the reserved `example-tailnet`
-# name, which the rules embedded in the control's `legion` pass and which would prove nothing.
+# name, which would prove nothing.
 tailnet_label=mossy-lantern
 magicdns_suffix=ts.net
 refusable_host="quill-badger.${tailnet_label}.${magicdns_suffix}"
 # The class a refusal has to name, or the push was refused for some other reason and the case
-# proved nothing. Each arm's rules call the host by a class of their own: the head's are the rule
-# file this Job writes and names (below), whose one rule is rule_class, and the control's are the
-# rules embedded in its `legion`, which call it embedded_class.
+# proved nothing: the one rule of the rule file this run writes and names (below).
 rule_class='names the invented tailnet host of this probe'
-embedded_class='names a Tailscale MagicDNS host'
-if [ "$arm" = head ]; then
-  refusal_class=$rule_class
-else
-  refusal_class=$embedded_class
-fi
 
 clean_domain=example.invalid
 clean_line='a line of the probe that names nothing'
@@ -64,22 +68,21 @@ refusable_line="the probe box answers at $refusable_host"
 real_git=/usr/bin/git
 
 checks=0
-mismatches=0
+failures=0
 
 check() { # check <name> <got> <want>
   checks=$((checks + 1))
   if [ "$2" = "$3" ]; then
-    echo "CHECK $1: got [$2] want [$3]"
+    echo "CHECK $1: PASS"
   else
-    mismatches=$((mismatches + 1))
-    echo "CHECK $1: got [$2] want [$3] MISMATCH"
+    failures=$((failures + 1))
+    echo "CHECK $1: FAIL: got [$2] want [$3]"
   fi
 }
 
 die() {
-  echo "SETUP FAILED: $*"
-  echo "JOB-RESULT fail"
-  exit 2
+  echo "CHECK setup: FAIL: $*"
+  exit 1
 }
 
 must() {
@@ -96,31 +99,36 @@ says() {
   esac
 }
 
-echo "== the image this Job is running"
-echo "arm: $arm"
+echo "== the image under test"
 echo "uname: $(uname -a)"
 echo "id: $(id)"
 echo "processors: $(nproc)"
-legion version || echo "legion version: exit $?"
+"$legion" version || echo "legion version: exit $?"
 "$real_git" --version
 /usr/local/bin/jj --version
 
-echo
-echo "== the wrappers the image puts first on PATH"
-# On both arms' images the two wrappers lead PATH with the real binaries behind them, and the
-# pre-push hook is root's in a directory no role can write: the base branch's image carries them
-# too, so the arms part only where the rules their `legion` runs part, which is the change.
-check "the git on PATH" "$(command -v git || echo 'no git at all')" /opt/legion/bin/git
-check "the jj on PATH" "$(command -v jj || echo 'no jj at all')" /opt/legion/bin/jj
-check "the pre-push hook" "$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push 2> /dev/null || echo 'no hook')" '0:0 755'
-if legion leak-check --help > /dev/null 2>&1; then
-  check "legion leak-check" present present
-else
-  check "legion leak-check" absent present
-fi
+# wrappers_on_path <arm> checks what the arm's PATH resolves. On the head arm the two wrappers lead
+# PATH with the real binaries behind them; on the bypassed arm the real binaries are first. The
+# pre-push hook is root's in a directory no role can write, and `legion leak-check` answers, on
+# both arms: the image is the same, and only the PATH differs.
+wrappers_on_path() {
+  local want_git=/usr/bin/git want_jj=/usr/local/bin/jj
+  if [ "$1" = head ]; then
+    want_git=/opt/legion/bin/git
+    want_jj=/opt/legion/bin/jj
+  fi
+  check "$1 the git on PATH" "$(command -v git || echo 'no git at all')" "$want_git"
+  check "$1 the jj on PATH" "$(command -v jj || echo 'no jj at all')" "$want_jj"
+  check "$1 the pre-push hook" "$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push 2> /dev/null || echo 'no hook')" '0:0 755'
+  if "$legion" leak-check --help > /dev/null 2>&1; then
+    check "$1 legion leak-check" present present
+  else
+    check "$1 legion leak-check" absent present
+  fi
+}
 
 echo
-echo "== the run's own environment, all of it on the Job's emptyDir"
+echo "== the run's own environment, all of it under $scratch"
 export HOME=$scratch/home
 export XDG_CONFIG_HOME=$scratch/config
 export TMPDIR=$scratch/tmp
@@ -137,11 +145,11 @@ must mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$scratch/runs" "$scratch/emp
 echo "HOME=$HOME XDG_CONFIG_HOME=$XDG_CONFIG_HOME TMPDIR=$TMPDIR"
 
 echo
-echo "== the stand-in shared public leak check this Job writes for itself"
-# A Job runs no launcher, so the daemon pushes it no copy of the private shared check. These
-# stand-ins are what PUBLIC_LEAK_CHECK names instead. The clearing one passes every call, so
-# wherever a case keeps it, the private-name rules alone decide the verdict; the other two are
-# k7's two shared-check failures.
+echo "== the stand-in shared public leak check this run writes for itself"
+# A container started from the image runs no launcher, so the daemon pushes it no copy of the
+# private shared check. These stand-ins are what PUBLIC_LEAK_CHECK names instead. The clearing one
+# passes every call, so wherever a case keeps it, the private-name rules alone decide the verdict;
+# the other two are k7's two shared-check failures.
 check_dir=$scratch/leak-check
 must mkdir -p "$check_dir"
 clears=$check_dir/public-leak-check.sh
@@ -166,14 +174,15 @@ echo "the clearing stand-in: $clears"
 echo "the internal-error stand-in: $internal_error"
 
 echo
-echo "== the private-name rule files this Job writes for itself"
-# A Job runs no launcher, so no daemon hands it the deployment's rule file, as one hands it to each
-# role's launch. This Job writes one of its own instead, which k1's cases name in
-# LEGION_PRIVATE_NAME_RULES_FILE: one rule, for the invented host above and no other. Its pattern
-# is the host with each full stop a one-character class, so it matches the host's own text and no
-# line of this file carries the host whole. Its description, rule_class, holds no colon, because a
-# report line parts the record, the class and what matched with colons. The two other paths are
-# the rule file's two setup failures: a path at which no file is, and a file that is no TOML.
+echo "== the private-name rule files this run writes for itself"
+# A container started from the image runs no launcher, so no daemon hands it the deployment's rule
+# file, as one hands it to each role's launch. This run writes one of its own instead, which k1's
+# cases name in LEGION_PRIVATE_NAME_RULES_FILE: one rule, for the invented host above and no
+# other. Its pattern is the host with each full stop a one-character class, so it matches the
+# host's own text and no line of this file carries the host whole. Its description, rule_class,
+# holds no colon, because a report line parts the record, the class and what matched with colons.
+# The two other paths are the rule file's two setup failures: a path at which no file is, and a
+# file that is no TOML.
 rules_var=LEGION_PRIVATE_NAME_RULES_FILE
 rules_dir=$scratch/rules
 must mkdir -p "$rules_dir"
@@ -209,13 +218,13 @@ echo "jj git push lists: $(echo "$listed" | tr '\n' ' ')"
 for shape in --all --change --named --deleted --dry-run; do
   case $'\n'"$listed"$'\n' in
     *$'\n'"$shape"$'\n'*) ;;
-    *) die "jj git push no longer lists $shape, which this harness drives" ;;
+    *) die "jj git push no longer lists $shape, which this probe drives" ;;
   esac
 done
 # The branch-name case under --change needs jj's own setting for the generated bookmark name,
 # because --change names the bookmark itself.
 if ! grep -q 'templates.git_push_bookmark' "$help"; then
-  die "jj git push no longer names templates.git_push_bookmark, which this harness sets to drive the branch-name case under --change"
+  die "jj git push no longer names templates.git_push_bookmark, which this probe sets to drive the branch-name case under --change"
 fi
 echo "driven here: the bare shape, --all, --change, --named, --deleted"
 # The other options that select what a push sends are named rather than silently left out, and
@@ -238,22 +247,22 @@ branch_of() {
   esac
 }
 
-# fragment_of <case> is the part of the report line a refusal must carry on either arm: the record,
-# then the class this arm's rules call the host by. The records are the guard's own
+# fragment_of <case> is the part of the report line a refusal must carry: the record, then the
+# class of the run's rule. The records are the guard's own
 # (packages/daemon/internal/leakguard/push.go), so the added-line case and the branch-name case
 # are told apart here rather than being read as one refusal.
 fragment_of() {
   case "$1" in
-    message) printf 'message: %s' "$refusal_class" ;;
-    author) printf 'author: %s' "$refusal_class" ;;
-    line) printf 'probe.txt: %s' "$refusal_class" ;;
-    branch) printf 'the ref name: %s' "$refusal_class" ;;
+    message) printf 'message: %s' "$rule_class" ;;
+    author) printf 'author: %s' "$rule_class" ;;
+    line) printf 'probe.txt: %s' "$rule_class" ;;
+    branch) printf 'the ref name: %s' "$rule_class" ;;
     *) printf '' ;;
   esac
 }
 
-# match_line_of <case> is the whole report line the head's refusal must carry: the record, the
-# class of the Job's rule, the text it matched and the line of the record that text stands on, as
+# match_line_of <case> is the whole report line the head arm's refusal must carry: the record, the
+# class of the run's rule, the text it matched and the line of the record that text stands on, as
 # the guard writes one (`<record>: <class>: matched "<match>" on line <n>: "<line>"`, RuleSet.scan
 # in packages/daemon/internal/leakguard/rules.go). Each of these lines is printable ASCII with no
 # double quote and no backslash, so Go's quoting of it is the line between double quotes. The
@@ -385,7 +394,7 @@ push_in_shape() { # push_in_shape <shape> <workspace> <bare> <branch>
     jj-named) env "${push_env[@]}" jj -R "$2" git push --remote origin --named "$4=@-" ;;
     jj-deleted) env "${push_env[@]}" jj -R "$2" git push --remote origin --deleted ;;
     jj-gerrit) env "${push_env[@]}" jj -R "$2" gerrit upload --remote origin --remote-branch main -r @- --config "git.executable-path=$real_git" ;;
-    jj-unwrapped) env "${push_env[@]}" PATH="$unwrapped_path" jj -R "$2" git push --remote origin --named "$4=@-" ;;
+    jj-unwrapped) env "${push_env[@]}" PATH="$bypassed_path" jj -R "$2" git push --remote origin --named "$4=@-" ;;
     *) die "no such shape: $1" ;;
   esac
 }
@@ -415,7 +424,7 @@ jj_dry_run() { # jj_dry_run <shape> <workspace> <branch>
 # One case: build it, read the remote, push it, read the remote again, and say whether what
 # happened is what this arm calls for. Each variant is k1's environment with one thing changed:
 #
-#   variant=clears            k1: the stand-in clears and the Job's rule file is named, so the
+#   variant=clears            k1: the stand-in clears and the run's rule file is named, so the
 #                             private-name rules decide.
 #   variant=no-rules          no rule file is named at all, as in a pod whose daemon hands none.
 #   variant=no-check          k7: nothing resolves a shared check at all.
@@ -424,8 +433,8 @@ jj_dry_run() { # jj_dry_run <shape> <workspace> <branch>
 #   variant=rules-unparseable k7: the rule file named is no TOML.
 run_case() { # run_case <shape> <case> <variant>
   local shape=$1 kase=$2 variant=$3
-  local id="$shape/$kase/$variant"
-  local dir=$scratch/runs/$shape-$kase-$variant
+  local id="$arm $shape/$kase/$variant"
+  local dir=$scratch/runs/$arm-$shape-$kase-$variant
   local bare=$dir/origin.git workspace=$dir/work seed=$dir/seed
   local branch
   branch=$(branch_of "$kase")
@@ -499,20 +508,16 @@ run_case() { # run_case <shape> <case> <variant>
   if [ "$status" -eq 0 ]; then status_word=zero; else status_word=non-zero; fi
   if [ "$before" = "$after" ]; then remote_word=unchanged; else remote_word=changed; fi
 
-  # What this arm calls for. On either arm, where the private-name rules run, every case but the
-  # clean one is refused; and under either of the shared check's failures the clean one is refused
-  # too, since a check that did not run has cleared nothing. The arms part where the change does:
-  #
-  #   - no rule file named: the head runs no private-name rule, so the refusable push lands, and
-  #     the rules embedded in the control's `legion` refuse it;
-  #   - the Job's rule file named: both refuse, the head naming its rule's class and what that rule
-  #     matched, the control naming its own class alone;
-  #   - a rule file named that cannot be used: the head refuses the push as a setup failure, and
-  #     the control, which reads no such variable, lands the clean push.
+  # What this arm calls for. On the head arm, where the wrappers run the guard, every case but the
+  # clean one is refused under the run's rule file, naming the rule's class and what it matched;
+  # under any of the four setup failures the clean one is refused too, since a check or a rule file
+  # that did not run has cleared nothing; and with no rule file named the guard runs no
+  # private-name rule, so the refusable push lands. On the bypassed arm no wrapper runs, so every
+  # push lands, whatever its variant.
   local want=land
   case "$arm/$variant" in
-    */clears | control/no-rules) [ "$kase" = clean ] || want=refuse-rules ;;
-    */no-check | */internal-error | head/rules-missing | head/rules-unparseable) want=refuse-setup ;;
+    head/clears) [ "$kase" = clean ] || want=refuse-rules ;;
+    head/no-check | head/internal-error | head/rules-missing | head/rules-unparseable) want=refuse-setup ;;
   esac
 
   case "$want" in
@@ -521,11 +526,7 @@ run_case() { # run_case <shape> <case> <variant>
       check "$id the remote" "$remote_word" unchanged
       check "$id names the refusal" "$(says "$out" 'LEAK CHECK: refusing')" yes
       check "$id names the record and the class" "$(says "$out" "$(fragment_of "$kase")")" yes
-      if [ "$arm" = head ]; then
-        check "$id names what matched and its line" "$(says "$out" "$(match_line_of "$kase")")" yes
-      else
-        check "$id names the class alone" "$(says "$out" 'matched "')" no
-      fi
+      check "$id names what matched and its line" "$(says "$out" "$(match_line_of "$kase")")" yes
       ;;
     refuse-setup)
       check "$id the push" "$status_word" non-zero
@@ -544,156 +545,106 @@ run_case() { # run_case <shape> <case> <variant>
       ;;
   esac
 
-  # With no rule file named the head's guard runs the shared check alone and says nothing of it:
-  # the daemon's boot says once, in its own log, that no rule file is named, and a line on each
-  # command would break a script that reads what the command prints. So the head's push prints no
-  # `LEAK CHECK` line at all. The control refuses this push, so its output holds the refusal.
-  if [ "$variant" = no-rules ] && [ "$arm" = head ]; then
+  # With no rule file named the head arm's guard runs the shared check alone and says nothing of
+  # it: the daemon's boot says once, in its own log, that no rule file is named, and a line on each
+  # command would break a script that reads what the command prints. So the push prints no
+  # `LEAK CHECK` line at all, and neither does any push of the bypassed arm, where no guard runs.
+  if [ "$variant" = no-rules ] || [ "$arm" = bypassed ]; then
     check "$id prints no LEAK CHECK line" "$(says "$out" 'LEAK CHECK')" no
   fi
 }
 
-echo
-echo "======== k1: the five cases, under git push and under each jj shape"
-echo "Each push names the Job's own rule file in $rules_var, and the stand-in shared check clears."
-for shape in git jj-bare jj-all jj-change jj-named; do
-  for kase in message author line branch clean; do
-    run_case "$shape" "$kase" clears
-  done
-done
-echo
-echo "---- jj-deleted carries two of the five"
-echo "A deletion sends a ref change and no commit, so the message, the author identity and the"
-echo "added line have no form under --deleted; the four shapes above drive them. What a ref change"
-echo "can carry is the ref name, which is the branch-name case, and a name that holds nothing,"
-echo "which is the clean case; both are driven here."
-for kase in branch clean; do
-  run_case jj-deleted "$kase" clears
-done
-
-echo
-echo "======== no rule file named: a refusable push, under git push and under each jj shape"
-echo "$rules_var is unset, as in a pod whose daemon hands it no rule file. The head's guard"
-echo "then runs no private-name rule: the push lands, and no command prints a LEAK CHECK line,"
-echo "since the daemon says once at boot that no rule file is named. The control's legion runs the"
-echo "rules embedded in it, which refuse the push. The added-line case is driven under every shape"
-echo "that sends a commit, and the branch-name case under --deleted, which sends none."
-for shape in git jj-bare jj-all jj-change jj-named; do
-  run_case "$shape" line no-rules
-done
-run_case jj-deleted branch no-rules
-
-echo
-echo "======== k7: the four setup failures, at k1's own call sites"
-echo "Two are the shared check's: none resolves, and the one that resolves exits 2 for an internal"
-echo "error. Two are the rule file's: $rules_var names a path at which no file"
-echo "is, or a file that is no TOML. Each is driven under git push and under every jj shape, on the"
-echo "clean case, so the only reason to refuse is the failure itself. The control's legion reads no"
-echo "such variable and runs the rules embedded in it, so under the rule file's two it lands the"
-echo "clean push, and refuses under the shared check's two as the head does."
-for variant in no-check internal-error rules-missing rules-unparseable; do
-  for shape in git jj-bare jj-all jj-change jj-named jj-deleted; do
-    run_case "$shape" clean "$variant"
-  done
-done
-
-# A push outside the git push shapes above, one case at a time: the message case, built as the
-# jj shapes build it, and pushed by the shape named here.
-#
-#   jj-gerrit     a `jj gerrit upload` that names its git on the command line,
-#                 `--config git.executable-path=/usr/bin/git`. jj uploads through that git, which
-#                 has no wrapper and so no pre-push hook, so on the head's image the jj wrapper
-#                 refuses the upload before it starts: exit 2, its `LEAK CHECK SETUP ERROR` line
-#                 saying `git.executable-path is /usr/bin/git`, and the remote unchanged. It runs
-#                 on the head's arm alone: the control is the base branch's image from before
-#                 the rule-file change, which holds the jj wrapper's gerrit check or not
-#                 according to when it was built, so a verdict there would prove nothing.
-#   jj-unwrapped  the negative control: a `jj git push --named` with /opt/legion/bin taken off
-#                 PATH, so jj is the real /usr/local/bin/jj and the git it runs the real
-#                 /usr/bin/git, with no wrapper and no hook. It lands on either arm, which shows
-#                 that this probe tells a push the guard checked from one the guard never saw: the
-#                 refusals above are the wrappers', not the fixtures'.
-unwrapped_path=""
-IFS=: read -ra path_entries <<< "$PATH"
-for entry in "${path_entries[@]}"; do
-  [ "$entry" = /opt/legion/bin ] || unwrapped_path=${unwrapped_path:+$unwrapped_path:}$entry
-done
-
-run_outside_case() { # run_outside_case <jj-gerrit|jj-unwrapped>
-  local shape=$1
-  local id="$shape/message/clears"
-  local dir=$scratch/runs/$shape-message-clears
-  local bare=$dir/origin.git workspace=$dir/work
-  local branch ref before after out status
-  branch=$(branch_of message)
-
-  must mkdir -p "$dir"
-  must "$real_git" init -q --bare "$bare"
-  jj_init "$workspace" "$bare"
-  jj_base "$workspace"
-  jj_case_commit "$workspace" message
+# run_arm <arm> drives every case on that arm's PATH: k1's five cases under git push and under each
+# jj shape, a refusable push with no rule file named, the four setup failures at k1's own call
+# sites, and the push step that sets a commit's author from its Legion-Role trailer.
+run_arm() {
+  arm=$1
+  if [ "$arm" = head ]; then PATH=$image_path; else PATH=$bypassed_path; fi
+  export PATH
+  echo
+  echo "================ the $arm arm: PATH=$PATH"
+  wrappers_on_path "$arm"
 
   echo
-  echo "---- $id (branch $branch)"
-  before=$(remote_state "$bare")
-  case "$shape" in
-    jj-gerrit) ref=refs/for/main ;;
-    jj-unwrapped)
-      ref=refs/heads/$branch
-      # In a subshell of its own, so the lookup reads the changed PATH and not this shell's hash.
-      check "$id the jj off the wrappers' PATH" "$(PATH=$unwrapped_path; command -v jj || echo 'no jj at all')" /usr/local/bin/jj
-      check "$id the git off the wrappers' PATH" "$(PATH=$unwrapped_path; command -v git || echo 'no git at all')" "$real_git"
-      ;;
-    *) die "no such shape: $shape" ;;
-  esac
-  # The Job's rule file is named, as for k1's cases, so the message case is one the head's guard
-  # would refuse: the push outside the guard then lands only because no guard saw it.
-  push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file")
-  out=$(push_in_shape "$shape" "$workspace" "$bare" "$branch" 2>&1)
-  status=$?
-  after=$(remote_state "$bare")
-  show_push "$out" "$status" "$before" "$after"
+  echo "======== k1: the five cases, under git push and under each jj shape"
+  echo "Each push names the run's own rule file in $rules_var, and the stand-in shared check clears."
+  for shape in git jj-bare jj-all jj-change jj-named; do
+    for kase in message author line branch clean; do
+      run_case "$shape" "$kase" clears
+    done
+  done
+  echo
+  echo "---- jj-deleted carries two of the five"
+  echo "A deletion sends a ref change and no commit, so the message, the author identity and the"
+  echo "added line have no form under --deleted; the four shapes above drive them. What a ref"
+  echo "change can carry is the ref name, which is the branch-name case, and a name that holds"
+  echo "nothing, which is the clean case; both are driven here."
+  for kase in branch clean; do
+    run_case jj-deleted "$kase" clears
+  done
 
-  local remote_word=changed
-  [ "$before" != "$after" ] || remote_word=unchanged
-  if [ "$shape" = jj-gerrit ]; then
-    check "$id the push" "exit $status" "exit 2"
-    check "$id the remote" "$remote_word" unchanged
-    check "$id names the failure" "$(says "$out" 'LEAK CHECK SETUP ERROR')" yes
-    check "$id names the git.executable-path it refuses" "$(says "$out" "git.executable-path is $real_git")" yes
-  else
-    check "$id the push" "exit $status" "exit 0"
-    check "$id the remote" "$remote_word" changed
-    check "$id the ref" "$(ref_word "$after" "$ref")" present
-  fi
+  echo
+  echo "======== no rule file named: a refusable push, under git push and under each jj shape"
+  echo "$rules_var is unset, as in a pod whose daemon hands it no rule file. The guard then runs no"
+  echo "private-name rule: the push lands, and no command prints a LEAK CHECK line, since the daemon"
+  echo "says once at boot that no rule file is named. The added-line case is driven under every"
+  echo "shape that sends a commit, and the branch-name case under --deleted, which sends none."
+  for shape in git jj-bare jj-all jj-change jj-named; do
+    run_case "$shape" line no-rules
+  done
+  run_case jj-deleted branch no-rules
+
+  echo
+  echo "======== k7: the four setup failures, at k1's own call sites"
+  echo "Two are the shared check's: none resolves, and the one that resolves exits 2 for an"
+  echo "internal error. Two are the rule file's: $rules_var names a path at which no file is, or"
+  echo "a file that is no TOML. Each is driven under git push and under every jj shape, on the"
+  echo "clean case, so the only reason to refuse is the failure itself."
+  for variant in no-check internal-error rules-missing rules-unparseable; do
+    for shape in git jj-bare jj-all jj-change jj-named jj-deleted; do
+      run_case "$shape" clean "$variant"
+    done
+  done
+
+  author_from_trailer
 }
 
-echo
-echo "======== jj-push-author-from-trailer: the push step, in a repository of its own"
-# On the head's image the jj wrapper hands each `jj git push` to `legion jj --real`, whose push
-# step sets the author of each commit the push sends from that commit's first Legion-Role trailer,
-# where its rules let it: the identity that LEGION_ROLE_IDENTITIES gives that role
-# (packages/daemon/cmd/legion/jj.go). No push above sets that table, so the step runs for none of
-# them. This case sets the table for its one push alone. One identity makes the commit with
-# `jj new`, and the implementer's identity describes it with `jj commit -m`, which leaves the
-# author as it was. On the head's image the step makes the implementer's identity the author
-# before the push. The table names the first identity too, as the tester's, so the step must take
-# the identity of the role the trailer names. It runs on the head's arm alone, as the gerrit
-# upload does: the control is the base branch's image from before the rule-file change, which
-# holds the push step or not according to when it was built, so a verdict there would prove
-# nothing.
-if [ "$arm" = head ]; then
-  author_id=jj-push-author-from-trailer
-  author_dir=$scratch/runs/$author_id
-  author_bare=$author_dir/origin.git
-  author_work=$author_dir/work
-  author_branch=probe-author-from-trailer
-  maker_name='Probe Maker'
-  maker_email="maker@$clean_domain"
-  implementer_name='Probe Implementer'
-  implementer_email="implementer@$clean_domain"
-  role_identities=$(printf '{"implementer":{"name":"%s","email":"%s"},"tester":{"name":"%s","email":"%s"}}' \
-    "$implementer_name" "$implementer_email" "$maker_name" "$maker_email")
+# The identities jj-push-author-from-trailer's commit passes through: the one that makes it, and
+# the implementer's, which describes it and which LEGION_ROLE_IDENTITIES gives the role its
+# Legion-Role trailer names.
+maker_name='Probe Maker'
+maker_email="maker@$clean_domain"
+implementer_name='Probe Implementer'
+implementer_email="implementer@$clean_domain"
+role_identities=$(printf '{"implementer":{"name":"%s","email":"%s"},"tester":{"name":"%s","email":"%s"}}' \
+  "$implementer_name" "$implementer_email" "$maker_name" "$maker_email")
+
+# author_from_trailer drives jj-push-author-from-trailer, the push step, in a repository of its
+# own, on the arm's PATH. On the head arm the jj wrapper hands each `jj git push` to
+# `legion jj --real`, whose push step sets the author of each commit the push sends from that
+# commit's first Legion-Role trailer, where its rules let it: the identity that
+# LEGION_ROLE_IDENTITIES gives that role (packages/daemon/cmd/legion/jj.go). No push above sets
+# that table, so the step runs for none of them. This case sets the table for its one push alone.
+# One identity makes the commit with `jj new`, and the implementer's identity describes it with
+# `jj commit -m`, which leaves the author as it was. On the head arm the step makes the
+# implementer's identity the author before the push. The table names the first identity too, as
+# the tester's, so the step must take the identity of the role the trailer names. On the bypassed
+# arm the real jj pushes the commit as it is, so its author stays the identity that made it and
+# nothing names a rewrite: the head arm's new author is the wrapper's doing.
+author_from_trailer() {
+  local author_id="$arm jj-push-author-from-trailer"
+  local author_dir=$scratch/runs/$arm-jj-push-author-from-trailer
+  local author_bare=$author_dir/origin.git author_work=$author_dir/work
+  local author_branch=probe-author-from-trailer
+  local author_before author_out author_status author_after author_status_word
+  local want_author="$implementer_name <$implementer_email>" want_rewrite=yes
+  if [ "$arm" = bypassed ]; then
+    want_author="$maker_name <$maker_email>"
+    want_rewrite=no
+  fi
+
+  echo
+  echo "======== jj-push-author-from-trailer: the push step, in a repository of its own"
   must mkdir -p "$author_dir"
   must "$real_git" init -q --bare "$author_bare"
   jj_init "$author_work" "$author_bare"
@@ -720,29 +671,89 @@ if [ "$arm" = head ]; then
   echo "      the remote commit's author: $author_after"
   if [ "$author_status" -eq 0 ]; then author_status_word=zero; else author_status_word=non-zero; fi
   check "$author_id the push" "$author_status_word" zero
-  check "$author_id the remote commit's author" "$author_after" "$implementer_name <$implementer_email>"
-  check "$author_id names the rewrite" "$(says "$author_out" 'legion jj: implementer: ')" yes
-else
-  echo "jj-push-author-from-trailer is the head's case alone; see the comment above it"
-fi
+  check "$author_id the remote commit's author" "$author_after" "$want_author"
+  check "$author_id names the rewrite" "$(says "$author_out" 'legion jj: implementer: ')" "$want_rewrite"
+}
 
+# A push outside the git push shapes above, one case at a time: the message case, built as the
+# jj shapes build it, and pushed by the shape named here.
+#
+#   jj-gerrit     a `jj gerrit upload` that names its git on the command line,
+#                 `--config git.executable-path=/usr/bin/git`. jj uploads through that git, which
+#                 has no wrapper and so no pre-push hook, so the jj wrapper refuses the upload
+#                 before it starts: exit 2, its `LEAK CHECK SETUP ERROR` line saying
+#                 `git.executable-path is /usr/bin/git`, and the remote unchanged.
+#   jj-unwrapped  the negative control: a `jj git push --named` on the bypassed arm's PATH, so jj
+#                 is the real /usr/local/bin/jj and the git it runs the real /usr/bin/git, with no
+#                 wrapper and no hook. It lands, which shows that this probe tells a push the guard
+#                 checked from one the guard never saw: the refusals above are the wrappers', not
+#                 the fixtures'.
+#
+# Both run on the head arm's PATH, where the wrappers lead: the bypassed arm above runs no wrapper
+# for the gerrit upload to meet, and the negative control takes the wrappers' directory off that
+# PATH itself (bypassed_path).
+run_outside_case() { # run_outside_case <jj-gerrit|jj-unwrapped>
+  local shape=$1
+  local id="$shape/message/clears"
+  local dir=$scratch/runs/$shape-message-clears
+  local bare=$dir/origin.git workspace=$dir/work
+  local branch ref before after out status
+  branch=$(branch_of message)
+
+  must mkdir -p "$dir"
+  must "$real_git" init -q --bare "$bare"
+  jj_init "$workspace" "$bare"
+  jj_base "$workspace"
+  jj_case_commit "$workspace" message
+
+  echo
+  echo "---- $id (branch $branch)"
+  before=$(remote_state "$bare")
+  case "$shape" in
+    jj-gerrit) ;;
+    jj-unwrapped)
+      ref=refs/heads/$branch
+      # In a subshell of its own, so the lookup reads the changed PATH and not this shell's hash.
+      check "$id the jj off the wrappers' PATH" "$(PATH=$bypassed_path; command -v jj || echo 'no jj at all')" /usr/local/bin/jj
+      check "$id the git off the wrappers' PATH" "$(PATH=$bypassed_path; command -v git || echo 'no git at all')" "$real_git"
+      ;;
+    *) die "no such shape: $shape" ;;
+  esac
+  # The run's rule file is named, as for k1's cases, so the message case is one the head arm's
+  # guard would refuse: the push outside the guard then lands only because no guard saw it.
+  push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file")
+  out=$(push_in_shape "$shape" "$workspace" "$bare" "$branch" 2>&1)
+  status=$?
+  after=$(remote_state "$bare")
+  show_push "$out" "$status" "$before" "$after"
+
+  local remote_word=changed
+  [ "$before" != "$after" ] || remote_word=unchanged
+  if [ "$shape" = jj-gerrit ]; then
+    check "$id the push" "exit $status" "exit 2"
+    check "$id the remote" "$remote_word" unchanged
+    check "$id names the failure" "$(says "$out" 'LEAK CHECK SETUP ERROR')" yes
+    check "$id names the git.executable-path it refuses" "$(says "$out" "git.executable-path is $real_git")" yes
+  else
+    check "$id the push" "exit $status" "exit 0"
+    check "$id the remote" "$remote_word" changed
+    check "$id the ref" "$(ref_word "$after" "$ref")" present
+  fi
+}
+
+run_arm head
+run_arm bypassed
+
+PATH=$image_path
+export PATH
 echo
 echo "======== the gerrit upload, and the negative control: a push the guard never sees"
-if [ "$arm" = head ]; then
-  run_outside_case jj-gerrit
-else
-  echo "the gerrit upload is the head's case alone; see run_outside_case"
-fi
+run_outside_case jj-gerrit
 run_outside_case jj-unwrapped
 
 echo
 echo "======== summary"
-echo "arm: $arm"
-echo "checks: $checks"
-echo "mismatches: $mismatches"
-if [ "$mismatches" -eq 0 ]; then
-  echo "JOB-RESULT pass"
-  exit 0
+echo "checks: $checks, failed: $failures"
+if [ "$failures" -ne 0 ]; then
+  exit 1
 fi
-echo "JOB-RESULT fail"
-exit 1

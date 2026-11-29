@@ -109,7 +109,8 @@ fixture() {
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
-    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts"
+    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
+    "$root/packages/daemon/internal/runtime/sandbox/testdata"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -245,15 +246,31 @@ YAML
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
 YAML
+  # The kind rig's library, which names its images by assignment and starts its registry with a
+  # docker run of one of them, and the Agent Sandbox manifest it applies, a Kubernetes manifest
+  # whose controller's image is read from the parsed YAML.
   cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
 # shellcheck shell=bash
-kind_busybox=$REGISTRY@$NATS
+kind_registry_image=$REGISTRY@$NATS
+docker run -d --name kind-registry --network kind "\$kind_registry_image" >/dev/null
 YAML
-  # The shape IMAGE_FROM covers in the real shared-clone-kind.sh: its driver container's image,
-  # which scripts/e2e/lib/kind-sandbox.sh sets.
-  cat > "$root/scripts/e2e/shared-clone-kind.sh" <<YAML
-#!/usr/bin/env bash
-docker run --rm --network kind "\$kind_busybox" true
+  cat > "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml" <<YAML
+---
+kind: Namespace
+apiVersion: v1
+metadata:
+  name: agent-sandbox-system
+---
+kind: Deployment
+apiVersion: apps/v1
+metadata:
+  name: agent-sandbox-controller
+spec:
+  template:
+    spec:
+      containers:
+      - name: agent-sandbox-controller
+        image: $REGISTRY@$NATS
 YAML
   echo "$root"
 }
@@ -718,6 +735,24 @@ check "a container on a digest outside the file fails" "$(is "$status" 1)"
 check "names the container it read" \
   "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
 
+echo "case: an image of a Kubernetes manifest CI's reach names"
+# A manifest is read document by document from the parsed YAML, every image: at any depth, so the
+# controller the kind rig applies is held to the rows as a workflow's service is.
+root=$(fixture manifest-image)
+sed -i "s|image: $REGISTRY@$NATS|image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3|" \
+  "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml"
+run_check tree "$root"
+check "a manifest's image on another registry fails" "$(is "$status" 1)"
+check "names the manifest's image, its file and line" \
+  "$(contains "$out" "agent-sandbox-v1.0.3.yaml${colon}16: this manifest's image names registry.k8s.io/agent-sandbox/agent-sandbox-controller")"
+root=$(fixture manifest-image-unknown)
+sed -i "s|image: $REGISTRY@$NATS|image: $REGISTRY@$UNKNOWN|" \
+  "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml"
+run_check tree "$root"
+check "a manifest's image on a digest outside the file fails" "$(is "$status" 1)"
+check "names the manifest's image" \
+  "$(contains "$out" "this manifest's image names a digest no row of .github/ci-images.yaml holds")"
+
 echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A
 # FROM moved onto that row before the ARG would build its stage with a Go the worker's toolchain
@@ -851,13 +886,14 @@ check "says it is in neither list" "$(contains "$out" "in neither CI's reach nor
 check "and names both grounds" "$(contains "$out" 'no CI job runs it')"
 
 echo "case: an exception the tree outgrew"
-# scripts/e2e/README.md is in the exception list. A tree holding it without mirror.gcr.io in it
-# is a ground that holds nothing any more.
+# packages/envoy/scripts/corpus-copy.sh is in the exception list. A tree holding it without
+# mirror.gcr.io in it is a ground that holds nothing any more.
 root=$(fixture exception-stale)
-printf 'The live proofs.\n' > "$root/scripts/e2e/README.md"
+mkdir -p "$root/packages/envoy/scripts"
+printf '#!/usr/bin/env bash\necho copies the corpus\n' > "$root/packages/envoy/scripts/corpus-copy.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/README.md${colon}1:")"
+check "names the file" "$(contains "$out" "packages/envoy/scripts/corpus-copy.sh${colon}1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"
