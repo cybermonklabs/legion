@@ -58,7 +58,6 @@ func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
 	t.Run("ArmedBeforeTheClose", settleWhatTheCloseStopped)
 	t.Run("ReplacedHistory", settleAReplacedHistory)
 	t.Run("RefusedUpdateAfterTheMargin", func(t *testing.T) {
-		t.Parallel()
 		t.Run("TheSettlementsStoreWriteIsRefused", settleAfterItsStoreWriteIsRefused)
 		t.Run("TheRoomsPersistenceIsRefusedFirst", settleAfterTheRoomsPersistenceIsRefused)
 	})
@@ -353,7 +352,6 @@ func (f closedSettlementFixture) requireSettledFromTheStore(t *testing.T, before
 // own store arms the document's settlement (scheduleSettleAfterAppend), which settles the keystroke
 // on the closed issue.
 func settleAnAppendInsideTheCloseMargin(t *testing.T) {
-	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	alice := connectWithScope(t, f.server.URL, f.artifactID, "alice", "read-write", closedSettlementText)
 	before := latestVersionNumber(t, f.service, f.artifactID)
@@ -399,7 +397,6 @@ func (f closedSettlementFixture) loadWhileOpen(t *testing.T) {
 // document then loads its room through the socket's admission, and the room's load arms the
 // settlement the document owes (onLoadDocument), which settles it on the closed issue.
 func settleOnARoomLoad(t *testing.T) {
-	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	f.loadWhileOpen(t)
 	closeDocumentRoom(t, f.service, f.artifactID)
@@ -421,7 +418,6 @@ func settleOnARoomLoad(t *testing.T) {
 // settlement, and nobody opens the document. The resumption pass arms the settlement
 // (resumeOwedSettlements), which settles the document on the closed issue.
 func settleOnTheResumption(t *testing.T) {
-	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	f.loadWhileOpen(t)
 	closeDocumentRoom(t, f.service, f.artifactID)
@@ -445,7 +441,6 @@ func settleOnTheResumption(t *testing.T) {
 // pending-settlement row keeps the work, and the resumption pass settles the document on the
 // closed issue.
 func settleWhatTheCloseStopped(t *testing.T) {
-	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	f.loadWhileOpen(t)
@@ -473,7 +468,6 @@ func settleWhatTheCloseStopped(t *testing.T) {
 // so it closes the room for a reload and arms itself again (reloadReplacedRoom), and the settlement
 // of the reloaded room writes the replaced history's version on the closed issue.
 func settleAReplacedHistory(t *testing.T) {
-	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	f.loadWhileOpen(t)
 	waitForLandedAppends(t, f.service, f.artifactID)
@@ -593,7 +587,6 @@ func (f closedSettlementFixture) requireOneRefusalClose(t *testing.T, watch *ref
 // append is refused too and starts no second close. Once the room has closed, the resumption
 // settles the document from the store, without the refused keystroke.
 func settleAfterItsStoreWriteIsRefused(t *testing.T) {
-	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	f := newClosedSettlementFixtureTo(t, logger)
 	watch := f.watchRefusals(t)
@@ -642,7 +635,6 @@ func settleAfterItsStoreWriteIsRefused(t *testing.T) {
 // while the room stands. Once the room has closed, the resumption settles the document from the
 // store, without the refused keystroke.
 func settleAfterTheRoomsPersistenceIsRefused(t *testing.T) {
-	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	f := newClosedSettlementFixtureTo(t, logger)
 	watch := f.watchRefusals(t)
