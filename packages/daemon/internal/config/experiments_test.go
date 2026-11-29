@@ -346,6 +346,8 @@ func TestAVariantNamesHowItsIssuesAreDone(t *testing.T) {
 }
 
 // Each rule of `plan` refuses its own fault with its own words: a word that is none of the three,
+// a word of the words' own grammar that is none of them (lower-case letters, digits and `-`, as
+// `owner-alone` is, so a typo of it is named as written, as R1 of dispatch://INFRA-4360/spec says),
 // an arm that names none beside an arm that does, an experiment that sets it and draws for a
 // whole tree, and two experiments of one project that both set it. Each row's control is its file
 // with the fault taken out, which loads.
@@ -355,6 +357,10 @@ func TestThePlanOfAVariantIsRefused(t *testing.T) {
 			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: alone}, {name: b, plan: default}]}}",
 			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}}",
 			want:  `projects.DEMO.experiments.planning.variants.a.plan must be owner, default or owner-alone (got "alone")`},
+		{name: "a typo of owner-alone, which has a hyphen as owner-alone has",
+			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner-alon}, {name: b, plan: default}]}}",
+			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner-alone}, {name: b, plan: default}]}}",
+			want:  `projects.DEMO.experiments.planning.variants.a.plan must be owner, default or owner-alone (got "owner-alon")`},
 		{name: "an arm that names no plan beside one that does",
 			block: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b}]}}",
 			fixed: "{planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}}",
