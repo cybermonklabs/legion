@@ -226,9 +226,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // upload answers the slug Dispatch files the name under, which for a message's document is its
 // name (record.MessageArtifact), a read of a plan document at a version finds none, since no
 // executor of the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps
-// no ask either. It also takes every role-holder publication and keeps none. Every fake of the
-// client that no test drives through a message's document, an ask's read or a role-holder
-// publication embeds it.
+// no ask either. It also takes every role-holder publication and keeps none, and lists no parked
+// labelled issue, so a person's approval prepared over it queues nothing. Every fake of the client
+// that no test drives through a message's document, an ask's read, a role-holder publication or a
+// person's handover by approval embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
@@ -248,6 +249,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	t.Parallel()
@@ -2653,7 +2657,7 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
 		t.Fatalf("repeat replay persisted ready claim: %v", err)
 	}
-	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Launch: persisted.Generation}) {
+	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Claim: persisted.Token, Launch: persisted.Generation}) {
 		t.Fatalf("ready facts = %#v, want exactly one replayed ClaimReady", got)
 	}
 }
@@ -2686,8 +2690,9 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 }
 
 // The answer supervise asks for before it sends a queued task: is the issue still in the phase
-// and run the task was queued for. The role is not what is compared — one role runs several
-// phases — and a task of no phase never reaches this answer at all, which is supervise's own rule.
+// and run the task was queued for. Away from the phase step the role is not what is compared — one
+// role runs several phases — and a task of no phase never reaches this answer at all, which is
+// supervise's own rule. The step is TestPhaseHoldsAnswersFromTheRoleOfTheRunningStep's.
 func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -2720,7 +2725,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := holds(context.Background(), tc.issue, tc.queuedFor, tc.generation)
+			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
+				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
 			}
@@ -2734,12 +2740,187 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "00000",
 	})
-	implementing, err := holds(context.Background(), "LEGION-208", phase.Implementing, 2)
+	implementing, err := holds(context.Background(), supervise.Claim{Issue: "LEGION-208", Role: claim.RoleImplementer},
+		supervise.Delivery{Phase: phase.Implementing, Generation: 2})
 	if err != nil {
 		t.Fatalf("phaseHolds after the phase moved: %v", err)
 	}
 	if implementing {
 		t.Fatal("the implementing task still holds after the issue reached testing")
+	}
+}
+
+// The answer supervise asks for before it sends or replaces a production check look's task: does
+// the check's current look still hold for that check instance and look id while the issue is out
+// of the workflow (record.LookHolds). The first row makes every condition of record.LookHolds true,
+// and the task holds. In every other row the task does not hold, and each condition has a row in
+// which it alone is false, so that row fails if the condition is removed. Two rows make two
+// conditions false. A check's row references its issue, so a store with no issue has no check
+// either, and no row makes the issue's condition false alone. A delivery an older daemon queued
+// gives no look id while the check holds one, so neither id condition holds for it.
+func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
+	t.Parallel()
+	opened := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	const lookID = "LOOKID00000000000000000002"
+	baseIssue := record.Issue{
+		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "look holds",
+		Phase: phase.Done, Generation: 2, Status: "done", Rank: "00000",
+	}
+	baseCheck := record.ProductionCheck{
+		Issue: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Repo: "acme/widgets",
+		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
+		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
+		Looks: 2, LookOpen: true, LookWakeAt: &opened,
+		LookID: lookID, LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 2,
+	}
+	baseLook := supervise.CheckLook{Look: 2, OpenedAt: opened}
+
+	for _, tc := range []struct {
+		name    string
+		noIssue bool
+		noCheck bool
+		mutate  func(*record.Issue, *record.ProductionCheck)
+		look    supervise.CheckLook
+		lookID  string
+		want    bool
+	}{
+		{
+			name:   "all clauses true",
+			look:   baseLook,
+			lookID: lookID,
+			want:   true,
+		},
+		{
+			name:    "no recorded issue, and so no production check",
+			noIssue: true,
+			noCheck: true,
+			look:    baseLook,
+			lookID:  lookID,
+			want:    false,
+		},
+		{
+			name:    "no production check",
+			noCheck: true,
+			look:    baseLook,
+			lookID:  lookID,
+			want:    false,
+		},
+		{
+			name: "check is closed",
+			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
+				closed := opened.Add(time.Hour)
+				c.ClosedAt = &closed
+				c.Outcome = record.CheckRecorded
+			},
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name:   "check opened at another instant",
+			look:   supervise.CheckLook{Look: 2, OpenedAt: opened.Add(-time.Hour)},
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name:   "look is not the current look",
+			look:   supervise.CheckLook{Look: 1, OpenedAt: opened},
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name: "look is not open",
+			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
+				c.LookOpen = false
+			},
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name: "issue is in the workflow",
+			mutate: func(i *record.Issue, _ *record.ProductionCheck) {
+				i.Phase = phase.Testing
+				i.Status = "testing"
+			},
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name: "neither the delivery nor the check holds a look id",
+			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
+				c.LookID = ""
+			},
+			look:   baseLook,
+			lookID: "",
+			want:   false,
+		},
+		{
+			name:   "delivery an older daemon queued carries no look id, and the check holds one",
+			look:   baseLook,
+			lookID: "",
+			want:   false,
+		},
+		{
+			name: "the task names no look",
+			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
+				c.Looks, c.LookIDLook = 0, 0
+			},
+			look:   supervise.CheckLook{Look: 0, OpenedAt: opened},
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name:   "delivery carries another look id",
+			look:   baseLook,
+			lookID: "WRONGID0000000000000000000",
+			want:   false,
+		},
+		{
+			name: "stored look id was made for an earlier look",
+			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
+				c.LookIDLook = 1
+			},
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
+		},
+		{
+			name: "stored look id was made for an earlier check",
+			mutate: func(_ *record.Issue, c *record.ProductionCheck) {
+				c.LookIDOpenedAt = opened.Add(-time.Hour)
+			},
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := baseIssue
+			check := baseCheck
+			if tc.mutate != nil {
+				tc.mutate(&issue, &check)
+			}
+			if !tc.noIssue {
+				putOutboxIssue(t, pool, records, issue)
+			}
+			if !tc.noCheck {
+				putProductionCheck(t, pool, records, check)
+			}
+			holds := (&workflowRuntime{pool: pool, records: records}).lookHolds
+			got, err := holds(context.Background(), baseIssue.Key, tc.look, tc.lookID)
+			if err != nil {
+				t.Fatalf("lookHolds: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("lookHolds(%s, %+v, %q) = %v, want %v", baseIssue.Key, tc.look, tc.lookID, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3066,12 +3247,16 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	// takes its closed shape only afterwards.
 	putOutboxIssue(t, pool, records, root)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	// The claims are stored as the daemon stores them, where the linger's close reads every stored
+	// claim of the tree (record.Store.IssueClaims) and the tree's cleanup waits for each to retire.
+	st := outboxTreeStore(t, pool, root.Key)
+	sup.deps.Store, sup.store = st, st
 	provisioned, removed := 0, 0
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),

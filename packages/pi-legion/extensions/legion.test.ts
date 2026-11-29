@@ -21,6 +21,7 @@ import {
   isGithubDefaultBranchWorkflowSubject,
   LEGION_ROLES,
   type LegionRole,
+  type LegionStepRole,
   LISTENER_CALL_ATTEMPTS,
   roleToken,
   slackMentionTopic,
@@ -61,6 +62,7 @@ import type {
   RegisteredTool,
   SessionContext,
   ZodNumberProperty,
+  ZodStringProperty,
 } from "@legion/pi-shared/pi-types";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
@@ -610,13 +612,14 @@ async function createPi(
   };
   const title: HostTitle = { set: [] };
   const activeTools = ["read", "task", "wait"];
-  const property = (): ZodNumberProperty => ({
+  const property = (): ZodNumberProperty & ZodStringProperty => ({
     optional: property,
     nullable: property,
     describe: property,
     int: property,
     min: property,
     max: property,
+    regex: property,
   });
   const optional = property;
   process.env.ENVOY_NATS_URL = "nats://nats-under-test:4222";
@@ -905,7 +908,7 @@ interface ClaimPane {
     readonly claimToken: string;
     readonly tree: IssueKey;
     readonly issue: IssueKey;
-    readonly role: LegionRole;
+    readonly role: LegionStepRole;
     readonly generation: number;
     readonly secret: string;
     readonly promptAgents: readonly string[];
@@ -955,7 +958,7 @@ interface ClaimPane {
  * carries when it starts. `bindEnvoy: false` loads legion.ts alone (`createPi`'s option). Nothing
  * runs until `start()`; `bootPane` is the started pane. */
 async function claimPane(options: {
-  readonly role: LegionRole;
+  readonly role: LegionStepRole;
   readonly tree?: IssueKey;
   readonly issue?: IssueKey;
   readonly sessionId?: string;
@@ -1266,6 +1269,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
+    // A role of the deployment (the deployment roles' contract entry), `checker`, works a step as a
+    // phase worker does.
+    const checker = classifySession({
+      LEGION_ROLE: "checker",
+      LEGION_TREE: "REPO-42",
+      LEGION_ISSUE: "REPO-43",
+    });
+    expect(checker).toEqual({
+      kind: "phase-worker",
+      role: "checker",
+      tree: "REPO-42",
+      issue: "REPO-43",
+    });
     expect(classifySession({})).toEqual({ kind: "not-legion" });
   });
   test("classifies the controller by LEGION_CONTROLLER alone, ignoring a redundant LEGION_ROLE=controller", () => {
@@ -1273,9 +1289,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       kind: "controller",
     });
   });
+  // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
+  // role of the deployment, a phase worker.
   test("rejects an unrecognized LEGION_ROLE value", () => {
-    expect(() => classifySession({ LEGION_ROLE: "explorer", LEGION_TREE: "REPO-42" })).toThrow(
-      'LEGION_ROLE "explorer" is not a Legion role'
+    expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
+      'LEGION_ROLE "Explorer" is not a Legion role'
     );
   });
   test("rejects a session launched with both controller and tree markers", () => {
@@ -3410,6 +3428,38 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     );
   });
 
+  test("register_gate's document lookup names pi-legion and its release to Dispatch", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate_ua" });
+    process.env.DISPATCH_URL = "http://dispatch.named.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host === "dispatch.named.test") {
+        sent.push({ path: url.pathname, userAgent: new Headers(init?.headers).get("user-agent") });
+        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+      }
+      return paneFetch(input, init);
+    }) as typeof fetch;
+    const legion = pane.tools.find((tool) => tool.name === "legion");
+    if (legion === undefined) throw new Error("the legion tool was not registered");
+
+    await legion.execute(
+      "register-gate",
+      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      undefined,
+      undefined,
+      pane.context
+    );
+
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent) {
+      expect(request.path).toStartWith("/api/v1/");
+      expect(request.userAgent).toBe(`pi-legion/${pkg.version}`);
+    }
+  });
+
   // The two entries share one process and read one envoy.json: Oh My Pi's rule picks a named
   // profile's file over the one an outer session handed down, the Envoy entry hands its choice on
   // as ENVOY_CONFIG_FILE, and this entry's lookup reads that same file.
@@ -3832,7 +3882,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
      */
     const capabilitySession = async (
       options: {
-        readonly role?: LegionRole;
+        readonly role?: LegionStepRole;
         readonly sessionId?: string;
         readonly idle?: () => boolean;
         readonly host?: Partial<CapabilityHost>;
@@ -4002,6 +4052,25 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await session.reported(1);
         expect(measurements(session.calls), `the ${role} measures at tick ${due}`).toBe(1);
       }
+    });
+
+    // A role of the deployment (the deployment roles' contract entry) comes due after the six, at
+    // the twelfth tick, so a pod's roles still start their attempts on ticks of their own.
+    test("a role of the deployment comes due after the six, at the twelfth tick", async () => {
+      const due = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length;
+      expect(due).toBe(12);
+      const session = await capabilitySession({
+        role: "checker",
+        sessionId: "ses_capability_checker",
+      });
+
+      await ticks(session.pane, due - 1);
+      await drain();
+      expect(measurements(session.calls), `the checker measures before tick ${due}`).toBe(0);
+
+      await ticks(session.pane, 1);
+      await session.reported(1);
+      expect(measurements(session.calls), `the checker measures at tick ${due}`).toBe(1);
     });
 
     // Both budgets are timers of this process (`withinBudget` in `src/capability-report.ts`), so
@@ -9060,12 +9129,11 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
     expect(pane.exits).toEqual([STALL_EXIT_CODE]);
     expect(
-      JSON.parse(
-        await readFile(stallExitsFile(pane.stateDir, classifySession(process.env)), "utf8")
-      )
-      // The file is named and stamped for this claim alone, so one worker's exits never spend
-      // another's budget in a state directory several panes share.
-    ).toMatchObject({ exits: 1, who: "repo-43-implementer" });
+      JSON.parse(await readFile(stallExitsFile(pane.stateDir, pane.claimToken), "utf8"))
+      // The file is named and stamped for this claim's token alone, so one claim's exits never
+      // spend another's budget in a state directory several panes share, two claims of one role
+      // among them.
+    ).toMatchObject({ exits: 1, who: pane.claimToken });
   });
 
   test("a root architect's session sweeps on the same interval", async () => {

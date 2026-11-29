@@ -170,10 +170,10 @@ func TestApplyFactDropsWaitingIssueWhenHumanMovesItOutOfTodo(t *testing.T) {
 func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+	seedSlotted(t, pool, "LEGION-750", "A")
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
-	apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
+	apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{store: record.NewStore(), done: "LEGION-750"})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
 	if got := issue(t, pool, "LEGION-NEXT"); got.Status != "in_progress" {
 		t.Fatalf("promoted status = %q, want in_progress", got.Status)
@@ -189,12 +189,12 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 func TestApplyFactReleasesSlotWhenDispatchLeavesActiveSetAndPromotesHead(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+	seedSlotted(t, pool, "LEGION-750", "A")
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
-	apply(t, pool, admission, "status-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
+	apply(t, pool, admission, "status-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
-	if got := issue(t, pool, "LEGION-ACTIVE"); got.Status != "done" {
+	if got := issue(t, pool, "LEGION-750"); got.Status != "done" {
 		t.Fatalf("released issue status = %q, want done", got.Status)
 	}
 }
@@ -905,9 +905,12 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 	}
 }
 
-// Re-entering a child creates a new generation, so a completion or production-check report from
-// the generation it left cannot apply to the new run. Its live claims stay live: re-entry queues
-// no suspension for the interrupted phase worker or for an open production-check look.
+// Re-entering a child creates a new generation, so a completion from the generation it left cannot
+// apply to the new run. A production check report still can: the check stays open at its look
+// through the re-entry (workflow's ReenterChild), the route takes a report that gives that look's
+// id (api's checkReport), and the engine records a report of the check's current look whatever the
+// generation (workflow's checkReported). Its live claims stay live: re-entry queues no suspension
+// for the interrupted phase worker or for an open production-check look.
 func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -916,7 +919,7 @@ func TestReenteringAnOpenChildDoesNotSuspendItsLiveClaims(t *testing.T) {
 	}{
 		{name: "an interrupted phase worker", phase: phase.Testing},
 		{name: "an implementer in an open production-check look", phase: phase.Done,
-			check: &record.ProductionCheck{Project: testProject, Tree: "LEGION-1", Repo: "acme/widgets", Number: 1,
+			check: &record.ProductionCheck{Project: testProject, Tree: "LEGION-1", Repo: "acme/widgets", Number: 1, Role: claim.RoleImplementer,
 				MergeSHA: "merged", OpenedAt: fixedNow, BoundAt: fixedNow.Add(time.Hour), Looks: 1, LookOpen: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1098,13 +1101,13 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 func TestReconcileReleasesSlotWhoseDispatchStatusLeftActiveSet(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+	seedSlotted(t, pool, "LEGION-750", "A")
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Title: "active", Status: "done", Rank: "A", LastSeq: 1},
+		{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "active", Status: "done", Rank: "A", LastSeq: 1},
 	}, 1, 1, true)
 	assertSlots(t, pool, nil)
-	if got := issue(t, pool, "LEGION-ACTIVE"); got.Status != "done" {
+	if got := issue(t, pool, "LEGION-750"); got.Status != "done" {
 		t.Fatalf("reconciled status = %q, want done", got.Status)
 	}
 }

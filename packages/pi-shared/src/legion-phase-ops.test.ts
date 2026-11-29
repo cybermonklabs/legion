@@ -7,7 +7,7 @@ import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import type { HandoffReport } from "./handoff-record";
+import { findHandoffReport, type HandoffReport } from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -85,7 +85,8 @@ function runtime(
   claim: ClaimCapability = implementer,
   state: Record<string, unknown> = daemonFixture("state.json"),
   ratingRefusal?: DaemonRefusal,
-  report: HandoffReport = REPORT
+  report: HandoffReport = REPORT,
+  daemonContract: number | null = CONTRACT
 ) {
   const routes: string[] = [];
   const bytes: { readonly route: string; readonly bytes: number }[] = [];
@@ -99,6 +100,14 @@ function runtime(
   const stub = (async (input, init) => {
     const route = new URL(input.toString()).pathname;
     routes.push(route);
+    if (route === "/healthz") {
+      return Response.json(
+        {},
+        daemonContract === null
+          ? undefined
+          : { headers: { "Legion-Daemon-Contract": String(daemonContract) } }
+      );
+    }
     const body: Record<string, unknown> | undefined =
       typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     if (body !== undefined) posted.push(body);
@@ -141,7 +150,10 @@ function runtime(
 
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
-test("a look's report names its check and is posted as it is, with no record read", async () => {
+/** A look id as the daemon makes one (`rand.Text()`): 26 base32 characters. */
+const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
+
+test("a look's report names its check and its look and is posted as it is, with no record read", async () => {
   for (const phase of ["implementing", "done"] as const) {
     const state = stateAtPhase(phase);
     const { ops, routes, posted, lookups } = runtime({ ...implementer, role: "tester" }, state);
@@ -152,6 +164,7 @@ test("a look's report names its check and is posted as it is, with no record rea
         verdict: "pending",
         wake_at: NEXT_LOOK,
         check_opened_at: CHECK_OPENED,
+        look_id: LOOK_ID,
       })
     ).resolves.toEqual({});
     expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
@@ -162,6 +175,7 @@ test("a look's report names its check and is posted as it is, with no record rea
       verdict: "pending",
       wakeAt: NEXT_LOOK,
       checkOpenedAt: CHECK_OPENED,
+      lookId: LOOK_ID,
     });
   }
 });
@@ -177,7 +191,11 @@ test("a call without check_opened_at is a step's completion on every phase", asy
     verdict: "pass",
     ...REPORT,
   });
-  for (const input of [{ verdict: "pending" }, { verdict: "pass", wake_at: NEXT_LOOK }]) {
+  for (const input of [
+    { verdict: "pending" },
+    { verdict: "pass", wake_at: NEXT_LOOK },
+    { verdict: "pass", look_id: LOOK_ID },
+  ]) {
     const fresh = runtime({ ...implementer, role: "tester" }, state);
     await expect(
       executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
@@ -215,9 +233,14 @@ test("a look's report refuses here only what no state decides", async () => {
       verdict: "pending",
       wake_at: NEXT_LOOK,
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).rejects.toThrow("CHECK_WAKE_UNEXPECTED");
-  expect(posted.at(-1)).toMatchObject({ checkOpenedAt: CHECK_OPENED, wakeAt: NEXT_LOOK });
+  expect(posted.at(-1)).toMatchObject({
+    checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
+    wakeAt: NEXT_LOOK,
+  });
 });
 
 test("a tester's step completion beside an open check of its role sends its report and return_to", async () => {
@@ -249,6 +272,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
+      look_id: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
@@ -341,6 +365,21 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: " " },
       "handoff_complete requires wake_at",
     ],
+    // A look id is the daemon's to compare, so only a blank one, or one that is not a string, is
+    // refused here, as missing.
+    ...[" ", 7].map(
+      (lookId) =>
+        [
+          {
+            op: "handoff_complete",
+            summary: "x",
+            verdict: "pass",
+            check_opened_at: CHECK_OPENED,
+            look_id: lookId,
+          },
+          "handoff_complete requires look_id",
+        ] as const
+    ),
     [
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: "tomorrow" },
       "handoff_complete's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
@@ -687,6 +726,132 @@ test("a tester's fail sends return_to as returnTo", async () => {
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
 });
 
+/** The claim of a role of the deployment, `checker`, on LEGION-208 (the deployment roles' contract
+ * entry). */
+const checker: ClaimCapability = {
+  ...implementer,
+  role: "checker",
+  claimToken: "legion-legion-legion-208-checker",
+};
+
+// A role of the deployment ends its step with its verdict and the commit its workspace stands on,
+// `@-`; it writes no handoff record, so none is looked up in Dispatch.
+test("a deployment role's completion sends its verdict and the commit it stands on, and no handoff record", async () => {
+  const standing = "c".repeat(40);
+  const looked: string[] = [];
+  const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
+  const pane: PhaseOpRuntime = {
+    ...ops,
+    handoffReport: (phase, role) =>
+      findHandoffReport({
+        phase,
+        role,
+        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+        jj: async () => standing,
+        latestHandoff: async (issue, word) => {
+          looked.push(`${issue} ${word}`);
+          throw new Error("a deployment role's step writes no handoff record");
+        },
+      }),
+  };
+  await expect(
+    executePhaseOp(pane, { op: "handoff_complete", summary: "Checked.", verdict: "pass" })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(looked).toEqual([]);
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Checked.",
+    verdict: "pass",
+    commit: standing,
+  });
+});
+
+// The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
+// on the wire as the daemon's `returnTo`, as a failed completion's does; a move that names none
+// sends none.
+test("request_backward_move sends return_to as returnTo", async () => {
+  const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
+  await expect(
+    executePhaseOp(ops, {
+      op: "request_backward_move",
+      to: "step",
+      reason: "The check needs the earlier checker's report again.",
+      return_to: 2,
+    })
+  ).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/phase/backward"]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "step",
+    reason: "The check needs the earlier checker's report again.",
+    returnTo: 2,
+  });
+  await executePhaseOp(ops, { op: "request_backward_move", to: "implementing", reason: "Red." });
+  expect(posted.at(-1)).not.toHaveProperty("returnTo");
+  await expect(
+    executePhaseOp(ops, { op: "request_backward_move", to: "step", reason: "r", return_to: 0 })
+  ).rejects.toThrow(
+    "request_backward_move's return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first"
+  );
+});
+
+// A daemon from before the roles of a deployment refuses a move to `step` and a move that names
+// `returnTo` with a 400, and moves nothing. The bodies below are what such a daemon answered,
+// measured at main `c83e17bb1512`, a daemon from before the deployment roles' contract entry, by
+// api's own workflow harness: `INVALID_PHASE` for `to: step`, and readBody's refusal of an unknown
+// field, with no code, for `returnTo`. The move is sent as asked, and the refusal reaches the
+// caller whole.
+test("request_backward_move reports an older daemon's refusal of step and return_to", async () => {
+  const posted: Record<string, unknown>[] = [];
+  const older = (async (input, init) => {
+    const route = new URL(input.toString()).pathname;
+    if (route === "/legion/v1/grants") return Response.json(daemonFixture("grant.json"));
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    posted.push(body);
+    if ("returnTo" in body) {
+      return Response.json(
+        { error: 'invalid request body: json: unknown field "returnTo"' },
+        { status: 400 }
+      );
+    }
+    if (body.to === "step") {
+      return Response.json({ code: "INVALID_PHASE", error: "to is not a phase" }, { status: 400 });
+    }
+    return Response.json({});
+  }) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime(implementer, stateAtPhase("testing")).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: older,
+    }),
+  };
+  await expect(
+    executePhaseOp(ops, { op: "request_backward_move", to: "step", reason: "Red." })
+  ).rejects.toThrow(
+    "POST /legion/v1/phase/backward failed with 400 INVALID_PHASE: to is not a phase"
+  );
+  await expect(
+    executePhaseOp(ops, {
+      op: "request_backward_move",
+      to: "implementing",
+      reason: "Red.",
+      return_to: 1,
+    })
+  ).rejects.toThrow(
+    'POST /legion/v1/phase/backward failed with 400: invalid request body: json: unknown field "returnTo"'
+  );
+  expect(posted.map(({ to, returnTo }) => ({ to, returnTo }))).toEqual([
+    { to: "step", returnTo: undefined },
+    { to: "implementing", returnTo: 1 },
+  ]);
+});
+
 // The description is where the tester reads what its fail may carry and what the daemon refuses:
 // the field and the daemon's three codes, each by name.
 test("the description names return_to and the daemon's three refusals of it", () => {
@@ -831,7 +996,7 @@ test("a root architect's handoff_complete is refused as unavailable before its o
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, plan_rating, plan_reason, return_to; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -854,7 +1019,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, plan_rating, plan_reason, return_to',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -934,9 +1099,9 @@ function closedRuntime(
 
 test("a report on the production check the claim's own role works carries a verdict and no commit, and a pending its next look", async () => {
   const { ops, posted } = closedRuntime(implementer, checkRecord());
-  // Each of the three verdicts is posted with a fresh grant, the summary and no commit: no
-  // handoff was written and nothing pushed, so the lookup is never asked. The pending names the
-  // next look, which travels as the daemon's own `wakeAt`.
+  // Each of the three verdicts is posted with a fresh grant, the summary, the look id and no
+  // commit: no handoff was written and nothing pushed, so the lookup is never asked. The pending
+  // names the next look, which travels as the daemon's own `wakeAt`.
   for (const verdict of ["pending", "pass", "fail"]) {
     const wake = verdict === "pending" ? { wake_at: NEXT_LOOK } : {};
     await expect(
@@ -945,6 +1110,7 @@ test("a report on the production check the claim's own role works carries a verd
         summary: `Look 2: ${verdict}.`,
         verdict,
         check_opened_at: CHECK_OPENED,
+        look_id: LOOK_ID,
         ...wake,
       })
     ).resolves.toEqual({});
@@ -953,6 +1119,7 @@ test("a report on the production check the claim's own role works carries a verd
       summary: `Look 2: ${verdict}.`,
       verdict,
       checkOpenedAt: CHECK_OPENED,
+      lookId: LOOK_ID,
       ...(verdict === "pending" ? { wakeAt: NEXT_LOOK } : {}),
     });
   }
@@ -972,6 +1139,7 @@ test("a tester's pending report on its closed issue's check reaches the daemon, 
       verdict: "pending",
       wake_at: NEXT_LOOK,
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).resolves.toEqual({});
   expect(posted).toEqual([
@@ -982,6 +1150,7 @@ test("a tester's pending report on its closed issue's check reaches the daemon, 
       verdict: "pending",
       wakeAt: NEXT_LOOK,
       checkOpenedAt: CHECK_OPENED,
+      lookId: LOOK_ID,
     },
   ]);
 });
@@ -1028,6 +1197,7 @@ test("a rating on a production check's report is sent, and the daemon's PLAN_RAT
       summary: "Look 2: pass.",
       verdict: "pass",
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
       plan_rating: 4,
       plan_reason: "The plan fit the work.",
     })
@@ -1037,6 +1207,7 @@ test("a rating on a production check's report is sent, and the daemon's PLAN_RAT
     summary: "Look 2: pass.",
     verdict: "pass",
     checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
     planRating: 4,
     planReason: "The plan fit the work.",
   });
@@ -1095,9 +1266,14 @@ test("the daemon, not the record's last-look flag, decides whether a pending nee
       summary: "Looked.",
       verdict: "pending",
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).rejects.toThrow("400 CHECK_WAKE_REQUIRED");
-  expect(posted.at(-1)).toMatchObject({ verdict: "pending", checkOpenedAt: CHECK_OPENED });
+  expect(posted.at(-1)).toMatchObject({
+    verdict: "pending",
+    checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
+  });
 });
 
 // The retro Legion runs after a close reports on a done issue too, and its report is the
@@ -1162,6 +1338,7 @@ test("the check's last look asks for no wake: a pending there is posted without 
       summary: "Look 2: production never carried the merge.",
       verdict: "pending",
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).resolves.toEqual({});
   expect(posted.at(-1)).toEqual({
@@ -1169,6 +1346,7 @@ test("the check's last look asks for no wake: a pending there is posted without 
     summary: "Look 2: production never carried the merge.",
     verdict: "pending",
     checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
   });
 });
 
@@ -1178,7 +1356,7 @@ test("pending without check_opened_at is refused before a record is read", async
     executePhaseOp(ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
   ).rejects.toThrow(
     new Error(
-      "handoff_complete's pending verdict reports a production check. Send check_opened_at with the time from the look task or check.openedAt from read_record. To complete a step, send pass or fail."
+      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail."
     )
   );
   expect(routes).toEqual([]);
@@ -1196,11 +1374,34 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
     })
   ).rejects.toThrow(
     new Error(
-      "handoff_complete's wake_at reports a production check. Send check_opened_at with the time from the look task or check.openedAt from read_record. A step's completion carries no wake."
+      "handoff_complete's wake_at reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion carries no wake."
     )
   );
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
+});
+
+// The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
+// tool refuses it first, as it refuses a wake there: the agent that meant a report is told so,
+// and no record is read and no grant minted for a call the daemon would refuse.
+test("look_id is a check report's: a completion giving one without check_opened_at is refused before any request", async () => {
+  for (const verdict of [{ verdict: "pass" }, { verdict: "fail" }, {}]) {
+    const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Green.",
+        ...verdict,
+        look_id: LOOK_ID,
+      })
+    ).rejects.toThrow(
+      new Error(
+        "handoff_complete's look_id reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion gives no look id."
+      )
+    );
+    expect(routes).toEqual([]);
+    expect(lookups).toEqual([]);
+  }
 });
 
 test("request_backward_move names the issue an architect returns from accepting, and only a phase worker's own issue", async () => {

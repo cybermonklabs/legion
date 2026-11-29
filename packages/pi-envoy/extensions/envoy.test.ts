@@ -1303,6 +1303,36 @@ describe("envoy OMP extension", () => {
     expect(requests).toEqual(["/api/v1/asks/open?author_session=ses_reminder"]);
   });
 
+  test("names itself to Dispatch as pi-envoy and its release", async () => {
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = "token";
+    const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/api/v1/asks/open") {
+        sent.push({ path: url.pathname, userAgent: new Headers(init?.headers).get("user-agent") });
+        return Response.json({
+          session_id: "ses_user_agent",
+          as_of: "2026-09-13T00:00:00Z",
+          opened_since: false,
+          count: 0,
+          waiting_on_human: 0,
+          waiting_on_agent: 0,
+          asks: [],
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    };
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?user-agent");
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    const context = withSelfCheck(sessionContext("ses_user_agent"));
+    await fixture.handlers.get("session_start")?.({}, context);
+    await fixture.handlers.get("before_agent_start")?.({ prompt: "finish the task" }, context);
+
+    expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `pi-envoy/${packageVersion}` }]);
+  });
+
   test("injects nothing and warns once when the open-ask check is unavailable", async () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = "token";
@@ -21277,9 +21307,10 @@ console.log(JSON.stringify(args));
     );
   }
 
-  // The daemon sends a role's every task and notice to its role topic, which reaches a session only
-  // over NATS: a claim with inbound off would hold the role and report ready while every delivery
-  // to it goes nowhere. It refuses before any listener call, so nothing is registered or claimed.
+  // The daemon sends a claim's every task and notice to the role topic of its claim token, which
+  // reaches a session only over NATS: a claim with inbound off would hold the topic and report
+  // ready while every delivery to it goes nowhere. It refuses before any listener call, so nothing
+  // is registered or claimed.
   for (const { slug, name, configure } of [
     {
       slug: "seed-refused",

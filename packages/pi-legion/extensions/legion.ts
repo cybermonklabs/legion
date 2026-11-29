@@ -96,6 +96,10 @@ import {
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
 
+/** What Dispatch requests this plugin makes name it as: the program and the release it
+ *  ships in. */
+const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
+
 // The daemon API contract this build speaks, read once as the module loads (`daemonContract`):
 // the manifest of the module this process loaded names it once a pack has written it, and a
 // checkout's own fixtures decide it for a plugin run from the checkout. A bundle installed with
@@ -459,12 +463,7 @@ export default function legionExtension(pi: PiApi): void {
     ) {
       return;
     }
-    const request = sessionActivityRequest({
-      project: process.env.LEGION_PROJECT,
-      claim,
-      report,
-    });
-    if (request === undefined) return;
+    const request = sessionActivityRequest({ claim, report });
     lastActivity = report;
     const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
     if (!options.turnEnd) betweenTurnsOpen = true;
@@ -584,7 +583,7 @@ export default function legionExtension(pi: PiApi): void {
       }),
       exits: createStallExits({
         stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
+        claim: paneClaim,
         now: Date.now,
         log: logger,
       }),
@@ -796,10 +795,11 @@ export default function legionExtension(pi: PiApi): void {
        * INFRA-927: the session measures its six capability rows on this interval, while it is
        * idle, up to three times, until every row is present — a check that lost the boot-time
        * race stayed reported open for the session's whole life, since the boot measured once and
-       * never again. The architect measures first at the sixth tick as every other role does
-       * (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its extra readies make
-       * its waiting notices due at once, which is the same release a relaunched architect's ready
-       * already makes.
+       * never again. The architect measures first at the sixth tick as every other role of
+       * `LEGION_ROLES` does (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its
+       * extra readies make its waiting notices due at once, which is the same release a
+       * relaunched architect's ready already makes. A role of the deployment, outside
+       * `LEGION_ROLES`, measures first at the twelfth tick.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
        * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
@@ -1078,8 +1078,9 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   // The session the tool answers for: a claim's (a root architect's, a sub-architect's or a phase
-  // worker's, keyed by its role) or the claimed controller's; a `task` subagent holds neither and
-  // is refused, as is a session whose boot has not registered yet.
+  // worker's, under the claim token its registration was answered with, on the role its step is on
+  // now) or the claimed controller's; a `task` subagent holds neither and is refused, as is a
+  // session whose boot has not registered yet.
   let legionToolRegistered = false;
   const registerLegionTool = (): void => {
     if (legionToolRegistered) return;
@@ -1109,7 +1110,8 @@ export default function legionExtension(pi: PiApi): void {
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
-            currentSessionID()
+            currentSessionID(),
+            PI_LEGION_USER_AGENT
           )(phase, role),
         branchHead: () => findPushedBranchHead({ env: process.env }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
@@ -1124,7 +1126,9 @@ export default function legionExtension(pi: PiApi): void {
           );
           return config === null
             ? undefined
-            : new DispatchClient(config.url, config.credential, fetch);
+            : new DispatchClient(config.url, config.credential, fetch, {
+                userAgent: PI_LEGION_USER_AGENT,
+              });
         },
       })
     );

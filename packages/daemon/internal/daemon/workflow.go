@@ -85,6 +85,9 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
+	// deployed is each role the deployment defines with the App it acts as (deploymentApps),
+	// which identity reads through appauth.AppRoleFor.
+	deployed appauth.DeploymentApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -339,8 +342,13 @@ type workflowRuntime struct {
 	refusedReviews map[int64]bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
-	// the fact the failed callback lost.
+	// the terminal fact the failed callback lost.
 	failed chan error
+	// stopped ends at the daemon's stop: the facts a machine reports on goroutines of their own and
+	// that are tried again until applied (podRefused) are tried until it ends (untilStop). run
+	// opens the runtime on its own context (openWorkflow), which the stop ends; a runtime a test
+	// builds by hand holds none.
+	stopped context.Context
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]
@@ -350,7 +358,7 @@ type workflowRuntime struct {
 	handedOff *wakeSet[string]
 	// mergeStates is each issue a fact owes a read of GitHub's merge state (queueMergeState, the
 	// engine's Config.ReadMergeState: a round waiting on GitHub's answer, and by the gate
-	// classify.MergeStateReadOwed a head move in implementing through merging), each the start read
+	// classify.MergeStateReadOwed a head move where a merge forward stands), each the start read
 	// found GitHub still computing (readIssuesAtStart), and each a second read of a conflicting head
 	// left reading no answer (queueMergeStateFollow), that readMergeStates has not started a ladder
 	// for yet; mergeStateQueued is what each of them asked for, the pull request its ladder hands
@@ -757,6 +765,9 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 // nil while the operator paces nothing, which is the engine's reading of the pacing off — the
 // catch-up is then due at once, as it always was.
 //
+// release is the build the daemon's Dispatch client names itself by (dispatch.Release); empty names
+// none.
+//
 // clock is the daemon's one clock (the machines', overrides.clock), which the engine and this
 // runtime's idle, wake and stuck passes read (workflowRuntime.now); production passes the wall
 // clock.
@@ -767,7 +778,7 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -819,9 +830,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: daemonDispatchClient(cfg, dispatchTransport), repositories: repos,
+		tokens: tokens, apps: tokens, deployed: deploymentApps(cfg.Roles), forget: forget, installs: installs, dispatch: daemonDispatchClient(cfg, dispatchTransport, release), repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
+		stopped:    ctx,
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSet[string](), mergeStates: newWakeSet[string](),
@@ -1325,7 +1337,9 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, and its own project's declared experiments are what each issue the
+// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
+// a step and each role of `roles`, with its type) is the engine's, which a stored step takes the
+// type of its role from, and its own project's declared experiments are what each issue the
 // engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
 // (readBoot), which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
@@ -1335,6 +1349,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
+		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -1498,10 +1513,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // phase is compared, not the role that works it: one role runs several phases — the implementer
 // runs implementing and retro, and the role the project's `production_check` named at the open
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third. The run is compared because a re-admission can restart the issue in the phase
-// it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
-// it the operator's resume would send the run that is over's task into the new run, ahead of the
-// new run's own. A task of no run (generation 0) is held to its phase alone.
+// not the work of the third. At the phase step the role is compared too: every role a deployment
+// defines runs as step, so a task written for the step of one role is not the work of the step of
+// another, whose phase reads the same (record.Issue.HoldsQueued). The run is compared because a
+// re-admission can restart the issue in the phase it stood in: an operator suspension keeps a
+// claim's queued task (supervise's settle), so without it the operator's resume would send the run
+// that is over's task into the new run, ahead of the new run's own. A task of no run (generation
+// 0) is held to its phase alone.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for
@@ -1512,12 +1530,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 //
 // Nothing else on the delivery would answer this: the id is rotated by a prompt retry, and the
 // task text is the workflow's prose. The phase is typed data, persisted with the delivery, and no
-// path rewrites it.
+// path rewrites it; the role is the claim's as the machine holds it now, which only the start of a
+// step of another role changes, once the claim runs nothing (supervise.Machine.Rerole).
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
-// test that wires this answer without a daemon calls too.
+// issue key need not be an issue key at all. The comparison itself, and the choice of it for a
+// start that brings a role back and hands it nothing (supervise.Delivery.BringsBack), which is
+// held to its phase and run alone as the outbox's own read holds it (record.Issue.HoldsStart), is
+// record.DeliveryHolds, which a test that wires this answer without a daemon calls too.
 //
 // One task holds although its issue has left its phase: a task of the retro phase of run g while
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
@@ -1530,25 +1551,41 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
 // sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
 // handed the retro twice.
-func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor phase.Phase, generation uint64) (bool, error) {
+func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
+		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
 			return err
 		}
-		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation) {
-			retro, err = w.records.RunRetro(ctx, tx, key, generation)
+		if d.Phase == phase.Retro && d.Generation > 0 && !record.DeliveryHolds(issue, c.Role, d) {
+			retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
 		}
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read %s for the phase of its task: %w", key, err)
+		return false, fmt.Errorf("read %s for the phase of its task: %w", c.Issue, err)
 	}
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, queuedFor, generation), nil
+	return record.DeliveryHolds(issue, c.Role, d), nil
+}
+
+// lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
+// read-only transaction: a look's task holds only while the check is open, it is the check look
+// names, look is its current look and is open, the issue is out of the workflow, and lookID is
+// non-empty and matches the check's current look id (record.ReadLookHolds, record.LookHolds).
+func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
+	var holds bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, look, lookID)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read %s for the production check look of its task: %w", key, err)
+	}
+	return holds, nil
 }
 
 // retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
@@ -1598,12 +1635,12 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 }
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
-// phase (workflow.OpenPhaseRole), which the pod start gate puts first among the starts no request
-// raised — deaths, a roles container's restart, a pod an update round replaced
-// (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
-// has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
-// daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
-// role works.
+// phase (workflow.OpenRoleOf, which at step is the role of the running step, read with the issue),
+// which the pod start gate puts first among the starts no request raised — deaths, a roles
+// container's restart, a pod an update round replaced (dispatch://INFRA-5297/spec R3). An issue in
+// a phase the architect works (admitted, accepting) has no phase worker, so the order falls back
+// to claim.Roles there, and so does an issue the daemon does not record, which has no phase: the
+// answer is "" for both, as it is for a phase no role works.
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)
 	if err != nil {
@@ -1612,7 +1649,7 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	return workflow.OpenPhaseRole(issue.Phase), nil
+	return workflow.OpenRoleOf(*issue), nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
@@ -2186,9 +2223,27 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	return refused, nil
 }
 
-// identity is the bot a role's commits are authored by: its App's, from the lease the token
-// source mints for the owner whose installation holds the repository the role works (the identity
-// is fetched once per App and cached).
+// deploymentApps is each role the deployment defines with the App its github_app names: the
+// implement App for `implement`, the review App otherwise, review being the setting's default.
+// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
+// decision.
+func deploymentApps(roles []config.Role) appauth.DeploymentApps {
+	apps := make(appauth.DeploymentApps, len(roles))
+	for _, role := range roles {
+		app := appauth.Review
+		if role.GitHubApp == config.RoleAppImplement {
+			app = appauth.Implement
+		}
+		apps[role.Name] = app
+	}
+	return apps
+}
+
+// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
+// deployment's roles), from the lease the token source mints for the owner whose installation
+// holds the repository the role works (the identity is fetched once per App and cached). A role
+// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
+// is that error.
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
@@ -2199,10 +2254,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 // adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
 // every launch of a tree open at the transfer.
 func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	served := w.repositories.serving(recorded)
-	lease, err := w.tokens.Token(ctx, appauth.AppRoleFor(role), served.Owner())
+	app, err := appauth.AppRoleFor(role, w.deployed)
 	if err != nil {
-		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", appauth.AppRoleFor(role), role, served, err)
+		return runtime.GitIdentity{}, err
+	}
+	served := w.repositories.serving(recorded)
+	lease, err := w.tokens.Token(ctx, app, served.Owner())
+	if err != nil {
+		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil
 }
@@ -2213,19 +2272,23 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
 // needs no repository. A launch's table of every role's identity reads it for the roles of the
 // other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity.
+// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
 func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
 		return runtime.GitIdentity{}, false
 	}
-	return known.KnownIdentity(appauth.AppRoleFor(role))
+	app, err := appauth.AppRoleFor(role, w.deployed)
+	if err != nil {
+		return runtime.GitIdentity{}, false
+	}
+	return known.KnownIdentity(app)
 }
 
 // ensureWorkspace provisions an issue's workspace on the daemon's host when a launch finds it
-// missing or not checked out (outbox.ensureWorkspace), through the outbox, which orders every
-// provision of the shared clones (provisionLocks). The outbox exists from attach on, and attach
-// runs before supervision restores or launches any claim.
+// missing, not checked out, or still carrying a checkout marker (outbox.ensureWorkspace), through
+// the outbox, which orders every provision of the shared clones (provisionLocks). The outbox exists
+// from attach on, and attach runs before supervision restores or launches any claim.
 func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", issue)
@@ -2357,6 +2420,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
+	w.outbox.deployment = supervision.cfg.Deployment()
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
@@ -2457,11 +2521,15 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 		return
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, issue, at, claims)
+	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, stepRole claim.Role, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, w.records, tx, issue, at, stepRole, claims)
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
+	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod that
+	// lacks the slot of the start's claim or the role of its step (outbox.roleWaitsForItsPod tells
+	// the controller otherwise).
+	w.outbox.idleReleases = true
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no
@@ -2533,25 +2601,72 @@ const (
 	bootRetryMax   = 30 * time.Second
 )
 
+// Each retry of a fact about a launch its issue's pod refused — the refusal's report
+// (workflowRuntime.podRefused) and the end of a start row of a refused claim (outbox's
+// startRowEnded) — waits twice the last, from refusalRetryFirst to at most refusalRetryMost
+// (applyRefusalFact), so a fact the store keeps refusing is logged at ERROR at least hourly for as
+// long as it fails, and the claim's machine shows it as not recorded meanwhile.
+const (
+	refusalRetryFirst = time.Second
+	refusalRetryMost  = time.Hour
+)
+
+// applyRefusalFact applies the fact id about a launch of machine's claim that the issue pod pod
+// refused — the refusal's report (workflowRuntime.podRefused) or its re-check at the end of a start
+// row (outbox's startRowEnded) — by apply, trying it again on a backoff (retryUntilApplied, from
+// refusalRetryFirst doubling to refusalRetryMost) until it is applied, the machine no longer
+// reports the refusal, or ctx ends. line is the ERROR line each failed try logs, with attrs.
+//
+// Each try first reads the claim's machine (supervise.Machine.RefusedPod). A fact applied after the
+// claim launched on the pod that replaced pod would tell the issue and the controller that it
+// cannot be started, which is no longer true, and its owed entry, resent, would hand a running
+// worker its task twice; so where the machine no longer reports pod's refusal the fact is not
+// applied, and a line at INFO says so. A refusal of another pod since has a report of its own.
+//
+// The tries go on, at least one an hour, for as long as the store refuses the fact, since the fact
+// is what queues the claim's start, and a cap would leave nothing to bring the claim back but a
+// restart, which recovers nothing a try does not. So while a try fails, the machine carries the
+// fact, by id, as not recorded (supervise.Machine.RefusalNotRecorded), which the operator's listing
+// shows (`legion claims list` prints `refusal-unrecorded`); a try of it taken, or the fact dropped,
+// clears that fact's mark, and the machine drops every mark of a refusal it drops or replaces.
+func applyRefusalFact(ctx context.Context, log *slog.Logger, machine *supervise.Machine, id, pod, line string, apply func(context.Context) error, attrs ...any) {
+	retryUntilApplied(ctx, log, line, refusalRetryFirst, refusalRetryMost, func(ctx context.Context) error {
+		if refused := machine.RefusedPod(); refused != pod {
+			log.Info("a fact of a refused launch is not applied: the claim's machine no longer reports that refusal",
+				append(attrs[:len(attrs):len(attrs)], "pod", pod, "refusedPod", refused)...)
+			machine.RefusalRecorded(id)
+			return nil
+		}
+		if err := apply(ctx); err != nil {
+			machine.RefusalNotRecorded(id, pod, err)
+			return err
+		}
+		machine.RefusalRecorded(id)
+		return nil
+	}, attrs...)
+}
+
 // runBooted applies this boot's fact (booted) beside the serving API, retrying every failure — a
 // timeout included — on a backoff, each logged at ERROR, until it lands or the daemon stops. The
 // fact is keyed by the boot, so a retry after a commit whose answer was lost is a duplicate, not a
 // second census. Only the daemon's stop leaves it unapplied, and the next boot applies its own.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error { return w.booted(ctx, bootID) })
+	retryUntilApplied(ctx, w.log, "legion daemon could not apply its boot; retrying", bootRetryFirst, bootRetryMax,
+		func(ctx context.Context) error { return w.booted(ctx, bootID) })
 }
 
 // retryUntilApplied runs apply until it succeeds or ctx ends, waiting first, then twice as long up
-// to most, between attempts, and logging each failure at ERROR. A failure once ctx has ended is the
-// stop, and logs nothing.
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+// to most, between attempts, and logging each failure at ERROR as line, with attrs, the attempt,
+// the wait before the next and the error. A failure once ctx has ended is the stop, and logs
+// nothing.
+func retryUntilApplied(ctx context.Context, log *slog.Logger, line string, first, most time.Duration, apply func(context.Context) error, attrs ...any) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		log.Error(line, append(attrs[:len(attrs):len(attrs)], "attempt", attempt, "retryIn", wait, "error", err)...)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -2614,6 +2729,35 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)
+	}
+	return nil
+}
+
+// repairOpenChecks runs the boot's pass over the project's open production checks
+// (workflow.Engine.RepairOpenChecks) in one transaction of its own under the lock every fact
+// applies under. run runs it beside openUncountedRuns, before the listing's reconcile, the boot's
+// first admission pass, and before any fact, so no leave the reconcile applies from the listing,
+// no re-entry and no start row of this boot reads a check before it. It closes no check; it logs
+// how many looks it gave an id and how many checks it gave a generation when it gave any, once
+// its transaction has committed, and never a look id or a task.
+func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
+		}
+		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if looks != 0 || generations != 0 {
+			store.OnCommit(ctx, func() {
+				w.log.Info("gave open production check looks a look id and a new task, and open checks the generation they opened at",
+					"looks", looks, "generations", generations)
+			})
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("repair the open production checks of %s: %w", w.dispatchProject, err)
 	}
 	return nil
 }
@@ -2693,7 +2837,7 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 	var fact intake.Fact
 	switch state {
 	case supervise.StateReady:
-		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Launch: c.Generation}
+		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: c.Token, Launch: c.Generation}
 		if c.EndedWork.Tells() {
 			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
 		}
@@ -3267,7 +3411,7 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 // (applySessionFact), so a stop between the write and the tell would tell nobody at all.
 func (w *workflowRuntime) sessionLost(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 	w.applySessionFact(c, fmt.Sprintf("session-lost:%s:%s", c.Token, c.Abandoned.Session),
-		intake.SessionLost{Issue: c.Issue, Role: c.Role, Detail: detail, Cause: cause, Session: c.Abandoned.Session},
+		intake.SessionLost{Issue: c.Issue, Role: c.Role, Claim: c.Token, Detail: detail, Cause: cause, Session: c.Abandoned.Session},
 		"apply a claim's lost session")
 }
 
@@ -3280,11 +3424,68 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault")
 }
 
-// applySessionFact applies one of the two session facts on a goroutine of its own, bounded by
-// readyReleaseTimeout: the machine calls both inside its own decision, so neither waits for the
-// database. A failure is logged and is not the daemon's end — the report is a report, and the
-// start it describes has already been decided. A claim on no issue, the daemon's own controller,
-// has nobody to tell.
+// podRefused applies the fact that a claim's launch was refused because its issue pod cannot run
+// it until that pod's update round or its release replaces it (supervise's Deps.PodRefused): the
+// workflow tells the issue and the controller, and queues a start of the claim wherever its outbox
+// holds none that brings the claim back, so whatever replaces the pod resumes it (workflow's
+// podRefusedLaunch). The machine decides how often this is called — at the first refusal, then
+// hourly — so each call is a report, and the event id names the moment.
+//
+// The fact is the one thing that queues that start, so it is never only logged: it is applied on
+// a goroutine of its own, since the machine calls this inside its own decision, each try with no
+// deadline, so a queue of facts ahead of it on the serializer is waited out rather than lost, and
+// a try that fails is logged at ERROR and tried again on a backoff until it is applied, the
+// claim's machine no longer reports pod's refusal, or the daemon stops (applyRefusalFact,
+// untilStop), as the end of a start row of a refused claim is (outbox's startRowEnded). While a try
+// fails the claim shows the fact as not recorded. The event id is kept across the tries, so a try
+// after a commit whose answer was lost is a duplicate. It does not stop the daemon, as a terminal
+// fact does (failed): the restart would recover nothing a try does not, since the boot's resume by
+// rule brings back only a claim that owns its issue's step, launches it into the same pod and is
+// refused and reported again, while every other claim of the deployment would be stopped and
+// started for it; and an hourly report, which finds the start the first one queued, would restart
+// the daemon for a fact that queues nothing.
+//
+// While a report of pod's refusal is still being tried, the machine's next report of it, the
+// hourly one, starts no tries of its own (supervise.Machine.BeginRefusalReport): the first is the
+// same fact in substance, and each that the store took would tell the issue and the controller
+// again. The fact carries the claim's generation at the refusal, which its apply judges the stored
+// claim by (workflow's refusalStands).
+func (w *workflowRuntime) podRefused(m *supervise.Machine, c supervise.Claim, pod, detail string) {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return
+	}
+	if !m.BeginRefusalReport(pod) {
+		w.log.Info("a report of a refused launch is not started: an earlier report of that refusal is still being tried", "claim", c.Token, "pod", pod)
+		return
+	}
+	id := fmt.Sprintf("pod-refused:%s:%d", c.Token, time.Now().UnixNano())
+	fact := intake.PodRefusedLaunch{Issue: c.Issue, Role: c.Role, Claim: c.Token, Pod: pod, Detail: detail, Generation: c.Generation}
+	go func() {
+		defer m.EndRefusalReport(pod)
+		// This goroutine runs beside the machine that started it and every other, so it takes a
+		// hold mark of its own (store.ForConcurrentWorker).
+		ctx := store.ForConcurrentWorker(w.untilStop())
+		applyRefusalFact(ctx, w.log, m, id, pod, "apply a launch its issue's pod refused", func(ctx context.Context) error {
+			_, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...)
+			return err
+		}, "claim", c.Token, "issue", c.Issue, "role", c.Role)
+	}()
+}
+
+// untilStop is the context the runtime's retries of a fact run on, which ends at the daemon's
+// stop (stopped), or one that never ends for a runtime a test builds by hand without it.
+func (w *workflowRuntime) untilStop() context.Context {
+	if w.stopped == nil {
+		return context.Background()
+	}
+	return w.stopped
+}
+
+// applySessionFact applies one of the two session facts, a lost session and a session store
+// fault, on a goroutine of its own, bounded by readyReleaseTimeout: the machine calls both inside
+// its own decision, so neither waits for the database. A failure is logged and is not the
+// daemon's end — the report is a report, and the start it describes has already been decided. A
+// claim on no issue, the daemon's own controller, has nobody to tell.
 func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact intake.Fact, what string) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
@@ -3326,6 +3527,11 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
+	// Only the controller's notice names the claim (record.Notice.Claim). The claim is the key of
+	// admission's check for a waiting notice (record.NoticePerClaim). It is also the token that the
+	// controller gives to compact and fresh_session, since two claims can hold one role of an issue.
+	told := record.ControllerNotice(notice)
+	told.Claim = c.Token
 	// The tree root's architect's own run tells no architect. The architect copy would reach the
 	// failing claim itself, since no architect stands above the root (OwningIssue's walk from the
 	// root ends at the root). Waking a session whose provider keeps refusing it adds one more
@@ -3351,7 +3557,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 					return err
 				}
 			}
-			return w.admission.TellController(ctx, tx, record.ControllerNotice(notice), c.Issue)
+			return w.admission.TellController(ctx, tx, told, c.Issue)
 		}); err != nil {
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}

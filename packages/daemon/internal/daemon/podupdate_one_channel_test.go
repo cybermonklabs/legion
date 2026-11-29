@@ -72,8 +72,8 @@ func (r *podUpdateRig) prompts() map[claim.Role]int {
 // One pod round, over the five kinds of claim a pod holds: a role in a turn, an idle role, the
 // issue's architect, a failed claim and a claim that has left the round's pod. Over ten sweeps,
 // the role-message lane running after each, each asked claim gets exactly one update-ask row, the
-// architect's included, each naming its own role, the round, the pod and the round's one text:
-// the reasons the round opened with and the moment it ends, its opening plus
+// architect's included, each naming that claim and its own role, the round, the pod and the
+// round's one text: the reasons the round opened with and the moment it ends, its opening plus
 // pod_update_grace_minutes. Each row reaches its role's topic once and marks its claim asked. The
 // failed claim and the claim that left the pod are asked nothing, although each records the round
 // with no publish mark. No claim is sent a prompt for the round: the machine queues no task.
@@ -111,9 +111,10 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		text := supervise.UpdateTask(ask.Role, podUpdateRound, podUpdateDrift, podUpdateStart.Add(podUpdateGrace))
-		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
-			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the round's text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
+		text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace))
+		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text || ask.Claim != rig.claimOf(ask.Role).Token {
+			t.Errorf("the ask to the %s = %+v, want claim %s asked round %s of pod %s with the round's text:\n%s",
+				ask.Role, ask, rig.claimOf(ask.Role).Token, podUpdateRound, podUpdatePod, text)
 		}
 	}
 	for _, role := range asked {
@@ -223,9 +224,9 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	}
 	for _, role := range roles {
 		rig.settle(role)
-		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != podUpdateDrift {
+		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != recordedReasons(podUpdateDrift) {
 			t.Errorf("the %s records round %q for %q, want %q: a later sweep writes no new reasons over an open round",
-				role, c.UpdateRound, c.UpdateReasons, podUpdateDrift)
+				role, c.UpdateRound, c.UpdateReasons, recordedReasons(podUpdateDrift))
 		}
 	}
 	asks := rig.asks()
@@ -233,7 +234,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		t.Fatalf("the sweeps enqueued %d asks, want one for each of the %d roles: %+v", len(asks), len(roles), asks)
 	}
 	for _, ask := range asks {
-		if text := supervise.UpdateTask(ask.Role, podUpdateRound, podUpdateDrift, podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
+		if text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), podUpdateStart.Add(podUpdateGrace)); ask.Text != text {
 			t.Errorf("the ask to the %s says:\n%s\nwant the round's own terms:\n%s", ask.Role, ask.Text, text)
 		}
 	}
@@ -245,8 +246,8 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	if len(notices) != 1 || notices[0].Update == nil {
 		t.Fatalf("at the bound %s the controller was told %+v, want one update-stalled notice", rig.clock.Now(), notices)
 	}
-	if got := notices[0].Update.Reasons; got != podUpdateDrift {
-		t.Errorf("the late-round notice names reasons %q, want the %q the round opened with", got, podUpdateDrift)
+	if got := notices[0].Update.Reasons; got != recordedReasons(podUpdateDrift) {
+		t.Errorf("the late-round notice names reasons %q, want the %q the round opened with", got, recordedReasons(podUpdateDrift))
 	}
 }
 
@@ -318,7 +319,7 @@ func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T
 		t.Fatalf("restore the spawn of %s: %v", other, err)
 	}
 	rig.conns.Register(token, fake.NewConn())
-	rig.rt.ScriptPodDrift(token, podUpdateDrift)
+	rig.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
 	round := supervise.PodRound(otherPod)
 	since := len(rig.logs.String())
 

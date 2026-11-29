@@ -81,6 +81,9 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// over builds the runtime each boot gives the daemon over that boot's fake (fakeRuntime): a
+	// test's runtime built over it, which newOwnerStepsRigOver sets. It is nil for the fake itself.
+	over func(*fake.Runtime) runtime.Runtime
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -266,10 +269,10 @@ func (r *stepRecordsRig) seed(rank string, seq int64) {
 	writePrompt(t, r.cfg, architect)
 }
 
-// boot starts the whole daemon on the store as it stands, over a fake runtime of its own. Every
-// boot writes to one log and bounds its reads of an agent's calls by one clock. The first boot
-// makes both, so the rigs built by a literal of their own (newOwnerStepsRig, inFlightRig) get
-// them too.
+// boot starts the whole daemon on the store as it stands, over a fake runtime of its own, or the
+// runtime over builds over that fake where the rig has one. Every boot writes to one log and bounds
+// its reads of an agent's calls by one clock. The first boot makes both, so the rigs built by a
+// literal of their own (newOwnerStepsRig, inFlightRig) get them too.
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -285,7 +288,11 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
-	o := fakeRuntime(r.rt, r.built)
+	var rt runtime.Runtime = r.rt
+	if r.over != nil {
+		rt = r.over(r.rt)
+	}
+	o := fakeRuntime(rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {
@@ -1014,8 +1021,9 @@ type stepClaimant struct {
 	bootToken string
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
-	// model is the model the agent's answers name, `<provider>/<model>`: stepRecordsModel until
-	// its test gives the agent another.
+	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
+	// its launch's spec named (runtime.SpawnSpec.Model, a role of the deployment's own model), and
+	// stepRecordsModel for a launch that named none, until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
 	sh *shim
@@ -1072,8 +1080,12 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	model := launch.Model
+	if model == "" {
+		model = stepRecordsModel
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1371,13 +1383,18 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-// answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
-// message_end names as message.provider and message.model. It counts the call first, as the shim
-// counts each frame before the daemon reads it.
+// answer is the agent's model answering, as Oh My Pi's message_end names it: c.model, the model its
+// launch's spec named, as message.provider and message.model. A model that names no provider, as a
+// role's `model` setting may (checker-model), is message.model alone, which the daemon records as
+// it is (superviseEvent).
+// It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
-	provider, model, _ := strings.Cut(c.model, "/")
+	provider, model, named := strings.Cut(c.model, "/")
+	if !named {
+		provider, model = "", c.model
+	}
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
 	if err != nil {
 		t.Fatal(err)

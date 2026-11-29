@@ -33,8 +33,8 @@ import (
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded and the role of each
-// phase known (phase.RoleFor), which the start of a phase worker whose process is gone reads.
+// a controller grant on the same server, with the workflow's facts recorded. The start of a phase
+// worker whose process is gone reads the role that works the issue's phase from the issue itself.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
@@ -49,7 +49,7 @@ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping 
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Handlers: []intake.Handler{handler},
 		Stopping: stopping, Decisions: decisions,
 	}).Handler
 	return h
@@ -715,6 +715,70 @@ func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T
 	}
 }
 
+// A tester that holds only the task of a production check look owes no task of its phase once its
+// issue runs again (record.LookHolds, owesTask): the look's task is one its send drops, even while
+// the check stays open at that look. So its fresh session restarts its issue's phase
+// (restartWorkedPhase), as the fresh session of a worker holding nothing does, rather than bring it
+// back in a new session with nothing to do: the carried live case of INFRA-3084. The look stays
+// open, since the issue that runs again alone ends the hold: record.LookHolds is false for an
+// issue in the workflow whatever its look is, so a look that had ended too would change nothing.
+// Both doors are held to it, since the effect behind them is one.
+func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsItsPhase(t *testing.T) {
+	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	const lookID = "LOOKIDFRESHSESSION00000001"
+	for _, door := range freshSessionDoors() {
+		t.Run(door.name, func(t *testing.T) {
+			facts := &phaseRestarter{}
+			h := freshSessionHarness(t, facts)
+			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
+			h.ready(token, "ses_tester", 1)
+			workingIssue(t, h, phase.Testing)
+			// The issue holds its admission slot, so the restart's start waits for none and the
+			// answer names no wait (TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns).
+			slotOf(t, h, "LEGION-209")
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutProductionCheck(ctx, tx, record.ProductionCheck{
+					Issue: "LEGION-209", Project: testProject, Tree: "LEGION-208", Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42",
+					Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
+					Looks: 1, LookOpen: true, LookWakeAt: &opened, LastWakeKind: "merge", LastWakeDetail: "merge-42", LastWakeAt: &opened,
+					LookID: lookID, LookIDLook: 1, LookIDOpenedAt: opened,
+				})
+			}); err != nil {
+				t.Fatalf("seed the production check of LEGION-209: %v", err)
+			}
+			m, _ := h.supervisor.Machine(token)
+			// Look 1's task reached the tester before the issue ran again. No shim is
+			// connected, so the task waits unsent.
+			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:57", Task: "Production check of LEGION-209: look 1.",
+				Generation: h.stored(token).Generation, CheckLook: supervise.CheckLook{Look: 1, OpenedAt: opened}, LookID: lookID}); err != nil {
+				t.Fatalf("queue look 1's task: %v", err)
+			}
+			if held := h.stored(token).Pending; held == nil || held.CheckLook.Look != 1 || held.LookID != lookID {
+				t.Fatalf("the tester holds %+v, want look 1's task alone", held)
+			}
+
+			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, nil)
+
+			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+				t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
+			}
+			if note := freshSessionNote(t, recorder); note != "" {
+				t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
+			}
+			applied := facts.recorded()
+			if len(applied) != 1 {
+				t.Fatalf("the fresh session applied %#v, want the phase's restart alone: the task of a look that no longer holds is no task of the phase", applied)
+			}
+			if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleTester {
+				t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, tester}", applied[0])
+			}
+			if strings.Contains(recorder.Body.String(), lookID) {
+				t.Errorf("the answer %s carries the look id", recorder.Body)
+			}
+		})
+	}
+}
+
 // A claim in a turn is refused through either door, word for word: suspending it would cut the
 // turn off, and that turn may be the one that ends the run of provider errors. The claim is left
 // exactly as it was, its session included.
@@ -847,8 +911,9 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 	}
 }
 
-// `controller` is no role the controller's own tool may name: the roles are the six a claim can
-// be on, and the project's controller is none of them. The refusal comes before the grant is
+// `controller` is no role the controller's own tool may name: the roles a claim can be on are
+// Legion's six and each role of the deployment, and the project's controller is none of them. The
+// refusal comes before the grant is
 // redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -858,7 +923,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 
@@ -1220,7 +1285,7 @@ func podPlacedHarness(t *testing.T, claims []supervise.Claim) *harness {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: podSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}}, RoleFor: phase.RoleFor,
+		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
 		CallerPod: func(addr netip.Addr) (string, bool) {
 			return statePodUID, addr == netip.MustParseAddr("192.0.2.1")
 		},

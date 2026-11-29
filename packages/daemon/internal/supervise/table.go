@@ -325,13 +325,20 @@ type TurnPastBound struct {
 // repository and its clock, and each later post of the same round changes nothing. The round's
 // terms are fixed when it opens, so the ask a role reads and the record an operator reads name
 // the same reasons. The machine asks the role nothing: the sweep enqueues the round's ask to the
-// role's own Envoy topic (record.UpdateAsk), and the outbox marks it on the claim once it reached
-// a session (Machine.PublishUpdateAsk).
+// Envoy topic of this claim (record.UpdateAsk.Claim), and the outbox marks it on the claim once it
+// reached a session (Machine.PublishUpdateAsk).
+//
+// Restate is the one exception to the fixed terms: the daemon's first reading since its boot of a
+// round an older daemon opened, which goes on over drift that breaks the pod, writes the reasons
+// of the round the claim records again (internal/daemon's restateRoundReasons, dispatch://INFRA-4754
+// R1), so they carry the marker of a drift that breaks (runtime.BreakingDrift). It moves nothing
+// else, the repository included, and opens nothing on a claim that records another round or none.
 type PodUpdateOpen struct {
 	Claim      claim.Token
 	Round      string
 	Reasons    string
 	Repository ghrepo.Repository
+	Restate    bool
 }
 
 // UpdateTask is the text a pod's update round asks each role with. round is the round, which the
@@ -339,8 +346,8 @@ type PodUpdateOpen struct {
 // the moment the round ends at the latest: the round's recorded opening (Claim.UpdateOpenedAt)
 // plus pod_update_grace_minutes. The sweep (internal/daemon) builds the text from the round's
 // record, so the text names one moment for every role of the round, and the text rides
-// record.UpdateAsk to the role's own Envoy topic. That message can arrive in the middle of a
-// turn, so the text tells the role to act now rather than after the turn.
+// record.UpdateAsk to the Envoy topic of the claim it asks. That message can arrive in the middle
+// of a turn, so the text tells the role to act now rather than after the turn.
 //
 // The text names the round's own id, and the role passes it back in its answer
 // (PodUpdateSignalled): an answer counts only for the round whose ask the role read, so the id
@@ -381,9 +388,9 @@ type PodUpdateOpen struct {
 // no replacement and the pod then stays, and says that the pod goes whatever runs in it only of a
 // replacement the daemon makes. That keep has one exception, and the text names it where it holds
 // (GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af): a round over a drift that breaks the
-// pod (runtime.Breaks: its recorded reasons open on runtime.BreakingDrift, today a drift of the
-// pod's service account, of its exchange identity or of its repository, the last since a
-// repository correction breaks the pod, internal/daemon's repositoryReason) replaces the pod
+// pod (runtime.Breaks: its recorded reasons open on runtime.BreakingDrift, which a reason of a
+// kind runtime.DriftDeclarations declares breaks carries, the pod's service account, its exchange
+// identity where a launch is refused and its repository among them) replaces the pod
 // whatever the read finds and tells the issue's architect what it took, so its ask promises no
 // keep. A pod whose disk is a kept volume that the issue's next pod mounts is no exception: R7
 // keeps it as it keeps any other pod, so the text says that the keep holds there too.
@@ -467,7 +474,9 @@ func createsNoCommit(role claim.Role) bool {
 // its own — and each role comes back on its own session through the displaced path; or the round
 // kept the pod, because the read of its workspace found work that no branch or tag on origin
 // holds or could not be made (R7 of #5285, internal/daemon's keepPodForRound),
-// and each role works on in that pod. A plugin
+// and each role works on in that pod; or the round was found open at the daemon's boot over drift
+// the pod's roles keep working under, and each role goes on in the pod it is in with the task the
+// round held (internal/daemon's endRoundOverDrainingDrift). A plugin
 // round an earlier daemon left on the claim: no daemon on this release opens one, since the
 // stale-plugin lane relaunches a stale process rather than asking its worker anything
 // (refreshPlugin), and a claim found in one is taken out of it and left to that lane. A claim in
@@ -509,6 +518,9 @@ type RequestSpawn struct {
 	// launches is the fault the pacing exists to fix, and a wake let through by default would
 	// put it back one caller at a time.
 	Exempt bool
+	// Start is the work a workflow start spawns the claim for, which the spawn judges again under
+	// the machine's lock before it launches (StartWork); the zero value is judged by nothing.
+	Start StartWork
 	// Place is a place the caller has already taken for this launch in the wake pacing, and nil
 	// for every caller but one: the boot's relaunch of the launches the previous daemon left
 	// waiting (internal/daemon's launchUnfinished), which places every launch in its queue in the
@@ -627,6 +639,8 @@ type ResumePause struct {
 type RequestRuleResume struct {
 	Claim  claim.Token
 	Reason string
+	// Start is the work a workflow start resumes the claim for, judged as RequestSpawn's is.
+	Start StartWork
 }
 
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
@@ -714,6 +728,8 @@ type RequestRetry struct {
 	FreshSession   bool
 	Decided        bool
 	OneAttemptLeft bool
+	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
+	Start StartWork
 }
 
 // RequestAskedRetry is a caller relaunching an agent through the API: the retry RequestRetry
@@ -806,6 +822,11 @@ type RequestDeliver struct {
 	// row that queued it (record.SuperviseRequest.CheckLook and CheckOpenedAt). A phase task, an
 	// operator's own and a resume name none, and leave the look the claim is serving alone.
 	CheckLook CheckLook
+	// LookID is the secret look id that the task of the look CheckLook names gives, from the
+	// start row that queued it (record.SuperviseRequest.LookID), carried onto the delivery
+	// (Delivery.LookID). A start of a look that an older daemon queued, and every other task,
+	// names none.
+	LookID string
 	// RetroRun is the run of the retro after a close this task is of, from the start row that
 	// queued it (record.SuperviseRequest.RetroRun). A phase task, an operator's own and a resume
 	// name none, and leave the retro the claim is serving alone.
@@ -3037,7 +3058,11 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // spawn launches a queued claim, in the place its caller took for it when it carries one
 // (RequestSpawn.Place), and otherwise in the place the gate joins for it.
 func spawn(m *Machine, ctx context.Context, ev Event) error {
-	return m.revive(ctx, exemptWake(ev), ev.(RequestSpawn).Place, nil)
+	spawn := ev.(RequestSpawn)
+	if err := m.startHolds(ctx, spawn.Start); err != nil {
+		return err
+	}
+	return m.revive(ctx, exemptWake(ev), spawn.Place, spawn.Start, nil)
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3184,7 +3209,8 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 
 // resume starts a suspended agent again in the session its claim records: the operator's whoever
 // suspended the agent, and the controller's for every suspension but the operator's own
-// (RequestResume.By, askedBy, Claim.HeldAgainst).
+// (RequestResume.By, askedBy, Claim.HeldAgainst). An agent whose last launch its issue's pod
+// refused is refused while that pod stands (podStillRefuses), before its session is asked about.
 func resume(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestResume).By
 	if err := askedBy(m, "resume", by); err != nil {
@@ -3193,10 +3219,13 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.current().HeldAgainst(by); err != nil {
 		return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
 	}
+	if err := m.podStillRefuses(); err != nil {
+		return err
+	}
 	if err := m.resumeRefusal(ctx, "resume"); err != nil {
 		return err
 	}
-	return m.revive(ctx, exemptWake(ev), nil, nil)
+	return m.revive(ctx, exemptWake(ev), nil, StartWork{}, nil)
 }
 
 // resumeRefusal is a RefusedError when a suspended claim's recorded session is one it does not
@@ -3238,20 +3267,35 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string) error {
 // suspended the agent: that suspension holds until a resume lifts it (Claim.RuleMayResume). A
 // launch that fails is charged to the claim's launch budget like any other, so a claim the rule
 // resumes that keeps failing fails once the budget is spent, and a failed claim is never resumed
-// by rule. A claim recording a session it does not hold is not resumed by rule either
-// (resumeRefusal): it stays suspended, and the line says why.
+// by rule. A claim whose last launch its issue's pod refused is refused while that pod stands
+// (podStillRefuses), before its session is asked about, as resume asks them: the refusal answers
+// runtime.ErrAwaitsPodUpdate, on which an outbox start waits for the pod (internal/daemon's
+// startRowEnded says why). A claim recording a session it does not hold is not resumed by rule
+// either (resumeRefusal): it stays suspended, and the line says why. A start that leaves the
+// recorded session resumes none (StartWork's LeaveSession, revive), so that session is not asked
+// about.
 func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
-	rule := ev.(RequestRuleResume).Reason
+	resume := ev.(RequestRuleResume)
+	rule := resume.Reason
 	if !m.claim.RuleMayResume() {
 		m.log.Info("supervise: not resumed by rule: its suspension holds until a resume lifts it", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
 		return nil
 	}
-	if err := m.resumeRefusal(ctx, "resume by rule"); err != nil {
-		m.log.Info("supervise: not resumed by rule: the claim records a session it does not hold", "rule", rule, "error", err)
-		return nil
+	if err := m.startHolds(ctx, resume.Start); err != nil {
+		return err
+	}
+	if err := m.podStillRefuses(); err != nil {
+		m.log.Info("supervise: not resumed by rule: the pod that refused its last launch still stands", "rule", rule, "error", err)
+		return err
+	}
+	if !m.leaves(resume.Start) {
+		if err := m.resumeRefusal(ctx, "resume by rule"); err != nil {
+			m.log.Info("supervise: not resumed by rule: the claim records a session it does not hold", "rule", rule, "error", err)
+			return nil
+		}
 	}
 	m.log.Info("supervise: resuming by rule", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-	return m.revive(ctx, exemptWake(ev), nil, nil)
+	return m.revive(ctx, exemptWake(ev), nil, resume.Start, nil)
 }
 
 // retry is a failed or retired claim given another run: its budgets start over, and its session,
@@ -3297,8 +3341,17 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // (Claim.CyberPolicyRefusal), since launching the agent again would send the session's content to
 // OpenAI again.
 func retry(m *Machine, ctx context.Context, ev Event) error {
-	if r, own := ev.(RequestRetry); own && m.claim.RetryHeld(r) {
-		return m.claim.CyberPolicyRefusal()
+	// The workflow's retry names the work it brings the claim back for, judged before anything of
+	// the claim changes; the operator's names none.
+	var start StartWork
+	if r, ok := ev.(RequestRetry); ok {
+		if m.claim.RetryHeld(r) {
+			return m.claim.CyberPolicyRefusal()
+		}
+		start = r.Start
+	}
+	if err := m.startHolds(ctx, start); err != nil {
+		return err
 	}
 	fresh, why := freshSession(m.claim, ev)
 	if fresh {
@@ -3308,16 +3361,19 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.mayForget(ctx, "retry"); err != nil {
 			return err
 		}
-	} else if err := m.resumeRefusal(ctx, "retry"); err != nil {
+	} else if !m.leaves(start) {
 		// A retry that relaunches the recorded session is refused it the way a resume is
-		// (resumeRefusal), before the budgets start over.
-		return err
+		// (resumeRefusal), before the budgets start over. A start that leaves that session
+		// resumes none (revive), so it is not asked.
+		if err := m.resumeRefusal(ctx, "retry"); err != nil {
+			return err
+		}
 	}
 	oneAttemptLeft := false
 	if r, ok := ev.(RequestRetry); ok {
 		oneAttemptLeft = r.OneAttemptLeft
 	}
-	return m.revive(ctx, exemptWake(ev), nil, func() {
+	return m.revive(ctx, exemptWake(ev), nil, start, func() {
 		if fresh {
 			// lastRefusal is the provider's words for the newest refused turn, which the claim
 			// stores for the reason LastRefusal gives.
@@ -3350,10 +3406,11 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 // the machine (api's retryStart starts the phase itself for every other one).
 // The daemon's controller has a retry of its own, its keeper, so it alone is refused, unless it is
 // held for a cyber-policy refusal, which the keeper retries no more, so the operator's retry is
-// its one way back (Claim.KeeperRetries). A claim's role never changes, and whether it is held is
-// the machine's own state, read inside this decision, so the refusal cannot race the decision it
-// guards. The retry names who asks (RequestAskedRetry.By, askedBy), which is what the wake pacing
-// reads (exemptWake).
+// its one way back (Claim.KeeperRetries). The refusal reads the claim's role inside the machine's
+// decision, which no re-role runs beside (Rerole holds the same lock), and the controller's claim
+// holds no step and is never re-roled; whether it is held is the machine's own state, read inside
+// this decision too, so the refusal cannot race the decision it guards. The retry names who asks
+// (RequestAskedRetry.By, askedBy), which is what the wake pacing reads (exemptWake).
 //
 // It relaunches the session the claim records, unless the retry asks for a new one
 // (RequestAskedRetry.FreshSession) or the claim is held for a cyber-policy refusal: retry then
@@ -3409,7 +3466,7 @@ func treeClose(m *Machine, ctx context.Context, _ Event) error { return m.end(ct
 // claim's and nothing else (Runtime.Release, releaseControllerSandbox) — so an issue's pod and the
 // disk it owns go with the separately fenced IssueSuspend, or with the tree cleanup once every
 // claim of the tree has retired. That is why a merged close leaves the implementer's pod standing:
-// its five siblings take this close and no IssueSuspend is queued (workflow/linger.go). A release
+// every other claim of the issue takes this close and no IssueSuspend is queued (workflow/linger.go). A release
 // that fails changes nothing, so the close can be asked again.
 //
 // The claim keeps the session it recorded, both halves of it. A done issue is reopened — a person
@@ -3628,7 +3685,7 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.queue(ctx, d); err != nil {
 		return err
 	}
-	return m.revive(ctx, d.ID == "", nil, nil)
+	return m.revive(ctx, d.ID == "", nil, StartWork{}, nil)
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
@@ -3669,9 +3726,11 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // nothing, its reasons and its repository included: the round's terms are fixed when it opens
 // (dispatch://INFRA-2981 R9), so the ask the sweep publishes and the record an operator reads name
 // the same reasons for one round id, however the drift the sweep reads moves while the round runs.
+// The one exception is a restate (PodUpdateOpen.Restate): it writes the reasons of the round the
+// claim records again, and nothing else, and does nothing on a claim in another round or none.
 //
-// The machine asks the role nothing. The sweep enqueues the round's ask to the role's own Envoy
-// topic once the claim records the round (internal/daemon's openPodUpdate, record.UpdateAsk), and
+// The machine asks the role nothing. The sweep enqueues the round's ask to the Envoy topic of this
+// claim once the claim records the round (internal/daemon's openPodUpdate, record.UpdateAsk), and
 // the outbox marks the claim asked once that publish reached a session (Machine.PublishUpdateAsk):
 // an ask that reached none marks nothing, so a later sweep asks again. A suspended claim is not
 // revived for the ask, and its machine records the round all the same. A suspension by the daemon
@@ -3701,6 +3760,15 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // would send it before the claim's next observation.
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	open := ev.(PodUpdateOpen)
+	if open.Restate {
+		if m.claim.UpdateRound != open.Round || m.claim.UpdateReasons == open.Reasons {
+			return nil
+		}
+		m.log.Info("supervise: this claim's open update round goes on at the daemon's boot over drift that breaks its pod; its reasons are written again",
+			"round", open.Round, "was", m.claim.UpdateReasons, "reasons", open.Reasons)
+		m.claim.UpdateReasons = open.Reasons
+		return m.persist(ctx)
+	}
 	if m.claim.UpdateRound == open.Round {
 		return nil
 	}
@@ -3725,8 +3793,9 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 
 // updateTaskPrefix starts the delivery id of every ask an update round queued as a task, which
 // only an older daemon did; the round and a fresh word of that ask's own complete it
-// (updateTaskID). This daemon publishes the round's ask to the role's Envoy topic instead
-// (record.UpdateAsk), so an id of this shape is one a restored claim brings back from the store.
+// (updateTaskID). This daemon publishes the round's ask to the Envoy topic of the claim it asks
+// instead (record.UpdateAsk), so an id of this shape is one a restored claim brings back from the
+// store.
 const updateTaskPrefix = "update:"
 
 // updateTaskID is a delivery id of one ask of round, and names no other ask of it. A rotation
@@ -3849,13 +3918,16 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 // for a round that is already over, and ending whichever round it stands in now would end a
 // round nobody has weighed.
 //
-// A pod's round ends only once the pod it was opened over is gone: the replacement the round
-// itself made, a pod replaced under it, or a pod that went for a failure of its own. Each role's
-// process died with that pod, and the displaced path brings each one back on its own session, so
-// nothing is launched here, whatever state the claim is in: a claim that failed while the round
-// ran is left failed for the workflow's retry to decide, and sendPending hands a claim with no
-// agent nothing (delivery.go). Leaving the round on it instead would outlive the pod the round
-// was opened over, and the sweep reads the round of every claim.
+// A pod's round ends once the pod it was opened over is gone: the replacement the round itself
+// made, a pod replaced under it, or a pod that went for a failure of its own. Each role's process
+// died with that pod, and the displaced path brings each one back on its own session, so nothing
+// is launched here, whatever state the claim is in: a claim that failed while the round ran is
+// left failed for the workflow's retry to decide, and sendPending hands a claim with no agent
+// nothing (delivery.go). Leaving the round on it instead would outlive the pod the round was
+// opened over, and the sweep reads the round of every claim. The one round that ends with its pod
+// still there is one found open at the daemon's boot over drift the pod's roles keep working under
+// (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task the
+// round held back is sent to it here.
 //
 // A plugin round is the other round this can find, and it leaves the claim the same way. No
 // daemon on this release opens one — the stale-plugin lane replaces a stale process and asks its
@@ -3884,7 +3956,8 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 // nothing read goes with the mark a restart armed for it (dropUpdateTask), every field the round
 // wrote goes (clearUpdate), the claim is written, and the task the round was holding back is
 // sent. It is the whole of every round's end: a pod's round, whose pod is gone by the time that
-// end is posted (endPodUpdate), and a plugin round, which no daemon on this release opens and
+// end is posted, or which was found open at the boot over drift its pod keeps working under
+// (endPodUpdate), and a plugin round, which no daemon on this release opens and
 // which ends wherever an earlier daemon's is found — at a registration that speaks this daemon's
 // contract (endCurrentPluginRound), or at the end the sweep posts. They differ only in what they
 // log. sendPending hands nothing to a claim that is not ready or idle, so a failed or suspended
@@ -3997,17 +4070,17 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 // does next.
 //
 // What it does next is never "answer the round named here". A round that replaced another is
-// asked of the role only at a later sweep (internal/daemon's openPodUpdate publishes once the
+// asked of the claim only at a later sweep (internal/daemon's openPodUpdate publishes once the
 // claim records the round), so the id this refusal prints is one whose words the worker may not
 // have read, and an answer given for it would be counted for a round the worker was never asked
 // (podUpdateSignalled is the one guard that stops exactly that). So the worker is told how the
-// daemon asks — once per round, as a message on the role's own topic — and to answer the round
-// the newest such message names, or to end its turn where no message names the claim's round.
-// For a claim the daemon is asking nothing of, it is told so.
+// daemon asks — once per round, as a message on its own role topic, the topic of its claim — and
+// to answer the round the newest such message names, or to end its turn where no message names the
+// claim's round. For a claim the daemon is asking nothing of, it is told so.
 func foreignRoundRefusal(c Claim, answered string) error {
 	in, next := fmt.Sprintf("%q", c.UpdateRound), fmt.Sprintf(
-		"The daemon asks each role one time in each update round. "+
-			"The daemon sends that ask as a message on the role's own topic. "+
+		"The daemon asks you one time in each update round. "+
+			"The daemon sends that ask as a message on your role topic. "+
 			"Answer with the round that the newest such message names. "+
 			"If no such message names round %q, the daemon has nothing to ask you now. End your turn",
 		c.UpdateRound)

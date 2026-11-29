@@ -952,13 +952,14 @@ func (e *Engine) artifactIgnored(gate record.DesignGate, fact intake.DispatchArt
 // (leave).
 //
 // The decision reads Dispatch's view of the issue (fact.Issue), which the daemon's prepare stage
-// sets for a person's non-carried approval and nothing else: a nil view — the gate seed's or the
-// boot catch-up's fact, a version event, a session's or Dispatch's own review — queues nothing,
-// since the daemon reads the issue only when a person's own act could queue it. A carried approval
-// (CarriedApproval) queues nothing either: it is the review Dispatch writes in the person's name
-// when their answer to a decision block was the whole change since the version they approved, or
-// when a later version's text is that version's, Dispatch's bookkeeping of an earlier approval and
-// not a new act of theirs.
+// sets for a person's non-carried approval of an issue Dispatch lists parked and labelled, and
+// nothing else: a nil view — the gate seed's or the boot catch-up's fact, a version event, a
+// session's or Dispatch's own review, a person's approval of an issue that is not parked or carries
+// no label — queues nothing, since the daemon reads the issue only when a person's own act could
+// queue it. A carried approval (CarriedApproval) queues nothing either: it is the review Dispatch
+// writes in the person's name when their answer to a decision block was the whole change since the
+// version they approved, or when a later version's text is that version's, Dispatch's bookkeeping
+// of an earlier approval and not a new act of theirs.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
 // "The walk", step 3) repeats this decision in prose to skip the approvals it queues: a change to
@@ -1219,9 +1220,11 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 }
 
 // tellGateMoved tells every worker holding a phase in the tree of key, and the tree's root
-// architect, that the design gate closed or opened at version: one message per role topic
-// (record.RoleMessage), the way the daemon reaches a role holder with something to read rather
-// than work to do (tellChecks). A new version of an approved spec closes the gate under workers
+// architect, that the design gate closed or opened at version: one message to the claim of each
+// holder's worker, each claim once (record.RoleMessage, addressRoles: one keyed agent that holds
+// two of the phases is told once), the way the daemon reaches a role holder with something to
+// read rather than work to do (tellChecks). A new version of an approved spec closes the gate
+// under workers
 // already running on the old one, and until now it told none of them: they went on building to a
 // design the person was being asked about again (dispatch://INFRA-714/spec R5). The opening is
 // told the same way, so a worker that was told to expect a change hears that it landed.
@@ -1240,7 +1243,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // reaches it only by the news it is owed, settleChildArchitectOpenings); that gate's merge hold
 // reaches the child's merger once it holds merging.
 //
-// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every claim of it is
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
 // The closed message is sent to each of them alike. The opening is decided for each of them by
@@ -1261,7 +1264,9 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // opening it was told: a later version that changes decision blocks alone then sends that holder
 // nothing (the daemon's settlementOf).
 //
-// A holder whose message token cannot be built is logged and skipped, and the rest are told. The
+// A holder whose message token cannot be built is logged and skipped, and the rest are told; a
+// failed read of the phases rows that name each holder's claim fails the transaction, as it does
+// for every sender (addressRoles). The
 // gate's state is the record this transaction writes; a message is what the record is worth
 // telling, and secondary to it. Aborting here would roll the gate's own move back for a name the
 // daemon could not spell - a tree whose root key is not an issue key is one such - which would
@@ -1287,12 +1292,12 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// The members first, then the root's architect, since the gate is the root's.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
-		if role := RoleFor(member.Phase); role != claim.RoleArchitect {
+		if role := member.RoleAt(member.Phase); role != claim.RoleArchitect {
 			recipients = append(recipients, roleRecipient{issue: member.Key, role: role, row: member.Key})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
-	addressed, err := e.addressRoles(root.Project, recipients,
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
 		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
 			"tree", root.Tree, "step", string(step), "version", version, "open", open))
 	if err != nil {
@@ -1321,7 +1326,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
-		if role, _ := to.token.Role(); role == claim.RoleArchitect {
+		if to.role == claim.RoleArchitect {
 			audience = record.AudienceArchitect
 		}
 		way := openingDelivery(owed, facts.Told, to.issue, audience, opened, step, version)

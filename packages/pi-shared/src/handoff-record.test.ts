@@ -154,11 +154,30 @@ test("every other completion reports the commit the workspace stands on, and rea
   }
 });
 
+// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
+// so it reports the commit its workspace stands on wherever its issue stands.
+test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
+  for (const [phase, role] of [
+    ["step", "checker"],
+    ["step", "code-checker"],
+    ["testing", "checker"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+      commit: STANDING,
+    });
+    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+    expect(reads).toEqual([]);
+  }
+});
+
 test("a reviewer whose review moved its issue on reports its own newest review record and the head it names", async () => {
   // A request for changes moves the issue to implementing at once, an approval to its task's next
-  // step once the pull request is mergeable (accepting, in the default steps, which this test
-  // reads), and the reviewer completes after it: the daemon records that completion on reviewing,
-  // the phase the reviewer left, and reads its review record back.
+  // step, or to its retro where the review is the task's last step, once the pull request is
+  // mergeable (accepting, in the default steps, which this test reads), and the reviewer completes
+  // after it: the daemon records that completion on reviewing, the phase the reviewer left, and
+  // reads its review record back.
   for (const phase of ["implementing", "accepting"] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
@@ -239,7 +258,7 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * finished role, one whose completion of the phase it is of was already taken, read from
  * `packages/daemon/internal`. `phase.Of(role, at)` is the phase a completion is of
  * (`completedPhase` mirrors it). Where it is `at`, the role works the issue's phase
- * (`phase.RoleFor(at)`), and the engine takes a completion naming a new record, or for retro and
+ * (`phase.RoleFor(at)`, or at `step` the issue's `stepRole`), and the engine takes a completion naming a new record, or for retro and
  * merging a commit: 200. Otherwise workflow's `leftItsPhase` records a left phase's completion
  * only while the role's phases row holds no completion of it and some role works the issue's
  * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
@@ -262,6 +281,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -278,6 +298,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ thrown: PUSH_IT }, "@- and origin", "no request"),
     testing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row("@-", "@-", "200"),
     merging: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -294,6 +315,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row({ record: "test" }, "nothing", "200"),
     reviewing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -310,6 +332,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row({ record: "review" }, "nothing", "200"),
+    step: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
@@ -326,6 +349,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     testing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     reviewing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
+    step: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     accepting: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     retro: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
     merging: row("@-", "@-", "200"),
@@ -342,6 +366,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
     implementing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     testing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     reviewing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
+    step: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     accepting: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     retro: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
     merging: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
@@ -353,7 +378,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
 };
 
 /** The role that works each phase, as the daemon's `phase.RoleFor` answers; a phase absent here is
- * one no role works. */
+ * one no role works, or `step`, whose role is the issue's `stepRole`. */
 const WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
   planning: "planner",
   implementing: "implementer",
@@ -771,12 +796,15 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
   const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
   scratch.push(root);
   const file = { path: path.join(root, "envoy.json"), error: null } as const;
-  const requests: Array<{ url: string; authorization: string | null }> = [];
+  const requests: Array<{ url: string; authorization: string | null; userAgent: string | null }> =
+    [];
   const answers: Response[] = [];
   const dispatch = (async (input, init) => {
+    const headers = new Headers(init?.headers);
     requests.push({
       url: input.toString(),
-      authorization: new Headers(init?.headers).get("authorization"),
+      authorization: headers.get("authorization"),
+      userAgent: headers.get("user-agent"),
     });
     return answers.shift() ?? Response.json({ error: "unexpected" }, { status: 500 });
   }) as typeof fetch;
@@ -786,7 +814,15 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
     DISPATCH_URL: "http://dispatch.test",
     DISPATCH_TOKEN: paneDispatchToken,
   };
-  const latestHandoff = paneLatestHandoff(file, paneEnv, root, "pane-session", dispatch);
+  // The plugin that reads names itself.
+  const latestHandoff = paneLatestHandoff(
+    file,
+    paneEnv,
+    root,
+    "pane-session",
+    "example-plugin/1.2.3",
+    dispatch
+  );
   const report = () =>
     findHandoffReport({ phase: "reviewing", role: "reviewer", env: paneEnv, latestHandoff });
 
@@ -810,6 +846,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
     {
       url: "http://dispatch.test/api/v1/issues/LEGION-208/handoffs/review/latest",
       authorization: `Bearer ${paneDispatchToken}`,
+      userAgent: "example-plugin/1.2.3",
     },
   ]);
 
@@ -825,7 +862,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
   );
 
   // A pane whose Dispatch is off says so, and asks nothing.
-  const off = paneLatestHandoff(file, env, root, "pane-session", dispatch);
+  const off = paneLatestHandoff(file, env, root, "pane-session", "example-plugin/1.2.3", dispatch);
   await expect(
     findHandoffReport({ phase: "reviewing", role: "reviewer", env, latestHandoff: off })
   ).rejects.toThrow(
@@ -875,7 +912,14 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
     AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile,
   };
   try {
-    const latest = paneLatestHandoff(file, paneEnv, root, "pane-session", dispatch);
+    const latest = paneLatestHandoff(
+      file,
+      paneEnv,
+      root,
+      "pane-session",
+      "example-plugin/1.2.3",
+      dispatch
+    );
     await latest("LEGION-208", "review");
   } finally {
     broker.stop(true);
