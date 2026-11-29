@@ -23,6 +23,7 @@ import (
 // the reopen answers the stamp that the close left on the row. The test proves the cut stands
 // between them: the reopen's own stamp, on its issue.updated, is later than the cut's moment.
 func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 	settle := func() {
 		t.Helper()

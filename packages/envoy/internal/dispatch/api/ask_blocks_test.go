@@ -74,17 +74,26 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	ask := testwait.Until(t, "the typed ask block to settle into the inbox (whether the inbox listed it)", func() (model.Ask, bool) {
+	// The wait reads the block ids the inbox's asks name, so a give-up prints what the inbox held;
+	// the ask it found is the one the checks below read.
+	var ask model.Ask
+	testwait.Until(t, "the typed ask block to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
 			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 		}
-		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-			if ask.BlockID != nil && *ask.BlockID == "agent-ask" {
-				return ask, true
+		var listed []string
+		for _, listedAsk := range decodeBody[[]model.Ask](t, inbox) {
+			if listedAsk.BlockID == nil {
+				continue
+			}
+			listed = append(listed, *listedAsk.BlockID)
+			if *listedAsk.BlockID == "agent-ask" {
+				ask = listedAsk
+				return listed, true
 			}
 		}
-		return model.Ask{}, false
+		return listed, false
 	})
 	if ask.Question != "Should we ship?" || ask.State != "open" || ask.Urgency != "high" ||
 		ask.BlockArtifact == nil || ask.BlockArtifact.ID != issue.PrimaryArtifactID || !ask.BlockArtifact.Primary {
@@ -162,7 +171,11 @@ func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 		{name: "unknown type", op: map[string]any{"op": "retype", "block": blocks[0].ID, "type": "missing"}, field: "type"},
 		{name: "invalid attributes", op: map[string]any{"op": "retype", "block": blocks[0].ID, "type": "ask", "attributes": map[string]any{"urgency": "now"}}, field: "attributes"},
 	} {
+		// Each case's edit is refused before it writes anything: the document service applies the
+		// batch to a fork of the document, and the route rolls its transaction back. So neither
+		// case can see the other's request, and the two run at once.
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]any{test.op}}, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(response.Body.String(), test.field) {
 				t.Fatalf("retype response: status=%d body=%s", response.Code, response.Body.String())
