@@ -224,6 +224,7 @@ var settingsExcluded = map[string]string{
 	"Config.EnvoyTokenFile":              "the path of a file holding a credential",
 	"Config.NatsNkeySeedFile":            "the path of a file holding a credential",
 	"Config.NatsDaemonNkeySeedFile":      "the path of a file holding a credential",
+	"Config.NatsDaemonServiceTokenFile":  "the path of a file holding a credential",
 	"Config.DispatchTokenFile":           "the path of a file holding a credential",
 	"Config.DispatchTokenTransitionFile": "the path of a file holding a credential: the shared Dispatch token a launch into a pod built before dispatch_token_broker gets",
 	"AgentSecretsConfig.TokenFile":       "the path of a file holding a credential: the daemon's own broker login token",
@@ -719,6 +720,31 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), token[:10]) {
 		t.Fatalf("the settings hold the launch prefix's token: %s", encoded)
+	}
+}
+
+// The settings list a provider_keys variable that holds a token's run in any case by its entry
+// (`provider_keys entry <n>`), never as written: providerVarName takes capitals, so an upper-case
+// token pasted where the variable goes, such as an access key's id, passes the loader, and the
+// state route serves the settings to any caller and each boot sends them to Dispatch. An ordinary
+// variable is listed as written. The ids are made up, and joined so that no scanner of this file
+// reads one.
+func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
+	pasted := []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"}
+	cfg := minimalSettingsConfig(t)
+	cfg.ProviderKeys = []config.ProviderKey{{Env: pasted[0], Secret: "a"}, {Env: "OPENAI_API_KEY", Secret: "b"}, {Env: pasted[1], Secret: "c"}}
+	settings := SettingsOf(cfg)
+	if want := []string{"provider_keys entry 1", "OPENAI_API_KEY", "provider_keys entry 3"}; !slices.Equal(settings.ProviderKeys, want) {
+		t.Errorf("provider_keys = %q, want %q", settings.ProviderKeys, want)
+	}
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, token := range pasted {
+		if bytes.Contains(bytes.ToLower(encoded), []byte(strings.ToLower(token))) {
+			t.Errorf("the settings hold the variable pasted from a token: %s", encoded)
+		}
 	}
 }
 

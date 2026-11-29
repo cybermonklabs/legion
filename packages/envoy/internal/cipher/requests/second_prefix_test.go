@@ -23,16 +23,16 @@ import (
 // name, which the memory store answers by name.
 type resourceNamed struct{ secretstore.Store }
 
-func (r resourceNamed) List(ctx context.Context, prefix string) ([]secretstore.Listing, error) {
-	listings, err := r.Store.List(ctx, prefix)
+func (r resourceNamed) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listings, err := r.Store.List(ctx, prefix, opts)
 	for i := range listings {
 		listings[i].Source = listings[i].ID
 	}
 	return listings, err
 }
 
-func (r resourceNamed) Describe(ctx context.Context, id string) (secretstore.Listing, error) {
-	listing, err := r.Store.Describe(ctx, id)
+func (r resourceNamed) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	listing, err := r.Store.Describe(ctx, id, opts)
 	if err == nil {
 		listing.Source = listing.ID
 	}
@@ -60,6 +60,7 @@ const (
 // The named reverts: count with the setting empty, and its rows count; have readSource answer
 // the frozen source, and the read rows read the second prefix.
 func TestSourceCountsThroughTheSecondPrefix(t *testing.T) {
+	t.Parallel()
 	moved := gcpRule(t, movedConfigured, movedSecond)
 	unset := gcpRule(t, movedConfigured, "")
 	app := func(store string) string { return policy.TypeSource(policy.TypeGitHubApp, store) }

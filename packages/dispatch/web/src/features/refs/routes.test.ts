@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { artifactVersionPath } from "../../api/client";
+import { agentsAddress } from "../agents/agent-search";
 import type { DispatchReferenceRoute, PagedReferenceRoute } from "./routes";
 import {
   buildDispatchReference,
@@ -736,10 +737,85 @@ test("the decisions tab owns its path and names the issue's decisions.md", () =>
   }
 });
 
+// A handoff's page address: both pages read it, the new page to open its entry in the history
+// and today's to open its card on the Conversation tab. Its id is any one decoded segment, as an
+// ask's, a comment's and a message's is, so an id that names no handoff of the issue opens the
+// issue's page, which says so; a segment that holds no one decoded id gives no route (below). The
+// route names it `handoffId`, not `id`, so no reader of an item's route (`ItemRoute`) takes it
+// for an ask, a comment or a message.
+const HANDOFF_ID = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b";
+
+test("a handoff address is read and written back", () => {
+  const route = { handoffId: HANDOFF_ID, key: "CORE-1", kind: "handoff" as const };
+  const path = `/issues/CORE-1/handoffs/${HANDOFF_ID}`;
+
+  expect(parseIssuePath(path)).toEqual(route);
+  expect(buildIssuePath(route)).toBe(browserPath(path));
+  expect(parseIssuePath(buildIssuePath(route))).toEqual(route);
+  // The id as the server writes it, whichever case the address spells it in.
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${HANDOFF_ID.toUpperCase()}`)).toEqual(route);
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${encodeURIComponent(HANDOFF_ID)}`)).toEqual(
+    route
+  );
+  // Today's page opens it on the Conversation tab, at that handoff's card.
+  expect(issueTabForRoute(route, undefined)).toBe("conversation");
+  // Its page is the issue's, as every tab's is.
+  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
+  expect(shortForm(route)).toBe("CORE-1 handoff");
+});
+
+// The ids that give no route: a segment that does not decode, one that decodes to a control
+// character, an empty one, two segments, and the address's word in the singular.
+test("a handoff address that holds no one decoded segment reads as no route", () => {
+  for (const id of ["%E0%A4%A", "%00", `${HANDOFF_ID}/fields`, ""]) {
+    expect(parseIssuePath(`/issues/CORE-1/handoffs/${id}`), id).toBeUndefined();
+  }
+  expect(parseIssuePath(`/issues/CORE-1/handoff/${HANDOFF_ID}`)).toBeUndefined();
+});
+
+// An id that is not in a handoff's form, mistyped or cut short, is still the handoff's address:
+// the page opens, and says that the issue holds no such handoff (R3). Each id is lower-cased, as a
+// handoff's id is written, so a UUID in upper case names its handoff.
+test("a handoff address whose id is not a UUID reads as the handoff route with that id", () => {
+  for (const id of [
+    "handoff-1",
+    "not-a-uuid",
+    `${HANDOFF_ID}0`,
+    HANDOFF_ID.replaceAll("-", ""),
+    `{${HANDOFF_ID}}`,
+    HANDOFF_ID.slice(0, 8),
+  ]) {
+    const route = { handoffId: id, key: "CORE-1", kind: "handoff" as const };
+    expect(parseIssuePath(`/issues/CORE-1/handoffs/${id}`), id).toEqual(route);
+    expect(parseIssuePath(buildIssuePath(route)), id).toEqual(route);
+  }
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${HANDOFF_ID.toUpperCase()}`)).toEqual({
+    handoffId: HANDOFF_ID,
+    key: "CORE-1",
+    kind: "handoff",
+  });
+});
+
+test("a handoff address names nothing in text", () => {
+  // The server's `text` reads no handoff, by its page or by a reference, so neither cites one
+  // here: a link to it in a body is a link, and no reference.
+  expect(parseDispatchReference(`dispatch://CORE-1/handoff/${HANDOFF_ID}`)).toBeUndefined();
+  expect(parseDispatchReference(`dispatch://CORE-1/handoffs/${HANDOFF_ID}`)).toBeUndefined();
+  for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
+    for (const fragment of ["", "#b-x"]) {
+      expect(
+        read(`https://dispatch.test/issues/CORE-1/handoffs/${HANDOFF_ID}${fragment}`, [
+          "https://dispatch.test",
+        ])
+      ).toBeUndefined();
+    }
+  }
+});
+
 test("parses and builds project, documents, and document routes with version and item query", () => {
   expect(parseProjectPath("/projects/CORE")).toEqual({ kind: "project", project: "CORE" });
-  // The filter strip's URL state (`?label=`, `?q=`, `?needs-you=`, `?unread=`) never changes
-  // what route a project path is.
+  // The project page's issue filters in the address (`?label=`, `?q=`, `?needs-you=`, `?unread=`)
+  // never change what route a project path is.
   expect(
     parseProjectPath("/projects/CORE", "?label=x&label=y&q=ship&needs-you=1&unread=1")
   ).toEqual({ kind: "project", project: "CORE" });
@@ -885,6 +961,21 @@ test("an agent, a role and a person are the three parties a reference names", ()
   expect(referenceHref(person)).toBeUndefined();
   expect(referenceTargetKind(person)).toBe("person");
   expect(shortForm(person)).toBe("person/alice@example.com");
+});
+
+// A role's reference opens the Agents page narrowed to the role through that page's own address
+// grammar (`agentsAddress`), and the address is the one this builder wrote by hand before, so a
+// reader sees no change. A role token is `[a-z0-9-]+`, which the grammar writes as it is at any
+// length: the longest a reference can name (2,048 bytes, the bound of its target) is whole too.
+test("a role opens the Agents page at the address the page's own grammar writes", () => {
+  const longest = "a-".repeat(1024);
+  for (const role of ["reviewer", "legion-infra-controller", "a".repeat(300), longest]) {
+    expect(parseDispatchReference(`dispatch://role/${role}`)).toEqual({ kind: "role", role });
+    const path = buildReferencePath({ kind: "role", role });
+    expect(path).toBe(agentsAddress({ roles: [role] }) ?? "no address");
+    expect(path).toBe(`/agents?${new URLSearchParams({ role })}`);
+  }
+  expect(buildReferencePath({ kind: "role", role: longest })).toBe(`/agents?role=${longest}`);
 });
 
 // A party is named as it is stored: a session id as written, a role token in the charset a

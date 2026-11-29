@@ -803,12 +803,12 @@ await() {
 # answered_at URL is await's reader for a server's answer: it prints "answered" once URL answers
 # with no HTTP error (curl -f), so a server is watched by its process as well as by its port. Each
 # request gives up after READINESS_REQUEST_SECONDS, 5 s unless DEV_STACK_READINESS_REQUEST_SECONDS
-# sets another, over the listener's own 3 s health budget, and that bound is what lets await's
-# deadline and its look at the process hold: the listener and Dispatch serve on a socket their
-# keeper holds for the whole run, so once either has exited the kernel still queues a request on
-# its port and no process ever answers it. A request with no bound waited there for good, and a
-# stop signal to this script with it, since bash runs a trap only once the command in the
-# foreground has returned.
+# sets another, over the 3 s budget of the bus check behind the listener's /readyz (healthzBudget),
+# and that bound is what lets await's deadline and its look at the process hold: the listener and
+# Dispatch serve on a socket their keeper holds for the whole run, so once either has exited the
+# kernel still queues a request on its port and no process ever answers it. A request with no
+# bound waited there for good, and a stop signal to this script with it, since bash runs a trap
+# only once the command in the foreground has returned.
 answered_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" >/dev/null && echo answered; }
 
 issuer_url_in() { grep -o 'issuer listening url=[^ ]*' "$1" | head -n1 | cut -d= -f2-; }
@@ -1029,7 +1029,11 @@ fi
 # subscribe, claim a role, send and publish as that session and as no other.
 #
 # start_listener starts it on the keeper's socket and sets LISTENER_PID, and LISTENER_ADDRESS to
-# the address it reported once its health check answers. ---
+# the address it reported, once its /readyz answers 200: the listener answers that only once its
+# /v1 gate is open and its bus answers (readyzHandler, cmd/listener/starting_gate.go). /healthz is
+# no such word: it answers 200 "starting" from the listener's first answer, while the gate still
+# answers every /v1 request 503 "service starting". So the first start and each restart report a
+# listener whose /v1 serves a send. ---
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &
@@ -1069,8 +1073,8 @@ start_listener() {
   LISTENER_PID=$started_pid
   await listener "$LISTENER_PID" "$LISTENER_LOG" "$LISTENER_LOG" 'its address' listener_addr_in
   LISTENER_ADDRESS="$awaited"
-  await listener "$LISTENER_PID" "$LISTENER_LOG" "http://$LISTENER_ADDRESS/healthz" \
-    'its health check answering' answered_at
+  await listener "$LISTENER_PID" "$LISTENER_LOG" "http://$LISTENER_ADDRESS/readyz" \
+    'its /v1 serving (/readyz answering 200)' answered_at
 }
 echo "dev-stack: starting listener..." >&2
 start_listener
