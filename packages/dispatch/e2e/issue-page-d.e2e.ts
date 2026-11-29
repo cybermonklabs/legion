@@ -9,6 +9,7 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
+import { acrossABreakpoint, openAt } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -314,8 +315,10 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         message: "the pane is not 240 px wide at 1240 px",
       })
       .toBe(240);
-    await page.setViewportSize(viewportAt(1440));
-    await gotoIssue(page, presetPath(key, "spec"));
+    // At 1440 px Spec's own address loads with no pane, and the stage has the column's 1328 px.
+    // A load and not a resize from 1240 px, which is across the pane's 260 px width at 1241 px
+    // and the view row's five controls at 1280 px (`ISSUE_PAGE_BREAKPOINTS`).
+    await openAt(page, viewportAt(1440), presetPath(key, "spec"), true);
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
     expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
 
@@ -415,24 +418,36 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(sheet).toBeHidden();
 
     // At each of R10's widths, Details closed and open, nothing is wider than the window, the
-    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways.
-    for (const width of WIDTHS) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways. The
+    // page stands at 390 px from the load above, with its sheet closed. It is loaded at each width
+    // across a breakpoint of the frame from the width before it (`acrossABreakpoint`) - 768, 1024
+    // and 1280 px - and resized (`resizeTo`) to 320 px, on the same side of every breakpoint as
+    // 390 px, and to 1440 px, on the same side of every breakpoint as 1280 px.
+    for (const [index, width] of PHONE_FIRST.entries()) {
+      const previous = PHONE_FIRST[index - 1];
+      if (previous !== undefined) {
+        const load = acrossABreakpoint(previous, width);
+        await openAt(page, viewportAt(width), `/issues/${key}/conversation`, load);
+        if (load) await expectOpeningLanded(page);
+      }
+      // Each load here and above has landed its opening before the focus leaves its row for the
+      // page, and a resize starts no opening, so the page places no focus of its own at any width
+      // here. Leaving the control the presses since left the focus on, for the page itself, lets
+      // `openDetails`' Shift+M reach the page's own binding.
+      await focusThePage(page);
       for (const open of [false, true]) {
         if (open) await openDetails(page);
         await assertPageFits(page);
         await assertWhole(filterRow(page));
         await assertNoSidewaysScroll(filterRow(page), `the view row at ${width} px`);
-        // The shell draws the rail in the render that routes to the new page, from a width query
-        // read as it renders, and the view row was drawn above, so one count says whether this
-        // width has the rail.
+        // The shell draws the rail from a width query, whose render the load or the resize above
+        // waited out, so one count says whether this width has the rail.
         if ((await iconRail(page).count()) > 0) {
           await assertWhole(iconRail(page));
           await assertNoSidewaysScroll(iconRail(page), `the rail at ${width} px`);
         }
-        // The page draws the Contents pane in the render that draws the view row read above,
-        // from a width query read as it renders, so one count says whether this width has it.
+        // The page draws the Contents pane from a width query, whose render the load or the
+        // resize above waited out, so one count says whether this width has it.
         if ((await contentsPane(page).count()) > 0) {
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
@@ -445,8 +460,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await closeDetails(page);
         }
       }
-      // The view row read above draws the Outline control in its own render, from a width query
-      // read as it renders, so one count says whether this width has it.
+      // The view row draws the Outline control from a width query, whose render the load or the
+      // resize above waited out, so one count says whether this width has it.
       if ((await outlineControl(page).count()) > 0) {
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
@@ -658,7 +673,8 @@ test("the controls are toggles with an address each, one line at every width, an
       await expect(page).toHaveURL(addressOf(key, "conversation"));
     }
     // With the menu open under the Outline sheet, Escape closes the sheet and leaves the menu.
-    await gotoIssue(page, `/issues/${key}/conversation`);
+    // Conversation, chosen above, left the page at its own address at 390 px, and the press on
+    // the one control below takes the focus wherever it is.
     await presetChooser(page).click();
     await expect(openMenu(page)).toHaveCount(1);
     await outlineControl(page).click();
@@ -668,18 +684,30 @@ test("the controls are toggles with an address each, one line at every width, an
     await expect(openMenu(page), "Escape in the sheet closed the menu under it").toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(openMenu(page)).toHaveCount(0);
+    // Each width by a load, since each is across a breakpoint of the frame from the width before
+    // it (`ISSUE_PAGE_BREAKPOINTS`): 390 px and 1023 px lie either side of the header's 761 px and
+    // the rail's 768 px.
     for (const width of [1023, 390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      await openAt(page, viewportAt(width), `/issues/${key}/conversation`, true);
       await expect(outlineControl(page), `no Outline control at ${width} px`).toHaveCount(1);
     }
 
     // At each of R10's widths, 390 px first, the row is one line, at most 35 px tall from
     // 1280 px and 51 px below, no control in it under 24 px, and each control's words inside
-    // its name.
-    for (const width of PHONE_FIRST) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+    // its name. The page stands at 390 px from the load above. It is loaded at each width across
+    // a breakpoint of the frame from the width before it (`acrossABreakpoint`) - 768, 1024 and
+    // 1280 px - and resized (`resizeTo`) to 320 px, on the same side of every breakpoint as
+    // 390 px, and to 1440 px, on the same side of every breakpoint as 1280 px.
+    for (const [index, width] of PHONE_FIRST.entries()) {
+      const previous = PHONE_FIRST[index - 1];
+      if (previous !== undefined) {
+        await openAt(
+          page,
+          viewportAt(width),
+          `/issues/${key}/conversation`,
+          acrossABreakpoint(previous, width)
+        );
+      }
       await assertPageFits(page);
       const limit = width >= 1280 ? 35 : 51;
       await expect
@@ -710,8 +738,9 @@ test("the controls are toggles with an address each, one line at every width, an
       // A control's words are the text it shows less what it hides from assistive technology,
       // such as a glyph that names nothing (WCAG 2.5.3 reads words).
       const named = filterRow(page).locator("button:visible");
-      // The poll above waited for the row to draw at this width and its controls were measured
-      // since, with no press between, so one count lists the buttons it shows.
+      // The poll above waited for the row to draw at this width, after the load or the resize,
+      // and its controls were measured since, with no press between, so one count lists the
+      // buttons it shows.
       for (let at = 0; at < (await named.count()); at += 1) {
         // The count above found this control drawn, and its words are the ones its render wrote,
         // so one read says whether it shows any words.
@@ -730,7 +759,8 @@ test("the controls are toggles with an address each, one line at every width, an
       }
     }
 
-    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away.
+    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away. Each width
+    // by a load, since each is across every breakpoint of the frame from the width before it.
     for (const [width, stays] of [
       [390, true],
       [1440, false],

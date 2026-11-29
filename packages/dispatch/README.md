@@ -60,6 +60,12 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+The hook also makes one directory for the run under the temporary directory,
+once its preflight has passed, or as it returns for servers you started. Bun
+keeps the compiled modules of each `dispatch` command a row starts there, in
+place of each row's own HOME, and the directory and its variable go when the
+run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
+makes none.
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads
@@ -111,7 +117,7 @@ server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
 binding port 0. Each reports its port on its listening line, and
 `e2e/global-setup.ts` writes them into the `DISPATCH_E2E_STACKS` manifest every
-worker inherits, which is the only variable that hook writes, so
+worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
@@ -1330,10 +1336,14 @@ over the review corpus and a stress layer that writes
 production's lengths (`e2e/layout-seed.ts`), at 360, 900, 1280, 1440 and 1920 px, and again in
 each state a route names (the Peek drawer open, rows or agents selected, the issues table searched
 for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened).
-At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
-`measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
+reading there was 1280 px wide. Either way it then waits for `waitForRouteSettled`, whose Inbox
+window of at least 500 ms is also the time a resized page has to redraw for its new width, and for
+the pinned faces, and runs `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that
+scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a
+data table or a board's lanes, something cut off at a side with no ellipsis (a code block's text, a
+picture and a fixed
 layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
@@ -1351,7 +1361,10 @@ in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagr
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other.
+case, and holds the instrument to reporting the one and not the other. It holds the settle wait
+after a resize too: on a page whose size observer redraws 250 ms after a resize, `checkLayout`
+must report what it drew at 1440 and at 1920 px, which a reading taken without
+`waitForRouteSettled` misses.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport. A row fails on every
 breach a reading finds, each named by the locator the row prints (for a page that scrolls
