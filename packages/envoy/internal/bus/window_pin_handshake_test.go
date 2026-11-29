@@ -168,9 +168,9 @@ func heardReconnects(client *Client) <-chan struct{} {
 // goroutine runs the client's onDisconnect and queueReconnect, and onDisconnect waits for the
 // client's lock, which a caller may hold while nats.go's lock keeps it waiting: Drain holds it
 // while it reads the connection's reconnect count. So a check that waited for the client to hear of
-// an event let the old window send on the reconnected connection in that gap, and a check that
-// took any client event since the pin for a loss refused the new window's good connection once the
-// client heard.
+// an event would let the old window send on the reconnected connection in that gap, and a check that
+// took any client event since the pin for a loss would refuse the new window's good connection once
+// the client heard.
 //
 // The row holds both gaps open. It holds the client's lock through the drop and the reconnect, as
 // that caller would, so the client has heard of neither; then a disconnect hook, which runs on

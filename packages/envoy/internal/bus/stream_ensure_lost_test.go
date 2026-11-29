@@ -24,7 +24,7 @@ const ensureAfterALostRequest = 2 * time.Second
 // STREAM.INFO, so nothing answers it, and then cuts the link. What ends the read is the run's
 // context (whileConnected), which the cut's disconnect ends: that run is superseded, and the run
 // the reconnect brings ensures the stream again on the connection that came back. The row fails
-// only with that context's bound on the ensure's requests, #4343's read limit and its resend
+// only with that context's bound on the ensure's requests, the read limit and its resend
 // (readAgain) removed together.
 // The stream's age, changed behind the client's back, is what the ensure puts back, so the row
 // reads the ensure's end off the stream itself.

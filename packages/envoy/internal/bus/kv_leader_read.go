@@ -44,7 +44,7 @@
 //   - A known-session write's delete of the chunks of the record it replaces (session's
 //     KnownSessions.writeWithin, through kvchunk.Write), whose layout is this listener's copy of
 //     that record. The record itself is last-writer-wins, a plain Put that no compare-and-swap
-//     fences (main's #4325). Every generation is unique to one write, which names its chunks by a
+//     fences. Every generation is unique to one write, which names its chunks by a
 //     crypto/rand generation of its own. This listener's copy saw the head whose chunks it deletes
 //     before this write's own head landed, so that head comes earlier in the bucket than this
 //     write's head, and no later write names that generation again; the delete is made only once
