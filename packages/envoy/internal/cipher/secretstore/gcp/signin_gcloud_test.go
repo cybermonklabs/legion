@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -196,29 +197,67 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 // TestGcloudSettingsReadIsBestEffort: the gcloud source reads gcloud's auth settings only to name
 // whom its token acts as, so a `gcloud config list` that fails, or that does not answer within
 // its options' GcloudSettingsDeadline, here 1s, never stops the sign-in: every call runs under the
-// login's token, and Identity names the login with the principal unknown. The sign-in is timed
-// against that deadline where the read hangs, and against no deadline where it fails, less
-// the time this process was held up (testwait.OnTimeWithin).
+// login's token, and Identity names the login with the principal unknown. The read's bound runs on
+// a fake clock (gcp.Options.Clock): a read that fails lets the sign-in return with the clock
+// unmoved, and a read that hangs ends at the one bound the code arms for it, which the row moves
+// the clock to only once the stub's `gcloud config list` runs, the bound is armed and the sign-in
+// has not returned. Nothing is left armed once the sign-in has returned.
 func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv).
+	// settingsDeadline is the bound of the settings read, written here and never read from the code
+	// under test, so a changed bound fails the row.
 	const settingsDeadline = time.Second
+	start := time.Date(2026, time.November, 29, 9, 0, 0, 0, time.UTC)
 	for _, mode := range []string{"fail", "hang"} {
 		t.Run(mode, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
 			opts := gcptest.Failing(t)
 			gcptest.UseFake(t, &opts, fake)
-			gcptest.UseGcloudThatAnswers(t, &opts, "ada@example.com", "", mode)
+			gcloud := gcptest.UseGcloudThatAnswers(t, &opts, "ada@example.com", "", mode)
 			opts.GcloudSettingsDeadline = settingsDeadline
-			waits := time.Duration(0)
+			clk := clocktest.New(start)
+			opts.Clock = clk
+			var w secretstore.Writer
+			var err error
+			done := make(chan struct{})
+			go func() {
+				w, err = openWriter(t, opts)
+				close(done)
+			}()
+			// A row that ends before the sign-in returned moves the clock to every bound armed on
+			// it, which kills the held gcloud, so the sign-in returns before the stub and the
+			// settings it reads are taken back.
+			t.Cleanup(func() {
+				clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+					if len(armed) == 0 {
+						return now, false
+					}
+					return armed[len(armed)-1], true
+				})
+				testwait.Receive(t, "the sign-in to return once its clock passed every bound armed on it", done)
+			})
 			if mode == "hang" {
-				waits = settingsDeadline
+				testwait.Until(t, "the stub's `gcloud config list` to run", func() ([]string, bool) {
+					commands := gcloud.Commands(t)
+					return commands, slices.Contains(commands, "config list --format=json")
+				})
+				// The code arms the read's bound before it starts gcloud, so the bound is armed now.
+				if armed, want := clk.Armed(), start.Add(settingsDeadline); len(armed) != 1 || !armed[0].Equal(want) {
+					t.Fatalf("while `gcloud config list` hangs the settings read has armed %v on its clock, want only %s (%s after %s)", armed, want, settingsDeadline, start)
+				}
+				select {
+				case <-done:
+					t.Fatalf("the sign-in returned (error %v) while `gcloud config list` hung, before its clock reached the read's bound", err)
+				default:
+				}
+				clk.Advance(settingsDeadline)
 			}
-			meter := testwait.StartStallMeter(t)
-			started := time.Now()
-			w, err := openWriter(t, opts)
-			took := testwait.OnTimeWithin(t, meter, "the sign-in whose gcloud settings read "+mode+"s", started, waits, testwait.LateSlack)
+			testwait.Receive(t, "the sign-in whose gcloud settings read "+mode+"s to return", done)
+			if armed := clk.Armed(); len(armed) != 0 {
+				t.Fatalf("the settings read left %v armed on its clock after the sign-in returned, want none", armed)
+			}
 			if err != nil {
-				t.Fatalf("OpenWriter after %s: %v", took, err)
+				t.Fatalf("OpenWriter: %v", err)
 			}
 			if got, want := w.Identity(), "the active gcloud account (gcloud configuration default): ada@example.com (principal unknown: gcloud's auth settings could not be read)"; got != want {
 				t.Fatalf("Identity() = %q, want %q", got, want)

@@ -10,6 +10,7 @@ package gcp_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,10 +36,11 @@ import (
 // TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline's.
 const gcloudHeldDeadline = time.Hour
 
-// runWaitDelay is how long gcptest.Run waits for a gcloud's output once gcloud has exited (its
-// WaitDelay): what a call whose gcloud exited, leaving a child that holds the output, may take
-// once released.
-const runWaitDelay = time.Second
+// runWaitDelay is the WaitDelay of the runner TestGcloudThatExitsLeavingAChildTakesTheChildWithIt
+// runs gcloud through, which gcptest.Run keeps: how long that runner waits for a gcloud's output
+// once gcloud has exited, so what a call whose gcloud exited, leaving a child that holds the
+// output, may take once released.
+const runWaitDelay = 100 * time.Millisecond
 
 // firedDeadline is a context that ends when the test fires it (fire): Done closes then and Err
 // answers context.DeadlineExceeded, as an expired deadline's context does. A context the code
@@ -112,10 +114,10 @@ func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 }
 
 // TestGcloudThatExitsLeavingAChildTakesTheChildWithIt: a gcloud that exits by itself and leaves
-// a child holding its output, which the runner's bounded wait for output (runWaitDelay) stops the
-// wait for but does not kill, has that child killed once the runner has waited for gcloud,
-// whatever the call's outcome. The stub exits once the test, having seen the child running, writes
-// its go-ahead file (CallEnds).
+// a child holding its output, which the runner's bounded wait for output (runWaitDelay, set on the
+// row's runner, which gcptest.Run keeps) stops the wait for but does not kill, has that child
+// killed once the runner has waited for gcloud, whatever the call's outcome. The stub exits once
+// the test, having seen the child running, writes its go-ahead file (CallEnds).
 func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	dir := t.TempDir()
@@ -129,8 +131,12 @@ func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	run := func(cmd *exec.Cmd) error {
+		cmd.WaitDelay = runWaitDelay
+		return gcptest.Run(cmd)
+	}
 	_ = child.CallEnds(t, "a gcloud that exited leaving its child", runWaitDelay, release, func() error {
-		return gcp.RunGcloudForTest(context.Background(), gcloud, gcptest.Run, "auth", "list", "--format=json")
+		return gcp.RunGcloudForTest(context.Background(), gcloud, run, "auth", "list", "--format=json")
 	})
 	child.RequireGone(t)
 }

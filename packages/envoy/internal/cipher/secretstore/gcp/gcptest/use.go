@@ -252,7 +252,7 @@ var gcloudVariables = []string{
 	"CLOUDSDK_CORE_LOG_HTTP",
 }
 
-// GcloudStub is a stand-in gcloud alone on PATH (UseGcloud).
+// GcloudStub is a stand-in gcloud alone on PATH (UseGcloud, UseGcloudThatAnswers).
 type GcloudStub struct{ dir string }
 
 // UseGcloud puts a stub gcloud alone on PATH for the rest of t, holding a login for each of
@@ -431,9 +431,11 @@ func (g GcloudStub) Dir() string { return g.dir }
 // account, answers `auth print-access-token` with StubTokenPrefix + account, and answers `auth
 // list` (account, active) and `config list` (no auth property) as authList and configList say: ""
 // answers, "fail" fails as gcloud does, naming the failure on its standard error, and "hang"
-// answers nothing for 30 s. It first clears every other source (UseNoADC), and o finds gcloud on
-// PATH (UsePathGcloud).
-func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) {
+// answers nothing for 30 s. It records every command line it runs, as UseGcloud's stub does
+// (GcloudStub.Commands), so a test sees a call it holds has started, but not its environment
+// (GcloudStub.Environments answers no run). It first clears every other source (UseNoADC), and o
+// finds gcloud on PATH (UsePathGcloud).
+func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) GcloudStub {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
@@ -449,8 +451,10 @@ func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, confi
 		}
 		return "printf '%s\\n' " + shellword.Word(answer)
 	}
+	dir := t.TempDir()
 	script := strings.Join([]string{
 		"#!/bin/sh",
+		`printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, "commands")),
 		`case "$1 $2" in`,
 		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
 		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,
@@ -459,11 +463,11 @@ func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, confi
 		"esac",
 		"",
 	}, "\n")
-	dir := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
 	UsePathGcloud(o)
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
+	return GcloudStub{dir}
 }
